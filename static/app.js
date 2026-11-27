@@ -4514,12 +4514,7 @@ function animatePoolSurface(drawer, backdrop, open) {
   if (typeof StudioMotion === "undefined") { backdrop.hidden = !open; return; }
   // Drawer CSS starts offscreen without [hidden]; seed its first presence once.
   if (!drawer.dataset.motionState) drawer.hidden = true;
-  StudioMotion.presence(drawer, open, {
-    from: { opacity: 1, x: 1 },
-    render: value => {
-      drawer.style.transform = `translateX(${value.x * 104}%)`;
-    },
-  });
+  StudioMotion.presence(drawer, open, StudioMotion.drawerMotion(drawer));
   StudioMotion.presence(backdrop, open, { from: { opacity: 0 }, manageInert: false });
 }
 function hideDrawerBackdrop() {
@@ -4544,32 +4539,33 @@ function closePool() {
   drawerTrigger = null;
   schedulePersist();
 }
-function setPoolSidebarOpen(open, { immediate = false } = {}) {
-  const wasOpen = ui.poolSidebar.classList.contains("mobile-open");
-  ui.poolSidebar.classList.toggle("mobile-open", open);
-  ui.togglePoolSidebar.setAttribute("aria-expanded", String(open));
-  ui.togglePoolSidebar.title = open ? "关闭分类导航" : "打开分类导航";
-  ui.togglePoolSidebar.setAttribute("aria-label", ui.togglePoolSidebar.title);
+function setPoolSidebarOpen(open, options = {}) {
+  const { immediate = false, sidebar = ui.poolSidebar, toggle = ui.togglePoolSidebar, label = "分类导航" } = options;
+  const wasOpen = sidebar.classList.contains("mobile-open");
+  sidebar.classList.toggle("mobile-open", open);
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.title = (open ? "关闭" : "打开") + label;
+  toggle.setAttribute("aria-label", toggle.title);
   const mobile = matchMedia("(max-width: 620px)").matches;
-  ui.poolSidebar.inert = mobile && !open;
+  sidebar.inert = mobile && !open;
   if (typeof StudioMotion === "undefined") return;
   if (!mobile) {
-    StudioMotion.freeze(ui.poolSidebar, "sidebar");
-    ui.poolSidebar.style.removeProperty("transform");
-    ui.poolSidebar.style.removeProperty("will-change");
-    delete ui.poolSidebar.dataset.motionSidebar;
+    StudioMotion.freeze(sidebar, "sidebar");
+    sidebar.style.removeProperty("transform");
+    sidebar.style.removeProperty("will-change");
+    delete sidebar.dataset.motionSidebar;
     return;
   }
-  const previous = StudioMotion.snapshot(ui.poolSidebar, "sidebar");
-  ui.poolSidebar.dataset.motionSidebar = "true";
-  ui.poolSidebar.style.willChange = "transform";
-  StudioMotion.spring(ui.poolSidebar, "sidebar", { x: open ? 0 : -102 }, {
+  const previous = StudioMotion.snapshot(sidebar, "sidebar");
+  sidebar.dataset.motionSidebar = "true";
+  sidebar.style.willChange = "transform";
+  StudioMotion.spring(sidebar, "sidebar", { x: open ? 0 : -102 }, {
     initial: previous ? undefined : { x: wasOpen ? 0 : -102 },
     immediate,
-    onUpdate: value => { ui.poolSidebar.style.transform = `translateX(${value.x}%)`; },
+    onUpdate: value => { sidebar.style.transform = `translateX(${value.x}%)`; },
     onComplete: () => {
-      ui.poolSidebar.style.removeProperty("transform");
-      ui.poolSidebar.style.removeProperty("will-change");
+      sidebar.style.removeProperty("transform");
+      sidebar.style.removeProperty("will-change");
     },
   });
 }

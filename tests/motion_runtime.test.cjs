@@ -291,6 +291,26 @@ test('closing an older modal cannot steal focus from a newer modal', () => {
   assert.equal(old.open, false); assert.equal(newer.open, true); assert.equal(h.document.activeElement, newer);
 });
 
+test('native drawer follows the pool slide on both open and Escape', () => {
+  const h = harness(), dialog = h.dialog(), pool = h.element({ hidden: true });
+  dialog.dataset.motionSurface = 'drawer';
+  h.motion.dialog(dialog, true);
+  h.motion.presence(pool, true, h.motion.drawerMotion(pool));
+  assert.equal(dialog.style.transform, 'translateX(104%)');
+  h.step(90);
+  assert.equal(dialog.style.transform, pool.style.transform);
+  h.drain();
+
+  dialog.dispatch('cancel');
+  h.motion.presence(pool, false, h.motion.drawerMotion(pool));
+  h.step(90);
+  assert.match(dialog.style.transform, /^translateX\([1-9][\d.]*%\)$/);
+  assert.equal(dialog.style.transform, pool.style.transform);
+  assert.equal(dialog.open, true);
+  h.drain();
+  assert.equal(dialog.open, false);
+});
+
 test('nested dialog close returns focus to the exact parent trigger', () => {
   const h = harness(), outerTrigger = h.element(), parent = h.dialog(outerTrigger), child = h.dialog();
   h.motion.dialog(parent, true, { immediate: true });

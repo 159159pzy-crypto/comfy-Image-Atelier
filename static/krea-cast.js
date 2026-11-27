@@ -2,7 +2,8 @@
  * The character and clothing sources belong to the shared Anima catalog. */
 const kreaCastView = {
   library: null, loading: null, loadError: "", revision: 0, totals: new Map(),
-  dialogSerial: 0, page: 1, group: "", invalidCountFor: null, editingId: "", validatedImport: null, fileRead: 0, busy: false,
+  dialogSerial: 0, page: 1, group: "", invalidCountFor: null, editingId: "", busy: false,
+  validatedImport: null, importRevision: 0, importFile: null, fileLoading: false,
 };
 const kreaCastLabels = { character: "人物", clothing: "服装", motif: "母题" };
 const kreaCastButtonIds = { character: "kreaCastCharacters", clothing: "kreaCastClothing", motif: "openKreaMotifs" };
@@ -216,7 +217,10 @@ function renderKreaCast() {
   strip.disabled = settings.character_mode === "off" || settings.clothing_mode === "off";
   strip.closest("label").hidden = strip.disabled;
   strip.checked = settings.strip_character_clothing;
-  castElement("kreaCastEmptyMotif").hidden = !(settings.motif_mode === "pool" && kreaCastView.library?.items.length === 0 && !kreaCastView.loadError);
+  const emptyActions = castElement("kreaCastEmptyMotif");
+  const focusInEmptyActions = emptyActions.contains(document.activeElement);
+  emptyActions.hidden = !(settings.motif_mode === "pool" && kreaCastView.library?.items.length === 0 && !kreaCastView.loadError);
+  if (emptyActions.hidden && focusInEmptyActions) castElement("openKreaMotifs").focus({ preventScroll: true });
   if (settings.motif_mode === "pool" && !kreaCastView.library && !kreaCastView.loading && !kreaCastView.loadError) void loadKreaMotifs();
   kreaCastRefreshTotals();
 }
@@ -253,17 +257,36 @@ function kreaCastAction(text, action) {
 function kreaMotifShow(id) {
   const dialog = castElement(id);
   dialog.dataset.motifSession = String(++kreaCastView.dialogSerial);
+  dialog.dataset.motifOpener = document.activeElement?.id || "";
   motionDialog(dialog, true);
+  const body = dialog.querySelector(".motif-form-body");
+  if (body) body.scrollTop = 0;
 }
 function kreaMotifHide(id, session = null) {
   const dialog = castElement(id);
   if (session !== null && session !== dialog.dataset.motifSession) return;
   motionDialog(dialog, false);
 }
+function restoreKreaMotifFocus(openerId) {
+  const opener = castElement(openerId);
+  const pool = castElement("kreaMotifsDialog");
+  const fallback = castElement(pool.open ? "kreaMotifSearch" : "openKreaMotifs");
+  (opener?.getClientRects().length && !opener.disabled ? opener : fallback).focus({ preventScroll: true });
+}
 function kreaMotifGroupOptions(select, first) {
   const selected = select.value;
   select.replaceChildren(new Option(first, ""), ...(kreaCastView.library?.groups || []).map(group => new Option(group.name, group.id)));
   if ([...select.options].some(option => option.value === selected)) select.value = selected;
+}
+function setKreaMotifGroupsOpen(open, immediate = false) {
+  const sidebar = castElement("kreaMotifSidebar");
+  const toggle = castElement("kreaMotifToggleGroups");
+  if (!open && sidebar.contains(document.activeElement) && matchMedia("(max-width: 620px)").matches) {
+    toggle.focus({ preventScroll: true });
+  }
+  setPoolSidebarOpen(open, { sidebar, toggle, label: "母题分组", immediate });
+  castElement("kreaMotifList").inert = open;
+  if (open) sidebar.querySelector("button[aria-pressed=true]")?.focus({ preventScroll: true });
 }
 function renderKreaMotifs() {
   const dialog = castElement("kreaMotifsDialog");
@@ -271,7 +294,11 @@ function renderKreaMotifs() {
   const library = kreaCastView.library;
   const list = castElement("kreaMotifList");
   const status = castElement("kreaMotifListStatus");
+  const selectionLabel = castElement("kreaMotifSelectionLabel");
   if (!library || kreaCastView.loadError) {
+    selectionLabel.textContent = "";
+    castElement("kreaMotifPage").textContent = "";
+    for (const id of ["kreaMotifPrev", "kreaMotifNext", "kreaMotifSelectMatches"]) castElement(id).disabled = true;
     list.replaceChildren(); status.textContent = kreaCastView.loadError || "读取中…"; return;
   }
   const selection = draft.krea_cast.motif_pool;
@@ -283,7 +310,13 @@ function renderKreaMotifs() {
   if (groups.dataset.key !== groupKey) {
     groups.dataset.key = groupKey;
     groups.replaceChildren(...[{id: "", name: "全部母题"}, ...library.groups].map(item => {
-      const button = kreaCastAction(item.name, () => { kreaCastView.group = item.id; kreaCastView.page = 1; renderKreaMotifs(); });
+      const button = kreaCastAction(item.name, () => {
+        if (castElement("kreaMotifSidebar").classList.contains("mobile-open")) setKreaMotifGroupsOpen(false);
+        kreaCastView.group = item.id;
+        kreaCastView.page = 1;
+        list.scrollTop = 0;
+        renderKreaMotifs();
+      });
       button.className = item.id === group ? "active" : "";
       button.setAttribute("aria-pressed", String(item.id === group));
       return button;
@@ -305,9 +338,11 @@ function renderKreaMotifs() {
   };
   kreaCastView.page = Math.min(kreaCastView.page, pages);
   status.textContent = `${matches.length} 条匹配 · ${kreaCastCount("motif")} 条候选`;
+  selectionLabel.textContent = `已选择 · ${kreaCastCount("motif", false)} 项`;
   castElement("kreaMotifPage").textContent = `${kreaCastView.page} / ${pages}`;
   castElement("kreaMotifPrev").disabled = kreaCastView.page <= 1;
   castElement("kreaMotifNext").disabled = kreaCastView.page >= pages;
+  const focusedControl = list.contains(document.activeElement) ? document.activeElement.id : "";
   list.replaceChildren(...matches.slice((kreaCastView.page - 1) * 32, kreaCastView.page * 32).map(item => {
     const row = kreaCastNode("article", undefined, "krea-prompt-row" + (included(item.id) ? " selected" : ""));
     const label = kreaCastNode("label");
@@ -323,16 +358,21 @@ function renderKreaMotifs() {
       await motifRequest("/items/" + encodeURIComponent(item.id), "PATCH", {favorite: !item.favorite});
     }));
     favorite.dataset.storageWrite = "krea_motifs";
+    favorite.id = "motif-favorite-" + item.id;
     favorite.setAttribute("aria-label", (item.favorite ? "取消收藏 " : "收藏 ") + item.title);
-    actions.append(favorite, kreaCastAction("编辑", () => openKreaMotifEditor(item)), kreaCastAction("删除", () => {
+    const edit = kreaCastAction("编辑", () => openKreaMotifEditor(item));
+    edit.id = "motif-edit-" + item.id;
+    actions.append(favorite, edit, kreaCastAction("删除", () => {
       if (window.confirm(`删除母题“${item.title}”？`)) void mutateKreaMotif("kreaMotifListStatus", async () => {
         await motifRequest("/items/" + encodeURIComponent(item.id), "DELETE");
       });
     }));
+    actions.lastElementChild.id = "motif-delete-" + item.id;
     actions.lastElementChild.dataset.storageWrite = "krea_motifs";
     row.append(check, label, actions); return row;
   }));
   if (!matches.length) list.append(kreaCastNode("p", library.items.length ? "没有符合筛选条件的母题。" : "还没有母题。可以新建一篇，或批量导入 JSON、CSV 文件。", "inline-empty"));
+  if (focusedControl) restoreKreaMotifFocus(focusedControl);
 }
 function motifRequest(path, method, body) {
   return request("/api/krea-motifs" + path, { method, ...(body === undefined ? {} : {body: JSON.stringify(body)}) });
@@ -353,8 +393,15 @@ async function mutateKreaMotif(statusId, action) {
     }
     if (kreaCastActive()) kreaCastChanged();
   } catch (error) {
-    if (dialog.open && dialog.dataset.motifSession === session) status.textContent = error.message;
+    if (dialog.open && dialog.dataset.motifSession === session) {
+      status.dataset.state = "error";
+      status.textContent = error.message;
+    }
   } finally { kreaCastView.busy = false; }
+}
+function updateKreaMotifSave() {
+  const title = castElement("kreaMotifTitle"), text = castElement("kreaMotifText");
+  castElement("kreaMotifSave").disabled = !title.value.trim() || !text.value.trim() || !castElement("kreaMotifWeight").validity.valid;
 }
 function openKreaMotifEditor(item = null) {
   kreaCastView.editingId = item?.id || "";
@@ -370,19 +417,33 @@ function openKreaMotifEditor(item = null) {
     label.append(input, document.createTextNode(" " + group.name)); return label;
   }));
   if (!groups.length) castElement("kreaMotifGroupChecks").textContent = "暂无分组";
+  updateKreaMotifSave();
   kreaMotifShow("kreaMotifEditor");
 }
-function resetKreaMotifImport() {
+function setKreaMotifImportStatus(message, state = "") {
+  const status = castElement("kreaMotifImportStatus");
+  status.dataset.state = state;
+  status.textContent = message;
+}
+function resetKreaMotifImport(message = "") {
   kreaCastView.validatedImport = null;
   castElement("kreaMotifCommit").disabled = true;
-  castElement("kreaMotifImportStatus").textContent = "";
+  castElement("kreaMotifValidate").disabled = kreaCastView.fileLoading || !castElement("kreaMotifImportText").value.trim();
+  setKreaMotifImportStatus(kreaCastView.fileLoading ? "正在读取文件…" : message);
+  return ++kreaCastView.importRevision;
+}
+function clearKreaMotifFile() {
+  kreaCastView.importFile = null;
+  kreaCastView.fileLoading = false;
+  castElement("kreaMotifFile").value = "";
+  castElement("kreaMotifFileName").textContent = "未选择文件";
 }
 function kreaMotifImportBody() {
   return {format: castElement("kreaMotifFormat").value, mode: castElement("kreaMotifImportMode").value, content: castElement("kreaMotifImportText").value};
 }
 function openKreaMotifImport() {
-  ++kreaCastView.fileRead;
   castElement("kreaMotifImportForm").reset();
+  clearKreaMotifFile();
   resetKreaMotifImport();
   kreaMotifShow("kreaMotifImportDialog");
 }
@@ -395,7 +456,12 @@ function createKreaCastCard(section, label) {
   manage.addEventListener("click", () => {
     if (section === "motif") {
       kreaCastView.page = 1;
-      kreaMotifShow("kreaMotifsDialog"); renderKreaMotifs(); void loadKreaMotifs();
+      setKreaMotifGroupsOpen(false, true);
+      manage.focus({ preventScroll: true });
+      kreaMotifShow("kreaMotifsDialog");
+      renderKreaMotifs();
+      castElement("kreaMotifList").scrollTop = 0;
+      void loadKreaMotifs();
     } else {
       kreaCastView.totals.clear(); void openPool(section);
     }
@@ -452,16 +518,36 @@ function initializeKreaCast() {
   const on = (id, event, fn) => castElement(id).addEventListener(event, fn);
   for (const [section, label] of Object.entries(kreaCastLabels)) castElement("kreaCastAxes").append(createKreaCastCard(section, label));
   document.querySelectorAll("[data-motif-close]").forEach(button => button.addEventListener("click", () => kreaMotifHide(button.dataset.motifClose)));
+  document.querySelectorAll(".motif-form-drawer").forEach(dialog => dialog.addEventListener("close", () => {
+    // Saving can replace the opener row or hide the empty-library shortcuts.
+    if (!kreaCastActive() || document.querySelector("dialog:modal:not(#kreaMotifsDialog)")) return;
+    if (document.activeElement === document.body || document.activeElement === castElement("kreaMotifsDialog")) {
+      restoreKreaMotifFocus(dialog.dataset.motifOpener);
+    }
+  }));
+  on("kreaMotifToggleGroups", "click", () => {
+    setKreaMotifGroupsOpen(!castElement("kreaMotifSidebar").classList.contains("mobile-open"));
+  });
+  matchMedia("(max-width: 620px)").addEventListener("change", () => setKreaMotifGroupsOpen(false, true));
   for (const id of ["kreaMotifFavOnly","kreaMotifSelectedOnly","kreaMotifSearch"])
     on(id, id === "kreaMotifSearch" ? "input" : "change", () => { kreaCastView.page = 1; renderKreaMotifs(); });
-  for (const [id, direction] of [["kreaMotifPrev",-1],["kreaMotifNext",1]]) on(id, "click", () => { kreaCastView.page += direction; renderKreaMotifs(); });
+  for (const [id, direction] of [["kreaMotifPrev",-1],["kreaMotifNext",1]]) on(id, "click", () => {
+    kreaCastView.page += direction;
+    castElement("kreaMotifList").scrollTop = 0;
+    renderKreaMotifs();
+  });
   for (const [id, mode] of [["kreaMotifAll","all"],["kreaMotifNone","include"]]) on(id, "click", () => {
     Object.assign(draft.krea_cast.motif_pool, {mode, ids: [], excluded_ids: []}); renderKreaMotifs(); kreaCastChanged();
   });
   on("kreaMotifCreate", "click", () => openKreaMotifEditor());
+  on("kreaMotifForm", "input", () => {
+    castElement("kreaMotifEditorStatus").textContent = "";
+    updateKreaMotifSave();
+  });
   on("kreaMotifInsertSlot", "click", () => {
     const input = castElement("kreaMotifText");
     input.setRangeText(castElement("kreaMotifSlot").value, input.selectionStart, input.selectionEnd, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
     input.focus();
   });
   on("kreaMotifForm", "submit", event => {
@@ -501,30 +587,58 @@ function initializeKreaCast() {
     });
   });
   on("kreaMotifImport", "click", openKreaMotifImport);
-  for (const id of ["kreaMotifFormat","kreaMotifImportMode","kreaMotifImportText"]) on(id, "input", resetKreaMotifImport);
+  for (const id of ["kreaMotifFormat", "kreaMotifImportMode", "kreaMotifImportText"]) on(id, "input", () => {
+    if (id === "kreaMotifImportText" || (id === "kreaMotifFormat" && kreaCastView.fileLoading)) clearKreaMotifFile();
+    resetKreaMotifImport(kreaCastView.validatedImport ? "内容或选项已更改，请重新检查。" : "");
+  });
   on("kreaMotifFile", "change", async event => {
-    const file = event.target.files?.[0]; const read = ++kreaCastView.fileRead; resetKreaMotifImport(); if (!file) return;
+    const file = event.target.files?.[0];
+    const dialog = castElement("kreaMotifImportDialog");
+    const content = castElement("kreaMotifImportText");
+    if (kreaCastView.importFile && !kreaCastView.fileLoading) content.value = "";
+    kreaCastView.importFile = file;
+    kreaCastView.fileLoading = !!file;
+    castElement("kreaMotifFileName").textContent = file?.name || "未选择文件";
+    resetKreaMotifImport();
+    if (!file) return;
+    const current = () => kreaCastView.importFile === file && dialog.open;
     try {
       if (file.size > 5 * 1024 * 1024) throw new Error("导入文件超过 5 MiB");
       const text = await file.text();
-      if (read !== kreaCastView.fileRead || !castElement("kreaMotifImportDialog").open) return;
-      castElement("kreaMotifImportText").value = text;
+      if (!current()) return;
+      content.value = text;
       castElement("kreaMotifFormat").value = file.name.toLowerCase().endsWith(".csv") ? "csv" : "json";
-    } catch (error) { castElement("kreaMotifImportStatus").textContent = error.message; }
+      kreaCastView.fileLoading = false;
+      resetKreaMotifImport(text.trim() ? "" : "文件内容为空。");
+    } catch (error) {
+      if (!current()) return;
+      clearKreaMotifFile();
+      resetKreaMotifImport();
+      const retained = content.value.trim() ? "。已保留原有内容。" : "";
+      setKreaMotifImportStatus(error.message + retained, "error");
+    }
   });
   on("kreaMotifValidate", "click", async () => {
     const body = kreaMotifImportBody(), key = JSON.stringify(body), dialog = castElement("kreaMotifImportDialog");
-    const session = dialog.dataset.motifSession;
-    const current = () => dialog.open && dialog.dataset.motifSession === session && key === JSON.stringify(kreaMotifImportBody());
-    resetKreaMotifImport();
+    const revision = resetKreaMotifImport("正在检查内容…");
+    const current = () => dialog.open && revision === kreaCastView.importRevision;
+    const validate = castElement("kreaMotifValidate");
+    validate.disabled = true;
     try {
       const result = await motifRequest("/import/preview", "POST", body);
       if (!current()) return;
-      castElement("kreaMotifImportStatus").textContent = result.valid
-        ? `共 ${result.summary.total} 条，新增 ${result.summary.new} 条，重复 ${result.summary.duplicates} 条。`
-        : result.errors.map(error => `第 ${error.row} 行：${error.message}`).join("\n");
-      if (result.valid) { kreaCastView.validatedImport = key; castElement("kreaMotifCommit").disabled = false; }
-    } catch (error) { if (current()) castElement("kreaMotifImportStatus").textContent = error.message; }
+      if (result.valid) {
+        setKreaMotifImportStatus(`共 ${result.summary.total} 条，新增 ${result.summary.new} 条，重复 ${result.summary.duplicates} 条。`, "success");
+        kreaCastView.validatedImport = key;
+        castElement("kreaMotifCommit").disabled = false;
+      } else {
+        setKreaMotifImportStatus(result.errors.map(error => error.message).join("\n"), "error");
+      }
+    } catch (error) {
+      if (current()) setKreaMotifImportStatus(error.message, "error");
+    } finally {
+      if (current()) validate.disabled = false;
+    }
   });
   on("kreaMotifImportForm", "submit", event => {
     event.preventDefault(); const body = kreaMotifImportBody();

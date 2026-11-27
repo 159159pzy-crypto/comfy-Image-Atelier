@@ -1502,24 +1502,107 @@ html[data-motion-paused] .progress-track div::after { animation-play-state: paus
 .cast-paused .dimension-heading, .cast-paused .dimension-mode { opacity: .6; }
 .cast-strip, .cast-issue, #kreaCastEmptyMotif { margin-top: 9px; }
 .cast-issue { color: var(--warning); }
-.krea-motifs-dialog { width: min(58rem, calc(100vw - 2rem)); }
-.krea-motifs-layout { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; height: min(80dvh, 46rem); }
-.krea-motifs-layout .pool-toolbar { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
-.krea-motifs-layout .pool-browser { grid-template-columns: 12rem minmax(0, 1fr); }
-.krea-motifs-layout .pool-results, .krea-motifs-list { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0,1fr); }
-.krea-motifs-list { grid-auto-rows: max-content; grid-template-rows: none; }
-.krea-motifs-layout .drawer-footer { display:flex; justify-content: center; align-items:center; gap: 12px; }
-.krea-motifs-layout .facet-heading .button { flex: none; width: auto; height: auto; padding-inline: 7px; font-size: 10px; }
-.krea-motifs-layout .facet-section button { overflow-wrap: anywhere; }
+dialog.pool-drawer { margin: 0; height: auto; max-width: none; max-height: none; }
+dialog.pool-drawer:not([open]) { display: none; }
+dialog.pool-drawer[open] { transform: none; }
+.krea-motifs-dialog .pool-toolbar { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
+.krea-motifs-dialog .pool-results { grid-template-rows: minmax(0, 1fr); }
+.krea-motifs-list { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
+.krea-motifs-list .krea-prompt-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
+.krea-motifs-list .krea-prompt-tools { display: flex; justify-content: flex-end; gap: 6px; }
+.krea-motifs-list .krea-prompt-body { color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.krea-motifs-dialog .facet-heading .button { flex: none; width: auto; height: auto; padding-inline: 7px; font-size: 10px; }
+.krea-motifs-dialog .facet-section button { overflow-wrap: anywhere; }
 .krea-motifs-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem .65rem; }
-#kreaMotifImportStatus { white-space: pre-line; max-height: 9rem; overflow: auto; }
+
+.motif-form-drawer {
+  inset-inline-start: auto;
+  width: min(704px, calc(100vw - 24px));
+  grid-template-rows: minmax(0, 1fr);
+}
+.motif-form-drawer > form { min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.motif-form-drawer .drawer-header { align-items: center; padding-block: 18px; }
+.motif-form-drawer h2 { margin: 0; }
+.motif-form-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  align-content: start;
+  gap: 24px;
+  padding: 24px;
+}
+.motif-form-body .field { min-width: 0; margin: 0; gap: 8px; }
+.motif-form-body .field > span,
+.motif-group-field legend,
+.motif-field-heading > label { color: var(--text); font-size: 13px; font-weight: 600; }
+.motif-required { margin-inline-start: 4px; color: var(--text-secondary); font-size: 10px; font-weight: 400; }
+.motif-form-body input:not([type="checkbox"]),
+.motif-form-body select,
+.motif-form-body textarea { font-size: 14px; }
+.motif-form-body textarea { min-height: 8rem; line-height: 1.65; }
+.motif-text-section, .motif-file-field { min-width: 0; display: grid; gap: 10px; }
+.krea-motif-help {
+  padding: 0 14px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-sm);
+  background: var(--surface-muted);
+}
+.krea-motif-help > summary { padding-block: 11px; color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
+.krea-motif-help > summary::marker { color: var(--text-secondary); }
+.krea-motif-help p { margin: 0 0 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
+.krea-motif-help code { color: var(--text); }
+.motif-slot-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-bottom: 14px; }
+.motif-metadata { display: grid; grid-template-columns: 116px minmax(0, 1fr); align-items: start; gap: 22px; }
+.motif-group-field { min-width: 0; margin: 0; padding: 0; border: 0; }
+.motif-group-field legend { margin-bottom: 8px; padding: 0; }
+#kreaMotifGroupChecks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 38px; color: var(--text-secondary); font-size: 12px; }
+#kreaMotifGroupChecks label {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--separator);
+  border-radius: var(--r-sm);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+#kreaMotifGroupChecks input { flex: none; width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--accent); }
+#kreaMotifGroupChecks label:has(:checked) { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+.motif-field-heading, .motif-template-links, .motif-file-picker { display: flex; align-items: center; }
+.motif-field-heading { justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.motif-template-links { gap: 6px; }
+.motif-template-links a { text-decoration: none; }
+.motif-file-picker { gap: 12px; padding: 12px; background: var(--surface-muted); border: 1px solid var(--separator); border-radius: var(--r-sm); }
+.motif-file-button { position: relative; overflow: hidden; flex: none; }
+.motif-file-button input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.motif-file-button:focus-within { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+#kreaMotifFileName { min-width: 0; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.motif-form-body .field-error { margin: 0; }
+#kreaMotifImportStatus { margin: 0; padding: 12px; border-radius: var(--r-sm); background: var(--surface-muted); color: var(--text); font-size: 12px; white-space: pre-line; overflow-wrap: anywhere; }
+#kreaMotifImportStatus[data-state="success"] { color: var(--success); }
+#kreaMotifImportStatus[data-state="error"] { color: var(--danger); background: var(--danger-soft); }
+.motif-form-body .field-error:empty, #kreaMotifImportStatus:empty { display: none; }
+.motif-form-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--separator); }
+#kreaMotifGroupRemove { margin-inline-end: auto; }
+@media (max-width: 920px) {
+  .motif-form-drawer { width: min(704px, calc(100vw - 16px)); }
+  .krea-motifs-list .krea-prompt-row { grid-template-columns: 20px minmax(0, 1fr); }
+  .krea-motifs-list .krea-prompt-tools { grid-column: 2; }
+}
 @media (max-width: 620px) {
-  .krea-motifs-dialog { width: calc(100vw - 16px); }
-  .krea-motifs-layout { height:min(92dvh, 46rem); overflow: auto; }
-  .krea-motifs-layout .pool-actions { gap: 6px; }
-  .krea-motifs-layout .pool-browser { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(6rem, 1fr); }
-  .krea-motifs-layout .pool-sidebar { position:static; inset:auto; transform:none; visibility:visible; width:auto; max-height:7rem; padding:6px 12px; border-right:0; border-bottom:1px solid var(--separator); }
-  .krea-motifs-layout .facet-section { margin:0; }
-  .krea-motifs-layout #kreaMotifGroupFilter { display:flex; gap:4px; overflow:auto; }
-  .krea-motifs-layout #kreaMotifGroupFilter button { flex:none; width:auto; }
+  dialog.pool-drawer { height: 100dvh; }
+  .motif-form-drawer { inset-inline-start: 0; width: auto; }
+  .motif-form-body { gap: 20px; padding: 18px 14px; }
+  .motif-form-footer { padding-inline: 14px; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+  .krea-motifs-dialog .pool-toolbar,
+  .krea-motifs-dialog .pool-selection-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .krea-motifs-dialog .pool-selection-actions > .button:last-child { grid-column: auto; }
+  .krea-motifs-dialog .compact-check { justify-content: center; padding-inline: 4px; }
+}
+@media (max-width: 420px) {
+  .motif-metadata { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .motif-metadata input { max-width: 116px; }
 }

@@ -14,7 +14,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261127-three-cards">
+  <link rel="stylesheet" href="/static/styles.css?v=20261127-motif-forms">
   <link rel="stylesheet" href="/static/single-layout.css?v=20261127-prompt-layout">
   <link rel="stylesheet" href="/static/moss-layout.css?v=20261127-model-spacing">
   <link rel="stylesheet" href="/static/single-details.css?v=20261024-motion">
@@ -469,40 +469,130 @@
   </aside>
   <div id="kreaPoolBackdrop" class="drawer-backdrop" hidden></div>
 
-  <dialog id="kreaMotifsDialog" class="compact-dialog krea-motifs-dialog" aria-labelledby="kreaMotifsHeading">
-    <div class="krea-motifs-layout">
-      <header class="drawer-header"><div><h2 id="kreaMotifsHeading">母题池</h2><p id="kreaMotifListStatus" role="status"></p></div><button class="button ghost compact" type="button" data-motif-close="kreaMotifsDialog">完成</button></header>
-      <div class="pool-toolbar"><label class="search-field"><span aria-hidden="true">⌕</span><input id="kreaMotifSearch" type="search" aria-label="搜索母题" placeholder="搜索标题或正文"></label><label class="compact-check"><input id="kreaMotifFavOnly" type="checkbox">仅收藏</label><label class="compact-check"><input id="kreaMotifSelectedOnly" type="checkbox">仅看已选</label></div>
-      <div class="pool-actions">
-        <div class="pool-selection-actions" role="group" aria-label="选择母题"><button id="kreaMotifAll" type="button" class="button ghost compact">使用全库</button><button id="kreaMotifSelectMatches" type="button" class="button ghost compact">选择匹配项</button><button id="kreaMotifNone" type="button" class="button ghost compact">清空候选</button></div>
-        <div class="krea-motifs-toolbar"><button id="kreaMotifCreate" type="button" class="button primary compact">新建母题</button><button id="kreaMotifImport" type="button" class="button ghost compact">导入母题</button></div>
-      </div>
-      <div class="pool-browser">
-        <nav class="pool-sidebar" aria-label="母题分组"><section class="facet-section"><div class="facet-heading"><h3>分组</h3><button id="kreaMotifGroups" type="button" class="button ghost compact">管理分组</button></div><div id="kreaMotifGroupFilter"></div></section></nav>
-        <section class="pool-results"><div id="kreaMotifList" class="pool-grid krea-motifs-list"></div></section>
-      </div>
-      <div class="drawer-footer"><button id="kreaMotifPrev" type="button" class="button ghost compact">上一页</button><span id="kreaMotifPage"></span><button id="kreaMotifNext" type="button" class="button ghost compact">下一页</button></div>
+  <dialog id="kreaMotifsDialog" class="pool-drawer glass krea-motifs-dialog" data-motion-surface="drawer" aria-labelledby="kreaMotifsHeading">
+    <header class="drawer-header">
+      <div><h2 id="kreaMotifsHeading">母题池</h2><p id="kreaMotifListStatus" role="status"></p></div>
+      <button class="icon-button dark" type="button" data-motif-close="kreaMotifsDialog" title="关闭" aria-label="关闭母题池">×</button>
+    </header>
+    <div class="pool-toolbar">
+      <label class="search-field"><span aria-hidden="true">⌕</span><input id="kreaMotifSearch" type="search" aria-label="搜索母题" placeholder="搜索标题或正文" autofocus></label>
+      <button id="kreaMotifToggleGroups" class="button ghost compact pool-sidebar-toggle" type="button" aria-controls="kreaMotifSidebar" aria-expanded="false">分组</button>
+      <label class="compact-check"><input id="kreaMotifFavOnly" type="checkbox">仅收藏</label>
+      <label class="compact-check"><input id="kreaMotifSelectedOnly" type="checkbox">仅看已选</label>
     </div>
+    <div class="pool-actions">
+      <div class="pool-selection-actions" role="group" aria-label="选择母题">
+        <button id="kreaMotifAll" type="button" class="button ghost compact">使用全库</button>
+        <button id="kreaMotifSelectMatches" type="button" class="button ghost compact">选择匹配项</button>
+        <button id="kreaMotifNone" type="button" class="button ghost compact">清空候选</button>
+      </div>
+      <div class="pool-content-actions" role="group" aria-label="管理母题">
+        <button id="kreaMotifCreate" type="button" class="button primary compact">新建母题</button>
+        <button id="kreaMotifImport" type="button" class="button ghost compact">导入母题</button>
+      </div>
+    </div>
+    <div class="pool-browser">
+      <nav id="kreaMotifSidebar" class="pool-sidebar" aria-label="母题分组">
+        <section class="facet-section">
+          <div class="facet-heading"><h3>分组</h3><button id="kreaMotifGroups" type="button" class="button ghost compact">管理分组</button></div>
+          <div id="kreaMotifGroupFilter"></div>
+        </section>
+      </nav>
+      <section class="pool-results"><div id="kreaMotifList" class="pool-grid krea-motifs-list"></div></section>
+    </div>
+    <footer class="drawer-footer">
+      <span id="kreaMotifSelectionLabel"></span>
+      <div class="pager">
+        <button id="kreaMotifPrev" class="icon-button dark round-icon-button" type="button" title="上一页" aria-label="上一页" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 6-6 6 6 6"/></svg></button>
+        <span id="kreaMotifPage">1 / 1</span>
+        <button id="kreaMotifNext" class="icon-button dark round-icon-button" type="button" title="下一页" aria-label="下一页" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6"/></svg></button>
+      </div>
+      <button class="button primary" type="button" data-motif-close="kreaMotifsDialog">完成</button>
+    </footer>
   </dialog>
-  <dialog id="kreaMotifEditor" class="compact-dialog" aria-labelledby="kreaMotifEditorHeading">
-    <form id="kreaMotifForm"><div class="dialog-heading"><h2 id="kreaMotifEditorHeading">新建母题</h2><button type="button" class="button ghost compact" data-motif-close="kreaMotifEditor">取消</button></div>
-      <label class="field"><span>标题</span><input id="kreaMotifTitle" required maxlength="200"></label>
-      <label class="field"><span>母题正文</span><textarea id="kreaMotifText" rows="9" required maxlength="20000" placeholder="清晨的车站笼在薄雾里。{{cast}} 平视构图，暖光从候车厅窗户斜照进来。"></textarea></label>
-      <details class="krea-motif-help"><summary>人物和服装的插入位置</summary><p>例：清晨车站薄雾弥漫。{{cast}} 镜头与视线齐平。正文可用于不同人数。未设置位置时，人物与服装会放在正文前。</p><div class="krea-motifs-toolbar"><select id="kreaMotifSlot" aria-label="母题占位符"><option value="{{cast}}">人物与服装</option><option value="{{character}}">人物</option><option value="{{outfit}}">服装</option><option value="{{outfit:upper}}">上装</option><option value="{{outfit:lower}}">下装</option><option value="{{outfit:dress}}">连身装</option><option value="{{outfit:legs}}">腿部</option><option value="{{outfit:shoes}}">鞋</option><option value="{{outfit:acc}}">配饰</option><option value="{{name}}">人物名字</option><option value="{{aspect}}">画幅</option></select><button id="kreaMotifInsertSlot" type="button" class="button ghost compact">插入光标处</button></div></details>
-      <label class="field"><span>抽选权重</span><input id="kreaMotifWeight" type="number" min="1" max="100" step="1" value="1" required></label>
-      <fieldset class="field"><legend>所属分组</legend><div id="kreaMotifGroupChecks" class="krea-motifs-toolbar"></div></fieldset>
-      <p id="kreaMotifEditorStatus" class="field-error" role="alert"></p><button id="kreaMotifSave" type="submit" class="button primary">保存母题</button>
+  <dialog id="kreaMotifEditor" class="pool-drawer glass motif-form-drawer" data-motion-surface="drawer" aria-labelledby="kreaMotifEditorHeading">
+    <form id="kreaMotifForm">
+      <header class="drawer-header">
+        <h2 id="kreaMotifEditorHeading">新建母题</h2>
+        <button type="button" class="icon-button dark" aria-label="关闭母题编辑" data-motif-close="kreaMotifEditor">×</button>
+      </header>
+      <div class="motif-form-body">
+        <label class="field"><span>标题 <small class="motif-required" aria-hidden="true">必填</small></span><input id="kreaMotifTitle" required maxlength="200" placeholder="为母题起个名字" autofocus></label>
+        <div class="motif-text-section">
+          <label class="field"><span>母题正文 <small class="motif-required" aria-hidden="true">必填</small></span><textarea id="kreaMotifText" rows="7" required maxlength="20000" placeholder="清晨的车站笼在薄雾里。{{cast}} 平视构图，暖光从候车厅窗户斜照进来。"></textarea></label>
+          <details class="krea-motif-help" open>
+            <summary>人物和服装的插入位置</summary>
+            <p>在正文中放置光标，再插入占位符。例如 <code>{{cast}}</code> 代表整组人物与服装。省略占位符时，人物与服装会放在正文前。</p>
+            <div class="motif-slot-tools">
+              <select id="kreaMotifSlot" aria-label="母题占位符"><option value="{{cast}}">人物与服装</option><option value="{{character}}">人物</option><option value="{{outfit}}">服装</option><option value="{{outfit:upper}}">上装</option><option value="{{outfit:lower}}">下装</option><option value="{{outfit:dress}}">连身装</option><option value="{{outfit:legs}}">腿部</option><option value="{{outfit:shoes}}">鞋</option><option value="{{outfit:acc}}">配饰</option><option value="{{name}}">人物名字</option><option value="{{aspect}}">画幅</option></select>
+              <button id="kreaMotifInsertSlot" type="button" class="button ghost compact">插入光标处</button>
+            </div>
+          </details>
+        </div>
+        <div class="motif-metadata">
+          <label class="field"><span>抽选权重</span><input id="kreaMotifWeight" type="number" min="1" max="100" step="1" value="1" required></label>
+          <fieldset class="motif-group-field"><legend>所属分组（可多选）</legend><div id="kreaMotifGroupChecks"></div></fieldset>
+        </div>
+        <p id="kreaMotifEditorStatus" class="field-error" role="alert"></p>
+      </div>
+      <footer class="motif-form-footer">
+        <button type="button" class="button ghost" data-motif-close="kreaMotifEditor">取消</button>
+        <button id="kreaMotifSave" type="submit" class="button primary">保存母题</button>
+      </footer>
     </form>
   </dialog>
-  <dialog id="kreaMotifGroupDialog" class="compact-dialog" aria-labelledby="kreaMotifGroupHeading"><form id="kreaMotifGroupForm"><div class="dialog-heading"><h2 id="kreaMotifGroupHeading">母题分组</h2><button type="button" class="button ghost compact" data-motif-close="kreaMotifGroupDialog">完成</button></div>
-    <label class="field"><span>分组</span><select id="kreaMotifGroupSelect"></select></label><label class="field"><span>名称</span><input id="kreaMotifGroupName" maxlength="100" required></label><p id="kreaMotifGroupStatus" class="field-error" role="alert"></p><div class="krea-motifs-toolbar"><button type="submit" class="button primary">保存</button><button id="kreaMotifGroupRemove" type="button" class="button ghost">删除分组</button></div></form></dialog>
-  <dialog id="kreaMotifImportDialog" class="compact-dialog" aria-labelledby="kreaMotifImportHeading"><form id="kreaMotifImportForm">
-    <div class="dialog-heading"><h2 id="kreaMotifImportHeading">导入母题</h2><button type="button" class="button ghost compact" data-motif-close="kreaMotifImportDialog">取消</button></div>
-    <div class="krea-motifs-toolbar"><a href="/api/krea-motifs/template?format=json" download>JSON 模板</a><a href="/api/krea-motifs/template?format=csv" download>CSV 模板</a></div>
-    <label class="field"><span>文件</span><input id="kreaMotifFile" type="file" accept=".json,.csv"></label>
-    <div class="parameter-grid"><label class="field"><span>格式</span><select id="kreaMotifFormat"><option value="json">JSON</option><option value="csv">CSV</option></select></label><label class="field"><span>导入方式</span><select id="kreaMotifImportMode"><option value="append">追加</option><option value="replace">替换母题库</option></select></label></div>
-    <label class="field"><span>导入内容</span><textarea id="kreaMotifImportText" rows="7" required></textarea></label><p id="kreaMotifImportStatus" class="field-hint" role="status"></p><div class="krea-motifs-toolbar"><button id="kreaMotifValidate" type="button" class="button ghost">检查文件</button><button id="kreaMotifCommit" type="submit" class="button primary" disabled>确认导入</button></div>
-  </form></dialog>
+  <dialog id="kreaMotifGroupDialog" class="pool-drawer glass motif-form-drawer" data-motion-surface="drawer" aria-labelledby="kreaMotifGroupHeading">
+    <form id="kreaMotifGroupForm">
+      <header class="drawer-header">
+        <h2 id="kreaMotifGroupHeading">母题分组</h2>
+        <button type="button" class="icon-button dark" aria-label="关闭分组管理" data-motif-close="kreaMotifGroupDialog">×</button>
+      </header>
+      <div class="motif-form-body">
+        <label class="field"><span>分组</span><select id="kreaMotifGroupSelect" autofocus></select></label>
+        <label class="field"><span>分组名称</span><input id="kreaMotifGroupName" maxlength="100" placeholder="输入分组名称" required></label>
+        <p id="kreaMotifGroupStatus" class="field-error" role="alert"></p>
+      </div>
+      <footer class="motif-form-footer">
+        <button id="kreaMotifGroupRemove" type="button" class="button danger">删除分组</button>
+        <button type="button" class="button ghost" data-motif-close="kreaMotifGroupDialog">取消</button>
+        <button type="submit" class="button primary">保存</button>
+      </footer>
+    </form>
+  </dialog>
+  <dialog id="kreaMotifImportDialog" class="pool-drawer glass motif-form-drawer" data-motion-surface="drawer" aria-labelledby="kreaMotifImportHeading">
+    <form id="kreaMotifImportForm">
+      <header class="drawer-header">
+        <h2 id="kreaMotifImportHeading">导入母题</h2>
+        <button type="button" class="icon-button dark" aria-label="关闭母题导入" data-motif-close="kreaMotifImportDialog">×</button>
+      </header>
+      <div class="motif-form-body">
+        <div class="motif-file-field">
+          <div class="motif-field-heading">
+            <label for="kreaMotifFile">导入文件</label>
+            <div class="motif-template-links">
+              <a class="button ghost compact" href="/api/krea-motifs/template?format=json" download>JSON 模板</a>
+              <a class="button ghost compact" href="/api/krea-motifs/template?format=csv" download>CSV 模板</a>
+            </div>
+          </div>
+          <div class="motif-file-picker">
+            <label class="button ghost compact motif-file-button">选择文件<input id="kreaMotifFile" type="file" aria-label="选择母题文件" aria-describedby="kreaMotifFileName" accept=".json,.csv,text/csv,application/json" autofocus></label>
+            <span id="kreaMotifFileName">未选择文件</span>
+          </div>
+        </div>
+        <div class="parameter-grid">
+          <label class="field"><span>文件格式</span><select id="kreaMotifFormat"><option value="json">JSON</option><option value="csv">CSV</option></select></label>
+          <label class="field"><span>导入方式</span><select id="kreaMotifImportMode"><option value="append">追加</option><option value="replace">替换母题库</option></select></label>
+        </div>
+        <label class="field"><span>导入内容</span><textarea id="kreaMotifImportText" rows="8" required placeholder="在这里粘贴 JSON 或 CSV，或修改已选文件的内容。"></textarea></label>
+        <p id="kreaMotifImportStatus" role="status"></p>
+      </div>
+      <footer class="motif-form-footer">
+        <button type="button" class="button ghost" data-motif-close="kreaMotifImportDialog">取消</button>
+        <button id="kreaMotifValidate" type="button" class="button ghost" disabled>检查内容</button>
+        <button id="kreaMotifCommit" type="submit" class="button primary" disabled>确认导入</button>
+      </footer>
+    </form>
+  </dialog>
   <dialog id="kreaPromptItemDialog" class="compact-dialog krea-prompt-item-dialog">
     <form id="kreaPromptItemForm" method="dialog">
       <div class="dialog-heading"><div><span class="kicker">KREA 2 · PROMPT</span><h2 id="kreaPromptItemTitle">新增自然语言提示词</h2></div><button id="kreaPromptItemClose" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button></div>
@@ -943,7 +1033,7 @@
   <div id="poolRefreshNotice" class="queue-panel glass open" style="z-index:80" role="status" hidden><p id="poolRefreshMessage"></p><button id="poolRefreshRetry" class="button ghost compact" type="button">重新刷新列表</button></div>
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="/static/request-state.js?v=20261107-mutation-context" defer></script>
-  <script src="/static/motion.js?v=20261024-motion" defer></script>
+  <script src="/static/motion.js?v=20261127-motif-drawer" defer></script>
   <script src="/static/workbench-parameters.js?v=20261127-moss" defer></script>
   <script src="/static/artwork-thumbnails.js?v=20261114-thumbnail-recovery" defer></script>
   <script src="/static/detail-image-intent.js?v=20261120-sharp-detail" defer></script>
@@ -958,7 +1048,7 @@
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
   <script src="/static/single-details.js?v=20261127-moss" defer></script>
   <script src="/static/krea-pool.js?v=20261127-moss" defer></script>
-  <script src="/static/krea-cast.js?v=20261127-drawn-people" defer></script>
+  <script src="/static/krea-cast.js?v=20261127-motif-forms" defer></script>
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filters.js?v=20261115-filter-window" defer></script>
@@ -969,6 +1059,6 @@
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20261127-drawn-people" defer></script>
+  <script src="/static/app.js?v=20261127-motif-drawer" defer></script>
 </body>
 </html>

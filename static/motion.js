@@ -366,6 +366,12 @@
     });
     return state;
   }
+  function drawerMotion(element) {
+    return {
+      from: { opacity: 1, x: 1 },
+      render(value) { element.style.transform = `translateX(${value.x * 104}%)`; },
+    };
+  }
   function dialog(element, open, options = {}) {
     const state = bindDialog(element), token = ++state.token;
     open = !!open; state.target = open;
@@ -379,13 +385,17 @@
       }
       moveToTop(element);
     }
-    const from = { opacity: 0, y: 10, scale: .985, ...options.from };
+    const drawer = element.dataset.motionSurface === "drawer" ? drawerMotion(element) : null;
+    const from = { ...(drawer?.from ?? { opacity: 0, y: 10, scale: .985 }), ...options.from };
     return presence(element, open, {
       ...options, from, manageInert: false,
       immediate: options.immediate || (!open && !element.open),
       render(value) {
-        element.style.opacity = String(Math.max(0, Math.min(1, value.opacity)));
-        element.style.transform = `translate3d(${value.x}px, ${value.y}px, 0) scale(${value.scale})`;
+        if (drawer) drawer.render(value);
+        else {
+          element.style.opacity = String(Math.max(0, Math.min(1, value.opacity)));
+          element.style.transform = `translate3d(${value.x}px, ${value.y}px, 0) scale(${value.scale})`;
+        }
         element.style.setProperty("--motion-backdrop-opacity", String(Math.max(0, Math.min(1, value.progress))));
         options.render?.(value);
       },
@@ -427,7 +437,7 @@
   doc?.addEventListener?.("visibilitychange", visibilityChanged);
   visibilityChanged();
   host.StudioMotion = Object.freeze({
-    spring, presence, disclosure, bindDisclosures, dialog, bindDialogs,
+    spring, presence, drawerMotion, disclosure, bindDisclosures, dialog, bindDialogs,
     snapshot, freeze, finish, finishAll, reduced,
     target: element => dialogs.get(element)?.target ?? presences.get(element)?.target ?? disclosures.get(element)?.target,
   });
