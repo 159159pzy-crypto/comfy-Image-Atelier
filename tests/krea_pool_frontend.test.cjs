@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const createFrontendContext = require('./helpers/frontend-context.cjs');
 const source = fs.readFileSync(path.join(__dirname, '../static/krea-pool.js'), 'utf8');
 const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const html = fs.readFileSync(path.join(__dirname, '../static/index.html'), 'utf8');
@@ -29,7 +30,7 @@ function setup({ request, initialize = true } = {}) {
   const elements = {}, calls = [], messages = [], dialogs = [], timers = [];
   const get = id => elements[id] ||= element('div', id);
   const ui = new Proxy({}, { get: (target, id) => target[id] ||= get(id), set: (target, id, value) => { target[id] = value; return true; } });
-  const ctx = vm.createContext({
+  const ctx = createFrontendContext({
     ui, console, currentProfile: () => profile, sharedFavoritesState: { epoch: 0 }, poolContextRevision: 0,
     kreaPromptPool: { items: [], count: 0 }, kreaPromptPoolSelection: [], kreaPromptPoolRequest: 0,
     kreaPoolPage: 1, kreaPoolPages: 0, kreaPoolQueryCount: 0, kreaPoolTotalCount: 0, kreaPoolSearchTimer: null,
@@ -39,7 +40,6 @@ function setup({ request, initialize = true } = {}) {
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {}, confirm: () => true,
     toast: text => messages.push(text), schedulePersist: () => persists++, updatePoolOverview() {}, applyStorageProtection() {}, animatePoolSurface() {},
-    motionDialog: (dialog, open) => { dialog.open = open; dialogs.push({ id: dialog.id, open }); },
     sharedFavoritesChanged() {}, sharedFavoriteOpen() {},
     request: async (url, init) => {
       const call = { url, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null }; calls.push(call);
@@ -50,6 +50,7 @@ function setup({ request, initialize = true } = {}) {
       return {};
     },
   });
+  ctx.motionDialog = (dialog, open) => { dialog.open = open; dialogs.push({ id: dialog.id, open }); };
   vm.runInContext(source, ctx);
   if (initialize) ctx.initializeKreaPromptPool();
   const run = code => vm.runInContext(code, ctx);
@@ -464,4 +465,17 @@ test('import conflict actions operate on the actual preview row and errors block
   result.rows.push({ status: 'error', action: 'skip', item: {}, error: '正文缺失' }); result.summary.error = 1;
   await ui.ctx.previewKreaPromptImport(); assert.equal(ui.ui.kreaPromptImportCommit.disabled, true);
   assert.match(ui.ui.kreaPromptImportHint.textContent, /修正错误/);
+});
+
+test('changing draw mode keeps the stored recent window when uniform temporarily disables it', async () => {
+  const h = setup();
+  h.ui.krea_prompt_pool_mode.value = 'uniform'; h.ui.krea_prompt_pool_avoid.value = '12';
+  await h.ui.krea_prompt_pool_mode.emit('change');
+  assert.equal(h.ui.krea_prompt_pool_avoid.disabled, true);
+  assert.deepEqual(plain(h.ctx.readKreaDraw()), { mode: 'uniform', avoid_recent: 12 });
+  h.ui.krea_prompt_pool_mode.value = 'bag';
+  await h.ui.krea_prompt_pool_mode.emit('change');
+  assert.equal(h.ui.krea_prompt_pool_avoid.disabled, false);
+  assert.deepEqual(plain(h.ctx.readKreaDraw()), { mode: 'bag', avoid_recent: 12 });
+  assert.equal(h.persists(), 2);
 });

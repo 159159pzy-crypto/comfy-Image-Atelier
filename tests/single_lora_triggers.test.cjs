@@ -84,7 +84,7 @@ function setup({ prefix = '', positive = 'portrait', suffix = '', managed = [], 
     singleWorkbenchCancelInput() {}, singleWorkbenchRenderProcessed() {}, singleWorkbenchRestoreInput() {},
     singleWorkbenchRenderMode() {}, singleWorkbenchLoadFavorites() {}, singleWorkbenchLayout() {},
   });
-  loadFunctions(ctx, ['normalizeTriggerWords', 'promptTokens', 'triggerIdentity', 'normalizedPath', 'loraItem',
+  loadFunctions(ctx, ['normalizeDrawPolicy', 'setKreaDraw', 'normalizeTriggerWords', 'promptTokens', 'triggerIdentity', 'normalizedPath', 'loraItem',
     'reconcileLoraTriggers', 'forgetRemovedManagedTriggers', 'addManagedLoras', 'removeManagedLoras', 'renderLoraCatalog', 'applySettings']);
   ctx.readSettings = () => ctx.singleWorkbenchRead({
     workbench: state.mode, model_profile: ctx.currentProfile(), loras: plain(ctx.draft.loras),

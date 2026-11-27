@@ -243,7 +243,7 @@ function singleWorkbenchRead(settings) {
   const result = { ...settings, workbench: "single", generation_mode: singleWorkbenchState.generationMode, count: 1, single: singleWorkbenchClone(single), negative_prompt: document.getElementById("singleNegative").value,
     ...singleWorkbenchResourceValues({ ...settings, single, ...singleWorkbenchState.resourceValues,
       ...Object.fromEntries(["clip_name", "vae_name"].filter(key => typeof ui !== "undefined" && ui[key]).map(key => [key, ui[key].value])) }),
-    extra_prompt: "", quality_prompt: "", manual_artist: "", krea_prompt_pool: { enabled: false, ids: [] } };
+    extra_prompt: "", quality_prompt: "", manual_artist: "", krea_prompt_pool: { ...settings.krea_prompt_pool, enabled: false, ids: [] } };
   if (typeof readRandomDualControls === "function") Object.assign(result.single.dual, readRandomDualControls());
   if (typeof sharedParameterState !== "undefined" && settings.upscalers?.latent) Object.assign(result.single.latent, { upscale_method: settings.upscalers.latent.upscale_method, model_format: settings.upscalers.latent.model_format, half_precision: settings.upscalers.latent.half_precision });
   if (settings.krea_variance) result.single.krea_variance = singleWorkbenchClone(settings.krea_variance);
@@ -296,7 +296,8 @@ function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
     restored.base_denoise = stored.base_denoise ?? 1;
     restored.krea_variance = typeof sharedKreaFromSettings === "function" ? sharedKreaFromSettings({ ...stored, workbench: "random", model_profile: profile }) : { enabled: profile === "krea2", ...(stored.krea_variance || {}) };
     restored.lora_managed_triggers = singleWorkbenchClone(stored.managedTriggers || []);
-    restored.krea_prompt_pool = { enabled: Boolean(stored.kreaPromptPoolEnabled), ids: singleWorkbenchClone(stored.kreaPromptPoolSelection || []) };
+    restored.krea_prompt_pool = { enabled: Boolean(stored.kreaPromptPoolEnabled), ids: singleWorkbenchClone(stored.kreaPromptPoolSelection || []),
+      draw: normalizeDrawPolicy({ mode: stored.kreaPromptPoolMode, avoid_recent: stored.kreaPromptPoolAvoid }) };
     for (const section of SECTIONS) { restored[`random_${section}`] = stored.modes?.[section] === "pool"; restored[`fixed_${section}`] = stored.modes?.[section] === "fixed" ? stored.fixed?.[section] || "" : ""; restored[`random_${section}_count`] = Number(stored.counts?.[section] || 1); }
     drafts[profile] = { settings: restored, profileDrafts: singleWorkbenchClone(legacyProfiles), seedMode: "random", seed: "0", promptSeed: "0" };
   }
@@ -342,6 +343,9 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   if (preservedPools) {
     for (const key of ["modes", "counts", "fixed", "pools"]) {
       if (preservedPools[key] !== undefined) draft[key] = singleWorkbenchClone(preservedPools[key]);
+    }
+    if (preservedPools.kreaPromptPoolMode !== undefined || preservedPools.kreaPromptPoolAvoid !== undefined) {
+      setKreaDraw({ mode: preservedPools.kreaPromptPoolMode, avoid_recent: preservedPools.kreaPromptPoolAvoid });
     }
     if (preservedPools.kreaPromptPoolEnabled !== undefined) ui.krea_prompt_pool_enabled.checked = Boolean(preservedPools.kreaPromptPoolEnabled);
     if (preservedPools.kreaPromptPoolSelection !== undefined) kreaPromptPoolSelection = singleWorkbenchClone(preservedPools.kreaPromptPoolSelection);
@@ -567,6 +571,12 @@ async function singleWorkbenchRestoreHistory(record) {
   for (const key of ["modes", "counts", "fixed", "pools"]) {
     if (storedPools?.[key] !== undefined) poolDraft[key] = singleWorkbenchClone(storedPools[key]);
   }
+  const draw = normalizeDrawPolicy({
+    mode: storedPools?.kreaPromptPoolMode ?? current.krea_prompt_pool?.draw?.mode,
+    avoid_recent: storedPools?.kreaPromptPoolAvoid ?? current.krea_prompt_pool?.draw?.avoid_recent,
+  });
+  poolDraft.kreaPromptPoolMode = draw.mode;
+  poolDraft.kreaPromptPoolAvoid = draw.avoid_recent;
   poolDraft.kreaPromptPoolEnabled = Boolean(storedPools?.kreaPromptPoolEnabled ?? current.krea_prompt_pool?.enabled);
   poolDraft.kreaPromptPoolSelection = singleWorkbenchClone(storedPools?.kreaPromptPoolSelection ?? current.krea_prompt_pool?.ids ?? []);
   const settings = { ...singleWorkbenchClone(record.settings || {}),
@@ -574,6 +584,7 @@ async function singleWorkbenchRestoreHistory(record) {
     pools: singleWorkbenchClone(poolDraft.pools),
     krea_prompt_pool: {
       enabled: poolDraft.kreaPromptPoolEnabled,
+      draw,
       ids: singleWorkbenchClone(poolDraft.kreaPromptPoolSelection),
     },
   };

@@ -70,6 +70,8 @@ const ui = Object.fromEntries(
     "animaPromptPoolControls",
     "kreaPromptPoolControls",
     "krea_prompt_pool_enabled",
+    "krea_prompt_pool_mode",
+    "krea_prompt_pool_avoid",
     "kreaPromptPoolFile",
     "kreaPromptPoolText",
     "kreaPromptImportFormat",
@@ -1028,12 +1030,31 @@ function profileStateFrom(settings) {
 function currentProfile() {
   return normalizeProfileId(activeProfileId || ui.model_profile?.value || defaults?.model_profile || "anima");
 }
+function normalizeDrawPolicy(draw, defaultMode = "bag") {
+  return {
+    mode: ["bag", "uniform"].includes(draw?.mode) ? draw.mode : defaultMode,
+    avoid_recent: Number.isInteger(draw?.avoid_recent) ? Math.max(0, Math.min(500, draw.avoid_recent)) : 0,
+  };
+}
+function readKreaDraw() {
+  return normalizeDrawPolicy({ mode: ui.krea_prompt_pool_mode?.value, avoid_recent: Number(ui.krea_prompt_pool_avoid?.value) });
+}
+function setKreaDraw(draw) {
+  const policy = normalizeDrawPolicy(draw);
+  if (ui.krea_prompt_pool_mode) ui.krea_prompt_pool_mode.value = policy.mode;
+  if (ui.krea_prompt_pool_avoid) {
+    ui.krea_prompt_pool_avoid.value = policy.avoid_recent;
+    ui.krea_prompt_pool_avoid.disabled = policy.mode === "uniform";
+  }
+}
 function saveCurrentProfileDraft() {
   if (!ui.model_profile) return;
+  const draw = readKreaDraw();
   profileDrafts[currentProfile()] = {
     ...clone(profileDraftFromDraft()),
     kreaPromptPoolEnabled: Boolean(currentProfile() === "krea2" && ui.krea_prompt_pool_enabled?.checked),
     kreaPromptPoolSelection: [...kreaPromptPoolSelection],
+    kreaPromptPoolMode: draw.mode, kreaPromptPoolAvoid: draw.avoid_recent,
     extra_prompt: ui.extra_prompt?.value || "",
     ...profileSamplingState(),
   };
@@ -1076,7 +1097,12 @@ function restoreProfileDraft(profile, settings = {}, { preferStored = true } = {
     draft.managedTriggers = [];
     draft.modes = Object.fromEntries(SECTIONS.map((section) => [section, "off"]));
   }
+  const poolPolicy = normalizeDrawPolicy({
+    mode: (preferStored ? stored?.kreaPromptPoolMode : undefined) ?? settings.krea_prompt_pool?.draw?.mode,
+    avoid_recent: (preferStored ? stored?.kreaPromptPoolAvoid : undefined) ?? settings.krea_prompt_pool?.draw?.avoid_recent,
+  });
   profileDrafts[normalizeProfileId(profile)] = {
+    kreaPromptPoolMode: poolPolicy.mode, kreaPromptPoolAvoid: poolPolicy.avoid_recent,
     pipeline_version: (preferStored ? stored?.pipeline_version : undefined) ?? settings.pipeline_version ?? 2,
     sourceSettings: clone((preferStored ? stored?.sourceSettings : null) || settings.sourceSettings || settings),
     ...clone(profileDraftFromDraft()),
@@ -1108,8 +1134,6 @@ function switchProfileDraft(nextProfile, { applyDefaults = true } = {}) {
   const state = profileDrafts[next];
   if (state) {
     restoreProfileDraft(next, state);
-    kreaPromptPoolSelection = [...(state.kreaPromptPoolSelection || [])];
-    ui.krea_prompt_pool_enabled.checked = Boolean(state.kreaPromptPoolEnabled);
     if (typeof state.extra_prompt === "string") ui.extra_prompt.value = state.extra_prompt;
   } else {
     const source = typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(next) : profileSettingsDefaults(next);
@@ -1117,6 +1141,9 @@ function switchProfileDraft(nextProfile, { applyDefaults = true } = {}) {
     ui.extra_prompt.value = source.extra_prompt || "";
   }
   const selectedState = profileDrafts[next] || profileSettingsDefaults(next);
+  kreaPromptPoolSelection = [...(selectedState.kreaPromptPoolSelection || [])];
+  ui.krea_prompt_pool_enabled.checked = Boolean(selectedState.kreaPromptPoolEnabled);
+  setKreaDraw({ mode: selectedState.kreaPromptPoolMode, avoid_recent: selectedState.kreaPromptPoolAvoid });
   pipelineContractState.version = Number(selectedState.pipeline_version ?? 2);
   pipelineContractState.source = clone(selectedState.sourceSettings || selectedState);
   ensureSelectValue(ui.model_name, selectedState.model_name || profileConfig(next).model_name || "");
@@ -1155,6 +1182,7 @@ function normalizeSettings(raw) {
   const kreaRaw = raw?.krea_prompt_pool || defaults?.krea_prompt_pool || {};
   merged.krea_prompt_pool = {
     enabled: Boolean(kreaRaw.enabled),
+    draw: normalizeDrawPolicy(kreaRaw.draw),
     ids: Array.isArray(kreaRaw.ids) ? [...new Set(kreaRaw.ids.map((value) => String(value)))] : [],
   };
   merged.base_mode = raw?.base_mode === "dual_sampler"
@@ -1312,7 +1340,7 @@ function invalidateResourceInventories() {
 
 function applySettings(raw, { useProfileDraft = false, preservePromptProcessing = false, preservePoolDraft = false } = {}) {
   const keptPools = preservePoolDraft ? clone({ modes: draft.modes, counts: draft.counts, fixed: draft.fixed, pools: draft.pools,
-    kreaEnabled: ui.krea_prompt_pool_enabled.checked, kreaIds: kreaPromptPoolSelection }) : null;
+    kreaEnabled: ui.krea_prompt_pool_enabled.checked, kreaIds: kreaPromptPoolSelection, kreaDraw: readKreaDraw() }) : null;
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
   invalidatePromptNormalization();
   const settings = normalizeSettings(raw || defaults || {});
@@ -1327,6 +1355,7 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   clearNormalizationUndo();
   if (ui.promptRuleDialog?.open) { clearPromptRuleEditor(); void loadPromptRules(); }
   if (typeof sharedFavoritesResetModel === "function") sharedFavoritesResetModel();
+  setKreaDraw(settings.krea_prompt_pool?.draw);
   ui.krea_prompt_pool_enabled.checked = Boolean(settings.krea_prompt_pool?.enabled);
   kreaPromptPoolSelection = [...(settings.krea_prompt_pool?.ids || [])];
   ensureSelectValue(ui.model_name, settings.model_name);
@@ -1349,6 +1378,9 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
       draft[key] = clone(keptPools[key]);
       profileDrafts[settings.model_profile][key] = clone(keptPools[key]);
     }
+    setKreaDraw(keptPools.kreaDraw);
+    profileDrafts[settings.model_profile].kreaPromptPoolMode = keptPools.kreaDraw.mode;
+    profileDrafts[settings.model_profile].kreaPromptPoolAvoid = keptPools.kreaDraw.avoid_recent;
     ui.krea_prompt_pool_enabled.checked = keptPools.kreaEnabled;
     kreaPromptPoolSelection = [...keptPools.kreaIds];
     profileDrafts[settings.model_profile].kreaPromptPoolEnabled = keptPools.kreaEnabled;
@@ -1357,6 +1389,7 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   if (typeof refreshPoolSelectionTotals === "function") void refreshPoolSelectionTotals();
   const storedProfileState = profileDrafts[settings.model_profile];
   if (useProfileDraft && storedProfileState) {
+    setKreaDraw({ mode: storedProfileState.kreaPromptPoolMode, avoid_recent: storedProfileState.kreaPromptPoolAvoid });
     ui.krea_prompt_pool_enabled.checked = Boolean(storedProfileState.kreaPromptPoolEnabled);
     kreaPromptPoolSelection = [...(storedProfileState.kreaPromptPoolSelection || [])];
   }
@@ -1402,6 +1435,7 @@ function readSettings() {
     vae_name: ui.vae_name?.value ?? pipelineContractState.source.vae_name,
     krea_prompt_pool: {
       enabled: currentProfile() === "krea2" && ui.krea_prompt_pool_enabled.checked,
+      draw: readKreaDraw(),
       ids: currentProfile() === "krea2" ? [...(readKreaPoolSelection().ids || [])] : [],
     },
     base_mode: ui.base_mode.value === "dual_sampler" ? "dual_sampler" : "normal",

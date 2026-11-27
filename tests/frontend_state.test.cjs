@@ -1046,3 +1046,16 @@ test('fullscreen restores focus after native close rendering without stealing a 
   ctx.detailContext = { origin: 'random' };
   frames.shift()(); frames.shift()(); assert.equal(focuses, 1);
 });
+
+test('Krea draw normalization preserves valid saved settings and migrates old or malformed values', () => {
+  const ctx = context();
+  ctx.canonicalArtists = value => value;
+  ctx.defaultLorasForProfile = () => [];
+  vm.runInContext(functionSource('normalizeSettings'), ctx);
+  const pool = draw => plain(ctx.normalizeSettings({ krea_prompt_pool: { enabled: true, ids: ['x'], draw } }).krea_prompt_pool);
+  assert.deepEqual(pool(), { enabled: true, ids: ['x'], draw: { mode: 'bag', avoid_recent: 0 } });
+  assert.deepEqual(pool({ mode: 'uniform', avoid_recent: 12 }).draw, { mode: 'uniform', avoid_recent: 12 });
+  assert.deepEqual(pool({ mode: 'bad', avoid_recent: 700 }).draw, { mode: 'bag', avoid_recent: 500 });
+  assert.equal(pool({ avoid_recent: -1 }).draw.avoid_recent, 0);
+  assert.equal(pool({ avoid_recent: '2' }).draw.avoid_recent, 0);
+});

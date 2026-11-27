@@ -27,7 +27,7 @@ function setup(storage = new Map()) {
   };
   const controls = ['count', 'female_count', 'male_count', 'character_detail', 'manual_artist', 'quality_prompt',
     'extra_prompt', 'negative_prompt', 'width', 'height', 'steps', 'cfg', 'sampler_name', 'scheduler',
-    'model_profile', 'model_name', 'base_mode', 'base_denoise', 'krea_prompt_pool_enabled'];
+    'model_profile', 'model_name', 'base_mode', 'base_denoise', 'krea_prompt_pool_enabled', 'krea_prompt_pool_mode', 'krea_prompt_pool_avoid'];
   const ui = Object.fromEntries(controls.map(name => [name, { value: '', checked: false }]));
   ui.draftStatus = {};
   let invalidations = 0;
@@ -63,7 +63,7 @@ function setup(storage = new Map()) {
   ctx.randomWorkbenchDefaultSettings = profile => defaults(profile);
   ctx.singleWorkbenchApply = settings => { state.mode = settings.workbench || 'random'; };
   ctx.singleWorkbenchRead = settings => ({ ...settings, workbench: state.mode,
-    ...(state.mode === 'single' ? { count: 1, krea_prompt_pool: { enabled: false, ids: [] } } : {}) });
+    ...(state.mode === 'single' ? { count: 1, krea_prompt_pool: { ...settings.krea_prompt_pool, enabled: false, ids: [] } } : {}) });
   ctx.singleWorkbenchCancelInput = () => {};
   ctx.singleWorkbenchRenderMode = () => { if (state.mode === 'single') ui.count.value = 1; };
   ctx.singleWorkbenchLoadFavorites = async () => {};
@@ -120,7 +120,7 @@ test('loading history retains live count and full pool editor state while import
 test('cross-workbench and cross-model history retains the target draft and leaves the source draft intact', () => {
   const h = setup();
   h.setCurrent({ model_profile: 'krea2', workbench: 'random', count: 11,
-    krea_prompt_pool: { enabled: false, ids: ['target-krea'] } }, composition());
+    krea_prompt_pool: { enabled: false, ids: ['target-krea'], draw: { mode: 'uniform', avoid_recent: 4 } } }, composition());
   h.ctx.singleWorkbenchPersist();
   const targetPools = plain(h.ctx.draft.pools);
   h.ctx.singleWorkbenchSwitch('single', 'anima');
@@ -130,7 +130,7 @@ test('cross-workbench and cross-model history retains the target draft and leave
   const settings = h.ctx.readSettings();
   assert.equal(h.state.mode, 'random'); assert.equal(h.ctx.currentProfile(), 'krea2');
   assert.equal(settings.count, 11);
-  assert.deepEqual(plain(settings.krea_prompt_pool), { enabled: false, ids: ['target-krea'] });
+  assert.deepEqual(plain(settings.krea_prompt_pool), { enabled: false, ids: ['target-krea'], draw: { mode: 'uniform', avoid_recent: 4 } });
   assert.deepEqual(plain(settings.pools), targetPools);
   assert.equal(settings.cfg, 4.5);
   assert.deepEqual(plain(h.state.drafts.single.anima), source);
@@ -145,7 +145,7 @@ test('history for a new target uses that target defaults instead of source or hi
   h.ctx.singleWorkbenchRestoreHistory(record('krea2'));
   assert.equal(h.ctx.readSettings().count, 4);
   assert.deepEqual(plain(h.ctx.readSettings().pools), emptyPools());
-  assert.deepEqual(plain(h.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [] });
+  assert.deepEqual(plain(h.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [], draw: { mode: 'bag', avoid_recent: 0 } });
   assert.equal(h.state.drafts.random.anima.settings.count, 17);
   h.ctx.singleWorkbenchRestoreHistory(record('anima', 'single'));
   assert.equal(h.ctx.readSettings().count, 1);
@@ -155,14 +155,14 @@ test('history for a new target uses that target defaults instead of source or hi
 test('enabled Krea pool survives history loading and round-trip persistence without restoring historical LoRAs', () => {
   const h = setup();
   h.setCurrent({ model_profile: 'krea2', workbench: 'random', count: 8,
-    krea_prompt_pool: { enabled: true, ids: ['kept-krea'] } }, composition());
+    krea_prompt_pool: { enabled: true, ids: ['kept-krea'], draw: { mode: 'bag', avoid_recent: 3 } } }, composition());
   h.ctx.singleWorkbenchRestoreHistory(record('krea2'));
   const saved = JSON.parse(h.storage.get('anima-studio:workbenches:v1'));
   const loaded = setup(h.storage);
   loaded.state.drafts = saved.drafts;
   loaded.ctx.singleWorkbenchSwitch(saved.mode, saved.profile, { save: false });
   assert.equal(loaded.ctx.readSettings().count, 8);
-  assert.deepEqual(plain(loaded.ctx.readSettings().krea_prompt_pool), { enabled: true, ids: ['kept-krea'] });
+  assert.deepEqual(plain(loaded.ctx.readSettings().krea_prompt_pool), { enabled: true, ids: ['kept-krea'], draw: { mode: 'bag', avoid_recent: 3 } });
   assert.deepEqual(plain(loaded.ctx.draft.fixed), composition().fixed);
   assert.deepEqual(plain(loaded.ctx.draft.pools), composition().pools);
   assert.deepEqual(plain(loaded.ctx.readSettings().loras), record('krea2').settings.loras);
@@ -173,10 +173,10 @@ test('enabled Krea pool survives history loading and round-trip persistence with
 test('single-workbench history and refresh retain hidden Krea selection without enabling random generation', () => {
   const h = setup();
   h.setCurrent({ model_profile: 'krea2', workbench: 'single',
-    krea_prompt_pool: { enabled: true, ids: ['hidden-krea'] } }, composition());
+    krea_prompt_pool: { enabled: true, ids: ['hidden-krea'], draw: { mode: 'uniform', avoid_recent: 2 } } }, composition());
   h.ctx.singleWorkbenchRestoreHistory(record('krea2', 'single'));
   assert.equal(h.ctx.readSettings().count, 1);
-  assert.deepEqual(plain(h.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [] });
+  assert.deepEqual(plain(h.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [], draw: { mode: 'uniform', avoid_recent: 2 } });
   const saved = JSON.parse(h.storage.get('anima-studio:workbenches:v1'));
   const loaded = setup(h.storage);
   loaded.state.drafts = saved.drafts;
@@ -184,7 +184,7 @@ test('single-workbench history and refresh retain hidden Krea selection without 
   assert.equal(loaded.ctx.ui.krea_prompt_pool_enabled.checked, true);
   assert.deepEqual(plain(loaded.ctx.kreaPromptPoolSelection), ['hidden-krea']);
   assert.deepEqual(plain(loaded.ctx.draft.fixed), composition().fixed);
-  assert.deepEqual(plain(loaded.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [] });
+  assert.deepEqual(plain(loaded.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [], draw: { mode: 'uniform', avoid_recent: 2 } });
 });
 
 for (const mode of ['trigger_tags', 'trigger', 'trigger_tags_no_clothing']) {
