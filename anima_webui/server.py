@@ -54,7 +54,7 @@ from .draw import DrawSession
 from .draw_state import DrawStateStore
 from .prompt_pools import PromptPoolStore, parse_prompt_import_details, parse_prompt_records
 from .runner import BatchConflict, BatchManager
-from .regeneration import prompt_source_issues
+from .regeneration import is_krea_random, prompt_source_issues
 from .style_presets import StylePresetStore
 from .style_preset_covers import StylePresetCoverStore
 from .thumbnails import ThumbnailStore
@@ -1750,8 +1750,7 @@ def create_app(
             page=page, limit=limit, revision=request.query.get("group_revision"),
         ))
 
-    async def _regeneration_context(image_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
-        record = await history.get_image(image_id)
+    async def _regeneration_context(record: dict[str, Any], *, check_live_pools: bool = True) -> dict[str, Any]:
         settings = dict(record.get("settings") or {})
         positive = ""
         for candidate in (record.get("positive_prompt"), record.get("resolved_prompt")):
@@ -1759,17 +1758,21 @@ def create_app(
             if text.strip():
                 positive = text
                 break
-        negative = ""
-        for candidate in (record.get("negative_prompt"), settings.get("negative_prompt")):
-            text = str(candidate or "")
-            if text.strip():
-                negative = text
-                break
+        krea_random = is_krea_random(settings)
+        saved_negative = record.get("negative_prompt")
+        if krea_random and isinstance(saved_negative, str):
+            # Empty is a valid saved final negative prompt, even when an old
+            # settings snapshot contains a different authored value.
+            negative = saved_negative
+        else:
+            negative = next((str(value) for value in (saved_negative, settings.get("negative_prompt"))
+                             if str(value or "").strip()), "")
         selected = record.get("resolved_selection") or {}
         if not isinstance(selected, dict):
             selected = {}
         cast_enabled = bool((settings.get("krea_cast") or {}).get("enabled"))
-        restored, preserve_issues = ({}, {}) if cast_enabled else resolve_history_selection(selected, settings, catalog, positive)
+        allows_redraw = check_live_pools and not krea_random
+        restored, preserve_issues = resolve_history_selection(selected, settings, catalog, positive) if allows_redraw else ({}, {})
         for section, items in restored.items():
             for item in items:
                 saved_prompt = str(item.get("prompt") or "")
@@ -1803,29 +1806,14 @@ def create_app(
             if frozen_resource_issues and not resource_issues:
                 preserve_issues["character"] = "历史人物 LoRA 已失效，请同时重抽人物以使用当前绑定"
         sections: dict[str, Any] = {}
-        if cast_enabled:
-            # An individual redraw needs only the replacement's live source.
-            # Other actors, clothes and the motif come from the saved recipe.
-            redraw_issues = list(resource_issues)
-            records = selected.get("krea_cast")
-            recipe = records[0] if isinstance(records, list) and records and isinstance(records[0], dict) else None
-            if recipe:
-                try:
-                    reasons = krea_cast.redraw_reasons(settings, catalog, krea_motifs, recipe)
-                except WorkflowError as error:
-                    redraw_issues.append({"type": "krea_cast", "label": "搭配快照", "name": str(error)})
-                else:
-                    sections = {key: {"random": True, "hasSnapshot": True, "canPreserve": True,
-                                      "canRedraw": not reason, "redrawReason": reason}
-                                for key, reason in reasons.items()}
+        if check_live_pools and cast_enabled:
             try:
-                krea_cast.validate_sources(settings, catalog, krea_motifs)
+                manager.prepare_cast_sources(resource_resolution["effective_settings"])
             except WorkflowError as error:
-                resource_issues = [*resource_issues, {"type": "krea_cast", "label": "三轴候选", "name": str(error)}]
-        else:
+                resource_issues = [*resource_issues, {"type": "krea_cast", "label": "三池配置", "name": str(error)}]
+        elif check_live_pools:
             resource_issues = [*resource_issues, *prompt_source_issues(settings, manager.prompt_pools)]
-            redraw_issues = resource_issues
-        for section in (() if cast_enabled else SECTIONS):
+        for section in (SECTIONS if allows_redraw else ()):
             random_enabled = bool(settings.get(f"random_{section}"))
             actual = selected.get(section) if isinstance(selected.get(section), list) else []
             previous_ids = [item.get("id") for item in actual if isinstance(item, dict)]
@@ -1850,71 +1838,46 @@ def create_app(
             "selected": selected,
             "restored": restored,
             "resourceIssues": resource_issues,
-            "redrawResourceIssues": redraw_issues,
-            "castEnabled": cast_enabled,
             "frozenResourceIssues": frozen_resource_issues,
             "resourceResolution": resource_resolution,
             "frozenResourceResolution": frozen_resolution,
             "sections": sections,
             "warnings": warnings,
         }
-        return record, context
+        return context
 
     async def regeneration_options(request: web.Request) -> web.Response:
-        _record, context = await _regeneration_context(
-            _image_id(request.match_info["image_id"])
-        )
+        record = await history.get_image(_image_id(request.match_info["image_id"]))
+        context = await _regeneration_context(record)
         resources_ok = not context["resourceIssues"] and not history.read_only_reason
         frozen_context = {**context, "resourceIssues": context["frozenResourceIssues"]}
         frozen_resources_ok = not context["frozenResourceIssues"] and not history.read_only_reason
         positive_ok = bool(context["positive"])
-        redraw_context = {**context, "resourceIssues": context["redrawResourceIssues"]}
-        sections = context["sections"].values()
-        has_random = any(value["random"] for value in sections)
-        can_redraw = any(value.get("hasAlternative", value["canRedraw"]) for value in sections)
-        redraw_reasons = _regeneration_reasons(redraw_context, require_random=has_random or context["castEnabled"])
-        if not can_redraw:
-            if context["castEnabled"]:
-                redraw_reasons.append("当前候选没有可替换的搭配项" if context["sections"] else "缺少可重抽的搭配快照")
-            elif has_random:
-                redraw_reasons.append("所选维度无可用替代组合")
-        return web.json_response(
-            {
-                "modes": {
-                    "replay": {
-                        "available": frozen_resources_ok and positive_ok,
-                        "reasons": _regeneration_reasons(frozen_context, require_prompt=True),
-                        "resourceIssues": context["frozenResourceIssues"],
-                        "replacements": context["frozenResourceResolution"]["replacements"],
-                        "resourceChanged": resources_changed(context["frozenResourceResolution"]["replacements"]),
-                    },
-                    "prompt_variant": {
-                        "available": frozen_resources_ok and positive_ok,
-                        "reasons": _regeneration_reasons(frozen_context, require_prompt=True),
-                        "resourceIssues": context["frozenResourceIssues"],
-                        "replacements": context["frozenResourceResolution"]["replacements"],
-                        "resourceChanged": resources_changed(context["frozenResourceResolution"]["replacements"]),
-                    },
-                    "content_redraw": {
-                        "available": can_redraw and not redraw_reasons,
-                        "resourceIssues": context["redrawResourceIssues"],
-                        "replacements": context["resourceResolution"]["replacements"],
-                        "resourceChanged": resources_changed(context["resourceResolution"]["replacements"]),
-                        "reasons": redraw_reasons,
-                    },
-                    "settings_reroll": {
-                        "available": resources_ok,
-                        "resourceIssues": context["resourceIssues"],
-                        "replacements": context["resourceResolution"]["replacements"],
-                        "resourceChanged": resources_changed(context["resourceResolution"]["replacements"]),
-                        "reasons": _regeneration_reasons(context),
-                    },
-                },
-                "resourceIssues": context["resourceIssues"],
-                "warnings": context["warnings"],
-                "sections": context["sections"],
-            }
-        )
+        frozen = {
+            "available": frozen_resources_ok and positive_ok,
+            "reasons": _regeneration_reasons(frozen_context, require_prompt=True),
+            "resourceIssues": context["frozenResourceIssues"],
+            "replacements": context["frozenResourceResolution"]["replacements"],
+            "resourceChanged": resources_changed(context["frozenResourceResolution"]["replacements"]),
+        }
+        reroll = {
+            "available": resources_ok,
+            "reasons": _regeneration_reasons(context),
+            "resourceIssues": context["resourceIssues"],
+            "replacements": context["resourceResolution"]["replacements"],
+            "resourceChanged": resources_changed(context["resourceResolution"]["replacements"]),
+        }
+        modes = {"replay": frozen, "prompt_variant": frozen, "settings_reroll": reroll}
+        if context["sections"]:
+            sections = context["sections"].values()
+            has_random = any(value["random"] for value in sections)
+            can_redraw = any(value["hasAlternative"] for value in sections)
+            reasons = _regeneration_reasons(context, require_random=has_random)
+            if has_random and not can_redraw:
+                reasons.append("所选维度无可用替代组合")
+            modes["content_redraw"] = {**reroll, "available": can_redraw and not reasons, "reasons": reasons}
+        return web.json_response({"modes": modes, "resourceIssues": context["resourceIssues"],
+                                  "warnings": context["warnings"], "sections": context["sections"]})
 
     def _regeneration_reasons(
         context: dict[str, Any],
@@ -1937,10 +1900,6 @@ def create_app(
     async def regenerate_history(request: web.Request) -> web.Response:
         history.ensure_writable()
         image_id = _image_id(request.match_info["image_id"])
-        await client.status()
-        record, context = await _regeneration_context(
-            image_id
-        )
         body = await _json_body(request)
         unknown = set(body) - {"mode", "count", "sections"}
         if unknown:
@@ -1950,9 +1909,12 @@ def create_app(
         mode = body.get("mode")
         if not isinstance(mode, str) or mode not in {"replay", "prompt_variant", "content_redraw", "settings_reroll"}:
             raise WorkflowError("mode 无效")
+        record = await history.get_image(image_id)
+        if mode == "content_redraw" and is_krea_random(record.get("settings") or {}):
+            raise WorkflowError("Krea 2 随机台仅支持按配置整组重抽")
+        await client.status()
+        context = await _regeneration_context(record, check_live_pools=mode not in {"replay", "prompt_variant"})
         relevant_issues = context["frozenResourceIssues"] if mode in {"replay", "prompt_variant"} else context["resourceIssues"]
-        if mode == "content_redraw":
-            relevant_issues = context["redrawResourceIssues"]
         if relevant_issues:
             missing = "；".join(
                 f"{item['label']}: {item['name']}" for item in relevant_issues
@@ -1960,6 +1922,8 @@ def create_app(
             raise WorkflowError(f"历史资源不可用: {missing}")
         resolution = context["frozenResourceResolution"] if mode in {"replay", "prompt_variant"} else context["resourceResolution"]
         settings = copy.deepcopy(resolution["effective_settings"])
+        if mode in {"replay", "prompt_variant"} and is_krea_random(settings):
+            settings["negative_prompt"] = context["negative"]
         if mode == "replay":
             if set(body) - {"mode"}:
                 raise WorkflowError("replay 不接受 count 或 sections")
@@ -1998,16 +1962,6 @@ def create_app(
                 if "sections" in body:
                     raise WorkflowError("settings_reroll 不接受 sections")
                 regeneration = {"mode": mode, "original_selection": context["selected"]}
-            elif context["castEnabled"]:
-                slots = body.get("sections")
-                if not isinstance(slots, list) or len(slots) != 1 or not isinstance(slots[0], str):
-                    raise WorkflowError("请选择一个人物、服装或母题进行重抽")
-                option = context["sections"].get(slots[0])
-                if not option:
-                    raise WorkflowError("历史快照中没有这项搭配")
-                if not option["canRedraw"]:
-                    raise WorkflowError(option["redrawReason"])
-                regeneration = {"mode": mode, "redraw_sections": slots, "original_selection": context["selected"]}
             else:
                 sections = body.get("sections")
                 if not isinstance(sections, list) or not sections:

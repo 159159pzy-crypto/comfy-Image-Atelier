@@ -68,7 +68,6 @@ const ui = Object.fromEntries(
     "peopleTotal",
     "dimensionList",
     "animaPromptPoolControls",
-    "kreaPromptPoolControls",
     "krea_prompt_pool_enabled",
     "kreaPromptPoolFile",
     "kreaPromptPoolText",
@@ -83,9 +82,7 @@ const ui = Object.fromEntries(
     "kreaPromptImportSummary",
     "kreaPromptImportRows",
     "kreaPromptImportCommit",
-    "kreaPromptPoolCount",
     "kreaPromptPoolList",
-    "openKreaPromptPool",
     "kreaPoolDrawer",
     "kreaPoolBackdrop",
     "closeKreaPool",
@@ -1683,13 +1680,14 @@ function syncDimensionPromptHeight(input, { immediate = false, keepCaret = false
   const metrics = dimensionPromptMetrics(input);
   if (!metrics) {
     state.pending = true;
-    const layout = ui.dimensionList.dimensionLayout;
+    const list = input.closest(".dimension-list") || ui.dimensionList;
+    const layout = list.dimensionLayout;
     // A workbench can hide and reappear between ResizeObserver deliveries with
     // the same width. One shared frame resolves that restoration without polling.
     if (layout && layout.revealFrame == null && !document.hidden) {
       layout.revealFrame = requestAnimationFrame(() => {
         layout.revealFrame = null;
-        for (const article of ui.dimensionList.querySelectorAll(".dimension-row")) {
+        for (const article of list.querySelectorAll(".dimension-row")) {
           const field = article.querySelector("[data-fixed]");
           if (!field.dimensionPromptMotion?.pending || !(field.getBoundingClientRect().width > 0)) continue;
           positionDimensionIndicator(article, { immediate: true });
@@ -1701,7 +1699,7 @@ function syncDimensionPromptHeight(input, { immediate = false, keepCaret = false
   }
   const first = !Number.isFinite(state.target), previous = state.target;
   Object.assign(state, metrics, { pending: false, value: input.value, keepCaret, scrollTop: input.scrollTop });
-  const fixed = draft.modes[input.dataset.fixed] === "fixed";
+  const fixed = !input.disabled;
   const target = fixed ? Math.min(metrics.maxHeight, metrics.contentHeight) : metrics.minHeight;
   input.style.overflowY = fixed && metrics.contentHeight > metrics.maxHeight + .5 ? "auto" : "hidden";
   if (!immediate && !first && Math.abs(target - previous) < .5) {
@@ -1718,15 +1716,14 @@ function syncDimensionPromptHeight(input, { immediate = false, keepCaret = false
   });
 }
 function positionDimensionIndicator(article, { immediate = false } = {}) {
-  const selected = article.querySelector(`[data-mode="${draft.modes[article.dataset.section] || "off"}"]`);
+  const selected = article.querySelector('[data-mode][aria-pressed="true"]');
   const indicator = article.querySelector(".dimension-mode-thumb");
   if (!selected || !indicator || !(selected.offsetWidth > 0)) return;
   const target = { x: selected.offsetLeft - indicator.offsetLeft, width: selected.offsetWidth };
   if (typeof animateStudioIndicator === "function") animateStudioIndicator(indicator, target, { immediate });
   else { indicator.style.width = `${target.width}px`; indicator.style.transform = `translateX(${target.x}px)`; }
 }
-function initializeDimensionLayout() {
-  const list = ui.dimensionList;
+function initializeDimensionLayout(list = ui.dimensionList) {
   if (list.dimensionLayout) return list.dimensionLayout;
   const state = list.dimensionLayout = { widths: new WeakMap(), observed: new WeakSet(), observer: null };
   const refresh = article => {
@@ -1761,13 +1758,28 @@ function setDimensionMode(section, mode, { focus = false } = {}) {
   schedulePersist();
   return true;
 }
-function createDimensionCard(section) {
-  const meta = SECTION_META[section], article = document.createElement("article");
+function dimensionCardShell(section, label) {
+  const article = document.createElement("article");
   article.className = "dimension-row"; article.dataset.section = section;
-  article.innerHTML = `<div class="dimension-heading"><div><span class="dimension-icon">${meta.label.slice(0, 1)}</span><strong>${meta.label}</strong><small></small></div><button class="manage-pool" type="button" data-manage="${section}">管理池 <span aria-hidden="true">→</span></button></div>
-    <div class="dimension-mode" role="group" aria-label="${meta.label}模式"><span class="dimension-mode-thumb" aria-hidden="true"></span><button type="button" data-mode="off">关闭</button><button type="button" data-mode="pool">随机池</button><button type="button" data-mode="fixed">固定</button></div>
-    <div class="dimension-body"><label class="draw-count"><span>抽取数量</span><input type="number" min="1" max="${section === "expression" ? 1 : 5}" step="1" data-count="${section}"></label><span class="mode-note"></span></div>
+  article.innerHTML = `<div class="dimension-heading"><div><span class="dimension-icon">${label.slice(0, 1)}</span><strong>${label}</strong><small></small></div><button class="manage-pool" type="button" data-manage="${section}">管理池 <span aria-hidden="true">→</span></button></div>
+    <div class="dimension-mode" role="group" aria-label="${label}模式"><span class="dimension-mode-thumb" aria-hidden="true"></span><button type="button" data-mode="off">关闭</button><button type="button" data-mode="pool">随机池</button><button type="button" data-mode="fixed">固定</button></div>
+    <div class="dimension-body"><label class="draw-count"><span>抽取数量</span><input type="number" min="1" step="1" data-count="${section}"></label><span class="mode-note"></span></div>
     <label class="field dimension-fixed"><span>固定提示词</span><textarea rows="1" data-fixed="${section}" placeholder="留空则不加入"></textarea></label>`;
+  return article;
+}
+function displayDimensionMode(article, mode) {
+  const changed = article.dimensionMode !== mode;
+  article.dimensionMode = mode;
+  for (const name of ["off", "pool", "fixed"]) article.classList.toggle(`mode-${name}`, mode === name);
+  for (const button of article.querySelectorAll("[data-mode]")) {
+    const active = button.dataset.mode === mode;
+    button.classList.toggle("active", active); button.setAttribute("aria-pressed", String(active));
+  }
+  return changed;
+}
+function createDimensionCard(section) {
+  const article = dimensionCardShell(section, SECTION_META[section].label);
+  article.querySelector("[data-count]").max = section === "expression" ? 1 : 5;
   article.querySelectorAll("[data-mode]").forEach(button => button.addEventListener("click", () => setDimensionMode(section, button.dataset.mode)));
   article.querySelector("[data-count]").addEventListener("input", event => {
     draft.counts[section] = Math.max(1, Math.min(5, Number(event.target.value || 1)));
@@ -1795,15 +1807,9 @@ function renderDimensions({ immediate = false } = {}) {
     let article = ui.dimensionList.querySelector(`[data-section="${section}"]`);
     const created = !article;
     if (!article) { article = createDimensionCard(section); ui.dimensionList.append(article); }
-    const mode = draft.modes[section] || "off", changed = article.dimensionMode !== mode;
+    const mode = draft.modes[section] || "off", changed = displayDimensionMode(article, mode);
     const count = section === "expression" ? 1 : draft.counts[section] || 1;
     const selected = selectedCount(section), fixed = draft.fixed[section] || "";
-    article.dimensionMode = mode;
-    for (const name of ["off", "pool", "fixed"]) article.classList.toggle(`mode-${name}`, mode === name);
-    for (const button of article.querySelectorAll("[data-mode]")) {
-      const active = button.dataset.mode === mode;
-      button.classList.toggle("active", active); button.setAttribute("aria-pressed", String(active));
-    }
     const summary = article.querySelector(".dimension-heading small"), summaryText = `${selected} 项已选`;
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
     const note = article.querySelector(".mode-note"), noteText = mode === "pool" ? `${selected} 项候选` : mode === "fixed" ? "使用固定提示词" : "不加入提示词";
@@ -1830,7 +1836,8 @@ function updatePeopleTotal() {
 function updatePoolOverview() {
   if (typeof kreaCastActive === "function" && kreaCastActive()) {
     renderKreaCast();
-    ui.poolOverview.textContent = `${draft.krea_cast.people_count} 人 · ${draft.krea_cast.outfit_mode === "original" ? "原装" : "抽取服装"}`;
+    const people = kreaCastPeople(draft.krea_cast);
+    ui.poolOverview.textContent = draft.krea_cast.character_mode !== "off" ? `${people} 人 / 张` : draft.krea_cast.motif_mode === "off" ? "全部关闭" : "仅母题";
     return;
   }
   ui.poolOverview.textContent = currentProfile() === "krea2"
@@ -2843,8 +2850,8 @@ function renderDetail(record, sourceImage = null) {
     renderSingleDetail(record);
     return;
   }
-  if (typeof resetSingleDetail === "function") resetSingleDetail();
   const settings = normalizeSettings(record.settings || {});
+  if (typeof resetSingleDetail === "function") resetSingleDetail(settings.model_profile === "krea2");
   const selected = record.resolved_selection || {};
   const cast = selected.krea_cast?.[0];
   const stats = [
@@ -2852,7 +2859,7 @@ function renderDetail(record, sourceImage = null) {
     ["采样", `${settings.sampler_name} / ${settings.scheduler} / ${settings.steps} steps / CFG ${settings.cfg}`],
     ["图像种子", record.sample_seed],
     ["提示词种子", record.prompt_seed],
-    ["人物", cast?.actors ? `${cast.actors.length} 人` : `${settings.female_count || 0} 女 / ${settings.male_count || 0} 男`],
+    ["人物", cast?.character_mode === "off" ? "由母题决定" : cast?.actors ? `${cast.actors.length} 人` : `${settings.female_count || 0} 女 / ${settings.male_count || 0} 男`],
     ["负向条件", settings.zero_negative ? "置零" : "使用负面提示词"],
   ];
   ui.detailNegative.closest("label").firstChild.textContent = settings.zero_negative ? "负面提示词 · 编码后条件置零" : "负面提示词";
@@ -2864,8 +2871,12 @@ function renderDetail(record, sourceImage = null) {
     ? activeLoras.map((item) => `${escapeHtml(item.filename)} × ${escapeHtml(item.strength)}`).join("、")
     : "未使用";
   const drawn = Array.isArray(cast?.actors)
-    ? [`<span><b>母题</b>${escapeHtml(cast.motif?.title || "")}</span>`,
-       ...cast.actors.map((actor, index) => `<span><b>第 ${index + 1} 位</b>${escapeHtml(actor.character?.title || "")} · ${escapeHtml(actor.outfit?.title || "人物原装")}</span>`),
+    ? [`<span><b>母题</b>${escapeHtml(cast.motif_source_mode === "fixed" ? cast.motif?.text : cast.motif?.title || "关闭")}</span>`,
+       ...cast.actors.map((actor, index) => {
+         const character = cast.character_mode === "fixed" ? actor.character?.text : actor.character?.title;
+         const outfit = cast.clothing_mode === "fixed" ? actor.outfit?.text : actor.outfit?.title;
+         return `<span><b>第 ${index + 1} 位</b>${escapeHtml(character || "未记录")} · ${escapeHtml(outfit || "人物原装")}</span>`;
+       }),
        ...(cast.warnings || []).map(warning => `<span><b>装配提示</b>${escapeHtml(warning)}</span>`)].join("")
     : SECTIONS.map(section => `<span><b>${SECTION_META[section].label}</b>${(selected[section] || []).map(item => escapeHtml(item.title)).join("、") || "未使用"}</span>`).join("");
   ui.detailSelection.innerHTML = `<span class="kicker">ACTUAL DRAW</span><div>${drawn}<span><b>LoRA</b>${loraText}</span></div>${loraRuntimeMarkup(record.lora_runtime)}${typeof resourceResolutionRecordMarkup === "function" ? resourceResolutionRecordMarkup(record) : ""}`;
@@ -3988,31 +3999,11 @@ function renderRegenerationOptions() {
   const singleRecord = (selectedRecord.settings?.workbench || selectedRecord.workbench) === "single";
   ui.replaySeedSummary.innerHTML = `<span><b>图像种子</b>${escapeHtml(selectedRecord.sample_seed)}</span>${singleRecord ? "" : `<span><b>提示词种子</b>${escapeHtml(selectedRecord.prompt_seed)}</span>`}`;
   ui.confirmReplay.disabled = !regenerationOptions.modes?.replay?.available;
-  for (const label of ui.redrawSections.querySelectorAll("[data-cast-redraw]")) label.remove();
-  const actors = selectedRecord.resolved_selection?.krea_cast?.[0]?.actors;
-  if (Array.isArray(actors)) {
-    const addOption = (token, title) => {
-      const option = regenerationOptions.sections?.[token];
-      const label = document.createElement("label");
-      label.dataset.castRedraw = "";
-      const input = document.createElement("input");
-      input.type = "radio";
-      input.name = "castRedrawTarget";
-      input.value = token;
-      label.append(input, option?.redrawReason ? `${title}（${option.redrawReason}）` : title);
-      ui.redrawSections.append(label);
-    };
-    actors.forEach((actor, index) => {
-      addOption(`cast.character.${index}`, `换第 ${index + 1} 位人物 · ${actor.character?.title || ""}`);
-      addOption(`cast.outfit.${index}`, `换第 ${index + 1} 位服装 · ${actor.outfit?.title || "人物原装"}`);
-    });
-    addOption("cast.motif", "只换母题");
-  }
   for (const input of ui.redrawSections.querySelectorAll("input")) {
     const section = regenerationOptions.sections?.[input.value];
     input.disabled = !section?.canRedraw;
     input.checked = false;
-    input.closest("label").hidden = !section?.canRedraw && !input.value.startsWith("cast.");
+    input.closest("label").hidden = !section?.canRedraw;
   }
   updateVariantDrawer();
 }

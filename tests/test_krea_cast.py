@@ -1,5 +1,4 @@
 import asyncio
-import copy
 
 import pytest
 
@@ -107,7 +106,6 @@ def test_single_outfit_and_original_wardrobe(catalog):
     original = settings(3, outfit_mode="original", clothing_pool={"mode": "include", "ids": []})
     recipe = resolve(catalog, motifs, original)["selected"]["krea_cast"][0]
     assert all(a["outfit"]["original"] and "red jacket" in a["outfit"]["text"] for a in recipe["actors"])
-    assert krea_cast.redraw_reasons(original, catalog, motifs, recipe)["cast.outfit.0"]
 
 
 def test_weighted_motif_is_preferred_early_and_each_round_covers_both(catalog):
@@ -148,37 +146,10 @@ def test_custom_name_ignores_private_id_and_explicit_no_trigger(catalog):
     assert "custom:" not in result["full_prompt"] and "discarded trigger" not in result["full_prompt"]
 
 
-def test_redraw_single_uses_frozen_other_axes_even_after_deletion(catalog):
-    config = settings(3)
-    motifs = Motifs()
-    original = resolve(catalog, motifs, config)
-    recipe = original["selected"]["krea_cast"][0]
-    old = copy.deepcopy(recipe)
-    motifs.items.clear()
-    catalog._items["character"].clear()
-    request = {"mode": "content_redraw", "original_selection": original["selected"], "redraw_sections": ["cast.outfit.1"]}
-    reasons = krea_cast.redraw_reasons(config, catalog, motifs, recipe)
-    assert reasons["cast.motif"] and reasons["cast.character.2"] and not reasons["cast.outfit.1"]
-    new = resolve(catalog, motifs, config, 412, regeneration=request)["selected"]["krea_cast"][0]
-    assert old == recipe
-    assert new["motif"] == old["motif"]
-    assert new["actors"][1]["outfit"]["id"] != old["actors"][1]["outfit"]["id"]
-    assert new["actors"][1]["character"] == old["actors"][1]["character"]
-    assert new["actors"][0] == old["actors"][0] and new["actors"][2] == old["actors"][2]
-
-
-def test_single_redraw_person_excludes_every_original_subject(catalog):
-    config, motifs = settings(8), Motifs()
-    original = resolve(catalog, motifs, config)
-    old = original["selected"]["krea_cast"][0]
-    request = {"mode": "content_redraw", "original_selection": original["selected"], "redraw_sections": ["cast.character.3"]}
-    new = resolve(catalog, motifs, config, regeneration=request)["selected"]["krea_cast"][0]
-    assert new["actors"][3]["character"]["id"] not in {a["character"]["id"] for a in old["actors"]}
-    assert new["actors"][3]["outfit"] == old["actors"][3]["outfit"]
-    actual = new["actors"][3]["character"]["id"]
-    config["krea_cast"]["character_pool"]["excluded_ids"] = [actual]
-    with pytest.raises(WorkflowError, match="没有可替换"):
-        resolve(catalog, motifs, config, regeneration=request)
+@pytest.mark.parametrize("version", [1, 2])
+def test_cast_rejects_single_axis_redraw(version, catalog):
+    with pytest.raises(WorkflowError, match="不支持单项重抽"):
+        resolve(catalog, Motifs(), settings(version=version), regeneration={"mode": "content_redraw"})
 
 
 def test_full_outfit_keeps_unclassified_items_and_descriptions(catalog):
@@ -211,7 +182,7 @@ def test_legacy_draw_modes_and_source_reordering_reproduce_the_same_sequence(cat
     assert original == [resolve(catalog, motifs, cfg, 75, session)["selected"] for _ in range(4)]
 
 
-def test_exact_motif_rules_apply_before_render_and_frozen_redraw_uses_original_effective_motif(catalog, tmp_path):
+def test_exact_motif_rules_keep_source_text_and_refuse_unreadable_motif_store(catalog, tmp_path):
     original = "A stage opens. {{cast}}"
     edited = "An orchard opens. {{cast}}"
     cfg = settings(2, motif_pool={"mode": "include", "ids": ["m1"]})
@@ -225,18 +196,190 @@ def test_exact_motif_rules_apply_before_render_and_frozen_redraw_uses_original_e
     assert recipe["motif"]["text"] == original and recipe["motif"]["effective_text"] == edited
     assert "An orchard opens." in first["full_prompt"] and "A stage opens." not in first["full_prompt"]
     motifs.read_only_reason = "母题文件版本未知"
-    reasons = krea_cast.redraw_reasons(cfg, catalog, motifs, recipe)
-    assert "版本未知" in reasons["cast.motif"] and not reasons["cast.character.0"]
     with pytest.raises(WorkflowError, match="版本未知"):
         krea_cast.validate_sources(cfg, catalog, motifs)
-    request = {"mode": "content_redraw", "original_selection": first["selected"], "redraw_sections": ["cast.character.0"]}
-    changed = resolve(catalog, motifs, cfg, 8, regeneration=request)
-    assert "An orchard opens." in changed["full_prompt"]
-    assert changed["selected"]["krea_cast"][0]["motif"] == recipe["motif"]
 
 
 def test_runner_writes_actual_multi_person_recipe_and_replays_without_sources(tmp_path, catalog):
     asyncio.run(_runner_recipe_roundtrip(tmp_path, catalog))
+
+
+def cards(**axes):
+    cfg = settings(version=2, **axes)
+    cfg["extra_prompt"] = ""
+    return cfg
+
+
+@pytest.mark.parametrize("people_mode,clothing_mode,motif_mode", [
+    ("off", "fixed", "pool"), ("fixed", "off", "off"), ("fixed", "pool", "off"),
+    ("pool", "fixed", "fixed"), ("pool", "pool", "pool"), ("fixed", "fixed", "fixed"),
+])
+def test_card_modes_only_read_and_advance_active_pools(catalog, people_mode, clothing_mode, motif_mode):
+    cfg = cards(character_mode=people_mode, clothing_mode=clothing_mode, motif_mode=motif_mode, people_count=2,
+                character_fixed="Uma\n\nJun", clothing_fixed="navy coat", motif_fixed="First paragraph.\n\n{{cast}}")
+    if people_mode != "pool":
+        catalog._items["character"].clear()
+    if clothing_mode != "pool":
+        catalog._items["clothing"].clear()
+    motifs = Motifs() if motif_mode == "pool" else None
+    recipe = resolve(catalog, motifs, cfg)["selected"]["krea_cast"][0]
+    axes = {"character": people_mode, "clothing": clothing_mode if people_mode != "off" else "off", "motif": motif_mode}
+    assert set(recipe["draw"]) == {axis for axis, mode in axes.items() if mode == "pool"}
+    assert len(recipe["actors"]) == (0 if people_mode == "off" else 2)
+    assert recipe["version"] == 2 and "{{" not in recipe["final_prompt"]
+    if people_mode == "off":
+        assert "Exactly" not in recipe["final_prompt"]
+    if motif_mode == "fixed":
+        assert recipe["motif"]["text"] == cfg["krea_cast"]["motif_fixed"]
+        assert "id" not in recipe["motif"]
+    if people_mode == clothing_mode == "fixed":
+        assert all(actor["outfit"]["text"] == "navy coat" for actor in recipe["actors"])
+        assert not krea_cast.previous_ids({"krea_cast": [recipe]})
+
+
+@pytest.mark.parametrize("axes,error", [
+    ({"character_mode": "off", "motif_mode": "off", "clothing_mode": "fixed"}, "均已关闭"),
+    ({"character_mode": "fixed", "character_fixed": "\n ", "motif_mode": "off"}, "填写固定人物"),
+    ({"character_mode": "fixed", "character_fixed": "P\nQ\nR", "clothing_mode": "fixed",
+      "clothing_fixed": "coat\nshirt"}, "1 行或 3 行"),
+    ({"people_count": 10}, "需要 10 位，当前可用 9 位"),
+    ({"character_mode": "off", "motif_mode": "fixed", "motif_fixed": "{{cast}} {{aspect}} !"}, "没有可生成的正文"),
+    ({"motif_mode": "fixed", "motif_fixed": "{{broken}}"}, "未知占位符"),
+])
+def test_cards_preflight_errors(catalog, axes, error):
+    with pytest.raises(WorkflowError, match=error):
+        krea_cast.validate_sources(cards(**axes), catalog, Motifs())
+
+
+def test_motif_only_skips_empty_templates_and_ignores_suspended_clothing():
+    cfg = cards(character_mode="off", clothing_mode="fixed", clothing_fixed="", motif_mode="pool")
+    motifs = Motifs()
+    motifs.items[0]["text"] = "{{name}} {{outfit:upper}} {{aspect}}."
+    motifs.items[1]["text"] = "Dawn at the quay.\n\n{{cast}}{{aspect}}"
+    recipe = resolve(None, motifs, cfg)["selected"]["krea_cast"][0]
+    assert recipe["motif"]["id"] == "m2"
+    assert recipe["final_prompt"] == "Dawn at the quay.\n\n" + krea_cast._aspect(cfg)
+    assert krea_cast.previous_ids({"krea_cast": [recipe]}) == {"krea_cast.motif": "m2"}
+    motifs.items.pop()
+    with pytest.raises(WorkflowError, match="母题展开没有可生成的正文"):
+        krea_cast.validate_sources(cfg, None, motifs)
+
+
+def test_wardrobe_modes_with_fixed_natural_language():
+    people = "Ari wears a red coat and waves\n阿宁穿着一件蓝色的外套站在窗边"
+    outfits = "green jacket\n黄色衬衫"
+    def run(mode, strip):
+        cfg = cards(character_mode="fixed", character_fixed=people, clothing_mode=mode,
+                    clothing_fixed=outfits, strip_character_clothing=strip, motif_mode="off")
+        return resolve(None, None, cfg)["selected"]["krea_cast"][0]
+
+    original, replaced, layered = run("off", True), run("fixed", True), run("fixed", False)
+    assert original["people_count"] == 2
+    for i, (person, garment) in enumerate(zip(people.splitlines(), outfits.splitlines())):
+        assert person in original["final_prompt"] and garment not in original["final_prompt"]
+        assert person in layered["final_prompt"] and garment in layered["final_prompt"]
+        assert replaced["actors"][i]["character"]["source_text"] == person
+        assert replaced["actors"][i]["written"]["clothing"]["full"] == garment
+    assert "Ari waves" in replaced["final_prompt"] and "阿宁站在窗边" in replaced["final_prompt"]
+    assert "red coat" not in replaced["final_prompt"] and "蓝色的外套" not in replaced["final_prompt"]
+    assert [row["character"]["name"] for row in replaced["actors"]] == ["Ari", "阿宁"]
+
+
+def test_ambiguous_clothing_mentions_and_authored_motif_survive():
+    people = "Ari, silver hair, watches someone wearing a wool coat, Bea wears a red coat, blue skirt"
+    motif = " {{cast}}\n\nThe exhibit displays a blue skirt. \n"
+    cfg = cards(character_mode="fixed", character_fixed=people, clothing_mode="fixed", clothing_fixed="navy suit",
+                motif_mode="fixed", motif_fixed=motif)
+    recipe = resolve(None, None, cfg)["selected"]["krea_cast"][0]
+    assert recipe["motif"]["text"] == motif
+    assert "watches someone wearing a wool coat, Bea wears a red coat" in recipe["final_prompt"]
+    assert "silver hair" in recipe["final_prompt"] and recipe["final_prompt"].count("blue skirt") == 1
+
+
+@pytest.mark.parametrize("person,stripped", [
+    ("Ari in a red coat stands by the window.", "Ari stands by the window."),
+    ("A botanist with green eyes wearing a blue coat and black boots", "A botanist with green eyes"),
+    ("穿红衣的阿宁站在窗边", "阿宁站在窗边"),
+    ("An artist watching a person with green eyes wearing a blue coat.",
+     "An artist watching a person with green eyes wearing a blue coat."),
+])
+def test_fixed_identity_preserves_subject_actions(person, stripped):
+    cfg = cards(character_mode="fixed", character_fixed=person, clothing_mode="fixed",
+                clothing_fixed="yellow parka", motif_mode="off")
+    actor = resolve(None, None, cfg)["selected"]["krea_cast"][0]["actors"][0]
+    assert actor["written"]["character"] == stripped
+    assert actor["character"]["source_text"] == person
+
+
+def test_closeup_projects_each_person_and_layers_visible_original_only():
+    people = "Ari, red jacket, black boots\nBo, green jacket, tan shoes"
+    cfg = cards(character_mode="fixed", character_fixed=people, clothing_mode="fixed",
+                clothing_fixed="a yellow coat and grey shoes\n蓝色上衣和黑色长靴", motif_mode="fixed",
+                motif_fixed="Upper-body portrait.\n{{character}}\n{{outfit:upper}}", strip_character_clothing=False)
+    recipe = resolve(None, None, cfg)["selected"]["krea_cast"][0]
+    first, second = recipe["actors"]
+    assert first["written"]["clothing"]["upper"] == "red jacket and a yellow coat"
+    assert second["written"]["clothing"]["upper"] == "green jacket and 蓝色上衣"
+    assert all(term not in recipe["final_prompt"] for term in ("boots", "shoes", "长靴"))
+
+
+def test_all_random_cards_repeat_seed_across_rounds(catalog):
+    cfg = cards(people_count=6)
+    motifs = Motifs()
+    sources = krea_cast.prepare_sources(cfg, catalog, motifs)
+    def batch():
+        session = DrawSession(session_seed=491)
+        return [krea_cast.resolve(cfg, 491, sources, session)["selected"]["krea_cast"][0] for _ in range(5)]
+    expected = batch()
+    assert expected == batch()
+    for recipe in expected:
+        assert len({a["character"]["id"] for a in recipe["actors"]}) == 6
+        assert len({a["outfit"]["id"] for a in recipe["actors"][:3]}) == 3
+        assert "red jacket" not in recipe["final_prompt"]
+
+
+def test_catalog_preserves_confirmed_triggers_and_recognizable_accessories(catalog):
+    person = catalog._by_id["p0"]
+    person.update(character_status="ready", trigger=["Blue Coat"], character_parts=[
+        {"role": "trigger", "text": "Blue Coat"}, {"role": "feature", "text": "silver earrings"},
+        {"role": "feature", "text": "green jacket"}, {"role": "feature", "text": "waves at the platform"}])
+    cfg = cards(character_pool={"mode": "include", "ids": ["p0"]}, clothing_mode="fixed",
+                clothing_fixed="amber sweater", motif_mode="off")
+    recipe = resolve(catalog, None, cfg)["selected"]["krea_cast"][0]
+    assert all(s in recipe["final_prompt"] for s in ("Blue Coat", "silver earrings", "waves at the platform", "amber sweater"))
+    assert "green jacket" not in recipe["final_prompt"]
+    assert recipe["actors"][0]["character"]["original_outfit"]["text"] == "green jacket"
+
+
+@pytest.mark.parametrize("features,hair,eyes,expected", [
+    (["short silver hair", "silver hair", "bright amber eyes"], "silver", "amber",
+     ["short silver hair", "bright amber eyes"]),
+    (["straight black hair", "curly brown hair", "blue eyes", "wide blue eyes"], "black", "green",
+     ["straight black hair", "curly black hair", "wide green eyes"]),
+    (["wavy grey hair", "straight hair", "round golden eyes"], "gray", "gold",
+     ["wavy grey hair", "straight hair", "round golden eyes"]),
+    (["short hair", "hair over one eye"], "black", "green",
+     ["short hair", "hair over one eye", "black hair", "green eyes"]),
+    (["black hair with silver tips", "left amber eye", "right violet eye"], "green", "blue",
+     ["black hair with silver tips", "left amber eye", "right violet eye"]),
+    (["heterochromia", "amber eyes", "violet eyes", "multicolored hair"], "brown", "blue",
+     ["heterochromia", "amber eyes", "violet eyes", "multicolored hair"]),
+    (["one figure has red hair and the other has blue hair"], "black", "",
+     ["one figure has red hair and the other has blue hair"]),
+])
+def test_pool_color_merging_only_changes_clear_single_color_descriptions(catalog, features, hair, eyes, expected):
+    entry = catalog._by_id["p0"]
+    entry.update(tags=features, hair=hair, eye=eyes)
+    cfg = cards(character_pool={"mode": "include", "ids": ["p0"]}, clothing_mode="off", motif_mode="off")
+    actor = resolve(catalog, None, cfg)["selected"]["krea_cast"][0]["actors"][0]
+    assert actor["written"]["character"] == ", ".join(["Person 0", *expected])
+
+
+def test_catalog_color_rules_do_not_rewrite_fixed_people():
+    text = "Nia, short silver hair, silver hair, deep amber eyes, amber eyes"
+    cfg = cards(character_mode="fixed", character_fixed=text, clothing_mode="off", motif_mode="off")
+    actor = resolve(None, None, cfg)["selected"]["krea_cast"][0]["actors"][0]
+    assert actor["written"]["character"] == text
 
 
 async def _runner_recipe_roundtrip(tmp_path, catalog):

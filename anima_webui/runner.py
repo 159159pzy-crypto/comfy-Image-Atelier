@@ -28,7 +28,7 @@ from .prompt_assistant import PromptAssistant, generation_settings, parse_pool_o
 from .prompt_tagger import PromptTagger
 from .single_workbench import active_lora_pipelines
 from .pipeline_v3 import STAGE_LABELS
-from .regeneration import prompt_source_issues
+from .regeneration import is_krea_random, prompt_source_issues
 from .prompt_processing import (build_prompt_graph, build_reverse_graph, build_tagger_graph, build_rewrite_graph, compose_prompt, extract_prompt_result,
                                 final_prompts, prompt_fingerprint, validate_prompt_nodes)
 from .workflow import MAX_SAMPLE_SEED, WorkflowError, WorkflowTemplates, migrate_settings, validate_loras, validate_settings
@@ -303,8 +303,7 @@ class BatchManager:
                 raise WorkflowError("regeneration.redraw_sections 必须是字符串数组")
             if len(sections) != len(set(sections)):
                 raise WorkflowError("重抽维度不能重复")
-            invalid = {section for section in sections if section not in PROMPT_SECTIONS
-                       and section != "cast.motif" and not krea_cast.REDRAW_TOKEN.fullmatch(section)}
+            invalid = set(sections) - set(PROMPT_SECTIONS)
             if invalid:
                 raise WorkflowError(f"不支持的重抽维度: {', '.join(sorted(invalid))}")
             fixed_selection = value.get("fixed_selection") or {}
@@ -906,6 +905,8 @@ class BatchManager:
                     )
                     normalized_overrides["lora_managed_triggers"] = managed["lora_managed_triggers"]
             settings = validate_settings(normalized_overrides)
+            if (regeneration or {}).get("mode") == "content_redraw" and is_krea_random(settings):
+                raise WorkflowError("Krea 2 随机台仅支持按配置整组重抽")
             v2_workflow = self._uses_v2_workflow()
             if v2_workflow:
                 # Keep queue entries, batch snapshots and history on the v2
@@ -920,10 +921,7 @@ class BatchManager:
                 replacements = merge_resource_replacements((resource_resolution or {}).get("replacements", []), resolved["replacements"])
                 resource_resolution = {"version": 1, "replacements": replacements, "resourceChanged": resources_changed(replacements),
                                        "resources": copy.deepcopy(resolved.get("resources", []))}
-            cast_sources = self._cast_sources(settings, regeneration)
-            if (regeneration or {}).get("mode") == "content_redraw" and not settings["krea_cast"]["enabled"]:
-                if set(regeneration["redraw_sections"]) - set(PROMPT_SECTIONS):
-                    raise WorkflowError("历史设置不支持人物搭配单项重抽")
+            cast_sources = self.prepare_cast_sources(settings, regeneration)
             source_issues = [] if settings["krea_cast"]["enabled"] else prompt_source_issues(settings, self.prompt_pools, regeneration)
             if source_issues:
                 raise WorkflowError(source_issues[0]["name"])
@@ -1065,7 +1063,7 @@ class BatchManager:
             for index, entry in enumerate(self.queue)
         ]
 
-    def _cast_sources(self, settings: dict, regeneration: dict | None = None) -> dict[str, list] | None:
+    def prepare_cast_sources(self, settings: dict, regeneration: dict | None = None) -> dict[str, list] | None:
         sources = krea_cast.prepare_sources(settings, self.catalog, self.krea_motifs, regeneration)
         krea_cast.apply_motif_rules(sources, settings, self.prompt_rules)
         return sources
@@ -1079,7 +1077,7 @@ class BatchManager:
             return {"composer_prompt": text, "full_prompt": text, "selected": {}}
         if settings.get("model_profile") == "krea2":
             if settings.get("krea_cast", {}).get("enabled"):
-                sources = self._cast_sources(settings)
+                sources = self.prepare_cast_sources(settings)
                 return krea_cast.resolve(settings, prompt_seed, sources, draw_session)
             resolved: dict[str, Any] = {
                 "composer_prompt": "",
@@ -1373,9 +1371,14 @@ class BatchManager:
                 active_pipeline = "primary"
                 if single_runtime:
                     active_pipeline = settings["single"]["dual"]["second_pipeline"] if settings.get("base_mode") == "dual_sampler" else settings["single"]["normal_pipeline"]
-                positive = (single_runtime["effective_positive"][active_pipeline] if single_runtime else frozen_positive or extract_positive_prompt(entry))
-                if lora_runtime:
+                if single_runtime:
+                    positive = single_runtime["effective_positive"][active_pipeline]
+                elif lora_runtime or settings["krea_cast"]["enabled"]:
+                    # These paths submit the exact resolved text to the encoder. External
+                    # Comfy nodes may report unrelated prompt metadata in their history.
                     positive = frozen_positive or resolved["full_prompt"]
+                else:
+                    positive = frozen_positive or extract_positive_prompt(entry)
                 bound_resources = self._bound_resources(effective_settings)
                 if resource_resolution:
                     bound_resources["resource_resolution"] = copy.deepcopy(resource_resolution)
@@ -1759,9 +1762,8 @@ class BatchManager:
             }
         if mode == "settings_reroll":
             return self._resolve_prompt(settings, prompt_seed, draw_session=draw_session)
-        if settings.get("krea_cast", {}).get("enabled"):
-            sources = self._cast_sources(settings, regeneration)
-            return krea_cast.resolve(settings, prompt_seed, sources, draw_session, regeneration)
+        if is_krea_random(settings):
+            raise WorkflowError("Krea 2 随机台仅支持按配置整组重抽")
         if not self.catalog:
             raise WorkflowError("当前提示词目录不可用，无法重新抽取内容")
         restored, issues = resolve_history_selection(fixed_selection, settings, self.catalog)

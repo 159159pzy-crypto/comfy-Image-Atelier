@@ -67,6 +67,31 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await card.locator(".image-card-open").click()
         await self.expect(self.dialog).to_be_visible()
 
+    async def test_motif_only_krea_history_shows_three_actions_and_preserves_snapshot(self):
+        settings = {"workbench": "random", "model_profile": "krea2",
+                    "krea_cast": {"version": 2, "character_mode": "off", "motif_mode": "fixed",
+                                  "motif_fixed": "The lake at dusk."}}
+        motif = {"title": "固定母题", "text": "The lake at dusk."}
+        recipe = {"version": 2, "character_mode": "off", "motif_source_mode": "fixed", "actors": [], "motif": motif}
+        history = self.app[HISTORY_KEY]
+        await history.create_batch("motif-only", 1, settings)
+        record = await history.add_image(batch_id="motif-only", sequence=1, prompt_id="dusk",
+                                         image={"filename": "random.png"}, sample_seed=21, prompt_seed=42,
+                                         positive_prompt=motif["text"], negative_prompt="", settings=settings,
+                                         resolved_selection={"krea_cast": [recipe]})
+        self.cards["krea"] = self.page.locator(f'#gallery .image-card[data-record-id="{record["id"]}"]')
+        await self.show_gallery()
+        await self.open_card("krea")
+        await self.expect(self.dialog.locator("#detailStats")).to_contain_text("由母题决定")
+        await self.expect(self.dialog.locator("#detailSelection")).to_contain_text(motif["text"])
+        await self.expect(self.dialog.locator("#reproduceImage")).to_have_text("原样复现")
+        await self.dialog.locator("#variantButton").click()
+        modes = self.dialog.locator("#variantModes")
+        await self.expect(modes.locator("label:visible")).to_have_count(2)
+        await self.expect(modes.get_by_text("同提示词换种子", exact=True)).to_be_visible()
+        await self.expect(modes.get_by_text("按配置整组重抽", exact=True)).to_be_visible()
+        await self.expect(modes.locator('[value="content_redraw"]')).to_be_disabled()
+
     async def observe_frames(self, opener):
         await opener.evaluate("""button => {
             button.addEventListener("click", () => {

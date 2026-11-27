@@ -15,6 +15,28 @@ function record() {
       upscalers: { latent: { enabled: true, scale_by: 1.5, second_sampler: { enabled: false } } } },
     bound_resources: { unet: 'actual/model', loras: ['actual/lora'] }, single_runtime: { positive: 'processed', effective_positive: { primary: 'effective main', secondary: 'effective other' }, negative: 'actual negative' } };
 }
+test('opening Krea history removes the selected Anima redraw before the resource check', () => {
+  const ctx = context();
+  const options = Object.fromEntries(['prompt_variant', 'content_redraw', 'settings_reroll'].map(value => {
+    const title = {}, label = { querySelector: () => title };
+    return [value, { value, checked: value === 'content_redraw', closest: () => label }];
+  }));
+  ctx.ui = { reproduceImage: {}, redrawSections: {}, replayDrawer: { querySelector: () => ({}) },
+    variantModes: { querySelectorAll: () => Object.values(options), querySelector: () => options.prompt_variant } };
+  ctx.singleDetailActions(false, true);
+  assert.equal(options.content_redraw.closest().hidden, true);
+  assert.equal(options.content_redraw.disabled, true);
+  assert.equal(options.content_redraw.checked, false);
+  assert.equal(options.prompt_variant.checked, true);
+  assert.equal(options.settings_reroll.closest().querySelector().textContent, '按配置整组重抽');
+  assert.equal(ctx.ui.reproduceImage.textContent, '原样复现');
+  ctx.singleDetailActions(false);
+  assert.equal(options.content_redraw.closest().hidden, false);
+  assert.equal(options.content_redraw.disabled, false);
+  ctx.singleDetailActions(true);
+  assert.equal(options.settings_reroll.closest().hidden, true);
+  assert.equal(options.prompt_variant.closest().hidden, false);
+});
 test('details use historical resource and prompt snapshots, keeping zero seeds and actual size separate', () => {
   const data = context().singleDetailData(record());
   const basic = new Map(data.basic);
@@ -204,7 +226,8 @@ test('reference load failure only changes the thumbnail status and late image ev
     detailPositive: { closest: () => label }, detailNegative: { closest: () => label },
     detailSelection: { innerHTML: '', querySelector: selector => selector === '[data-single-prompts]' ? promptHost : reference, querySelectorAll: () => [] },
     detailImage: { complete: true, naturalWidth: 880, naturalHeight: 700, src: '/api/images/7', currentSrc: '/api/images/6',
-      getAttribute() { return this.src; } }, variantButton: {}, variantModes: { querySelectorAll: () => [] },
+      getAttribute() { return this.src; } }, variantButton: {}, reproduceImage: {}, redrawSections: {},
+    variantModes: { querySelectorAll: () => [] },
     replayDrawer: { querySelector: () => ({}) } };
   ctx.renderSingleDetail(saved);
   assert.doesNotMatch(ctx.ui.detailStats.innerHTML, /a{64}/);

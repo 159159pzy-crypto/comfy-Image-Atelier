@@ -2,7 +2,7 @@
  * The character and clothing sources belong to the shared Anima catalog. */
 const kreaCastView = {
   library: null, loading: null, loadError: "", revision: 0, totals: new Map(),
-  dialogSerial: 0, page: 1, invalidCountFor: null, editingId: "", validatedImport: null, fileRead: 0, busy: false,
+  dialogSerial: 0, page: 1, group: "", invalidCountFor: null, editingId: "", validatedImport: null, fileRead: 0, busy: false,
 };
 const kreaCastLabels = { character: "人物", clothing: "服装", motif: "母题" };
 const kreaCastButtonIds = { character: "kreaCastCharacters", clothing: "kreaCastClothing", motif: "openKreaMotifs" };
@@ -13,11 +13,18 @@ function kreaCastSettings(value = {}) {
     mode: source?.mode === "include" ? "include" : "all",
     ids: [...(source?.mode === "include" ? includedPoolIds(source) : new Set(source?.ids))], excluded_ids: [...new Set(source?.excluded_ids || [])],
   });
-  return {
-    enabled: value?.enabled === true, people_count: value?.people_count ?? 1,
-    outfit_mode: value?.outfit_mode === "original" ? "original" : "pool",
+  const settings = {
+    enabled: true, version: 2, people_count: value?.people_count ?? 1,
+    strip_character_clothing: value?.strip_character_clothing !== false,
     character_pool: pool(value?.character_pool), clothing_pool: pool(value?.clothing_pool), motif_pool: pool(value?.motif_pool),
   };
+  for (const section of Object.keys(kreaCastLabels)) {
+    const existing = value?.[section + "_mode"];
+    const legacyOriginal = section === "clothing" && value?.outfit_mode === "original";
+    settings[section + "_mode"] = ["off", "pool", "fixed"].includes(existing) ? existing : legacyOriginal ? "off" : "pool";
+    settings[section + "_fixed"] = typeof value?.[section + "_fixed"] === "string" ? value[section + "_fixed"] : "";
+  }
+  return settings;
 }
 function kreaCastActive() {
   return currentProfile() === "krea2" && draft?.krea_cast?.enabled === true
@@ -27,7 +34,6 @@ function kreaCastUsesCatalog(section) {
   return (section === "character" || section === "clothing") && kreaCastActive();
 }
 function kreaCastChanged() {
-  renderKreaCast();
   updatePoolOverview();
   updateGenerationAvailability();
   schedulePersist();
@@ -57,34 +63,82 @@ function kreaCastCatalogChanged(section, removed, refresh) {
     }).catch(error => toast(error.message));
   }
 }
-function kreaCastCount(section) {
+function kreaCastCount(section, requireScene = draft.krea_cast.character_mode === "off") {
   const pool = draft.krea_cast[section + "_pool"];
   if (section === "motif") {
     if (!kreaCastView.library) return null;
     const ids = pool.mode === "all" ? new Set(pool.excluded_ids) : includedPoolIds(pool);
     let total = 0;
-    for (const item of kreaCastView.library.items) if (pool.mode === "all" ? !ids.has(item.id) : ids.has(item.id)) total++;
+    for (const item of kreaCastView.library.items) {
+      if (requireScene && !kreaMotifHasScene(item.text)) continue;
+      if (pool.mode === "all" ? !ids.has(item.id) : ids.has(item.id)) total++;
+    }
     return total;
   }
   return kreaCastView.totals.get(kreaCastPoolKey(section, pool))?.count ?? null;
 }
+function kreaCastLines(text) {
+  return text.split(/\r?\n/).filter(line => line.trim());
+}
+function kreaCastPeople(settings) {
+  if (settings.character_mode === "off") return 0;
+  return settings.character_mode === "fixed" ? kreaCastLines(settings.character_fixed).length : settings.people_count;
+}
+function kreaMotifHasScene(text) {
+  return /[\p{L}\p{N}]/u.test((text || "").replace(/\{\{[^{}]+\}\}/g, ""));
+}
+function kreaFixedMotifIssue(text) {
+  if (!text.trim()) return "请填写固定母题。";
+  if ([...text].length > 20000) return "母题正文不能超过 20000 个字符。";
+  const slots = [...text.matchAll(/\{\{([^{}]+)\}\}/g)].map(match => match[1]);
+  if (/\{\{|\}\}/.test(text.replace(/\{\{[^{}]+\}\}/g, ""))) return "母题占位符的双花括号不完整。";
+  const seen = new Set();
+  for (const slot of slots) {
+    if (!/^(?:cast|character|name|aspect|outfit(?::(?:full|upper|lower|dress|legs|shoes|acc))?)$/.test(slot)) return `未知母题占位符 {{${slot}}}。`;
+    if (seen.has(slot) && !["name", "aspect"].includes(slot)) return `母题占位符 {{${slot}}} 只能使用一次。`;
+    seen.add(slot);
+  }
+  const clothes = slots.filter(slot => slot.startsWith("outfit"));
+  if (seen.has("cast") && (seen.has("character") || clothes.length)) return "{{cast}} 不能与人物或服装占位符混用。";
+  if (clothes.length > 1 && (seen.has("outfit") || seen.has("outfit:full"))) return "整套服装不能与局部服装占位符混用。";
+  return "";
+}
+function kreaCastAxisIssue(section) {
+  const settings = draft.krea_cast;
+  const mode = settings[section + "_mode"];
+  const soloMotif = settings.character_mode === "off";
+  if (section === "motif" && soloMotif && mode === "off") return "请开启人物或母题。";
+  if (mode === "off" || (section === "clothing" && soloMotif)) return "";
+  if (mode === "fixed") {
+    if (section === "motif") return kreaFixedMotifIssue(settings.motif_fixed) || (soloMotif && !kreaMotifHasScene(settings.motif_fixed) ? "人物已关闭，请在母题中填写可独立生成的正文。" : "");
+    const count = kreaCastLines(settings[section + "_fixed"]).length;
+    if (!count) return section === "character" ? "请每行填写一位固定人物。" : "请填写固定服装。";
+    const people = kreaCastPeople(settings);
+    if (section === "clothing" && people > 0 && count !== 1 && count !== people) return `当前 ${people} 位人物，请填写 1 行共用服装，或按顺序填写 ${people} 行。`;
+    return "";
+  }
+  if (section === "motif") {
+    if (kreaCastView.loadError) return kreaCastView.loadError;
+    if (!kreaCastView.library) return "正在读取母题库。";
+    if (!kreaCastView.library.items.length) return "母题库为空，请新建或导入母题。";
+    if (!kreaCastCount("motif")) return soloMotif ? "请至少选择一篇带独立正文的母题。" : "请至少选择一篇母题。";
+    return "";
+  }
+  if (section === "character" && (kreaCastView.invalidCountFor === settings || !Number.isSafeInteger(settings.people_count) || settings.people_count < 1)) return "请填写大于零的整数人数。";
+  const entry = kreaCastView.totals.get(kreaCastPoolKey(section, settings[section + "_pool"]));
+  if (entry?.error) return entry.error;
+  if (entry?.count === undefined) return "正在核对可抽选的候选项。";
+  if (section === "character" && entry.count < settings.people_count) return `需要 ${settings.people_count} 位不同人物，当前可用 ${entry.count} 位。`;
+  if (section === "clothing" && !entry.count) return "请至少选择一套服装，或关闭服装卡使用人物原装。";
+  return "";
+}
 function kreaCastIssue() {
   if (!kreaCastActive()) return "";
-  const settings = draft.krea_cast;
-  if (kreaCastView.invalidCountFor === settings || !Number.isSafeInteger(settings.people_count) || settings.people_count < 1) return "请填写大于零的整数人数。";
-  if (kreaCastView.loadError) return kreaCastView.loadError;
-  if (kreaCastCount("motif") === 0) return kreaCastView.library?.items.length ? "请至少选一条母题。" : "母题库为空，请新建或导入自己的第一条母题。";
-  for (const section of ["character", ...(settings.outfit_mode === "pool" ? ["clothing"] : [])]) {
-    const entry = kreaCastView.totals.get(kreaCastPoolKey(section, settings[section + "_pool"]));
-    if (entry?.error) return entry.error;
-    if (entry?.count === undefined) return "正在核对可抽选的候选项。";
-    if (section === "character" && entry.count < settings.people_count) return `需要 ${settings.people_count} 位不同人物，当前可抽 ${entry.count} 位。请增加人物候选或调整人数。`;
-    if (section === "clothing" && !entry.count) return "请至少选择一套服装，或将服装来源设为人物原有服装。";
-  }
-  return kreaCastView.library ? "" : "正在读取母题库。";
+  return Object.keys(kreaCastLabels).map(kreaCastAxisIssue).find(Boolean) || "";
 }
 function kreaCastRefreshTotals() {
   for (const section of ["character", "clothing"]) {
+    if (draft.krea_cast[section + "_mode"] !== "pool" || draft.krea_cast.character_mode === "off") continue;
     const selection = draft.krea_cast[section + "_pool"];
     const key = kreaCastPoolKey(section, selection);
     if (kreaCastView.totals.has(key)) continue;
@@ -104,26 +158,62 @@ function renderKreaCast() {
   const panel = castElement("kreaCastControls");
   if (!panel) return;
   const active = kreaCastActive();
-  panel.hidden = currentProfile() !== "krea2";
-  castElement("kreaCastFields").hidden = !active;
-  castElement("kreaCastPeopleCount").disabled = !active;
+  panel.hidden = !active;
   const peopleSection = document.querySelector(".people-section");
   if (peopleSection) peopleSection.hidden = active;
-  castElement("kreaCastMode").value = active ? "cast" : "classic";
-  if (!active) return;
-  const settings = draft.krea_cast;
-  if (kreaCastView.invalidCountFor !== settings && document.activeElement !== castElement("kreaCastPeopleCount")) castElement("kreaCastPeopleCount").value = settings.people_count || "";
-  castElement("kreaCastOutfitMode").value = settings.outfit_mode;
-  for (const section of Object.keys(kreaCastLabels)) {
-    const pool = settings[section + "_pool"];
-    const row = castElement("kreaCastAxis-" + section);
-    row.hidden = section === "clothing" && settings.outfit_mode === "original";
-    const total = kreaCastCount(section);
-    row.querySelector("[data-cast-total]").textContent = (pool.mode === "all" ? "整个词库" : "指定候选") + (total === null ? "" : ` · ${total} 项`);
+  if (!active) {
+    const count = castElement("kreaCastPeopleCount");
+    if (count) count.disabled = true;
+    return;
   }
-  if (!kreaCastView.library && !kreaCastView.loading && !kreaCastView.loadError) void loadKreaMotifs();
+  const settings = draft.krea_cast;
+  const people = kreaCastPeople(settings);
+  const layout = initializeDimensionLayout(castElement("kreaCastAxes"));
+  for (const section of Object.keys(kreaCastLabels)) {
+    const row = castElement("kreaCastAxis-" + section);
+    if (!row) continue;
+    const mode = settings[section + "_mode"];
+    const paused = section === "clothing" && settings.character_mode === "off";
+    const changed = displayDimensionMode(row, mode);
+    row.classList.toggle("cast-paused", paused);
+    row.querySelectorAll("[data-mode], [data-manage]").forEach(button => { button.disabled = paused; });
+    const total = kreaCastCount(section, false);
+    const selection = settings[section + "_pool"];
+    const selected = total ?? (selection.mode === "include" ? includedPoolIds(selection).size : null);
+    row.querySelector(".dimension-heading small").textContent = selected === null ? "整个词库" : `${selected} 项已选`;
+    const count = row.querySelector("[data-count]");
+    count.disabled = section !== "character" || mode !== "pool";
+    if (count.disabled || document.activeElement !== count && kreaCastView.invalidCountFor !== settings) {
+      count.value = section === "character" && mode !== "fixed" ? settings.people_count : section === "motif" ? 1 : people;
+    }
+    const note = row.querySelector(".mode-note");
+    if (paused) note.textContent = "人物关闭，穿搭已暂停";
+    else if (section === "clothing") note.textContent = mode === "off" ? "使用人物原装" : mode === "pool" ? "每人一套，优先不同款" : "一行共用，多行逐人搭配";
+    else if (section === "motif") {
+      const available = settings.character_mode === "off" && mode === "pool" ? kreaCastCount("motif") : total;
+      if (available !== total) note.textContent = `${available} 篇可独立生成`;
+      else note.textContent = mode === "off" ? "使用人物与穿搭生成" : mode === "pool" ? "每张抽一篇" : "使用固定母题";
+    }
+    else note.textContent = mode === "off" ? "仅使用母题" : mode === "fixed" ? `${people} 位固定人物` : "同图人物不重复";
+    const input = row.querySelector("[data-fixed]");
+    input.disabled = mode !== "fixed" || paused;
+    const value = settings[section + "_fixed"], valueChanged = input.value !== value;
+    if (valueChanged && !input.dimensionComposing) input.value = value;
+    const issue = kreaCastAxisIssue(section);
+    const status = row.querySelector("[role=status]");
+    if (status.textContent !== issue) status.textContent = issue;
+    status.hidden = !issue;
+    if (changed) positionDimensionIndicator(row, { immediate: !layout.observed.has(row) });
+    if (changed || valueChanged || input.dimensionPromptMotion?.pending) syncDimensionPromptHeight(input, { keepCaret: document.activeElement === input });
+    if (layout.observer && !layout.observed.has(row)) { layout.observed.add(row); layout.observer.observe(row); }
+  }
+  const strip = castElement("kreaCastStripClothing");
+  strip.disabled = settings.character_mode === "off" || settings.clothing_mode === "off";
+  strip.closest("label").hidden = strip.disabled;
+  strip.checked = settings.strip_character_clothing;
+  castElement("kreaCastEmptyMotif").hidden = !(settings.motif_mode === "pool" && kreaCastView.library?.items.length === 0 && !kreaCastView.loadError);
+  if (settings.motif_mode === "pool" && !kreaCastView.library && !kreaCastView.loading && !kreaCastView.loadError) void loadKreaMotifs();
   kreaCastRefreshTotals();
-  castElement("kreaCastStatus").textContent = kreaCastIssue() || "";
 }
 async function loadKreaMotifs() {
   const revision = ++kreaCastView.revision;
@@ -180,9 +270,20 @@ function renderKreaMotifs() {
     list.replaceChildren(); status.textContent = kreaCastView.loadError || "读取中…"; return;
   }
   const selection = draft.krea_cast.motif_pool;
-  kreaMotifGroupOptions(castElement("kreaMotifGroupFilter"), "全部分组");
   const query = castElement("kreaMotifSearch").value.trim().toLocaleLowerCase();
-  const group = castElement("kreaMotifGroupFilter").value;
+  if (!library.groups.some(group => group.id === kreaCastView.group)) kreaCastView.group = "";
+  const group = kreaCastView.group;
+  const groups = castElement("kreaMotifGroupFilter");
+  const groupKey = JSON.stringify([group, library.groups]);
+  if (groups.dataset.key !== groupKey) {
+    groups.dataset.key = groupKey;
+    groups.replaceChildren(...[{id: "", name: "全部母题"}, ...library.groups].map(item => {
+      const button = kreaCastAction(item.name, () => { kreaCastView.group = item.id; kreaCastView.page = 1; renderKreaMotifs(); });
+      button.className = item.id === group ? "active" : "";
+      button.setAttribute("aria-pressed", String(item.id === group));
+      return button;
+    }));
+  }
   const selectedOnly = castElement("kreaMotifSelectedOnly").checked;
   const favoritesOnly = castElement("kreaMotifFavOnly").checked;
   const ids = selection.mode === "all" ? new Set(selection.excluded_ids) : includedPoolIds(selection);
@@ -191,20 +292,28 @@ function renderKreaMotifs() {
     && (!group || item.group_ids.includes(group)) && (!favoritesOnly || item.favorite)
     && (!selectedOnly || included(item.id)));
   const pages = Math.max(1, Math.ceil(matches.length / 32));
+  const selectMatches = castElement("kreaMotifSelectMatches");
+  selectMatches.disabled = !matches.length || matches.every(item => included(item.id));
+  selectMatches.onclick = () => {
+    setPoolItemsSelected(selection, matches.map(item => item.id), true);
+    kreaCastChanged(); renderKreaMotifs();
+  };
   kreaCastView.page = Math.min(kreaCastView.page, pages);
   status.textContent = `${matches.length} 条匹配 · ${kreaCastCount("motif")} 条候选`;
   castElement("kreaMotifPage").textContent = `${kreaCastView.page} / ${pages}`;
   castElement("kreaMotifPrev").disabled = kreaCastView.page <= 1;
   castElement("kreaMotifNext").disabled = kreaCastView.page >= pages;
   list.replaceChildren(...matches.slice((kreaCastView.page - 1) * 32, kreaCastView.page * 32).map(item => {
-    const row = kreaCastNode("article", undefined, "krea-motif-row");
+    const row = kreaCastNode("article", undefined, "krea-prompt-row" + (included(item.id) ? " selected" : ""));
     const label = kreaCastNode("label");
     const check = kreaCastNode("input");
     check.type = "checkbox"; check.checked = included(item.id);
     check.addEventListener("change", () => { setPoolItemsSelected(selection, [item.id], check.checked); kreaCastChanged(); renderKreaMotifs(); });
-    const copy = kreaCastNode("span"); copy.append(kreaCastNode("strong", item.title), kreaCastNode("small", item.text));
-    label.append(check, copy);
-    const actions = kreaCastNode("div", undefined, "krea-motifs-toolbar");
+    check.id = "motif-select-" + item.id;
+    label.htmlFor = check.id; label.className = "krea-prompt-copy";
+    label.append(kreaCastNode("strong", item.title), kreaCastNode("span", item.text, "krea-prompt-body"));
+    if (item.weight !== 1) label.append(kreaCastNode("em", `权重 ${item.weight}`));
+    const actions = kreaCastNode("div", undefined, "krea-prompt-tools");
     const favorite = kreaCastAction(item.favorite ? "★" : "☆", () => mutateKreaMotif("kreaMotifListStatus", async () => {
       await motifRequest("/items/" + encodeURIComponent(item.id), "PATCH", {favorite: !item.favorite});
     }));
@@ -216,7 +325,7 @@ function renderKreaMotifs() {
       });
     }));
     actions.lastElementChild.dataset.storageWrite = "krea_motifs";
-    row.append(label, actions); return row;
+    row.append(check, label, actions); return row;
   }));
   if (!matches.length) list.append(kreaCastNode("p", library.items.length ? "没有符合筛选条件的母题。" : "还没有母题。可以新建一篇，或批量导入 JSON、CSV 文件。", "inline-empty"));
 }
@@ -268,34 +377,79 @@ function resetKreaMotifImport() {
 function kreaMotifImportBody() {
   return {format: castElement("kreaMotifFormat").value, mode: castElement("kreaMotifImportMode").value, content: castElement("kreaMotifImportText").value};
 }
-function initializeKreaCast() {
-  const on = (id, event, fn) => castElement(id).addEventListener(event, fn);
-  for (const [section, label] of Object.entries(kreaCastLabels)) {
-    const row = kreaCastNode("section", undefined, "krea-cast-axis"); row.id = "kreaCastAxis-" + section;
-    const text = kreaCastNode("div"); text.append(kreaCastNode("strong", label));
-    const total = kreaCastNode("small"); total.dataset.castTotal = ""; text.append(total);
-    const button = kreaCastAction(section === "motif" ? "管理母题库" : "管理" + label + "池", () => {
-      if (section === "motif") { kreaCastView.page = 1; kreaMotifShow("kreaMotifsDialog"); renderKreaMotifs(); void loadKreaMotifs(); }
-      else { kreaCastView.totals.clear(); void openPool(section); }
-    });
-    button.id = kreaCastButtonIds[section]; row.append(text, button);
-    castElement("kreaCastAxes").append(row);
-  }
-  on("kreaCastMode", "change", event => {
-    draft.krea_cast ??= kreaCastSettings();
-    draft.krea_cast.enabled = event.target.value === "cast";
-    invalidatePoolContext(); renderKreaPromptPool(); kreaCastChanged();
+function openKreaMotifImport() {
+  ++kreaCastView.fileRead;
+  castElement("kreaMotifImportForm").reset();
+  resetKreaMotifImport();
+  kreaMotifShow("kreaMotifImportDialog");
+}
+function createKreaCastCard(section, label) {
+  const row = dimensionCardShell("krea-" + section, label);
+  row.id = "kreaCastAxis-" + section;
+  const manage = row.querySelector("[data-manage]");
+  manage.id = kreaCastButtonIds[section];
+  manage.setAttribute("aria-label", "管理" + label + "池");
+  manage.addEventListener("click", () => {
+    if (section === "motif") {
+      kreaCastView.page = 1;
+      kreaMotifShow("kreaMotifsDialog"); renderKreaMotifs(); void loadKreaMotifs();
+    } else {
+      kreaCastView.totals.clear(); void openPool(section);
+    }
   });
-  on("kreaCastPeopleCount", "input", event => {
-    const value = event.target.valueAsNumber;
-    const valid = Number.isSafeInteger(value) && value >= 1;
-    kreaCastView.invalidCountFor = valid ? null : draft.krea_cast;
-    if (valid) draft.krea_cast.people_count = value;
+  for (const button of row.querySelectorAll("[data-mode]")) button.addEventListener("click", () => {
+    draft.krea_cast[section + "_mode"] = button.dataset.mode;
+    if (section === "character") kreaCastView.invalidCountFor = null;
     kreaCastChanged();
   });
-  on("kreaCastOutfitMode", "change", event => { draft.krea_cast.outfit_mode = event.target.value; kreaCastChanged(); });
+  const input = row.querySelector("[data-fixed]");
+  input.placeholder = {character: "每行一位人物，填写姓名及外貌", clothing: "一行全员共穿，多行按人物顺序搭配", motif: "填写母题正文，可使用 {{cast}}"}[section];
+  function updateText() {
+    draft.krea_cast[section + "_fixed"] = input.value;
+    syncDimensionPromptHeight(input, { keepCaret: true });
+    kreaCastChanged();
+  }
+  input.addEventListener("input", updateText);
+  input.addEventListener("compositionstart", () => { input.dimensionComposing = true; });
+  input.addEventListener("compositionend", () => { input.dimensionComposing = false; updateText(); });
+  input.addEventListener("select", () => syncDimensionPromptHeight(input, { keepCaret: true }));
+  row.querySelector(".draw-count span").textContent = {character: "每张人数", clothing: "搭配人数", motif: "每张篇数"}[section];
+  if (section === "character") {
+    const count = row.querySelector("[data-count]");
+    count.id = "kreaCastPeopleCount";
+    count.addEventListener("input", () => {
+      const value = count.valueAsNumber;
+      const valid = Number.isSafeInteger(value) && value >= 1;
+      kreaCastView.invalidCountFor = valid ? null : draft.krea_cast;
+      if (valid) draft.krea_cast.people_count = value;
+      kreaCastChanged();
+    });
+  } else if (section === "clothing") {
+    const stripLabel = kreaCastNode("label", undefined, "compact-check cast-strip");
+    const strip = kreaCastNode("input");
+    strip.type = "checkbox"; strip.id = "kreaCastStripClothing";
+    strip.addEventListener("change", () => { draft.krea_cast.strip_character_clothing = strip.checked; kreaCastChanged(); });
+    stripLabel.append(strip, kreaCastNode("span", "剔除人物自带服装"));
+    row.append(stripLabel);
+  }
+  const status = kreaCastNode("p", "", "field-hint cast-issue");
+  status.id = "kreaCastIssue-" + section; status.setAttribute("role", "status");
+  row.append(status);
+  if (section === "motif") {
+    const actions = kreaCastNode("div", undefined, "krea-motifs-toolbar");
+    actions.id = "kreaCastEmptyMotif"; actions.hidden = true;
+    const create = kreaCastAction("新建母题", () => openKreaMotifEditor());
+    const importButton = kreaCastAction("导入母题", openKreaMotifImport);
+    create.id = "kreaCastCreateMotif"; importButton.id = "kreaCastImportMotif";
+    actions.append(create, importButton); row.append(actions);
+  }
+  return row;
+}
+function initializeKreaCast() {
+  const on = (id, event, fn) => castElement(id).addEventListener(event, fn);
+  for (const [section, label] of Object.entries(kreaCastLabels)) castElement("kreaCastAxes").append(createKreaCastCard(section, label));
   document.querySelectorAll("[data-motif-close]").forEach(button => button.addEventListener("click", () => kreaMotifHide(button.dataset.motifClose)));
-  for (const id of ["kreaMotifFavOnly","kreaMotifSelectedOnly","kreaMotifGroupFilter","kreaMotifSearch"])
+  for (const id of ["kreaMotifFavOnly","kreaMotifSelectedOnly","kreaMotifSearch"])
     on(id, id === "kreaMotifSearch" ? "input" : "change", () => { kreaCastView.page = 1; renderKreaMotifs(); });
   for (const [id, direction] of [["kreaMotifPrev",-1],["kreaMotifNext",1]]) on(id, "click", () => { kreaCastView.page += direction; renderKreaMotifs(); });
   for (const [id, mode] of [["kreaMotifAll","all"],["kreaMotifNone","include"]]) on(id, "click", () => {
@@ -343,7 +497,7 @@ function initializeKreaCast() {
       await motifRequest("/groups/" + encodeURIComponent(id), "DELETE"); kreaMotifHide("kreaMotifGroupDialog", session);
     });
   });
-  on("kreaMotifImport", "click", () => { ++kreaCastView.fileRead; castElement("kreaMotifImportForm").reset(); resetKreaMotifImport(); kreaMotifShow("kreaMotifImportDialog"); });
+  on("kreaMotifImport", "click", openKreaMotifImport);
   for (const id of ["kreaMotifFormat","kreaMotifImportMode","kreaMotifImportText"]) on(id, "input", resetKreaMotifImport);
   on("kreaMotifFile", "change", async event => {
     const file = event.target.files?.[0]; const read = ++kreaCastView.fileRead; resetKreaMotifImport(); if (!file) return;

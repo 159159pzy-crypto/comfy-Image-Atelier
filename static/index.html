@@ -14,7 +14,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261127-krea-cast">
+  <link rel="stylesheet" href="/static/styles.css?v=20261127-three-cards">
   <link rel="stylesheet" href="/static/single-layout.css?v=20261024-motion">
   <link rel="stylesheet" href="/static/single-details.css?v=20261024-motion">
   <link rel="stylesheet" href="/static/history-detail.css?v=20261120-sharp-detail">
@@ -86,15 +86,7 @@
         <section id="randomPromptControls" class="control-section" data-random-only>
           <div class="section-heading"><h2>提示词池</h2><span id="poolOverview">0 项已选</span></div>
           <div id="kreaCastControls" hidden>
-            <label class="field"><span>Krea 2 提示词来源</span><select id="kreaCastMode"><option value="cast">人物 × 服装 × 母题</option><option value="classic">经典自然语言提示词</option></select></label>
-            <div id="kreaCastFields" hidden>
-              <div class="parameter-grid">
-                <label class="field"><span>每张图的人数</span><input id="kreaCastPeopleCount" type="number" min="1" step="1" value="1" required></label>
-                <label class="field"><span>服装来源</span><select id="kreaCastOutfitMode"><option value="pool">每人抽一套服装</option><option value="original">人物原有服装</option></select></label>
-              </div>
-              <div id="kreaCastAxes" class="krea-cast-axes"></div>
-              <p id="kreaCastStatus" class="field-hint" role="status"></p>
-            </div>
+            <div id="kreaCastAxes" class="dimension-list"></div>
           </div>
           <div id="animaPromptPoolControls">
           <div id="dimensionList" class="dimension-list"></div>
@@ -108,11 +100,7 @@
             </div>
           </details>
           </div>
-          <div id="kreaPromptPoolControls" class="krea-prompt-pool" hidden>
-            <div class="section-heading"><h3>Krea 2 自然语言池</h3><span id="kreaPromptPoolCount">0 项</span></div>
-            <label class="switch-row"><span><strong>随机抽取自然语言提示词</strong><small>未选择词条时使用整池，排除项跳过</small></span><input id="krea_prompt_pool_enabled" type="checkbox"></label>
-            <button id="openKreaPromptPool" class="button ghost" type="button">管理自然语言池 <span aria-hidden="true">→</span></button>
-          </div>
+          <input id="krea_prompt_pool_enabled" type="checkbox" hidden>
         </section>
 
         <details class="control-section advanced-section" data-random-only>
@@ -476,12 +464,17 @@
 
   <dialog id="kreaMotifsDialog" class="compact-dialog krea-motifs-dialog" aria-labelledby="kreaMotifsHeading">
     <div class="krea-motifs-layout">
-      <header class="dialog-heading"><h2 id="kreaMotifsHeading">我的母题</h2><button class="button ghost compact" type="button" data-motif-close="kreaMotifsDialog">完成</button></header>
-      <div class="krea-motifs-toolbar"><button id="kreaMotifCreate" type="button" class="button primary compact">新建母题</button><button id="kreaMotifImport" type="button" class="button ghost compact">批量导入</button><button id="kreaMotifGroups" type="button" class="button ghost compact">管理分组</button></div>
-      <div class="parameter-grid"><label class="field"><span>搜索母题</span><input id="kreaMotifSearch" type="search" placeholder="搜索标题或正文"></label><label class="field"><span>分组</span><select id="kreaMotifGroupFilter"><option value="">全部分组</option></select></label></div>
-      <div class="krea-motifs-toolbar"><label><input id="kreaMotifFavOnly" type="checkbox"> 仅收藏</label><label><input id="kreaMotifSelectedOnly" type="checkbox"> 仅候选</label><button id="kreaMotifAll" type="button" class="button ghost compact">使用整个母题库</button><button id="kreaMotifNone" type="button" class="button ghost compact">清空候选</button></div>
-      <p id="kreaMotifListStatus" class="field-hint" role="status"></p><div id="kreaMotifList" class="krea-motifs-list"></div>
-      <div class="krea-motifs-toolbar"><button id="kreaMotifPrev" type="button" class="button ghost compact">上一页</button><span id="kreaMotifPage"></span><button id="kreaMotifNext" type="button" class="button ghost compact">下一页</button></div>
+      <header class="drawer-header"><div><h2 id="kreaMotifsHeading">母题池</h2><p id="kreaMotifListStatus" role="status"></p></div><button class="button ghost compact" type="button" data-motif-close="kreaMotifsDialog">完成</button></header>
+      <div class="pool-toolbar"><label class="search-field"><span aria-hidden="true">⌕</span><input id="kreaMotifSearch" type="search" aria-label="搜索母题" placeholder="搜索标题或正文"></label><label class="compact-check"><input id="kreaMotifFavOnly" type="checkbox">仅收藏</label><label class="compact-check"><input id="kreaMotifSelectedOnly" type="checkbox">仅看已选</label></div>
+      <div class="pool-actions">
+        <div class="pool-selection-actions" role="group" aria-label="选择母题"><button id="kreaMotifAll" type="button" class="button ghost compact">使用全库</button><button id="kreaMotifSelectMatches" type="button" class="button ghost compact">选择匹配项</button><button id="kreaMotifNone" type="button" class="button ghost compact">清空候选</button></div>
+        <div class="krea-motifs-toolbar"><button id="kreaMotifCreate" type="button" class="button primary compact">新建母题</button><button id="kreaMotifImport" type="button" class="button ghost compact">导入母题</button></div>
+      </div>
+      <div class="pool-browser">
+        <nav class="pool-sidebar" aria-label="母题分组"><section class="facet-section"><div class="facet-heading"><h3>分组</h3><button id="kreaMotifGroups" type="button" class="button ghost compact">管理分组</button></div><div id="kreaMotifGroupFilter"></div></section></nav>
+        <section class="pool-results"><div id="kreaMotifList" class="pool-grid krea-motifs-list"></div></section>
+      </div>
+      <div class="drawer-footer"><button id="kreaMotifPrev" type="button" class="button ghost compact">上一页</button><span id="kreaMotifPage"></span><button id="kreaMotifNext" type="button" class="button ghost compact">下一页</button></div>
     </div>
   </dialog>
   <dialog id="kreaMotifEditor" class="compact-dialog" aria-labelledby="kreaMotifEditorHeading">
@@ -956,8 +949,8 @@
   <script src="/static/single-input.js?v=20261028-remove-artwork-management" defer></script>
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
   <script src="/static/single-details.js?v=20261120-detail-image" defer></script>
-  <script src="/static/krea-pool.js?v=20261127-krea-cast" defer></script>
-  <script src="/static/krea-cast.js?v=20261127-krea-cast" defer></script>
+  <script src="/static/krea-pool.js?v=20261127-three-cards" defer></script>
+  <script src="/static/krea-cast.js?v=20261127-three-cards" defer></script>
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filters.js?v=20261115-filter-window" defer></script>
@@ -965,9 +958,9 @@
   <script src="/static/detail-actions.js?v=20261027-history-polish" defer></script>
   <script src="/static/lora-manager.js?v=20261112-preview-retry" defer></script>
   <script src="/static/pool-browser.js?v=20261107-binding" defer></script>
-  <script src="/static/resource-resolution.js?v=20261110-resource-resolution" defer></script>
+  <script src="/static/resource-resolution.js?v=20261127-three-cards" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261115-presets-favorites" defer></script>
-  <script src="/static/app.js?v=20261127-krea-cast" defer></script>
+  <script src="/static/app.js?v=20261127-three-cards" defer></script>
 </body>
 </html>

@@ -14,9 +14,14 @@ function setup() {
   vm.runInContext(source, env);
   return {env, draft, view: vm.runInContext("kreaCastView", env)};
 }
-test("existing Krea settings stay classic; newly created casts have independent candidate selections", () => {
+test("Krea random drafts upgrade to three cards and keep independent candidate selections", () => {
   const {env} = setup();
-  assert.equal(env.kreaCastSettings().enabled, false);
+  const defaults = env.kreaCastSettings({enabled: false});
+  assert.equal(defaults.enabled, true);
+  assert.equal(defaults.version, 2);
+  for (const axis of ["character", "clothing", "motif"]) assert.equal(defaults[axis + "_mode"], "pool");
+  assert.equal(defaults.strip_character_clothing, true);
+  assert.equal(env.kreaCastSettings({enabled: true, outfit_mode: "original"}).clothing_mode, "off");
   const ids = ["first", "blocked"];
   const cast = env.kreaCastSettings({enabled: true, people_count: 6, character_pool: {mode: "include", ids, excluded_ids: ["blocked"], draw: {mode: "uniform", avoid_recent: 2}}});
   ids.push("next");
@@ -51,7 +56,7 @@ test("generation readiness uses eligible distinct people and allows repeated out
   assert.equal(env.kreaCastIssue(), "");
   count("clothing", 0);
   assert.match(env.kreaCastIssue(), /服装/);
-  draft.krea_cast.outfit_mode = "original";
+  draft.krea_cast.clothing_mode = "off";
   assert.equal(env.kreaCastIssue(), "");
   draft.krea_cast.motif_pool.mode = "include";
   draft.krea_cast.motif_pool.ids = ["station"];
@@ -60,4 +65,29 @@ test("generation readiness uses eligible distinct people and allows repeated out
   assert.match(env.kreaCastIssue(), /母题/);
   draft.krea_cast.people_count = 0;
   assert.match(env.kreaCastIssue(), /整数/);
+});
+test("fixed rows bind in order and disabled axes never need live catalog data", () => {
+  const {env, draft, view} = setup();
+  view.loadError = "库不可读";
+  draft.krea_cast = env.kreaCastSettings({character_mode: "fixed", clothing_mode: "fixed", motif_mode: "off",
+    character_fixed: "林禾\n\n  \n刘晴\n顾青", clothing_fixed: "灰西装"});
+  assert.equal(env.kreaCastPeople(draft.krea_cast), 3);
+  assert.equal(env.kreaCastIssue(), "");
+  draft.krea_cast.clothing_fixed = "灰西装\n蓝衬衫";
+  assert.match(env.kreaCastIssue(), /3 行/);
+  draft.krea_cast.clothing_fixed += "\n青夹克";
+  assert.equal(env.kreaCastIssue(), "");
+  draft.krea_cast.character_mode = "off";
+  assert.match(env.kreaCastIssue(), /开启人物或母题/);
+  draft.krea_cast.motif_mode = "fixed";
+  draft.krea_cast.motif_fixed = "{{cast}} {{aspect}}";
+  assert.match(env.kreaCastIssue(), /独立生成/);
+  draft.krea_cast.motif_fixed = "林荫道。\n\n{{cast}} {{aspect}}";
+  assert.equal(env.kreaCastIssue(), "");
+  draft.krea_cast.motif_fixed = "灯塔。{{cast}} {{outfit}}";
+  assert.match(env.kreaCastIssue(), /不能.*混用/);
+  draft.krea_cast.motif_fixed = "灯塔。{{other}}";
+  assert.match(env.kreaCastIssue(), /未知/);
+  draft.krea_cast.motif_fixed = "灯塔。{{cast}} {{cast}}";
+  assert.match(env.kreaCastIssue(), /一次/);
 });

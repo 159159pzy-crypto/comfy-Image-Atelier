@@ -1,4 +1,5 @@
-"""The saved Krea recipe is the authority for partial redraw and replay."""
+"""Krea history freezes prompts for replay and only rerolls complete configurations."""
+import asyncio
 import unittest
 from unittest.mock import patch
 
@@ -35,7 +36,7 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "completed", result)
         return (await self.history.list_images())["items"][0]
 
-    async def test_redraw_after_deleted_motif_keeps_other_slots_and_replay(self):
+    async def test_frozen_modes_survive_deleted_motif_and_partial_redraw_is_rejected(self):
         created = await self.client.post("/api/krea-motifs/items", json={"title": "车站构图", "text": "At a station. {{cast}}"})
         self.assertEqual(created.status, 201, await created.text())
         motif_id = (await created.json())["id"]
@@ -49,23 +50,21 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         options = await (await self.client.get(base + "/regeneration-options")).json()
         self.assertFalse(options["modes"]["settings_reroll"]["available"], options)
-        self.assertTrue(options["modes"]["content_redraw"]["available"])
-        self.assertFalse(options["sections"]["cast.motif"]["canRedraw"])
-        self.assertTrue(options["sections"]["cast.outfit.2"]["canRedraw"])
-        unavailable = await self.client.post(base + "/regenerate", json={"mode": "content_redraw", "count": 1,
-                                                                       "sections": ["cast.motif"]})
-        self.assertEqual(unavailable.status, 400)
-        replaced = await self.generated(base + "/regenerate", {"mode": "content_redraw", "count": 1,
-                                                               "sections": ["cast.outfit.2"]})
-        next_recipe = replaced["resolved_selection"]["krea_cast"][0]
-        self.assertEqual(next_recipe["motif"], recipe["motif"])
-        self.assertEqual(next_recipe["actors"][:2], recipe["actors"][:2])
-        self.assertEqual(next_recipe["actors"][2]["character"], recipe["actors"][2]["character"])
-        self.assertNotEqual(next_recipe["actors"][2]["outfit"]["id"], recipe["actors"][2]["outfit"]["id"])
-        self.assertNotEqual(replaced["sample_seed"], source["sample_seed"])
+        self.assertEqual(set(options["modes"]), {"replay", "prompt_variant", "settings_reroll"})
+        self.assertEqual(options["sections"], {})
+        for target in ("cast.character.0", "cast.outfit.2", "cast.motif", "pose"):
+            unavailable = await self.client.post(base + "/regenerate",
+                                                 json={"mode": "content_redraw", "count": 1, "sections": [target]})
+            self.assertEqual(unavailable.status, 400)
+            self.assertIn("整组", (await unavailable.json())["error"])
+        self.assertEqual(len(self.fixture.comfy.submissions), 1)
         replay = await self.generated(base + "/regenerate", {"mode": "replay"})
         for key in ("positive_prompt", "negative_prompt", "sample_seed", "prompt_seed", "resolved_selection"):
             self.assertEqual(replay[key], source[key], key)
+        variant = await self.generated(base + "/regenerate", {"mode": "prompt_variant", "count": 1})
+        for key in ("positive_prompt", "negative_prompt", "prompt_seed", "resolved_selection"):
+            self.assertEqual(variant[key], source[key], key)
+        self.assertNotEqual(variant["sample_seed"], source["sample_seed"])
 
     async def test_preflight_does_not_submit_empty_library_or_insufficient_people(self):
         empty = await self.client.post("/api/batches", json=self.settings)
@@ -77,26 +76,81 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("4", (await too_few.json())["error"])
         self.assertEqual(self.fixture.comfy.submissions, [])
 
-    async def test_batch_motif_redraw_only_advances_the_target_bag(self):
-        for word in ("Lake", "Forest", "Sky", "Market"):
-            created = await self.client.post("/api/krea-motifs/items", json={"title": word, "text": f"{{{{cast}}}} Near the {word}."})
-            self.assertEqual(created.status, 201, await created.text())
-        source = await self.generated("/api/batches", self.settings)
-        original = source["resolved_selection"]["krea_cast"][0]
-        draws = self.fixture.manager.draw_store
-        before = draws.snapshot()
-        response = await self.client.post(f"/api/history/{source['id']}/regenerate",
-                                          json={"mode": "content_redraw", "count": 3, "sections": ["cast.motif"]})
-        self.assertEqual(response.status, 201, await response.text())
-        batch_id = (await response.json())["id"]
-        result = await self.fixture.manager.wait()
-        self.assertEqual(result["status"], "completed", result)
-        recipes = [row["resolved_selection"]["krea_cast"][0] for row in (await self.history.list_images())["items"]
-                   if row["batch_id"] == batch_id]
-        ids = {recipe["motif"]["id"] for recipe in recipes}
-        self.assertEqual(len(ids), 3)
-        self.assertNotIn(original["motif"]["id"], ids)
-        self.assertTrue(all(recipe["actors"] == original["actors"] for recipe in recipes))
-        after = draws.snapshot()
-        self.assertEqual(before, {key: after[key] for key in before})
-        self.assertEqual({key.split("|")[0] for key in after.keys() - before.keys()}, {"krea_cast.motif.cast.motif"})
+    async def test_fixed_only_reroll_uses_draft_text_without_a_pool(self):
+        settings = {**self.settings, "krea_cast": {"enabled": True, "version": 2, "character_mode": "off",
+                    "clothing_mode": "pool", "motif_mode": "fixed", "motif_fixed": "At the lake.\n\nEvening light."}}
+        source = await self.generated("/api/batches", settings)
+        base = f"/api/history/{source['id']}"
+        options = await (await self.client.get(base + "/regeneration-options")).json()
+        self.assertEqual(set(options["modes"]), {"replay", "prompt_variant", "settings_reroll"})
+        self.assertTrue(all(option["available"] for option in options["modes"].values()), options)
+        rerolled = await self.generated(base + "/regenerate", {"mode": "settings_reroll", "count": 1})
+        self.assertEqual(rerolled["positive_prompt"], source["positive_prompt"])
+        self.assertEqual(rerolled["resolved_selection"]["krea_cast"][0]["actors"], [])
+        self.assertNotEqual(rerolled["sample_seed"], source["sample_seed"])
+        self.assertEqual(self.fixture.manager.draw_store.snapshot(), {})
+
+    async def test_classic_random_record_only_offers_three_modes(self):
+        source = await self.generated("/api/batches", {"model_profile": "krea2", "count": 1, "extra_prompt": "A lake."})
+        base = f"/api/history/{source['id']}"
+        options = await (await self.client.get(base + "/regeneration-options")).json()
+        self.assertEqual(options["sections"], {})
+        self.assertEqual(set(options["modes"]), {"replay", "prompt_variant", "settings_reroll"})
+        unavailable = await self.client.post(base + "/regenerate", json={"mode": "content_redraw", "sections": ["character"]})
+        self.assertEqual(unavailable.status, 400)
+        self.assertEqual(len(self.fixture.comfy.submissions), 1)
+
+    async def test_frozen_krea_keeps_a_saved_empty_negative_prompt(self):
+        settings = {"model_profile": "krea2", "workbench": "random", "negative_prompt": "authored draft negative"}
+        await self.history.create_batch("krea-empty-negative", 1, settings)
+        source = await self.history.add_image(batch_id="krea-empty-negative", sequence=1, prompt_id="old",
+                                              image={"filename": "old.png"}, positive_prompt="A lakeside path.",
+                                              negative_prompt="", sample_seed=75, prompt_seed=17, settings=settings)
+        for body in ({"mode": "replay"}, {"mode": "prompt_variant", "count": 1}):
+            replay = await self.generated(f"/api/history/{source['id']}/regenerate", body)
+            self.assertEqual(replay["negative_prompt"], "")
+            encoders = [node["inputs"].get("text") for node in self.fixture.comfy.submissions[-1]["prompt"].values()
+                        if node["class_type"] == "CLIPTextEncode"]
+            self.assertIn("A lakeside path.", encoders)
+            self.assertNotIn(settings["negative_prompt"], encoders)
+
+    async def test_queued_frozen_sources_and_reroll_keep_their_own_motif_versions(self):
+        manager = self.fixture.manager
+        response = await self.client.post("/api/krea-motifs/items", json={"title": "Lake", "text": "Morning at the lake."})
+        motif_id = (await response.json())["id"]
+        first = await self.generated("/api/batches", self.settings)
+        response = await self.client.patch(f"/api/krea-motifs/items/{motif_id}", json={"text": "Twilight at the lake."})
+        self.assertEqual(response.status, 200, await response.text())
+        second = await self.generated("/api/batches", self.settings)
+        self.fixture.comfy.block = asyncio.Event()
+        try:
+            reroll = await self.client.post(f"/api/history/{first['id']}/regenerate",
+                                            json={"mode": "settings_reroll", "count": 1})
+            self.assertEqual(reroll.status, 201, await reroll.text())
+            reroll_id = (await reroll.json())["id"]
+            deleted = await self.client.delete(f"/api/krea-motifs/items/{motif_id}")
+            self.assertEqual(deleted.status, 200)
+            with (patch.object(manager.krea_motifs, "resolve_records", side_effect=AssertionError("live motif")),
+                  patch.object(manager.catalog, "selected_records", side_effect=AssertionError("live catalogue"))):
+                responses = await asyncio.gather(
+                    self.client.post(f"/api/history/{first['id']}/regenerate", json={"mode": "replay"}),
+                    self.client.post(f"/api/history/{second['id']}/regenerate", json={"mode": "prompt_variant", "count": 1}),
+                )
+                for response in responses:
+                    self.assertEqual(response.status, 201, await response.text())
+                    self.assertEqual((await response.json())["status"], "queued")
+                self.fixture.comfy.block.set()
+                self.assertEqual((await manager.wait())["status"], "completed")
+        finally:
+            self.fixture.comfy.block.set()
+        records = (await self.history.list_images())["items"]
+        self.assertEqual(len(records), 5)
+        rerolled = next(row for row in records if row["batch_id"] == reroll_id)
+        self.assertIn("Twilight at the lake.", rerolled["positive_prompt"])
+        frozen = [row for row in records if row["id"] not in {first["id"], second["id"], rerolled["id"]}]
+        for source in (first, second):
+            matches = [row for row in frozen if row["positive_prompt"] == source["positive_prompt"]]
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0]["resolved_selection"], source["resolved_selection"])
+            self.assertEqual(matches[0]["prompt_seed"], source["prompt_seed"])
+            self.assertEqual(matches[0]["sample_seed"] == source["sample_seed"], source == first)

@@ -25,7 +25,6 @@ ZONES = {
 GARMENTS = {zone: re.compile(r"\b(?:" + names + r")s?\b", re.I) for zone, names in ZONES.items()}
 SLOT = re.compile(r"\{\{([^{}]+)\}\}")
 TOKENS = {"name", "aspect", "cast", "character", "outfit", "outfit:full", *("outfit:" + z for z in ZONES)}
-REDRAW_TOKEN = re.compile(r"cast\.(character|outfit)\.(0|[1-9][0-9]*)\Z")
 INTERNAL = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{24,}\b", re.I)
 UNSUITABLE = re.compile(
     r"\b(?:nsfw|r18|nudity|topless|lingerie|underwear|panties|bra|thong|"
@@ -37,12 +36,125 @@ UNSUITABLE = re.compile(
     r"|色情|成人向|裸露|全裸|半裸|裸体|情趣|内衣|内裤|性暗示|性虐|走光|乳贴|乳头|私处|开裆|血腥|断肢", re.I,
 )
 FEATURE = re.compile(r"\b(?:hair|eyes?|horns?|ears?|wings?|tail|freckles|glasses|braid|braids|ponytail|twintails|bangs|ahoge|sideburns|antennae|fur|scales|hairclip|hairpin)\b", re.I)
-COLOR = re.compile(r"^(?:aqua|amber|black|blond[e]?|blue|brown|gold(?:en)?|gr[ae]y|green|heterochromi[ac]|orange|pink|purple|red|silver|teal|violet|white|yellow) (hair|eyes)$", re.I)
+TRAIT_COLOR = r"aqua|amber|black|blonde?|blue|brown|gold(?:en)?|gr[ae]y|green|orange|pink|purple|red|silver|teal|violet|white|yellow"
+COLOR = re.compile(rf"^(?:{TRAIT_COLOR}|heterochromi[ac]) (hair|eyes)$", re.I)
+COLOR_WORD = re.compile(rf"\b(?:{TRAIT_COLOR})\b", re.I)
+TRAIT_MODIFIER = r"(?:short|long|medium(?:-length)?|shoulder-length|cropped|curly|wavy|straight|braided|tousled|thick|fine|soft|silky|messy|flowing|bright|light|dark|deep|pale|vivid|large|small|round|wide|narrow|almond-shaped|piercing)"
+SINGLE_COLOR_TRAIT = re.compile(rf"^(?:{TRAIT_MODIFIER} )*(?P<color>{TRAIT_COLOR})(?: {TRAIT_MODIFIER})* (?P<kind>hair|eyes)$", re.I)
+COLOR_PATTERN = re.compile(r"\b(?:multicolou?red|multi[- ]colou?r(?:ed)?|two[- ]tone[d]?|split[- ]dyed|"
+                           r"ombre|gradient|streaks?|highlights?)\b|双色|多色|挑染|渐变", re.I)
+COLOR_PLACEMENT = re.compile(r"\b(?:tips?|left|right|one|other)\b|左眼|右眼|发梢", re.I)
+COLOR_ALIASES = {"grey": "gray", "blonde": "blond", "golden": "gold"}
 NON_GARMENT = re.compile(r"^(?:\d+(?:girls?|boys?|others?)|solo|looking at viewer|standing|smile|full body|upper body|portrait|masterpiece|best quality)$", re.I)
 NUMERALS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
 HORIZONTAL_ORDER = re.compile(r"\b(?:left[ -]+to[ -]+right|single row|horizontal row|side[ -]+by[ -]+side|shoulder[ -]+to[ -]+shoulder|in a row)\b|从左[到至]右|一字排开|并排", re.I)
 LABELS = {"character": "人物", "clothing": "服装", "motif": "母题"}
+
+# Classify authored clothing phrases conservatively. A mention in a scene or
+# an action involving another person is not evidence that this person wears it.
+CHINESE_GARMENTS = {
+    "upper": "夹克|大衣|外套|风衣|上衣|衬衫|毛衣|卫衣|马甲|西装|制服|披风|针织衫|T恤|[红白黑蓝绿青紫]衣",
+    "lower": "长裤|短裤|牛仔裤|半身裙|百褶裙|长裙|短裙|裙子|裤子",
+    "dress": "连衣裙|礼服|旗袍|长袍", "legs": "长袜|短袜|袜子",
+    "shoes": "靴子|长靴|短靴|运动鞋|皮鞋|凉鞋|鞋子", "acc": "围巾|手套|腰带|背包|帽子",
+}
+GARMENT_END = re.compile(r"\b(?:" + "|".join(ZONES.values()) + r")s?$", re.I)
+CN_GARMENT_END = re.compile("(?:" + "|".join(CHINESE_GARMENTS.values()) + ")$")
+PHRASE_BREAK = re.compile(r"[,，;；、]")
+EN_OWNER = re.compile(r"^(?:(?P<who>[A-Z][\w'-]*(?: [A-Z][\w'-]*){0,2})\s+)?"
+                      r"(?:(?:is )?wearing|wears|dressed in|clad in|in)\s+(?P<rest>.+)$")
+EN_OWNER_DETAIL = re.compile(r"^(?P<who>(?:[A-Z][\w'-]*(?: [A-Z][\w'-]*){0,2}|"
+                             r"(?:[Aa]n?|[Tt]he) (?:woman|man|person|artist|musician|botanist))"
+                             r" with (?:[\w'-]+ ){0,4}(?:hair|eyes|freckles|glasses))"
+                             r" (?:wearing|dressed in|clad in)\s+(?P<rest>.+)$")
+CN_OWNER = re.compile(r"^(?P<who>[\u4e00-\u9fff]{0,4}?)(?:身穿|身着|穿着|穿上|穿|戴着)(?P<rest>.+)$")
+CN_GARMENT_PHRASE = re.compile("^(?P<clothes>.*?(?:" + "|".join(CHINESE_GARMENTS.values()) +
+                               "))(?P<action>的.+|(?:站|走|坐|微笑|望|挥手|拿着|看向|转身|倚|靠).*)?$")
+IDENTITY_ACCESSORY = re.compile(r"\b(?:glasses|goggles|hairbands?|headbands?|hairpins?|earrings?|necklaces?|"
+                                r"bracelets?|brooch(?:es)?|hair ribbons?|hair clips?)\b|眼镜|发夹|发箍|耳环", re.I)
+ACTION = re.compile(r"\s+(?:stands?|walks?|waves?|holds?|carries|smiles?|looks?|sits?|leans?|turns?)\b"
+                    r"|站在|走向|坐在|微笑|望向|挥手|拿着|看向|转身|倚在|靠着")
+EN_ADJECTIVES = re.compile(r"(?:(?:a|an|the|her|his|their|my|dark|light|pale|deep|bright|navy|red|blue|green|yellow|"
+                           r"white|black|grey|gray|purple|pink|orange|brown|tan|teal|amber|gold|silver|cream|beige|"
+                           r"wool(?:len)?|cotton|leather|silk|denim|canvas|linen|knit(?:ted)?|velvet|formal|"
+                           r"plain|striped|long|short|hooded|oversized|tailored|pleated|vintage|winter|rain|school|"
+                           r"button-down|double-breasted|knee-length)\s+)*", re.I)
+CN_ADJECTIVES = re.compile(r"(?:(?:一件|一条|一双|一套|一顶|一个|一袭|深|浅|淡|亮|藏青|蓝|红|黑|白|绿|黄|紫|粉|青|灰|"
+                           r"橙|棕|金|银|米|色|的|长款|短款|宽松|修身|羊毛|棉质|亚麻|牛仔|针织|条纹|格纹|带帽))*")
+
+
+def _clothes_phrase(value: str) -> bool:
+    if IDENTITY_ACCESSORY.search(value):
+        return False
+    if is_character_clothing_tag(value):
+        return True
+    garment = GARMENT_END.search(value)
+    if garment:
+        return bool(EN_ADJECTIVES.fullmatch(value[:garment.start()]))
+    garment = CN_GARMENT_END.search(value)
+    return bool(garment and CN_ADJECTIVES.fullmatch(value[:garment.start()]))
+
+
+def _owned_clothes(clause: str, owner: str = "") -> tuple[str, list[str]]:
+    """Return the identity/action portion and wardrobe owned by this subject."""
+    if _clothes_phrase(clause):
+        return "", [clause]
+    match = EN_OWNER.fullmatch(clause) or EN_OWNER_DETAIL.fullmatch(clause) or CN_OWNER.fullmatch(clause)
+    if not match:
+        return clause, []
+    who = match["who"] or ""
+    if (owner and who and who.casefold() != owner.casefold()) or re.search(r"看|望|向|对|着|随|见|跟|扶|抱|背", who):
+        return clause, []
+    rest = match["rest"]
+    if match.re is not CN_OWNER:
+        action = ACTION.search(rest)
+        clothing = rest[:action.start()].removesuffix(" and") if action else rest
+        garments = re.split(r"\s+and\s+", clothing)
+        if all(_clothes_phrase(segment) for segment in garments):
+            return " ".join(filter(None, (who, rest[action.start():].strip() if action else ""))), garments
+    else:
+        phrase = CN_GARMENT_PHRASE.fullmatch(rest)
+        if phrase and _clothes_phrase(phrase["clothes"]):
+            return who + (phrase["action"] or "").removeprefix("的"), [phrase["clothes"]]
+    return clause, []
+
+
+def _project_clothing(text: str) -> dict[str, list[str]]:
+    zones: dict[str, list[str]] = {}
+    for phrase in re.split(r"[,，;；、]|\s+(?:and|with)\s+|搭配|配上|和", text):
+        phrase = phrase.strip()
+        visible = [zone for zone, pattern in GARMENTS.items()
+                   if pattern.search(phrase) or re.search(CHINESE_GARMENTS[zone], phrase)]
+        if len(visible) == 1:
+            zones.setdefault(visible[0], []).append(phrase)
+    return zones
+
+
+def _fixed_person(line: str) -> dict:
+    core, garments = [], []
+    owner = ""
+    separator = ""
+    for index, raw in enumerate(re.split(r"([,，;；、])", line)):
+        if index % 2:
+            separator = raw
+            continue
+        clause = raw.strip().rstrip(".。")
+        kept, removed = _owned_clothes(clause, owner)
+        if index == 0 and not kept:
+            # The first phrase can be an alias that happens to name a garment.
+            kept, removed = clause, []
+        if kept:
+            owner = owner or kept
+            core.append((separator if core else "") + (raw.replace(clause, kept, 1) if removed else raw))
+        garments.extend(removed)
+    text = "".join(core).strip() or line
+    outfit_text = _join(garments)
+    first = PHRASE_BREAK.split(text, maxsplit=1)[0].strip()
+    name = ACTION.split(first, maxsplit=1)[0] or first
+    return {"title": name, "name": name, "text": text, "source_text": line, "source": "fixed",
+            "original_outfit": {"title": "角色原装", "text": outfit_text, "zones": _project_clothing(outfit_text),
+                               "source_text": outfit_text, "original": True}}
 
 
 def validate_template(text: str) -> str:
@@ -158,6 +270,70 @@ def _character(item: dict) -> dict:
             "source_text": item.get("prompt", ""), "original_outfit": _outfit(item, original=True)}
 
 
+def _merge_trait_color(features: list[str], kind: str, color: str) -> list[str]:
+    if not color or color.casefold() == "unknown":
+        return features
+    trait = re.compile(r"\bhair\b|[头长短]发|发色" if kind == "hair" else r"\beyes?\b|眼|瞳", re.I)
+    detailed = [part for part in features if trait.search(part)]
+    # One structured color cannot describe highlights, differently colored eyes,
+    # or an authored clause about multiple people. Keep their original wording.
+    if kind == "eyes" and any(re.search(r"heterochrom|异色?瞳", part, re.I) for part in features):
+        return features
+    if any(COLOR_PATTERN.search(part) or len(COLOR_WORD.findall(part)) > 1
+           or (COLOR_PLACEMENT.search(part) and COLOR_WORD.search(part)) for part in detailed):
+        return features
+    if not COLOR_WORD.fullmatch(color):
+        label = f"{color} {kind}"
+        return features if any(label.casefold() == part.casefold() for part in features) else [*features, label]
+    canonical = COLOR_ALIASES.get(color.casefold(), color.casefold())
+    kept = []
+    has_description = False
+    for part in features:
+        match = SINGLE_COLOR_TRAIT.fullmatch(part)
+        if not match or match["kind"].casefold() != kind:
+            kept.append(part)
+        elif not COLOR.fullmatch(part):
+            existing = match["color"].casefold()
+            if COLOR_ALIASES.get(existing, existing) != canonical:
+                part = part[:match.start("color")] + color + part[match.end("color"):]
+            kept.append(part)
+            has_description = True
+    if not has_description:
+        kept.append(f"{color} {kind}")
+    return kept
+
+
+def _pool_person(item: dict) -> dict:
+    person = _character(item)
+    identity = person["text"].partition(", with ")[0]
+    triggers = []
+    features = []
+    garments = []
+    parts = item.get("character_parts") or []
+    if parts and item.get("character_status") == "ready":
+        # Explicitly confirmed triggers can themselves contain a garment name.
+        # Only the feature portions of the card are eligible for garment removal.
+        triggers = [_words(part["text"]) for part in parts if part["role"] == "trigger"]
+        triggers = [t for t in triggers if t and t.casefold() != person["name"].casefold()]
+        raw = [_words(part["text"]) for part in parts if part["role"] == "feature"]
+    else:
+        raw = _parts(item)
+    for part in raw:
+        if not part or part.casefold() == person["name"].casefold() or re.fullmatch(r"\d+(?:girls?|boys?|others?)|solo", part, re.I):
+            continue
+        keep, removed = _owned_clothes(part, person["name"])
+        garments.extend(removed)
+        if keep:
+            features.append(keep)
+    for key, field in (("hair", "hair"), ("eyes", "eye")):
+        features = _merge_trait_color(features, key, _words(item.get(field)))
+    person["text"] = ", ".join(dict.fromkeys([identity, *triggers, *features]))
+    original = _join(list(dict.fromkeys(garments)))
+    person["original_outfit"].update(text=original, zones=_project_clothing(original))
+    person["source"] = "pool"
+    return person
+
+
 def _axis_records(section: str, settings: dict, catalog: Any, motifs: Any) -> list[dict]:
     pool = settings["krea_cast"][section + "_pool"]
     excluded = set(pool["excluded_ids"])
@@ -187,81 +363,63 @@ def _recipe(selection: Any) -> dict:
 
 def previous_ids(selection: Any) -> dict[str, str]:
     recipe = _recipe(selection)
-    try:
-        _check_recipe(recipe)
-    except WorkflowError:
-        return {}
-    first = recipe["actors"][0]
-    return {"krea_cast.character": first["character"]["id"], "krea_cast.clothing": first["outfit"]["id"],
-            "krea_cast.motif": recipe["motif"]["id"]}
+    actors = recipe.get("actors")
+    first = actors[0] if isinstance(actors, list) and actors and isinstance(actors[0], dict) else {}
+    axes = {"character": first.get("character"), "clothing": first.get("outfit"), "motif": recipe.get("motif")}
+    return {"krea_cast." + axis: record["id"] for axis, record in axes.items()
+            if isinstance(record, dict) and isinstance(record.get("id"), str) and not record.get("original")}
 
 
-def _check_recipe(recipe: dict) -> None:
-    actors, motif = recipe.get("actors"), recipe.get("motif")
-    if (recipe.get("version") != 1 or not isinstance(actors, list) or not actors
-            or not isinstance(motif, dict) or not motif.get("id") or not isinstance(motif.get("text"), str)
-            or recipe.get("outfit_mode") not in ("pool", "original") or not isinstance(recipe.get("extra_prompt"), str)):
-        raise WorkflowError("历史记录缺少可用的人物搭配快照")
-    for actor in actors:
-        person = actor.get("character") if isinstance(actor, dict) else None
-        outfit = actor.get("outfit") if isinstance(actor, dict) else None
-        if (not isinstance(person, dict) or not all(isinstance(person.get(k), str) and person[k] for k in ("id", "name", "text"))
-                or not isinstance(outfit, dict) or not outfit.get("id") or not isinstance(outfit.get("text"), str)
-                or not isinstance(outfit.get("zones"), dict)):
-            raise WorkflowError("历史搭配缺少人物身份或穿着片段，无法单项重抽")
+def _fixed_lines(cast: dict, section: str) -> list[str]:
+    lines = [line.strip() for line in cast[section + "_fixed"].splitlines() if line.strip()]
+    if not lines:
+        raise WorkflowError(f"请填写固定{LABELS[section]}")
+    for i, line in enumerate(lines, 1):
+        if not _suitable(line) or INTERNAL.search(line):
+            raise WorkflowError(f"固定{LABELS[section]}第 {i} 行包含内部 ID 或不适用的内容")
+    return lines
 
 
-def _redraw_spec(recipe: dict, token: str) -> tuple[str, int | None]:
-    if token == "cast.motif":
-        return "motif", None
-    match = REDRAW_TOKEN.fullmatch(token)
-    if not match or len(match[2]) > 12 or int(match[2]) >= len(recipe["actors"]):
-        raise WorkflowError("历史单项重抽的位置无效")
-    axis, index = match[1], int(match[2])
-    if axis == "outfit" and recipe.get("outfit_mode") == "original":
-        raise WorkflowError("角色原装没有独立服装池可重抽")
-    return ("clothing" if axis == "outfit" else "character"), index
+def _usable_motifs(items: list[dict], cast: dict) -> list[dict]:
+    if cast["character_mode"] == "off":
+        items = [item for item in items if re.search(r"[^\W_]", SLOT.sub("", item.get("effective_text", item["text"])))]
+        if not items:
+            raise WorkflowError("人物关闭后，母题展开没有可生成的正文，请填写场景或更换母题")
+    return items
 
 
-def _alternatives(recipe: dict, section: str, index: int | None, items: list[dict]) -> list[dict]:
-    if section == "motif":
-        used = {recipe["motif"]["id"]}
-    elif section == "character":
-        used = {actor["character"]["id"] for actor in recipe["actors"]}
-    else:
-        used = {recipe["actors"][index]["outfit"]["id"]}
-    result = [item for item in items if item["id"] not in used]
-    if not result:
-        raise WorkflowError(f"{LABELS[section]}池没有可替换的候选")
-    if section == "clothing":
-        occupied = {actor["outfit"]["id"] for actor in recipe["actors"]}
-        return [item for item in result if item["id"] not in occupied] or result
-    return result
-
-
-def redraw_reasons(settings: dict, catalog: Any, motifs: Any, recipe: dict) -> dict[str, str]:
-    _check_recipe(recipe)
-    actors = recipe["actors"]
-    people = {actor["character"]["id"] for actor in actors}
-    current_people = {item["id"] for item in _axis_records("character", settings, catalog, motifs)}
-    try:
-        current_motifs = {item["id"] for item in _axis_records("motif", settings, catalog, motifs)}
-        motif_reason = "" if current_motifs - {recipe["motif"]["id"]} else "母题池没有可替换的候选"
-    except WorkflowError as error:
-        motif_reason = str(error)
-    clothing = (_axis_records("clothing", settings, catalog, motifs) if recipe["outfit_mode"] == "pool" else [])
-    clothing_ids = {item["id"] for item in clothing}
-    reasons = {"cast.motif": motif_reason}
-    person_reason = "" if current_people - people else "人物池没有可替换的候选"
-    for index, actor in enumerate(actors):
-        reasons[f"cast.character.{index}"] = person_reason
-        if recipe["outfit_mode"] == "original":
-            reason = "角色原装没有独立服装池可重抽"
+def _prepare_cards(settings: dict, catalog: Any, motifs: Any) -> dict[str, list]:
+    cast = settings["krea_cast"]
+    people_mode = cast["character_mode"]
+    sources = {}
+    if people_mode == "off" and cast["motif_mode"] == "off":
+        raise WorkflowError("请开启人物或母题，当前所有有效池均已关闭")
+    count = cast["people_count"]
+    for axis in LABELS:
+        mode = cast[axis + "_mode"]
+        if mode == "off" or (axis == "clothing" and people_mode == "off"):
+            continue
+        if mode == "pool":
+            records = _axis_records(axis, settings, catalog, motifs)
+            if axis == "character" and len(records) < count:
+                raise WorkflowError(f"人物池需要 {count} 位，当前可用 {len(records)} 位")
+            if not records:
+                raise _no_candidate(axis)
+        elif axis == "motif":
+            validate_template(cast["motif_fixed"])
+            records = [{"title": "固定母题", "text": cast["motif_fixed"]}]
         else:
-            old_id = actor["outfit"]["id"]
-            reason = "" if len(clothing_ids) > int(old_id in clothing_ids) else "服装池没有可替换的候选"
-        reasons[f"cast.outfit.{index}"] = reason
-    return reasons
+            lines = _fixed_lines(cast, axis)
+            if axis == "character":
+                count = len(lines)
+                records = [_fixed_person(line) for line in lines]
+            else:
+                if len(lines) not in (1, count):
+                    raise WorkflowError(f"固定服装需要 1 行或 {count} 行，当前有 {len(lines)} 行")
+                records = [{"title": line, "text": line, "source_text": line, "zones": _project_clothing(line),
+                            "original": False, "source": "fixed"} for line in lines]
+        sources[axis] = _usable_motifs(records, cast) if axis == "motif" else records
+    return sources
 
 
 def prepare_sources(settings: dict, catalog: Any, motifs: Any, regeneration: dict | None = None) -> dict[str, list] | None:
@@ -270,14 +428,9 @@ def prepare_sources(settings: dict, catalog: Any, motifs: Any, regeneration: dic
     if not cast.get("enabled") or mode in {"replay", "prompt_variant"}:
         return None
     if mode == "content_redraw":
-        sections = regeneration["redraw_sections"]
-        if len(sections) != 1:
-            raise WorkflowError("每次请选择一个人物、服装或母题重抽")
-        recipe = _recipe(regeneration.get("original_selection"))
-        _check_recipe(recipe)
-        section, index = _redraw_spec(recipe, sections[0])
-        records = _axis_records(section, settings, catalog, motifs)
-        return {section: _alternatives(recipe, section, index, records)}
+        raise WorkflowError("Krea 随机台不支持单项重抽")
+    if cast.get("version") == 2:
+        return _prepare_cards(settings, catalog, motifs)
     sections = ["character", "motif"]
     if cast["outfit_mode"] == "pool":
         sections.append("clothing")
@@ -302,12 +455,14 @@ def apply_motif_rules(sources: dict[str, list] | None, settings: dict, rules: An
     normalized = []
     for item in sources["motif"]:
         effective, _ = rules.normalize_text(item["text"], "positive", model_profile="krea2", protected_lora_words=protected)
-        normalized.append({**item, "effective_text": validate_template(effective)})
-    sources["motif"] = normalized
+        validate_template(effective)
+        normalized.append({**item, "effective_text": effective})
+    cast = settings["krea_cast"]
+    sources["motif"] = _usable_motifs(normalized, cast) if cast.get("version") == 2 else normalized
 
 
-def _draw(section: str, records: list[dict], count: int, session: DrawSession, *, scope_suffix: str = "") -> tuple[list[dict], dict]:
-    scope = "krea_cast." + section + scope_suffix
+def _draw(section: str, records: list[dict], count: int, session: DrawSession) -> tuple[list[dict], dict]:
+    scope = "krea_cast." + section
     weights = {item["id"]: item["weight"] for item in records if item.get("weight", 1) != 1}
     result = []
     while len(result) < count:
@@ -352,34 +507,58 @@ def _assemble(recipe: dict, settings: dict) -> dict:
         anchors = ["One person", "The other person"]
     else:
         anchors = [f"The {ORDINALS[i]} person" if i < len(ORDINALS) else f"Person {i + 1}" for i in range(count)]
-    characters = [f"{anchors[i]} is {actor['character']['text']}" for i, actor in enumerate(actors)]
     clothing_slots = {name for name in slots if name.startswith("outfit")}
+    cards = recipe.get("version") == 2
+    keep_original = cards and (recipe["clothing_mode"] == "off" or not recipe["strip_character_clothing"])
+    characters = []
+    embedded_original = []
+    for index, actor in enumerate(actors):
+        person = actor["character"]
+        use_raw = keep_original and not clothing_slots and person.get("source") == "fixed"
+        identity = person["source_text"] if use_raw else person["text"]
+        if cards:
+            actor["written"] = {"character": identity, "clothing": {}}
+        separator = " — " if person.get("source") == "fixed" else " is "
+        characters.append(anchors[index] + separator + identity)
+        embedded_original.append(use_raw)
+
+    def garment_text(entry: dict, zone: str) -> str:
+        if zone == "full":
+            return entry["text"]
+        zones = entry["zones"]
+        parts = list(zones.get(zone, []))
+        if zone in {"upper", "lower"}:
+            parts.extend(zones.get("dress", []))
+        return _join(parts[:12])
 
     def outfit(index: int, zone: str = "full") -> str:
-        entry = actors[index]["outfit"]
-        if zone == "full":
-            phrase = entry["text"]
-        else:
-            zones = entry["zones"]
-            parts = [*zones.get(zone, [])]
-            if zone in {"upper", "lower"}:
-                parts.extend(zones.get("dress", []))
-            phrase = _join(parts[:12])
-        if not phrase:
+        actor = actors[index]
+        entry = actor["outfit"]
+        phrase = garment_text(entry, zone)
+        if not phrase and (not cards or zone != "full"):
             warning = f"第 {index + 1} 位人物没有可写的服装部位（{zone}），已略过"
             if warning not in warnings:
                 warnings.append(warning)
-            return ""
+        if embedded_original[index] and entry.get("original"):
+            phrase = ""
+        elif keep_original and not embedded_original[index] and not entry.get("original"):
+            original = garment_text(actor["character"]["original_outfit"], zone)
+            phrase = _join(list(dict.fromkeys(filter(None, (original, phrase)))))
+        if cards:
+            actor["written"]["clothing"][zone] = phrase
         return phrase
 
     def dressed_character(index: int, clothing: str) -> str:
-        return characters[index] + (", wearing " + clothing if clothing else "") + "."
+        description = characters[index]
+        if cards and description.endswith((".", "!", "?", "。", "！", "？")):
+            return description + (f" {anchors[index]} wears {clothing}." if clothing else "")
+        return description + (", wearing " + clothing if clothing else "") + "."
 
     def render(token: str) -> str:
         if token == "cast" or (token == "character" and not clothing_slots):
             return "\n".join(dressed_character(i, outfit(i)) for i in range(count))
         if token == "character":
-            return "\n".join(character + "." for character in characters)
+            return "\n".join(dressed_character(index, "") for index in range(count))
         if token == "name":
             return _join(names)
         if token == "aspect":
@@ -398,18 +577,57 @@ def _assemble(recipe: dict, settings: dict) -> dict:
 
     output = SLOT.sub(fill, text)
     recipe["motif_mode"] = "slots"
-    if not slots.difference({"name", "aspect"}):
+    if not actors:
+        recipe["motif_mode"] = "standalone"
+    elif not slots.difference({"name", "aspect"}):
         recipe["motif_mode"] = "prepend"
         fragments["cast"] = render("cast")
         output = fragments["cast"] + "\n\n" + output
-        warnings.append("母题没有人物或服装槽位，已将人物搭配写在正文前面")
+        if text:
+            warnings.append("母题没有人物或服装槽位，已将人物搭配写在正文前面")
     extra = recipe["extra_prompt"]
     if extra:
         output += "\n" + extra
-    fragments["headcount"] = header
-    output = header + "\n\n" + output.strip()
+    if actors:
+        fragments["headcount"] = header
+        output = header + "\n\n" + output.strip()
+    else:
+        output = output.strip()
     recipe.update(fragments=fragments, warnings=warnings, final_prompt=output)
     return {"composer_prompt": output, "full_prompt": output, "selected": {"krea_cast": [recipe]}}
+
+
+def _card_recipe(cast: dict, sources: dict[str, list], session: DrawSession, settings: dict) -> dict:
+    draws = {}
+
+    def pick(section: str, count: int) -> list[dict]:
+        records = sources.get(section, [])
+        if records and cast[section + "_mode"] == "pool":
+            records, draws[section] = _draw(section, records, count, session)
+        return records
+
+    people = pick("character", cast["people_count"])
+    if cast["character_mode"] == "pool":
+        people = [_pool_person(item) for item in people]
+    outfits = pick("clothing", len(people))
+    if cast["clothing_mode"] == "pool":
+        outfits = [_outfit(item) for item in outfits]
+        for item in outfits:
+            item["zones"] = _project_clothing(item["text"])
+    actors = []
+    for i, person in enumerate(people):
+        outfit = outfits[i % len(outfits)] if outfits else person["original_outfit"]
+        actors.append({"character": copy.deepcopy(person), "outfit": copy.deepcopy(outfit)})
+    motifs = pick("motif", 1)
+    motif = {"title": "关闭", "text": ""}
+    if motifs:
+        item = motifs[0]
+        motif = {key: item[key] for key in ("id", "title", "text", "effective_text") if key in item}
+        motif["weight"] = item.get("weight", 1)
+    return {"version": 2, "people_count": len(people), "actors": actors, "motif": motif, "draw": draws,
+            "character_mode": cast["character_mode"], "clothing_mode": cast["clothing_mode"],
+            "motif_source_mode": cast["motif_mode"], "strip_character_clothing": cast["strip_character_clothing"],
+            "extra_prompt": str(settings.get("extra_prompt") or "").strip()}
 
 
 def resolve(settings: dict, seed: int, sources: dict[str, list], session: DrawSession | None = None,
@@ -417,17 +635,9 @@ def resolve(settings: dict, seed: int, sources: dict[str, list], session: DrawSe
     session = session or DrawSession(session_seed=seed)
     cast = settings["krea_cast"]
     if (regeneration or {}).get("mode") == "content_redraw":
-        recipe = copy.deepcopy(_recipe(regeneration["original_selection"]))
-        token = regeneration["redraw_sections"][0]
-        section, index = _redraw_spec(recipe, token)
-        chosen, metadata = _draw(section, sources[section], 1, session, scope_suffix="." + token)
-        if section == "motif":
-            recipe["motif"] = _motif(chosen[0])
-        elif section == "character":
-            recipe["actors"][index]["character"] = _character(chosen[0])
-        else:
-            recipe["actors"][index]["outfit"] = _outfit(chosen[0])
-        recipe.setdefault("draw", {})[token] = metadata
+        raise WorkflowError("Krea 随机台不支持单项重抽")
+    if cast.get("version") == 2:
+        recipe = _card_recipe(cast, sources, session, settings)
     else:
         count = cast["people_count"]
         people, character_draw = _draw("character", sources["character"], count, session)

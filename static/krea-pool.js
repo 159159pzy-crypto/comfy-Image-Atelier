@@ -122,24 +122,11 @@ async function fetchAllKreaPromptPoolItems(query = ui.kreaPoolSearch.value.trim(
   }
   return { items, count: first.count, poolCount: first.pool_count };
 }
-async function openKreaPromptPool() {
-  if (currentProfile() !== "krea2") return;
-  ui.kreaPoolDrawer.removeAttribute("inert"); ui.kreaPoolDrawer.classList.add("open");
-  ui.kreaPoolDrawer.setAttribute("aria-hidden", "false");
-  ui.kreaPoolBackdrop.classList.remove("closing");
-  animatePoolSurface(ui.kreaPoolDrawer, ui.kreaPoolBackdrop, true);
-  setKreaSidebarOpen(false); ui.kreaPoolSearch.focus({ preventScroll: true });
-  if (typeof ensurePoolReconciled === "function") {
-    try { await ensurePoolReconciled("krea2", "prompt"); }
-    catch (error) { toast(poolMutationError(error, { model_profile: "krea2", section: "prompt" })); return; }
-  }
-  if (currentProfile() === "krea2" && ui.kreaPoolDrawer.classList.contains("open")) await loadKreaPromptPool();
-}
 function closeKreaPromptPool() {
   invalidateKreaPoolSelection();
   setKreaSidebarOpen(false); ui.kreaPoolDrawer.classList.remove("open");
   ui.kreaPoolDrawer.setAttribute("inert", "");
-  ui.openKreaPromptPool.focus({ preventScroll: true });
+  ui.model_profile?.focus({ preventScroll: true });
   ui.kreaPoolDrawer.setAttribute("aria-hidden", "true");
   animatePoolSurface(ui.kreaPoolDrawer, ui.kreaPoolBackdrop, false);
 }
@@ -149,7 +136,9 @@ function setKreaSidebarOpen(open) {
   ui.toggleKreaPoolSidebar.setAttribute("aria-expanded", String(open));
 }
 async function loadKreaPromptPool({ page = kreaPoolPage, throwOnError = false } = {}) {
-  if (currentProfile() !== "krea2") { renderKreaPromptPool(); return; }
+  if (currentProfile() !== "krea2" || (typeof kreaCastActive === "function" && kreaCastActive())) {
+    renderKreaPromptPool(); return;
+  }
   const requestId = ++kreaPromptPoolRequest, context = kreaSelectionContext();
   kreaPoolView.resultContext = null; updateKreaSelectionButtons();
   try {
@@ -179,10 +168,9 @@ async function loadKreaPromptPool({ page = kreaPoolPage, throwOnError = false } 
 }
 function renderKreaPromptPool() {
   const enabled = currentProfile() === "krea2", selected = new Set(kreaPromptPoolSelection), selectedCount = kreaSelectedCount();
-  ui.kreaPromptPoolControls.hidden = !enabled || (typeof kreaCastActive === "function" && kreaCastActive()); ui.animaPromptPoolControls.hidden = enabled;
+  ui.animaPromptPoolControls.hidden = enabled;
   if (typeof renderKreaCast === "function") renderKreaCast();
   ui.krea_prompt_pool_enabled.disabled = !enabled || !Number(kreaPromptPool.count || 0) || (kreaPromptPoolSelection.length > 0 && !selectedCount);
-  ui.kreaPromptPoolCount.textContent = `${kreaPromptPool.count || 0} 项 · 已选 ${selectedCount}`;
   ui.kreaPoolMeta.textContent = `${kreaPoolQueryCount} 项匹配 · ${selectedCount} 项已选`;
   ui.kreaPoolSelectionLabel.textContent = `已选择 ${selectedCount} 项${kreaPromptPoolExcluded.length ? ` · 已排除 ${kreaPromptPoolExcluded.length} 项` : ""}`;
   ui.kreaPoolPageLabel.textContent = `${kreaPoolPage} / ${Math.max(1, kreaPoolPages)}`;
@@ -562,7 +550,6 @@ function initializeKreaPromptPool() {
   const on = (id, event, fn) => ui[id].addEventListener(event, fn);
   on("kreaDrawPreview", "click", () => inspectKreaDraw(false));
   on("kreaDrawCoverage", "click", () => inspectKreaDraw(true));
-  on("openKreaPromptPool", "click", openKreaPromptPool);
   for (const id of ["closeKreaPool", "confirmKreaPool", "kreaPoolBackdrop"]) on(id, "click", closeKreaPromptPool);
   on("toggleKreaPoolSidebar", "click", () => setKreaSidebarOpen(!ui.kreaPoolSidebar.classList.contains("mobile-open")));
   matchMedia("(max-width: 620px)").addEventListener("change", () => setKreaSidebarOpen(false));

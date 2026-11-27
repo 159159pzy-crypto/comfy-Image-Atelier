@@ -210,19 +210,28 @@ function renderSingleDetail(record) {
   ui.detailPositive.closest("label").firstChild.textContent = "底图最终有效提示词";
   ui.detailNegative.closest("label").firstChild.textContent = data.zeroNegative ? "底图负面提示词 · 编码后条件置零" : "底图负面提示词";
 }
-function resetSingleDetail() {
+function resetSingleDetail(kreaRandom = false) {
   singleDetailLayout(false);
   ui.detailImage.onload = ui.detailImage.onerror = null;
   ui.variantButton.textContent = "再抽变体";
-  singleDetailActions(false);
+  singleDetailActions(false, kreaRandom);
   ui.detailPositive.closest("label").firstChild.textContent = "完整提示词";
   ui.detailNegative.closest("label").firstChild.textContent = "负面提示词";
 }
-function singleDetailActions(single) {
+function singleDetailActions(single, kreaRandom = false) {
+  ui.reproduceImage.textContent = kreaRandom ? "原样复现" : "复现此图";
   for (const input of ui.variantModes.querySelectorAll('input[name="regenerationMode"]')) {
-    input.closest("label").hidden = single && input.value !== "prompt_variant";
-    if (single) input.checked = input.value === "prompt_variant";
+    const label = input.closest("label");
+    const hidden = single ? input.value !== "prompt_variant" : kreaRandom && input.value === "content_redraw";
+    label.hidden = input.disabled = hidden;
+    if (input.value === "prompt_variant") label.querySelector("strong").textContent = kreaRandom ? "同提示词换种子" : "同提示词变体";
+    if (input.value === "settings_reroll") label.querySelector("strong").textContent = kreaRandom ? "按配置整组重抽" : "按此配置再抽";
+    if (hidden && input.checked) {
+      input.checked = false;
+      ui.variantModes.querySelector('input[value="prompt_variant"]').checked = true;
+    }
   }
+  if (single || kreaRandom) ui.redrawSections.hidden = true;
   const description = ui.replayDrawer.querySelector("p");
   description.textContent = single
     ? "使用已保存的最终提示词、图像种子和生成设置重跑；图生图沿用原参考图。资源文件发生变化时可能影响结果。"

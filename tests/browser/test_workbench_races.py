@@ -214,8 +214,8 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
     async def test_krea_cast_create_import_select_and_submit(self):
         await self.resource_fixture([])
         await self.switch_profile("krea2")
-        await self.expect(self.page.locator("#kreaCastMode")).to_have_value("cast")
-        await self.expect(self.page.locator("#kreaCastStatus")).to_contain_text("母题库为空")
+        await self.expect(self.page.locator("#kreaCastAxes .dimension-row")).to_have_count(3)
+        await self.expect(self.page.locator("#kreaCastIssue-motif")).to_contain_text("母题库为空")
         await self.expect(self.page.locator("#startButton")).to_be_disabled()
         await self.page.locator("#openKreaMotifs").click()
         await self.page.locator("#kreaMotifCreate").click()
@@ -234,23 +234,23 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#kreaMotifList")).to_contain_text("画廊")
         await self.page.locator('#kreaMotifsDialog [data-motif-close]').click()
         await self.page.locator("#kreaCastPeopleCount").fill("6")
-        await self.expect(self.page.locator("#kreaCastStatus")).to_contain_text("需要 6 位")
+        await self.expect(self.page.locator("#kreaCastIssue-character")).to_contain_text("需要 6 位")
         await self.page.locator("#kreaCastPeopleCount").fill("1")
         await self.page.locator("#kreaCastCharacters").click()
         await self.expect(self.page.locator("#poolGrid")).to_contain_text("alpha", ignore_case=True)
         await self.page.locator("#confirmPool").click()
-        await self.page.locator("#kreaCastOutfitMode").select_option("original")
-        await self.expect(self.page.locator("#kreaCastClothing")).to_be_hidden()
+        clothing_off = self.page.locator('#kreaCastAxis-clothing [data-mode="off"]')
+        await clothing_off.click()
+        await self.expect(self.page.locator("#kreaCastStripClothing")).to_be_hidden()
         await self.page.reload()
-        await self.expect(self.page.locator("#kreaCastMode")).to_have_value("cast")
-        await self.expect(self.page.locator("#kreaCastOutfitMode")).to_have_value("original")
+        await self.expect(clothing_off).to_have_attribute("aria-pressed", "true")
         await self.page.route("**/api/batches", lambda route: route.fulfill(status=400, json={"error": "captured"}))
         await self.expect(self.page.locator("#startButton")).to_be_enabled()
         async with self.page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/batches")) as submission:
             await self.page.locator("#startButton").click()
         payload = (await submission.value).post_data_json
         self.assertEqual(payload["krea_cast"]["people_count"], 1)
-        self.assertEqual(payload["krea_cast"]["outfit_mode"], "original")
+        self.assertEqual(payload["krea_cast"]["clothing_mode"], "off")
         self.assertFalse(payload["krea_prompt_pool"]["enabled"])
         self.assertEqual(self.comfy.submissions, [])
 
@@ -300,18 +300,17 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         })()""")
         await self.page.reload()
         await self.page.wait_for_function("typeof initialized !== 'undefined' && initialized && currentProfile() === 'krea2'")
-        await self.expect(self.page.locator("#kreaCastMode")).to_have_value("classic")
-        await self.expect(self.page.locator("#openKreaPromptPool")).to_be_visible()
-        await self.expect(self.page.locator("#kreaCastFields")).to_be_hidden()
+        await self.expect(self.page.locator("#kreaCastMode, #openKreaPromptPool")).to_have_count(0)
+        await self.expect(self.page.locator("#kreaCastAxes")).to_be_visible()
+        self.assertEqual(await self.page.evaluate("readSettings().krea_cast.version"), 2)
 
     async def test_legacy_draw_controls_stay_removed_across_all_pool_views(self):
         item = await self.app[MANAGER_KEY].prompt_pools.create_item("krea2", "A blue teapot on a wooden table.")
         await self.switch_profile("krea2")
-        await self.page.locator("#kreaCastMode").select_option("classic")
-        await self.page.locator("#openKreaPromptPool").click()
-        await self.page.locator('#kreaPromptPoolList input[type="checkbox"]').check()
-        await self.expect(self.page.locator("#krea_prompt_pool_enabled")).to_be_checked()
-        await self.page.locator("#confirmKreaPool").click()
+        await self.page.evaluate("""id => {
+          kreaPromptPoolSelection = [id]; ui.krea_prompt_pool_enabled.checked = true;
+          persistNow();
+        }""", item["id"])
         await self.switch_profile("anima")
         # Install old settings before the new document reads its saved drafts.
         await self.page.add_init_script("""(() => {
@@ -355,11 +354,10 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator('[data-manage="pose"]')).to_be_visible()
         await assert_automatic_draws()
         await self.switch_profile("krea2")
-        await self.expect(self.page.locator("#kreaCastMode")).to_have_value("classic")
-        await self.expect(self.page.locator("#krea_prompt_pool_enabled")).to_be_checked()
+        await self.expect(self.page.locator("#kreaCastMode, #openKreaPromptPool")).to_have_count(0)
+        self.assertFalse(await self.page.evaluate("readSettings().krea_prompt_pool.enabled"))
         self.assertEqual(await self.page.evaluate("readSettings().krea_prompt_pool.ids"), [item["id"]])
         await assert_automatic_draws()
-        await self.page.locator("#kreaCastMode").select_option("cast")
         await self.expect(self.page.locator("#openKreaMotifs")).to_be_visible()
         await assert_automatic_draws()
 
