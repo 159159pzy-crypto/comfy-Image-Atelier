@@ -81,6 +81,74 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len({entry["id"] for entry in chosen[:3]}), 3)
         self.assertEqual({entry["id"] for entry in chosen[:3]}, {entry["id"] for entry in chosen[3:]})
 
+    async def test_anima_fixed_seed_reproduces_separate_pose_and_expression_bags(self):
+        body = {"count": 3, "seeds": {"sample_seed": 11, "prompt_seed": 0}, "random_pose": True,
+                "random_expression": True, "pools": {"pose": {"mode": "all", "draw": {"mode": "uniform"}},
+                                                    "expression": {"mode": "all"}}}
+        batches = []
+        for _ in range(2):
+            response = await self.client.post("/api/batches", json=body)
+            self.assertEqual(response.status, 201, await response.text())
+            batch_id = (await response.json())["id"]
+            result = await self.manager.wait()
+            self.assertEqual(result["status"], "completed", result)
+            images = sorted((image for image in (await self.history.list_images())["items"] if image["batch_id"] == batch_id),
+                            key=lambda image: image["sequence"])
+            self.assertEqual([item["prompt_seed"] for item in images], [0] * 3)
+            batches.append([image["resolved_selection"] for image in images])
+        self.assertEqual(batches[0], batches[1])
+        self.assertEqual(len({item["pose"][0]["id"] for item in batches[0][:2]}), 2)
+        self.assertEqual(len({item["expression"][0]["id"] for item in batches[0]}), 3)
+        self.assertEqual({key.split("|")[0] for key in self.manager.draw_store.snapshot()}, {"pose", "expression"})
+
+    async def test_order_only_redraw_preserves_fixed_dimensions_and_rejects_no_alternative(self):
+        self.manager.catalog.set_custom_items([{"section": "clothing", "id": "custom:dress", "title": "Dress", "prompt": "blue dress"}])
+        settings = {"count": 1, "random_clothing": True, "random_clothing_count": 2, "random_background": True,
+                    "pools": {"clothing": {"mode": "all"}, "background": {"mode": "all"}}}
+        response = await self.client.post("/api/batches", json=settings)
+        self.assertEqual(response.status, 201, await response.text())
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        original = (await self.history.list_images())["items"][0]
+        selected = original["resolved_selection"]
+        reversed_ids = [item["id"] for item in reversed(selected["clothing"])]
+        base = f"/api/history/{original['id']}"
+        options = await (await self.client.get(base + "/regeneration-options")).json()
+        self.assertTrue(options["modes"]["content_redraw"]["available"])
+        self.assertTrue(options["sections"]["clothing"]["hasAlternative"])
+        self.assertFalse(options["sections"]["background"]["hasAlternative"])
+        for sections in (["clothing"], ["clothing", "background"]):
+            response = await self.client.post(base + "/regenerate", json={"mode": "content_redraw", "count": 3, "sections": sections})
+            self.assertEqual(response.status, 201, await response.text())
+            batch_id = (await response.json())["id"]
+            self.assertEqual((await self.manager.wait())["status"], "completed")
+            results = [row["resolved_selection"] for row in (await self.history.list_images())["items"] if row["batch_id"] == batch_id]
+            self.assertEqual(len(results), 3)
+            for result in results:
+                self.assertEqual([entry["id"] for entry in result["clothing"]], reversed_ids)
+                self.assertEqual(result["background"], selected["background"])
+            recent, = self.manager.draw_store.snapshot().values()
+            self.assertEqual(recent[-1], reversed_ids[-1])
+        before = self.manager.draw_store.snapshot()
+        response = await self.client.post(base + "/regenerate", json={"mode": "content_redraw", "count": 1, "sections": ["background"]})
+        self.assertEqual(response.status, 400)
+        self.assertIn("无可用替代组合", (await response.json())["error"])
+        self.assertEqual(self.manager.draw_store.snapshot(), before)
+
+    async def test_singleton_redraw_unavailable_and_creates_no_batch(self):
+        response = await self.client.post("/api/batches", json={"count": 1, "random_background": True,
+                                                                "pools": {"background": {"mode": "all"}}})
+        self.assertEqual(response.status, 201, await response.text())
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        original = (await self.history.list_images())["items"][0]
+        base = f"/api/history/{original['id']}"
+        options = await (await self.client.get(base + "/regeneration-options")).json()
+        self.assertFalse(options["modes"]["content_redraw"]["available"])
+        self.assertFalse(options["sections"]["background"]["hasAlternative"])
+        response = await self.client.post(base + "/regenerate", json={"mode": "content_redraw", "count": 1, "sections": ["background"]})
+        self.assertEqual(response.status, 400)
+        self.assertEqual(len(self.fixture.comfy.submissions), 1)
+        self.assertEqual(self.manager.draw_store.snapshot(), {})
+
     async def test_queued_single_variant_preserves_count_and_rejects_over_limit(self):
         original = await self.original()
         self.fixture.comfy.block = asyncio.Event()

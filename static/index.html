@@ -111,10 +111,6 @@
           <div id="kreaPromptPoolControls" class="krea-prompt-pool" hidden>
             <div class="section-heading"><h3>Krea 2 自然语言池</h3><span id="kreaPromptPoolCount">0 项</span></div>
             <label class="switch-row"><span><strong>随机抽取自然语言提示词</strong><small>未选择词条时使用整池，排除项跳过</small></span><input id="krea_prompt_pool_enabled" type="checkbox"></label>
-            <div class="parameter-grid">
-              <label class="field"><span>抽选方式</span><select id="krea_prompt_pool_mode"><option value="bag">洗牌袋（每轮不重复）</option><option value="uniform">完全随机（可能重复）</option></select></label>
-              <label class="field"><span>避开最近抽取</span><input id="krea_prompt_pool_avoid" type="number" min="0" max="500" step="1" value="0"></label>
-            </div>
             <button id="openKreaPromptPool" class="button ghost" type="button">管理自然语言池 <span aria-hidden="true">→</span></button>
           </div>
         </section>

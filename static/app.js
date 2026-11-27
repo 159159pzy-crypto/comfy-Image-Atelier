@@ -70,8 +70,6 @@ const ui = Object.fromEntries(
     "animaPromptPoolControls",
     "kreaPromptPoolControls",
     "krea_prompt_pool_enabled",
-    "krea_prompt_pool_mode",
-    "krea_prompt_pool_avoid",
     "kreaPromptPoolFile",
     "kreaPromptPoolText",
     "kreaPromptImportFormat",
@@ -895,10 +893,28 @@ async function normalizeSettingsPayload(settings) {
 function defaultPools() {
   return normalizeAnimaPools({});
 }
+// Browser drafts can contain inactive profiles and nested copies of their original settings.
+function discardLegacyPoolField(key, value) {
+  if (key === "kreaPromptPoolMode" || key === "kreaPromptPoolAvoid") return undefined;
+  if (!value || typeof value !== "object") return value;
+  if (key === "krea_prompt_pool") delete value.draw;
+  if (key === "pools" || key === "krea_cast") {
+    const sections = key === "pools" ? SECTIONS : ["character_pool", "clothing_pool", "motif_pool"];
+    for (const section of sections) {
+      if (value[section] && typeof value[section] === "object") delete value[section].draw;
+    }
+  }
+  return value;
+}
+function copyPoolSettings(value) {
+  return JSON.parse(JSON.stringify(value), discardLegacyPoolField);
+}
 function normalizeAnimaPools(pools) {
   return Object.fromEntries(SECTIONS.map(section => {
     const selection = clone(pools?.[section] || {});
-    return [section, { mode: "include", ids: [], excluded_ids: [], ...selection, draw: normalizeDrawPolicy(selection.draw, "uniform") }];
+    delete selection.draw;
+    if (selection.mode !== "all") selection.ids = [...includedPoolIds(selection)];
+    return [section, { mode: "include", ids: [], excluded_ids: [], ...selection }];
   }));
 }
 function currentView() {
@@ -953,7 +969,7 @@ function normalizeProfileId(value) {
 const pipelineContractState = { source: {}, version: 5, persistenceBlocked: false };
 function currentPipelineVersion() { return pipelineContractState.version; }
 async function canonicalizeWorkflowSettings(settings) {
-  const input = { ...settings };
+  const input = copyPoolSettings(settings);
   delete input.resource_replacements;
   const payload = await request("/api/settings/normalize", { method: "POST", body: JSON.stringify({ settings: input }) });
   if (!payload?.settings || typeof payload.settings !== "object") throw new Error("设置校验未返回有效参数");
@@ -1043,33 +1059,14 @@ function currentProfile(catalogSection = null) {
   if (catalogSection && typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(catalogSection)) return "anima";
   return normalizeProfileId(activeProfileId || ui.model_profile?.value || defaults?.model_profile || "anima");
 }
-function normalizeDrawPolicy(draw, defaultMode = "bag") {
-  return {
-    mode: ["bag", "uniform"].includes(draw?.mode) ? draw.mode : defaultMode,
-    avoid_recent: Number.isInteger(draw?.avoid_recent) ? Math.max(0, Math.min(500, draw.avoid_recent)) : 0,
-  };
-}
-function readKreaDraw() {
-  return normalizeDrawPolicy({ mode: ui.krea_prompt_pool_mode?.value, avoid_recent: Number(ui.krea_prompt_pool_avoid?.value) });
-}
-function setKreaDraw(draw) {
-  const policy = normalizeDrawPolicy(draw);
-  if (ui.krea_prompt_pool_mode) ui.krea_prompt_pool_mode.value = policy.mode;
-  if (ui.krea_prompt_pool_avoid) {
-    ui.krea_prompt_pool_avoid.value = policy.avoid_recent;
-    ui.krea_prompt_pool_avoid.disabled = policy.mode === "uniform";
-  }
-}
 function saveCurrentProfileDraft() {
   if (!ui.model_profile) return;
-  const draw = readKreaDraw();
   profileDrafts[currentProfile()] = {
     ...clone(profileDraftFromDraft()),
     ...(currentProfile() === "krea2" && draft.krea_cast ? { krea_cast: clone(draft.krea_cast) } : {}),
     kreaPromptPoolEnabled: Boolean(currentProfile() === "krea2" && ui.krea_prompt_pool_enabled?.checked),
     kreaPromptPoolSelection: [...kreaPromptPoolSelection],
     kreaPromptPoolExcluded: [...kreaPromptPoolExcluded],
-    kreaPromptPoolMode: draw.mode, kreaPromptPoolAvoid: draw.avoid_recent,
     extra_prompt: ui.extra_prompt?.value || "",
     ...profileSamplingState(),
   };
@@ -1115,15 +1112,10 @@ function restoreProfileDraft(profile, settings = {}, { preferStored = true } = {
     draft.managedTriggers = [];
     draft.modes = Object.fromEntries(SECTIONS.map((section) => [section, "off"]));
   }
-  const poolPolicy = normalizeDrawPolicy({
-    mode: (preferStored ? stored?.kreaPromptPoolMode : undefined) ?? settings.krea_prompt_pool?.draw?.mode,
-    avoid_recent: (preferStored ? stored?.kreaPromptPoolAvoid : undefined) ?? settings.krea_prompt_pool?.draw?.avoid_recent,
-  });
   profileDrafts[normalizeProfileId(profile)] = {
     ...(draft.krea_cast ? { krea_cast: clone(draft.krea_cast) } : {}),
-    kreaPromptPoolMode: poolPolicy.mode, kreaPromptPoolAvoid: poolPolicy.avoid_recent,
     pipeline_version: (preferStored ? stored?.pipeline_version : undefined) ?? settings.pipeline_version ?? 2,
-    sourceSettings: clone((preferStored ? stored?.sourceSettings : null) || settings.sourceSettings || settings),
+    sourceSettings: copyPoolSettings((preferStored ? stored?.sourceSettings : null) || settings.sourceSettings || settings),
     ...clone(profileDraftFromDraft()),
     kreaPromptPoolEnabled: Boolean((preferStored ? stored?.kreaPromptPoolEnabled : undefined) ?? settings.krea_prompt_pool?.enabled),
     kreaPromptPoolExcluded: [...((preferStored ? stored?.kreaPromptPoolExcluded : null) || settings.krea_prompt_pool?.excluded_ids || [])],
@@ -1164,7 +1156,6 @@ function switchProfileDraft(nextProfile, { applyDefaults = true } = {}) {
   kreaPromptPoolExcluded = [...(selectedState.kreaPromptPoolExcluded || [])];
   kreaPromptPoolSelection = [...(selectedState.kreaPromptPoolSelection || [])];
   ui.krea_prompt_pool_enabled.checked = Boolean(selectedState.kreaPromptPoolEnabled);
-  setKreaDraw({ mode: selectedState.kreaPromptPoolMode, avoid_recent: selectedState.kreaPromptPoolAvoid });
   pipelineContractState.version = Number(selectedState.pipeline_version ?? 2);
   pipelineContractState.source = clone(selectedState.sourceSettings || selectedState);
   ensureSelectValue(ui.model_name, selectedState.model_name || profileConfig(next).model_name || "");
@@ -1193,7 +1184,7 @@ function switchProfileDraft(nextProfile, { applyDefaults = true } = {}) {
   schedulePersist();
 }
 function normalizeSettings(raw) {
-  const merged = { ...defaults, ...raw };
+  const merged = copyPoolSettings({ ...defaults, ...raw });
   merged.zero_negative = raw?.zero_negative === true;
   const legacyModelProfile = /krea2/i.test(String(raw?.model_name || "")) ? "krea2" : null;
   merged.model_profile = normalizeProfileId(raw?.model_profile ?? legacyModelProfile ?? defaults?.model_profile ?? "anima");
@@ -1203,7 +1194,6 @@ function normalizeSettings(raw) {
   const kreaRaw = raw?.krea_prompt_pool || defaults?.krea_prompt_pool || {};
   merged.krea_prompt_pool = {
     enabled: Boolean(kreaRaw.enabled),
-    draw: normalizeDrawPolicy(kreaRaw.draw),
     excluded_ids: Array.isArray(kreaRaw.excluded_ids) ? [...new Set(kreaRaw.excluded_ids.map(String))] : [],
     ids: Array.isArray(kreaRaw.ids) ? [...new Set(kreaRaw.ids.map((value) => String(value)))] : [],
   };
@@ -1361,7 +1351,7 @@ function invalidateResourceInventories() {
 
 function applySettings(raw, { useProfileDraft = false, preservePromptProcessing = false, preservePoolDraft = false } = {}) {
   const keptPools = preservePoolDraft ? clone({ krea_cast: draft.krea_cast, modes: draft.modes, counts: draft.counts, fixed: draft.fixed, pools: draft.pools,
-    kreaEnabled: ui.krea_prompt_pool_enabled.checked, kreaIds: kreaPromptPoolSelection, kreaExcluded: kreaPromptPoolExcluded, kreaDraw: readKreaDraw() }) : null;
+    kreaEnabled: ui.krea_prompt_pool_enabled.checked, kreaIds: kreaPromptPoolSelection, kreaExcluded: kreaPromptPoolExcluded }) : null;
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
   invalidatePromptNormalization();
   const settings = normalizeSettings(raw || defaults || {});
@@ -1376,7 +1366,6 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   clearNormalizationUndo();
   if (ui.promptRuleDialog?.open) { clearPromptRuleEditor(); void loadPromptRules(); }
   if (typeof sharedFavoritesResetModel === "function") sharedFavoritesResetModel();
-  setKreaDraw(settings.krea_prompt_pool?.draw);
   ui.krea_prompt_pool_enabled.checked = Boolean(settings.krea_prompt_pool?.enabled);
   kreaPromptPoolExcluded = [...(settings.krea_prompt_pool?.excluded_ids || [])];
   kreaPromptPoolSelection = [...(settings.krea_prompt_pool?.ids || [])];
@@ -1401,9 +1390,6 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
       draft[key] = clone(keptPools[key]);
       profileDrafts[settings.model_profile][key] = clone(keptPools[key]);
     }
-    setKreaDraw(keptPools.kreaDraw);
-    profileDrafts[settings.model_profile].kreaPromptPoolMode = keptPools.kreaDraw.mode;
-    profileDrafts[settings.model_profile].kreaPromptPoolAvoid = keptPools.kreaDraw.avoid_recent;
     ui.krea_prompt_pool_enabled.checked = keptPools.kreaEnabled;
     kreaPromptPoolExcluded = [...keptPools.kreaExcluded];
     profileDrafts[settings.model_profile].kreaPromptPoolExcluded = [...keptPools.kreaExcluded];
@@ -1414,7 +1400,6 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   if (typeof refreshPoolSelectionTotals === "function") void refreshPoolSelectionTotals();
   const storedProfileState = profileDrafts[settings.model_profile];
   if (useProfileDraft && storedProfileState) {
-    setKreaDraw({ mode: storedProfileState.kreaPromptPoolMode, avoid_recent: storedProfileState.kreaPromptPoolAvoid });
     ui.krea_prompt_pool_enabled.checked = Boolean(storedProfileState.kreaPromptPoolEnabled);
     kreaPromptPoolExcluded = [...(storedProfileState.kreaPromptPoolExcluded || [])];
     kreaPromptPoolSelection = [...(storedProfileState.kreaPromptPoolSelection || [])];
@@ -1461,7 +1446,6 @@ function readSettings() {
     vae_name: ui.vae_name?.value ?? pipelineContractState.source.vae_name,
     krea_prompt_pool: {
       enabled: currentProfile() === "krea2" && ui.krea_prompt_pool_enabled.checked,
-      draw: readKreaDraw(),
       ids: currentProfile() === "krea2" ? [...(readKreaPoolSelection().ids || [])] : [],
       excluded_ids: currentProfile() === "krea2" ? [...kreaPromptPoolExcluded] : [],
     },
@@ -1476,7 +1460,7 @@ function readSettings() {
     settings[`fixed_${section}`] = draft.modes[section] === "fixed" ? draft.fixed[section] || "" : "";
   }
   if (currentProfile() === "krea2" && draft.krea_cast) {
-    settings.krea_cast = clone(draft.krea_cast);
+    settings.krea_cast = kreaCastSettings(draft.krea_cast);
     if (settings.krea_cast.enabled) settings.krea_prompt_pool.enabled = false;
   } else {
     delete settings.krea_cast;
@@ -1548,7 +1532,7 @@ async function loadStoredDraft() {
     }
     if (payload.version === 1 && isLegacyDefaultLoras(settings.loras)) settings.loras = [];
     settings = await canonicalizeWorkflowSettings(settings);
-    profileDrafts = payload.profileDrafts && typeof payload.profileDrafts === "object" ? clone(payload.profileDrafts) : {};
+    profileDrafts = payload.profileDrafts && typeof payload.profileDrafts === "object" ? copyPoolSettings(payload.profileDrafts) : {};
     applySettings(settings, { useProfileDraft: true });
     ui.draftStatus.textContent = `已恢复草稿 ${formatSavedTime(payload.savedAt)}`;
     return true;
@@ -1577,7 +1561,7 @@ function selectedCount(section) {
   if (stats?.selectionKey === JSON.stringify(selection)) return stats.selectedTotal;
   return selection.mode === "all"
     ? Math.max(0, Number(config.catalog?.counts?.[section] || 0) - new Set(selection.excluded_ids).size)
-    : new Set(selection.ids).size;
+    : includedPoolIds(selection).size;
 }
 
 async function refreshPoolSelectionTotals({ throwOnError = false } = {}) {
@@ -1782,14 +1766,9 @@ function createDimensionCard(section) {
   article.className = "dimension-row"; article.dataset.section = section;
   article.innerHTML = `<div class="dimension-heading"><div><span class="dimension-icon">${meta.label.slice(0, 1)}</span><strong>${meta.label}</strong><small></small></div><button class="manage-pool" type="button" data-manage="${section}">管理池 <span aria-hidden="true">→</span></button></div>
     <div class="dimension-mode" role="group" aria-label="${meta.label}模式"><span class="dimension-mode-thumb" aria-hidden="true"></span><button type="button" data-mode="off">关闭</button><button type="button" data-mode="pool">随机池</button><button type="button" data-mode="fixed">固定</button></div>
-    <div class="dimension-body"><label class="draw-count"><span>抽取数量</span><input type="number" min="1" max="${section === "expression" ? 1 : 5}" step="1" data-count="${section}"></label><label class="dimension-draw"><span>抽选方式</span><select data-draw-mode="${section}"><option value="uniform">均衡（默认）</option><option value="bag">洗牌袋</option></select></label><span class="mode-note"></span></div>
+    <div class="dimension-body"><label class="draw-count"><span>抽取数量</span><input type="number" min="1" max="${section === "expression" ? 1 : 5}" step="1" data-count="${section}"></label><span class="mode-note"></span></div>
     <label class="field dimension-fixed"><span>固定提示词</span><textarea rows="1" data-fixed="${section}" placeholder="留空则不加入"></textarea></label>`;
   article.querySelectorAll("[data-mode]").forEach(button => button.addEventListener("click", () => setDimensionMode(section, button.dataset.mode)));
-  article.querySelector("[data-draw-mode]").addEventListener("change", event => {
-    const selection = draft.pools[section];
-    selection.draw = normalizeDrawPolicy({ ...selection.draw, mode: event.target.value }, "uniform");
-    schedulePersist();
-  });
   article.querySelector("[data-count]").addEventListener("input", event => {
     draft.counts[section] = Math.max(1, Math.min(5, Number(event.target.value || 1)));
     schedulePersist(); updatePoseConflict();
@@ -1829,9 +1808,6 @@ function renderDimensions({ immediate = false } = {}) {
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
     const note = article.querySelector(".mode-note"), noteText = mode === "pool" ? `${selected} 项候选` : mode === "fixed" ? "使用固定提示词" : "不加入提示词";
     if (note.textContent !== noteText) note.textContent = noteText;
-    const drawMode = article.querySelector("[data-draw-mode]");
-    drawMode.value = draft.pools[section]?.draw?.mode || "uniform";
-    drawMode.disabled = mode !== "pool";
     const countInput = article.querySelector("[data-count]");
     if (countInput.value !== String(count) && (immediate || document.activeElement !== countInput)) countInput.value = count;
     countInput.disabled = mode !== "pool" || section === "expression";
@@ -4116,6 +4092,10 @@ function updateVariantDrawer() {
   const issues = regenerationOptions?.modes?.[mode]?.resourceIssues ?? regenerationOptions?.resourceIssues ?? [];
   const reasons = [...regenerationReasons(mode)];
   if (mode === "content_redraw") {
+    if (sections.length && sections.every(section => SECTIONS.includes(section) && regenerationOptions?.sections?.[section]?.hasAlternative === false)) {
+      const reason = "所选维度无可用替代组合";
+      if (!reasons.includes(reason)) reasons.push(reason);
+    }
     for (const [section, value] of Object.entries(regenerationOptions?.sections || {})) {
       if (value.random && !sections.includes(section) && value.canPreserve === false)
         reasons.push(value.preserveReason || `请同时重抽 ${section}：缺少可靠的历史快照`);
@@ -4169,11 +4149,25 @@ async function submitRegeneration(mode, count = 1, sections = []) {
   }
 }
 
+function includedPoolIds(selection) {
+  const included = new Set(selection.ids);
+  for (const id of selection.excluded_ids || []) included.delete(id);
+  return included;
+}
+function setPoolItemsSelected(selection, ids, checked) {
+  const changed = new Set(ids);
+  if (checked) selection.excluded_ids = selection.excluded_ids.filter(id => !changed.has(id));
+  if (selection.mode === "all") {
+    if (!checked) selection.excluded_ids = [...new Set([...selection.excluded_ids, ...changed])];
+  } else {
+    selection.ids = checked ? [...new Set([...selection.ids, ...changed])] : selection.ids.filter(id => !changed.has(id));
+  }
+}
 function selectionHas(section, id) {
   const picker = characterPickerSession();
   if (picker) return picker.alreadyBound.has(id) || picker.selection.ids.includes(id);
   const selection = poolBrowserSelection(section);
-  return selection.mode === "all" ? !selection.excluded_ids.includes(id) : selection.ids.includes(id);
+  return !selection.excluded_ids.includes(id) && (selection.mode === "all" || selection.ids.includes(id));
 }
 function toggleSelection(section, id, checked) {
   if (section !== activeSection || poolResultContext !== poolSelectionContext()) return;
@@ -4182,13 +4176,7 @@ function toggleSelection(section, id, checked) {
     try { picker.toggle(id, checked); } catch (error) { toast(error.message); renderPoolItems(); return; }
     return poolSelectionChanged();
   }
-  const selection = poolBrowserSelection(section);
-  if (selection.mode === "all")
-    selection.excluded_ids = checked
-      ? selection.excluded_ids.filter((value) => value !== id)
-      : [...new Set([...selection.excluded_ids, id])];
-  else if (checked) selection.ids = [...new Set([...selection.ids, id])];
-  else selection.ids = selection.ids.filter((value) => value !== id);
+  setPoolItemsSelected(poolBrowserSelection(section), [id], checked);
   return poolSelectionChanged();
 }
 
@@ -4263,8 +4251,7 @@ async function selectFilteredPool() {
     const picker = characterPickerSession();
     if (picker) { picker.append([...ids]); await poolSelectionChanged(); return; }
     const selection = poolBrowserSelection(operation.section);
-    if (selection.mode === "all") selection.excluded_ids = selection.excluded_ids.filter(id => !ids.has(id));
-    else selection.ids = [...new Set([...selection.ids, ...ids])];
+    setPoolItemsSelected(selection, ids, true);
     await poolSelectionChanged();
   } catch (error) {
     if (current()) toast(`选择筛选结果失败：${error.message}`);
@@ -5240,7 +5227,7 @@ function updatePoseConflict() {
     ui.poseConflict.hidden = true;
     return;
   }
-  const selected = selection.ids.map((id) => poseItemCache.get(id)).filter(Boolean);
+  const selected = [...includedPoolIds(selection)].map((id) => poseItemCache.get(id)).filter(Boolean);
   const groups = new Map();
   for (const item of selected)
     for (const slot of item.conflict_slots || []) {
@@ -5680,15 +5667,7 @@ function selectCurrentPage(checked) {
     } catch (error) { toast(error.message); return; }
     return poolSelectionChanged();
   }
-  for (const item of poolItems) {
-    const selection = poolBrowserSelection(activeSection);
-    if (selection.mode === "all")
-      selection.excluded_ids = checked
-        ? selection.excluded_ids.filter((value) => value !== item.id)
-        : [...new Set([...selection.excluded_ids, item.id])];
-    else if (checked) selection.ids = [...new Set([...selection.ids, item.id])];
-    else selection.ids = selection.ids.filter((value) => value !== item.id);
-  }
+  setPoolItemsSelected(poolBrowserSelection(activeSection), poolItems.map(item => item.id), checked);
   return poolSelectionChanged();
 }
 

@@ -272,8 +272,11 @@ test('the real generation gate reads the shared resolver instead of the old prof
   assert.equal(h.elements.get('resourceIssue_seedvr2').textContent, 'missing Seed VAE');
 });
 test('draft normalization keeps provenance locally without passing editor-only fields into strict validation', async () => {
-  const h = setup(); const start = app.indexOf('async function canonicalizeWorkflowSettings(');
-  vm.runInContext(app.slice(start, app.indexOf('\n}', start) + 2), h.ctx);
+  const h = setup();
+  for (const declaration of ['function discardLegacyPoolField(', 'function copyPoolSettings(', 'async function canonicalizeWorkflowSettings(']) {
+    const start = app.indexOf(declaration);
+    vm.runInContext(app.slice(start, app.indexOf('\n}', start) + 2), h.ctx);
+  }
   const normalized = h.ctx.canonicalizeWorkflowSettings({ model_name: 'chosen', resource_replacements: [seedReplacement] });
   assert.deepEqual(h.pending[0].body, { settings: { model_name: 'chosen' } });
   h.pending[0].resolve({ settings: { model_name: 'chosen', pipeline_version: 5 } });

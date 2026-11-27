@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import json
-import random
 import sqlite3
-from dataclasses import replace
 from typing import Any
 
-from .draw import DrawPolicy, DrawSession
+from .draw import DrawSession
 from .prompt_pools import PromptPoolStore
 from .workflow import WorkflowError
 
@@ -26,25 +24,18 @@ def eligible_records(store: PromptPoolStore, pool: dict, *, allow_empty: bool = 
 
 
 def choose_record(
-    candidates: list[dict], *, pool: dict, prompt_seed: int, session: DrawSession | None,
+    candidates: list[dict], *, prompt_seed: int, session: DrawSession | None,
 ) -> tuple[dict, dict]:
-    policy = DrawPolicy.parse(pool.get("draw"), path="krea_prompt_pool.draw", default_mode="bag")
-    if policy.mode == "uniform":
-        chosen = random.Random(prompt_seed).choice(candidates)
-        return chosen, {"mode": "uniform"}
     weights = {item["id"]: item["weight"] for item in candidates if item.get("weight", 1) != 1}
-    if weights:
-        policy = replace(policy, weights=weights)
     session = session or DrawSession(session_seed=prompt_seed)
-    chosen = session.pick(candidates, key=lambda item: item["id"], policy=policy, scope=SCOPE, repeat_seed=prompt_seed)
+    chosen = session.pick(candidates, key=lambda item: item["id"], weights=weights, scope=SCOPE)
     return chosen, session.last_draw(SCOPE)
 
 
-def preview(candidates: list[dict], *, pool: dict, session: DrawSession) -> dict[str, Any]:
-    seeds = random.Random(session.session_seed)
+def preview(candidates: list[dict], *, session: DrawSession) -> dict[str, Any]:
     items = []
     for _ in range(5):
-        record, meta = choose_record(candidates, pool=pool, prompt_seed=seeds.randrange(2**31), session=session)
+        record, meta = choose_record(candidates, prompt_seed=session.session_seed, session=session)
         items.append({**record, "draw": meta})
     return {"items": items, "session_seed": session.session_seed}
 

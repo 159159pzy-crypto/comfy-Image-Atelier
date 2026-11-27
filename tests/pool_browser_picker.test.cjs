@@ -35,7 +35,7 @@ function harness({ items = ['a', 'b', 'c'], profile = 'anima', request } = {}) {
     },
   });
   vm.runInContext(browserSource, ctx);
-  for (const name of ['characterPickerSession', 'poolBrowserProfile', 'poolBrowserSelection', 'poolBrowserCount', 'persistPoolView',
+  for (const name of ['includedPoolIds', 'setPoolItemsSelected', 'characterPickerSession', 'poolBrowserProfile', 'poolBrowserSelection', 'poolBrowserCount', 'persistPoolView',
     'selectedCount', 'selectionHas', 'poolQueryBody', 'invalidatePoolContext', 'poolSelectionContext', 'poolSelectionQuery',
     'updatePoolSelectionControls', 'poolSelectionChanged', 'selectFilteredPool', 'setPoolMoreSelection', 'useEntirePool',
     'clearPoolSelection', 'loadPool', 'toggleSelection', 'selectCurrentPage']) {

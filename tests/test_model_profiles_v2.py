@@ -1,6 +1,5 @@
 import copy
 import json
-import random
 import sys
 import tempfile
 import unittest
@@ -404,19 +403,32 @@ class KreaDrawTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(ids[10:])), 2)
         self.assertTrue(all(left != right for left, right in zip(ids, ids[1:])))
 
-    async def test_krea_fixed_prompt_seed_returns_same_text(self):
+    async def test_krea_fixed_seed_replays_the_batch_order_and_exports_recent_draws(self):
+        self.manager.draw_store = DrawStateStore(self.store.path.parent / "draws.json")
         with patch("anima_webui.runner.secrets.randbits") as entropy:
-            await self.manager.start({**self.settings, "count": 5}, seeds={"sample_seed": 1, "prompt_seed": 0})
-            result = await self.manager.wait()
-        self.assertEqual(result["status"], "completed", result)
+            for _ in range(2):
+                await self.manager.start({**self.settings, "count": 12}, seeds={"sample_seed": 1, "prompt_seed": 0})
+                result = await self.manager.wait()
+                self.assertEqual(result["status"], "completed", result)
         entropy.assert_not_called()
-        self.assertEqual(len({item["resolved_prompt"] for item in self.comfy.submissions}), 1)
+        ids = [sub["resolved_selection"]["krea_prompt_pool"][0]["id"] for sub in self.comfy.submissions]
+        expected = {record["id"] for record in self.records}
+        self.assertEqual(set(ids[:5]), expected)
+        self.assertEqual(set(ids[5:10]), expected)
+        self.assertEqual(len(set(ids[10:12])), 2)
+        self.assertEqual(ids[:12], ids[12:])
+        self.assertEqual([sub["prompt_seed"] for sub in self.comfy.submissions], [0] * 24)
+        recent, = self.manager.draw_store.snapshot().values()
+        self.assertEqual(recent[-1], ids[-1])
 
-    def test_krea_uniform_mode_matches_legacy_choice(self):
-        self.settings["krea_prompt_pool"]["draw"] = {"mode": "uniform", "avoid_recent": 100}
+    def test_legacy_uniform_settings_use_the_same_shuffle_bag(self):
+        self.settings["krea_prompt_pool"]["draw"] = {"mode": "uniform", "avoid_recent": 0}
         session = DrawSession(session_seed=17)
-        for seed in range(15):
-            self.assertEqual(self.pick(seed, session), random.Random(seed).choice(self.records)["id"])
+        legacy = [self.pick(17, session) for _ in self.records]
+        self.assertEqual(len(set(legacy)), len(self.records))
+        del self.settings["krea_prompt_pool"]["draw"]
+        session = DrawSession(session_seed=17)
+        self.assertEqual([self.pick(17, session) for _ in self.records], legacy)
 
     def test_krea_bag_is_independent_of_pool_file_order(self):
         def sequence():
@@ -439,8 +451,8 @@ class KreaDrawTests(unittest.IsolatedAsyncioTestCase):
         path = self.store.path.parent / "recent.json"
         self.manager.draw_store = DrawStateStore(path)
         pool = self.settings["krea_prompt_pool"]
-        pool.update({"excluded_ids": [self.records[-1]["id"]], "draw": {"mode": "bag", "avoid_recent": 2}})
-        settings = {**self.settings, "count": 2}
+        pool["excluded_ids"] = [self.records[-1]["id"]]
+        settings = {**self.settings, "count": 1}
         with patch("anima_webui.runner.secrets.randbits", return_value=17):
             for _ in range(2):
                 await self.manager.start(settings)
@@ -448,13 +460,15 @@ class KreaDrawTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["status"], "completed", result)
                 self.manager.draw_store = DrawStateStore(path)
         ids = [s["resolved_selection"]["krea_prompt_pool"][0]["id"] for s in self.comfy.submissions]
-        self.assertEqual(set(ids), {item["id"] for item in self.records[:-1]})
+        self.assertEqual(len(set(ids)), 2)
+        self.assertNotIn(self.records[-1]["id"], ids)
+        self.assertEqual(len(self.manager.draw_store.snapshot()), 1)
         pool["excluded_ids"] = [item["id"] for item in self.records]
         with self.assertRaisesRegex(WorkflowError, "全部排除"):
             await self.manager.start(settings)
 
     def test_krea_draw_settings_validation(self):
-        self.assertEqual(self.settings["krea_prompt_pool"]["draw"], {"mode": "bag", "avoid_recent": 0})
+        self.assertNotIn("draw", self.settings["krea_prompt_pool"])
         for draw in ({"mode": "other"}, {"avoid_recent": True}, {"avoid_recent": 501}, {"weights": {"x": 2}}):
             with self.subTest(draw=draw), self.assertRaisesRegex(WorkflowError, "krea_prompt_pool.draw"):
                 validate_settings({"krea_prompt_pool": {"draw": draw}})

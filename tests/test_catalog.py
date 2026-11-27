@@ -1,6 +1,4 @@
-import hashlib
 import json
-import random
 import sys
 import tempfile
 import unittest
@@ -82,9 +80,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             "mode": "content_redraw", "fixed_selection": {"character": [character]},
             "original_selection": original["selected"], "redraw_sections": ["pose"],
         })
-        self.assertTrue(redraw["_changed"])
+        self.assertNotEqual(redraw["selected"]["pose"][0]["id"], original["selected"]["pose"][0]["id"])
         self.assertIn("alpha, series", redraw["full_prompt"])
-        self.assertIn("standing", redraw["full_prompt"])
+        expected_pose = "sitting" if original["selected"]["pose"][0]["id"] == "pose:stand" else "standing"
+        self.assertIn(expected_pose, redraw["full_prompt"])
         self.assertNotIn("blue eyes", redraw["full_prompt"])
 
     def test_legacy_character_snapshot_uses_history_before_current_catalog(self):
@@ -196,6 +195,17 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["total"], 0)
                     self.assertEqual(result["pool_total"], 4)
 
+    def test_exclusions_override_included_ids_in_the_picker_and_draw(self):
+        selection = {"mode": "include", "ids": ["pose:stand", "pose:sit"], "excluded_ids": ["pose:stand"]}
+        visible = self.catalog.search("pose", selection=selection, selection_state=selection, ids_only=True)
+        self.assertEqual(visible["ids"], ["pose:sit"])
+        self.assertEqual(visible["selected_total"], 1)
+        session = DrawSession(session_seed=0)
+        for _ in range(3):
+            chosen = self.catalog.resolve_selection("pose", selection, 1, draw_session=session)
+            self.assertEqual([item["id"] for item in chosen], ["pose:sit"])
+        self.assertEqual(session.recent_updates(), {})
+
     def test_anima_character_facets_and_combined_filters(self):
         result = self.catalog.search("character", gender="1girl", hair="blue", eye="red", series="series")
         self.assertEqual(result["total"], 1)
@@ -211,10 +221,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(filtered["items"][0]["conflict_slots"], ["hand_action"])
         same_slot = {"mode": "include", "ids": ["pose:point", "pose:fist"], "excluded_ids": []}
         with self.assertRaisesRegex(CatalogError, "手部动作"):
-            self.catalog.resolve_selection("pose", same_slot, 2, random.Random(4))
+            self.catalog.resolve_selection("pose", same_slot, 2, draw_session=DrawSession(session_seed=4))
         compatible = {"mode": "include", "ids": ["pose:point", "pose:stand"], "excluded_ids": []}
-        first = self.catalog.resolve_selection("pose", compatible, 2, random.Random(9))
-        second = self.catalog.resolve_selection("pose", compatible, 2, random.Random(9))
+        first = self.catalog.resolve_selection("pose", compatible, 2, draw_session=DrawSession(session_seed=9))
+        second = self.catalog.resolve_selection("pose", compatible, 2, draw_session=DrawSession(session_seed=9))
         self.assertEqual([item["id"] for item in first], [item["id"] for item in second])
 
     def test_builtin_zh_names_apply_to_characters(self):
@@ -230,7 +240,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         clothes = [{"id": f"custom:c{i}", "section": "clothing", "title": f"C{i}", "prompt": f"color {i}"}
                    for i in range(3)]
         self.catalog.set_custom_items(clothes)
-        return validate_settings({"random_clothing": True, "pools": {"clothing": {"mode": "all", "draw": {"mode": "bag"}}},
+        return validate_settings({"random_clothing": True, "pools": {"clothing": {"mode": "all"}},
                                   **overrides})
 
     def test_anima_bag_avoids_cross_image_repeats(self):
@@ -241,20 +251,22 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(ids[:5])), 5)
         self.assertEqual(set(ids[:5]), set(ids[5:]))
         self.assertNotEqual(ids[4], ids[5])
-        self.assertEqual(settings["pools"]["expression"]["draw"], {"mode": "uniform", "avoid_recent": 0})
+        self.assertNotIn("draw", settings["pools"]["expression"])
         with self.assertRaisesRegex(WorkflowError, "pools.clothing.draw"):
             validate_settings({"pools": {"clothing": {"draw": {"avoid_recent": True}}}})
 
-    def test_anima_uniform_matches_legacy_exactly(self):
-        settings = validate_settings({"random_pose": True, "random_character": True, "random_background": True,
-                                      "random_pose_count": 2, "pools": {s: {"mode": "all"} for s in ("pose", "character", "background")}})
-        snapshots = [self.catalog.resolve_prompt(settings, seed) for seed in (2, 42, 260)]
-        # Hash of the complete prompts and selection snapshots from the 1.8.0 fixture.
-        payload = json.dumps(snapshots, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        self.assertEqual(hashlib.sha256(payload.encode()).hexdigest(), "c676b658d7ae382adb4335746ee41d349f0578d40d22bc74122b4fc6ad7d5cb7")
-        for pool in settings["pools"].values():
-            pool.pop("draw")
-        self.assertEqual([self.catalog.resolve_prompt(settings, seed) for seed in (2, 42, 260)], snapshots)
+    def test_old_uniform_settings_draw_with_the_same_bag_as_new_settings(self):
+        settings = self.clothing_bag_settings()
+        legacy = validate_settings({**settings, "pools": {**settings["pools"], "clothing": {
+            "mode": "all", "draw": {"mode": "uniform", "avoid_recent": 500},
+        }}})
+        self.assertEqual(settings, legacy)
+        def draw_clothes(value):
+            session = DrawSession(session_seed=42)
+            return [self.catalog.resolve_prompt(value, 42, draw_session=session)["selected"]["clothing"][0]["id"]
+                    for _ in range(5)]
+        self.assertEqual(draw_clothes(settings), draw_clothes(legacy))
+        self.assertEqual(len(set(draw_clothes(legacy))), 5)
 
     def test_anima_settings_reroll_keeps_one_bag_for_the_batch(self):
         settings = self.clothing_bag_settings()
@@ -268,7 +280,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
 
     def test_anima_pose_bag_respects_conflict_slots(self):
         settings = validate_settings({"random_pose": True, "random_pose_count": 2,
-                                      "pools": {"pose": {"mode": "all", "draw": {"mode": "bag", "avoid_recent": 2}}}})
+                                      "pools": {"pose": {"mode": "all"}}})
         session = DrawSession(session_seed=3)
         for seed in range(15):
             first, second = self.catalog.resolve_prompt(settings, seed, draw_session=session)["selected"]["pose"]
@@ -278,22 +290,25 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(CatalogError, "姿势池无法抽取 2 个互不冲突的姿势.*手部动作"):
             self.catalog.resolve_prompt(settings, 42, draw_session=session)
 
-    def test_anima_fixed_prompt_seed_still_returns_same_selection(self):
+    def test_anima_fixed_prompt_seed_reproduces_progressing_batch(self):
         settings = self.clothing_bag_settings(random_clothing_count=3)
         settings["random_pose"] = True
         settings["random_pose_count"] = 2
-        settings["pools"]["pose"] = {"mode": "all", "draw": {"mode": "bag"}}
-        session = DrawSession(session_seed=12)
-        first = self.catalog.resolve_prompt(settings, 12, draw_session=session)
-        for _ in range(9):
-            self.assertEqual(self.catalog.resolve_prompt(settings, 12, draw_session=session), first)
+        settings["pools"]["pose"] = {"mode": "all"}
+        def sequence():
+            session = DrawSession(session_seed=12)
+            return [self.catalog.resolve_prompt(settings, 12, draw_session=session)["selected"] for _ in range(9)]
+        first = sequence()
+        self.assertEqual(sequence(), first)
+        across_images = [item["id"] for selected in first[:2] for item in selected["clothing"]]
+        self.assertEqual(len(set(across_images[:5])), 5)
 
     def test_fixed_seed_revalidates_pose_slots_after_a_pool_edit(self):
         poses = [{"id": f"custom:p{i}", "section": "pose", "title": f"P{i}", "prompt": f"pose {i}"}
                  for i in range(3)]
         self.catalog.set_custom_items(poses)
         settings = validate_settings({"random_pose": True, "random_pose_count": 2, "pools": {
-            "pose": {"mode": "include", "ids": [pose["id"] for pose in poses], "draw": {"mode": "bag"}},
+            "pose": {"mode": "include", "ids": [pose["id"] for pose in poses]},
         }})
         session = DrawSession(session_seed=4)
         before = self.catalog.resolve_prompt(settings, 4, draw_session=session)["selected"]["pose"]
@@ -305,6 +320,27 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         after = self.catalog.resolve_prompt(settings, 4, draw_session=session)["selected"]["pose"]
         self.assertNotEqual({entry["id"] for entry in after}, chosen_ids)
         self.assertTrue(set(after[0]["conflict_slots"]).isdisjoint(after[1]["conflict_slots"]))
+
+    def test_pose_redraw_can_reorder_the_only_compatible_group(self):
+        settings = validate_settings({"random_pose": True, "random_pose_count": 2, "pools": {
+            "pose": {"mode": "include", "ids": ["pose:point", "pose:stand"]},
+        }})
+        original = self.catalog.resolve_prompt(settings, 0)["selected"]["pose"]
+        order = [entry["id"] for entry in original]
+        session = DrawSession(session_seed=0)
+        replaced = self.catalog.resolve_prompt(settings, 0, draw_session=session, previous_orders={"pose": order})
+        self.assertEqual([entry["id"] for entry in replaced["selected"]["pose"]], order[::-1])
+        recent, = session.recent_updates().values()
+        self.assertEqual(recent, [order[0]])
+
+    def test_invalid_later_redraw_dimension_does_not_record_earlier_draws(self):
+        settings = validate_settings({"random_clothing": True, "random_pose": True, "random_pose_count": 2, "pools": {
+            "clothing": {"mode": "all"}, "pose": {"mode": "include", "ids": ["pose:point", "pose:fist"]},
+        }})
+        session = DrawSession(session_seed=0)
+        with self.assertRaisesRegex(CatalogError, "互不冲突"):
+            self.catalog.resolve_prompt(settings, 0, draw_session=session, previous_orders={"clothing": [], "pose": []})
+        self.assertEqual(session.recent_updates(), {})
 
     async def test_content_redraw_draws_one_bag_entry_per_image_and_preserves_fixed_sections(self):
         directory = tempfile.TemporaryDirectory()
@@ -397,8 +433,8 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             [item["id"] for item in self.catalog._selection_candidates("clothing", dup)],
             ["clothing:dress", "custom:c03"],
         )
-        first = self.catalog.resolve_selection("clothing", selection, 3, random.Random(42))
-        second = self.catalog.resolve_selection("clothing", selection, 3, random.Random(42))
+        first = self.catalog.resolve_selection("clothing", selection, 3, draw_session=DrawSession(session_seed=42))
+        second = self.catalog.resolve_selection("clothing", selection, 3, draw_session=DrawSession(session_seed=42))
         self.assertEqual([item["id"] for item in first], [item["id"] for item in second])
 
     def test_expression_pool_is_builtin_and_adds_one_expression(self):

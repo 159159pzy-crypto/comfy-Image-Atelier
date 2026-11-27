@@ -467,20 +467,7 @@ test('import conflict actions operate on the actual preview row and errors block
   assert.match(ui.ui.kreaPromptImportHint.textContent, /修正错误/);
 });
 
-test('changing draw mode keeps the stored recent window when uniform temporarily disables it', async () => {
-  const h = setup();
-  h.ui.krea_prompt_pool_mode.value = 'uniform'; h.ui.krea_prompt_pool_avoid.value = '12';
-  await h.ui.krea_prompt_pool_mode.emit('change');
-  assert.equal(h.ui.krea_prompt_pool_avoid.disabled, true);
-  assert.deepEqual(plain(h.ctx.readKreaDraw()), { mode: 'uniform', avoid_recent: 12 });
-  h.ui.krea_prompt_pool_mode.value = 'bag';
-  await h.ui.krea_prompt_pool_mode.emit('change');
-  assert.equal(h.ui.krea_prompt_pool_avoid.disabled, false);
-  assert.deepEqual(plain(h.ctx.readKreaDraw()), { mode: 'bag', avoid_recent: 12 });
-  assert.equal(h.persists(), 2);
-});
-
-test('draw inspection uses active exclusions and policy without changing the generation draft', async () => {
+test('draw inspection uses active exclusions without changing the generation draft', async () => {
   const item = { id: 'a', title: '名称', text: '正文', weight: 5 };
   const h = setup({ request: call => {
     if (call.url.endsWith('/query')) return { items: [item], count: 1, pool_count: 3, pages: 1 };
@@ -492,11 +479,10 @@ test('draw inspection uses active exclusions and policy without changing the gen
   const toggle = h.ui.kreaPromptPoolList.children[0].children[2].children.find(button => button.textContent === '排除');
   await toggle.click();
   assert.deepEqual(plain(h.ctx.kreaPromptPoolExcluded), ['a']);
-  h.ui.krea_prompt_pool_mode.value = 'bag'; h.ui.krea_prompt_pool_avoid.value = '4';
   await h.ui.kreaDrawPreview.emit('click');
   assert.equal(h.ui.kreaDrawResult.children[1].children.length, 5);
   assert.deepEqual(h.calls.find(call => call.url.endsWith('/preview-draw')).body.krea_prompt_pool,
-    { enabled: true, ids: [], excluded_ids: ['a'], draw: { mode: 'bag', avoid_recent: 4 } });
+    { enabled: true, ids: [], excluded_ids: ['a'] });
   await h.ui.kreaDrawCoverage.emit('click');
   assert.match(h.ui.kreaDrawResult.textContent, /50%（1 \/ 2 项）/);
   assert.equal(h.ui.krea_prompt_pool_enabled.checked, false);

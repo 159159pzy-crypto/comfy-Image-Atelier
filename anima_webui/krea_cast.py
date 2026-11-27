@@ -3,16 +3,14 @@ from __future__ import annotations
 
 import copy
 import math
-import random
 import re
 from collections import Counter
-from dataclasses import replace
 from functools import lru_cache
 from typing import Any
 
 from .catalog import split_prompt
 from .character_clothing_tags import is_character_clothing_tag
-from .draw import DrawPolicy, DrawSession, derive_seed
+from .draw import DrawSession
 from .workflow import WorkflowError
 
 
@@ -308,29 +306,14 @@ def apply_motif_rules(sources: dict[str, list] | None, settings: dict, rules: An
     sources["motif"] = normalized
 
 
-def _draw(section: str, records: list[dict], count: int, settings: dict, seed: int,
-          session: DrawSession, scope_suffix: str = "") -> tuple[list[dict], dict]:
+def _draw(section: str, records: list[dict], count: int, session: DrawSession, *, scope_suffix: str = "") -> tuple[list[dict], dict]:
     scope = "krea_cast." + section + scope_suffix
-    pool = settings["krea_cast"][section + "_pool"]
-    policy = DrawPolicy.parse(pool["draw"], path=scope, default_mode="bag")
-    if policy.mode == "uniform":
-        rng = random.Random(derive_seed(seed, scope, 0))
-        result = []
-        while len(result) < count:
-            result.extend(rng.sample(records, min(len(records), count - len(result))))
-        return result, {"mode": "uniform", "seed": seed}
     weights = {item["id"]: item["weight"] for item in records if item.get("weight", 1) != 1}
-    policy = replace(policy, weights=weights)
-
-    def pick_group() -> list[dict]:
-        chosen = []
-        while len(chosen) < count:
-            chosen.extend(session.take(records, min(len(records), count - len(chosen)),
-                                       key=lambda item: item["id"], policy=policy, scope=scope))
-        return chosen
-
-    result = session.repeat_selection(records, key=lambda item: item["id"], scope=scope,
-                                      repeat_seed=seed, choose=pick_group)
+    result = []
+    while len(result) < count:
+        # When clothes are shared, exhaust the available wardrobe before repeating an outfit.
+        result.extend(session.take(records, min(len(records), count - len(result)),
+                                   key=lambda item: item["id"], weights=weights, scope=scope))
     return result, {**(session.last_draw(scope) or {"mode": "bag"}), "session_seed": session.session_seed}
 
 
@@ -437,7 +420,7 @@ def resolve(settings: dict, seed: int, sources: dict[str, list], session: DrawSe
         recipe = copy.deepcopy(_recipe(regeneration["original_selection"]))
         token = regeneration["redraw_sections"][0]
         section, index = _redraw_spec(recipe, token)
-        chosen, metadata = _draw(section, sources[section], 1, settings, seed, session, "." + token)
+        chosen, metadata = _draw(section, sources[section], 1, session, scope_suffix="." + token)
         if section == "motif":
             recipe["motif"] = _motif(chosen[0])
         elif section == "character":
@@ -447,12 +430,12 @@ def resolve(settings: dict, seed: int, sources: dict[str, list], session: DrawSe
         recipe.setdefault("draw", {})[token] = metadata
     else:
         count = cast["people_count"]
-        people, character_draw = _draw("character", sources["character"], count, settings, seed, session)
-        motifs, motif_draw = _draw("motif", sources["motif"], 1, settings, seed, session)
+        people, character_draw = _draw("character", sources["character"], count, session)
+        motifs, motif_draw = _draw("motif", sources["motif"], 1, session)
         draw = {"character": character_draw, "motif": motif_draw}
         outfits = []
         if cast["outfit_mode"] == "pool":
-            items, draw["clothing"] = _draw("clothing", sources["clothing"], count, settings, seed, session)
+            items, draw["clothing"] = _draw("clothing", sources["clothing"], count, session)
             outfits = [_outfit(item) for item in items]
         actors = []
         for i, item in enumerate(people):

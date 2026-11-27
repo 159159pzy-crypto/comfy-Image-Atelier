@@ -7,7 +7,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .draw import DrawPolicy
 from .single_workbench import SINGLE_DEFAULTS, validate_single_settings
 from .sampling import (
     latent_upscale_node, validate_random_dual, validate_resize_options, validate_resize_scale,
@@ -101,16 +100,14 @@ DEFAULT_SETTINGS = {
     "loras": DEFAULT_LORAS,
     "lora_managed_triggers": [],
     "pools": {
-        section: {"mode": "include", "ids": [], "excluded_ids": [], "draw": {"mode": "uniform", "avoid_recent": 0}}
+        section: {"mode": "include", "ids": [], "excluded_ids": []}
         for section in PROMPT_SECTIONS
     },
-    # Krea 2 uses natural-language entries instead of the five Anima
-    # taxonomy pools.  Entries are persisted by profile and selected with the
-    # prompt seed by the batch runner.
-    "krea_prompt_pool": {"enabled": False, "ids": [], "excluded_ids": [], "draw": {"mode": "bag", "avoid_recent": 0}},
+    # Classic Krea 2 draws natural-language entries from its profile's prompt pool.
+    "krea_prompt_pool": {"enabled": False, "ids": [], "excluded_ids": []},
     "krea_cast": {
         "enabled": False, "people_count": 1, "outfit_mode": "pool",
-        **{key: {"mode": "all", "ids": [], "excluded_ids": [], "draw": {"mode": "bag", "avoid_recent": 0}}
+        **{key: {"mode": "all", "ids": [], "excluded_ids": []}
            for key in ("character_pool", "clothing_pool", "motif_pool")},
     },
     "character_detail": "trigger_tags",
@@ -849,12 +846,18 @@ def _validate_upscalers(value: Any, profile_id: str = DEFAULT_MODEL_PROFILE, pip
     return result
 
 
-def _validate_draw(value: Any, *, path: str, default_mode: str) -> dict[str, Any]:
-    try:
-        policy = DrawPolicy.parse(value, path=path, default_mode=default_mode)
-    except ValueError as exc:
-        raise WorkflowError(str(exc)) from exc
-    return {"mode": policy.mode, "avoid_recent": policy.avoid_recent}
+def _validate_legacy_draw(value: Any, *, path: str) -> None:
+    """Accept previously saved policies on input. Draws use the current candidate pool."""
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        raise WorkflowError(f"{path} 参数必须是对象")
+    if value.keys() - {"mode", "avoid_recent"}:
+        raise WorkflowError(f"{path} 包含未知参数")
+    if "mode" in value and value["mode"] not in ("bag", "uniform"):
+        raise WorkflowError(f"{path}.mode 必须是 bag 或 uniform")
+    if "avoid_recent" in value:
+        _integer(f"{path}.avoid_recent", value["avoid_recent"], 0, 500)
 
 
 def _krea_ids(ids: Any, *, path: str) -> list[str]:
@@ -880,11 +883,11 @@ def validate_krea_prompt_pool(value: Any) -> dict[str, Any]:
     if unknown:
         raise WorkflowError(f"未知 krea_prompt_pool 参数: {', '.join(sorted(unknown))}")
     enabled = _boolean("krea_prompt_pool.enabled", value.get("enabled", False))
+    _validate_legacy_draw(value.get("draw"), path="krea_prompt_pool.draw")
     return {
         "enabled": enabled,
         "ids": _krea_ids(value.get("ids", []), path="krea_prompt_pool.ids"),
         "excluded_ids": _krea_ids(value.get("excluded_ids", []), path="krea_prompt_pool.excluded_ids"),
-        "draw": _validate_draw(value.get("draw"), path="krea_prompt_pool.draw", default_mode="bag"),
     }
 
 
@@ -900,16 +903,16 @@ def validate_krea_cast(value: Any) -> dict[str, Any]:
         raise WorkflowError("服装模式必须是服装池或角色原装")
     for key in ("character_pool", "clothing_pool", "motif_pool"):
         pool = result[key]
-        if not isinstance(pool, dict) or pool.keys() - defaults[key].keys():
+        if not isinstance(pool, dict) or pool.keys() - {"mode", "ids", "excluded_ids", "draw"}:
             raise WorkflowError(f"krea_cast.{key} 必须是有效候选池")
         mode = pool.get("mode", "all")
         if mode not in ("all", "include"):
             raise WorkflowError(f"krea_cast.{key}.mode 必须是 all 或 include")
+        _validate_legacy_draw(pool.get("draw"), path=f"krea_cast.{key}.draw")
         result[key] = {
             "mode": mode,
             "ids": _krea_ids(pool.get("ids", []), path=f"krea_cast.{key}.ids"),
             "excluded_ids": _krea_ids(pool.get("excluded_ids", []), path=f"krea_cast.{key}.excluded_ids"),
-            "draw": _validate_draw(pool.get("draw"), path=f"krea_cast.{key}.draw", default_mode="bag"),
         }
     return result
 
@@ -1242,9 +1245,9 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
             raise WorkflowError(f"{section} 随机池条目必须是数组")
         if len(ids) > 50000 or len(excluded_ids) > 50000:
             raise WorkflowError(f"{section} 随机池条目过多")
+        _validate_legacy_draw(selection.get("draw"), path=f"pools.{section}.draw")
         normalized_pools[section] = {
             "mode": mode,
-            "draw": _validate_draw(selection.get("draw"), path=f"pools.{section}.draw", default_mode="uniform"),
             "ids": list(dict.fromkeys(_text(f"{section} 条目", value) for value in ids)),
             "excluded_ids": list(dict.fromkeys(_text(f"{section} 排除条目", value) for value in excluded_ids)),
         }

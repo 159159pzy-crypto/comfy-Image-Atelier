@@ -23,7 +23,7 @@ function setup({ items = ['a', 'b', 'c'], request } = {}) {
     request: async (url, init) => {
       const body = JSON.parse(init.body); calls.push({ url, body });
       if (request) { const result = request(url, body); if (result !== undefined) return result; }
-      const selected = s => items.filter(id => s.mode === 'all' ? !s.excluded_ids.includes(id) : s.ids.includes(id));
+      const selected = s => items.filter(id => !s.excluded_ids.includes(id) && (s.mode === 'all' || s.ids.includes(id)));
       let matches = items.filter(id => !body.q || id.includes(body.q));
       if (body.selection) matches = matches.filter(id => selected(body.selection).includes(id));
       const stats = { total: matches.length, pool_total: items.length, selected_total: selected(body.selection_state).length };
@@ -32,7 +32,7 @@ function setup({ items = ['a', 'b', 'c'], request } = {}) {
       return { ...stats, page, pages, items: matches.slice((page - 1) * body.limit, page * body.limit).map(id => ({ id })), facets: {} };
     },
   });
-  for (const name of ['characterPickerSession', 'poolBrowserProfile', 'poolBrowserSelection', 'poolBrowserCount', 'selectedCount', 'poolQueryBody', 'invalidatePoolContext', 'poolSelectionContext', 'poolSelectionQuery', 'updatePoolSelectionControls', 'poolSelectionChanged', 'selectFilteredPool', 'setPoolMoreSelection', 'useEntirePool', 'clearPoolSelection', 'loadPool', 'toggleSelection', 'selectCurrentPage']) {
+  for (const name of ['includedPoolIds', 'setPoolItemsSelected', 'characterPickerSession', 'poolBrowserProfile', 'poolBrowserSelection', 'poolBrowserCount', 'selectedCount', 'selectionHas', 'poolQueryBody', 'invalidatePoolContext', 'poolSelectionContext', 'poolSelectionQuery', 'updatePoolSelectionControls', 'poolSelectionChanged', 'selectFilteredPool', 'setPoolMoreSelection', 'useEntirePool', 'clearPoolSelection', 'loadPool', 'toggleSelection', 'selectCurrentPage']) {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, 'm'));
     assert.ok(start >= 0, name);
     vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), ctx);
@@ -183,4 +183,31 @@ test('closing a pool restores focus to the rebuilt manage button before hiding t
   vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), h.ctx);
   h.ctx.closePool();
   assert.equal(focused, true); assert.equal(h.ctx.drawerTrigger, null);
+});
+
+for (const profile of ['anima', 'krea2']) test(`${profile} shared catalog picker honors exclusions and explicitly reselects included IDs`, async () => {
+  const { ctx } = setup({ items: ['a', 'b', 'c', 'd'] });
+  const selection = { mode: 'include', ids: ['a', 'b', 'c'], excluded_ids: ['b', 'c', 'd', 'other'] };
+  ctx.activeSection = 'character';
+  if (profile === 'krea2') {
+    ctx.draft.krea_cast = { character_pool: selection };
+    ctx.kreaCastUsesCatalog = section => section === 'character';
+    ctx.kreaCastCount = () => 1;
+  } else {
+    ctx.draft.pools.character = selection;
+    assert.equal(ctx.selectedCount('character'), 1);
+  }
+  ctx.poolSelectionChanged = () => {};
+  ctx.poolResultContext = ctx.poolSelectionContext();
+  assert.equal(ctx.selectionHas('character', 'b'), false);
+  ctx.toggleSelection('character', 'b', true);
+  assert.equal(ctx.selectionHas('character', 'b'), true);
+  assert.deepEqual(plain(selection.excluded_ids), ['c', 'd', 'other']);
+  ctx.poolItems = [{ id: 'c' }];
+  ctx.poolResultContext = ctx.poolSelectionContext();
+  ctx.selectCurrentPage(true);
+  assert.equal(ctx.selectionHas('character', 'c'), true);
+  await ctx.selectFilteredPool();
+  assert.deepEqual(plain(selection.ids), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(plain(selection.excluded_ids), ['other']);
 });

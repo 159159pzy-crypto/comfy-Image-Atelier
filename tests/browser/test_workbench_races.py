@@ -20,7 +20,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_server import APP_DIR, FakeComfy, _write_fake_tools  # noqa: E402
-from anima_webui.server import CUSTOM_PROMPTS_KEY, STYLE_PRESETS_KEY, create_app  # noqa: E402
+from anima_webui.server import CUSTOM_PROMPTS_KEY, MANAGER_KEY, STYLE_PRESETS_KEY, create_app  # noqa: E402
 
 
 @dataclass
@@ -303,6 +303,65 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#kreaCastMode")).to_have_value("classic")
         await self.expect(self.page.locator("#openKreaPromptPool")).to_be_visible()
         await self.expect(self.page.locator("#kreaCastFields")).to_be_hidden()
+
+    async def test_legacy_draw_controls_stay_removed_across_all_pool_views(self):
+        item = await self.app[MANAGER_KEY].prompt_pools.create_item("krea2", "A blue teapot on a wooden table.")
+        await self.switch_profile("krea2")
+        await self.page.locator("#kreaCastMode").select_option("classic")
+        await self.page.locator("#openKreaPromptPool").click()
+        await self.page.locator('#kreaPromptPoolList input[type="checkbox"]').check()
+        await self.expect(self.page.locator("#krea_prompt_pool_enabled")).to_be_checked()
+        await self.page.locator("#confirmKreaPool").click()
+        await self.switch_profile("anima")
+        # Install old settings before the new document reads its saved drafts.
+        await self.page.add_init_script("""(() => {
+          const policy = {mode: 'uniform', avoid_recent: 90};
+          let count = 0;
+          for (const storageKey of ['anima-random-studio:draft:v4', 'anima-studio:workbenches:v1']) {
+            const raw = localStorage.getItem(storageKey);
+            if (!raw) continue;
+            const draft = JSON.parse(raw, (key, value) => {
+              if (key === 'pools' && value) {
+                for (const section of Object.values(value)) { section.draw = policy; count++; }
+              }
+              if (['krea_prompt_pool', 'character_pool', 'clothing_pool', 'motif_pool'].includes(key) && value) {
+                value.draw = policy;
+                count++;
+              }
+              if (key === 'profileDrafts' && value.krea2) {
+                value.krea2.kreaPromptPoolMode = 'uniform';
+                value.krea2.kreaPromptPoolAvoid = 90;
+              }
+              return value;
+            });
+            localStorage.setItem(storageKey, JSON.stringify(draft));
+          }
+          window.legacyPoolsSeeded = count;
+        })()""")
+        await self.page.reload()
+        await self.page.wait_for_function("typeof initialized !== 'undefined' && initialized")
+        self.assertGreater(await self.page.evaluate("window.legacyPoolsSeeded"), 0)
+
+        async def assert_automatic_draws():
+            controls = self.page.locator("[data-draw-mode], [data-cast-draw], [data-cast-recent], "
+                                         "#krea_prompt_pool_mode, #krea_prompt_pool_avoid")
+            await self.expect(controls).to_have_count(0)
+            settings = await self.page.evaluate("readSettings()")
+            pools = [*settings["pools"].values(), settings["krea_prompt_pool"]]
+            if settings["model_profile"] == "krea2":
+                pools.extend(settings["krea_cast"][key] for key in ("character_pool", "clothing_pool", "motif_pool"))
+            self.assertTrue(all("draw" not in pool for pool in pools), pools)
+
+        await self.expect(self.page.locator('[data-manage="pose"]')).to_be_visible()
+        await assert_automatic_draws()
+        await self.switch_profile("krea2")
+        await self.expect(self.page.locator("#kreaCastMode")).to_have_value("classic")
+        await self.expect(self.page.locator("#krea_prompt_pool_enabled")).to_be_checked()
+        self.assertEqual(await self.page.evaluate("readSettings().krea_prompt_pool.ids"), [item["id"]])
+        await assert_automatic_draws()
+        await self.page.locator("#kreaCastMode").select_option("cast")
+        await self.expect(self.page.locator("#openKreaMotifs")).to_be_visible()
+        await assert_automatic_draws()
 
     async def test_resource_modules_warn_only_when_enabled_and_clear_on_disable(self):
         await self.resource_fixture([])

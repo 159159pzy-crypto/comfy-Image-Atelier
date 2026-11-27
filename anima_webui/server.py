@@ -1013,20 +1013,20 @@ def create_app(
             raise WorkflowError("提示词池查询包含未知字段")
         return await _prompt_pool_response(body)
 
-    async def draw_candidates(request: web.Request, *, allow_empty: bool = False) -> tuple[dict, list[dict]]:
+    async def draw_candidates(request: web.Request, *, allow_empty: bool = False) -> list[dict]:
         body = await _json_body(request)
         if set(body) != {"krea_prompt_pool"}:
             raise WorkflowError("抽选查询需要 krea_prompt_pool，且不能包含未知参数")
         pool = validate_krea_prompt_pool(body["krea_prompt_pool"])
-        return pool, krea_draw.eligible_records(prompt_pools, pool, allow_empty=allow_empty)
+        return krea_draw.eligible_records(prompt_pools, pool, allow_empty=allow_empty)
 
     async def preview_pool_draw(request: web.Request) -> web.Response:
-        pool, candidates = await draw_candidates(request)
-        session = DrawSession(session_seed=secrets.randbits(31), recent=draw_store.snapshot(), remember_repeat_seeds=False)
-        return web.json_response(krea_draw.preview(candidates, pool=pool, session=session))
+        candidates = await draw_candidates(request)
+        session = DrawSession(session_seed=secrets.randbits(31), recent=draw_store.snapshot())
+        return web.json_response(krea_draw.preview(candidates, session=session))
 
     async def pool_coverage(request: web.Request) -> web.Response:
-        _, candidates = await draw_candidates(request, allow_empty=True)
+        candidates = await draw_candidates(request, allow_empty=True)
         result = await history._call(krea_draw.coverage, history.connection, [item["id"] for item in candidates])
         return web.json_response(result)
 
@@ -1828,10 +1828,14 @@ def create_app(
         for section in (() if cast_enabled else SECTIONS):
             random_enabled = bool(settings.get(f"random_{section}"))
             actual = selected.get(section) if isinstance(selected.get(section), list) else []
+            previous_ids = [item.get("id") for item in actual if isinstance(item, dict)]
             sections[section] = {
                 "random": random_enabled,
                 "hasSnapshot": bool(actual),
                 "canRedraw": random_enabled,
+                "hasAlternative": random_enabled and catalog.redraw_alternative(
+                    resource_resolution["effective_settings"], section, previous_ids
+                ),
                 "canPreserve": section not in preserve_issues,
                 "preserveReason": preserve_issues.get(section, ""),
             }
@@ -1865,10 +1869,15 @@ def create_app(
         frozen_resources_ok = not context["frozenResourceIssues"] and not history.read_only_reason
         positive_ok = bool(context["positive"])
         redraw_context = {**context, "resourceIssues": context["redrawResourceIssues"]}
-        can_redraw = any(value["canRedraw"] for value in context["sections"].values())
-        redraw_reasons = _regeneration_reasons(redraw_context, require_random=can_redraw or context["castEnabled"])
-        if context["castEnabled"] and not can_redraw:
-            redraw_reasons.append("当前候选没有可替换的搭配项" if context["sections"] else "缺少可重抽的搭配快照")
+        sections = context["sections"].values()
+        has_random = any(value["random"] for value in sections)
+        can_redraw = any(value.get("hasAlternative", value["canRedraw"]) for value in sections)
+        redraw_reasons = _regeneration_reasons(redraw_context, require_random=has_random or context["castEnabled"])
+        if not can_redraw:
+            if context["castEnabled"]:
+                redraw_reasons.append("当前候选没有可替换的搭配项" if context["sections"] else "缺少可重抽的搭配快照")
+            elif has_random:
+                redraw_reasons.append("所选维度无可用替代组合")
         return web.json_response(
             {
                 "modes": {
@@ -2028,6 +2037,8 @@ def create_app(
                             f"{section}: {context['sections'][section]['preserveReason']}" for section in missing_fixed
                         )
                     )
+                if not any(context["sections"][section]["hasAlternative"] for section in sections):
+                    raise WorkflowError("所选维度无可用替代组合")
                 fixed_selection = {
                     section: context["restored"].get(section, [])
                     for section, value in context["sections"].items()

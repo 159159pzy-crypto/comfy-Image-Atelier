@@ -116,7 +116,7 @@ test('capability checks distinguish VSR and DLSS and require pixel models only w
 });
 test('inactive v4 profile drafts retain their source version before workbench migration', () => {
   const ctx = context();
-  ctx.SECTIONS = []; ctx.singleWorkbenchClone = plain; load(ctx, 'normalizeDrawPolicy');
+  ctx.SECTIONS = []; ctx.singleWorkbenchClone = plain; load(ctx, 'discardLegacyPoolField'); load(ctx, 'copyPoolSettings');
   const source = fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8');
   const start = source.indexOf('function singleWorkbenchLegacyDrafts(');
   vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), ctx);

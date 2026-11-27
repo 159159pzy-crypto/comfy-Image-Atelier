@@ -24,6 +24,7 @@ function startup(stored = null) {
     singleWorkbenchResetCompatibility() {},
     canonicalizeWorkflowSettings: async settings => clone(settings),
   });
+  install(ctx, "discardLegacyPoolField"); install(ctx, "copyPoolSettings");
   vm.runInContext(single, ctx);
   const state = vm.runInContext('singleWorkbenchState', ctx);
   ctx.singleWorkbenchBuild = () => {};
@@ -35,7 +36,7 @@ function startup(stored = null) {
 test('workflow normalization posts a pure settings envelope without mutating its source', async () => {
   const calls = [], source = { pipeline_version: 2, dual: null, upscalers: { latent: { scale_by: 3.2 } } };
   const ctx = vm.createContext({ request: async (url, options) => { calls.push([url, JSON.parse(options.body)]); return { settings: { ...source, steps: 30 } }; } });
-  install(ctx, 'canonicalizeWorkflowSettings');
+  for (const name of ['discardLegacyPoolField', 'copyPoolSettings', 'canonicalizeWorkflowSettings']) install(ctx, name);
   const before = clone(source), result = await ctx.canonicalizeWorkflowSettings(source);
   assert.deepEqual(calls, [['/api/settings/normalize', { settings: source }]]);
   assert.equal(result.pipeline_version, 2); assert.equal(result.dual, null); assert.deepEqual(source, before);
@@ -94,4 +95,22 @@ test('explicit clear after failed startup reloads without pagehide recreating an
   handler();
   assert.equal(reloaded, true); assert.equal(h.state.ready, false);
   assert.equal(h.storage.has('anima-studio:workbenches:v1'), false); assert.equal(h.writes.length, 0);
+});
+
+test('inactive workbench profiles discard obsolete pool policies in nested source snapshots and preserve selections', async () => {
+  const selection = { mode: 'all', ids: [], excluded_ids: ['skip'], draw: { mode: 'uniform', avoid_recent: 1 } };
+  const draft = { settings: { pools: { pose: selection }, krea_cast: { outfit_mode: 'original', motif_pool: selection },
+    krea_prompt_pool: { enabled: true, ids: ['krea'], excluded_ids: [], draw: 'obsolete' } },
+    profileDrafts: { krea2: { kreaPromptPoolMode: 'bag', kreaPromptPoolAvoid: 3, kreaPromptPoolSelection: ['krea'],
+      sourceSettings: { pools: { pose: selection } } } } };
+  const saved = { version: 1, mode: 'random', profile: 'anima', drafts: { random: { krea2: draft }, single: {} } };
+  const h = startup(saved);
+  h.ctx.SECTIONS = ['pose'];
+  h.ctx.singleWorkbenchSwitch = () => {};
+  await h.ctx.initializeSingleWorkbench();
+  const migrated = h.state.drafts.random.krea2;
+  assert.doesNotMatch(JSON.stringify(migrated), /"draw"|kreaPromptPoolMode|kreaPromptPoolAvoid/);
+  assert.deepEqual(clone(migrated.settings.pools.pose.excluded_ids), ['skip']);
+  assert.deepEqual(clone(migrated.settings.krea_prompt_pool.ids), ['krea']);
+  assert.equal(migrated.settings.krea_cast.outfit_mode, 'original');
 });

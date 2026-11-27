@@ -76,3 +76,27 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(too_few.status, 400, await too_few.text())
         self.assertIn("4", (await too_few.json())["error"])
         self.assertEqual(self.fixture.comfy.submissions, [])
+
+    async def test_batch_motif_redraw_only_advances_the_target_bag(self):
+        for word in ("Lake", "Forest", "Sky", "Market"):
+            created = await self.client.post("/api/krea-motifs/items", json={"title": word, "text": f"{{{{cast}}}} Near the {word}."})
+            self.assertEqual(created.status, 201, await created.text())
+        source = await self.generated("/api/batches", self.settings)
+        original = source["resolved_selection"]["krea_cast"][0]
+        draws = self.fixture.manager.draw_store
+        before = draws.snapshot()
+        response = await self.client.post(f"/api/history/{source['id']}/regenerate",
+                                          json={"mode": "content_redraw", "count": 3, "sections": ["cast.motif"]})
+        self.assertEqual(response.status, 201, await response.text())
+        batch_id = (await response.json())["id"]
+        result = await self.fixture.manager.wait()
+        self.assertEqual(result["status"], "completed", result)
+        recipes = [row["resolved_selection"]["krea_cast"][0] for row in (await self.history.list_images())["items"]
+                   if row["batch_id"] == batch_id]
+        ids = {recipe["motif"]["id"] for recipe in recipes}
+        self.assertEqual(len(ids), 3)
+        self.assertNotIn(original["motif"]["id"], ids)
+        self.assertTrue(all(recipe["actors"] == original["actors"] for recipe in recipes))
+        after = draws.snapshot()
+        self.assertEqual(before, {key: after[key] for key in before})
+        self.assertEqual({key.split("|")[0] for key in after.keys() - before.keys()}, {"krea_cast.motif.cast.motif"})

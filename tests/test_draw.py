@@ -2,15 +2,14 @@ import random
 
 import pytest
 
-from anima_webui.draw import DrawPolicy, DrawSession, ordered_items, stable_signature
+from anima_webui.draw import DrawSession, ordered_items, recent_window_size, stable_signature
 
 
-BAG = DrawPolicy(mode="bag")
 POOL = list("ABCDEFGHIJ")
 
 
-def picks(session, pool=POOL, count=10, policy=BAG):
-    return [session.pick(pool, key=str, policy=policy, scope="test") for _ in range(count)]
+def picks(session, pool=POOL, count=10, scope="test"):
+    return [session.pick(pool, key=str, scope=scope) for _ in range(count)]
 
 
 def test_bag_covers_every_candidate_once_per_round():
@@ -21,62 +20,76 @@ def test_bag_covers_every_candidate_once_per_round():
         assert len(set(result[20:])) == 2
 
 
-def test_bag_is_stable_for_same_seed_and_signature():
-    assert picks(DrawSession(session_seed=42), count=31) == picks(DrawSession(session_seed=42), count=31)
-
-
-def test_bag_ignores_candidate_input_order():
+def test_bag_ignores_candidate_input_order_and_reproduces_sequence():
     original = picks(DrawSession(session_seed=42), count=22)
-    for pool in (POOL[::-1], random.Random(1).sample(POOL, len(POOL))):
+    for pool in (POOL, POOL[::-1], random.Random(1).sample(POOL, len(POOL))):
         assert picks(DrawSession(session_seed=42), pool, count=22) == original
 
 
-def test_pool_change_rebuilds_and_never_crashes():
+def test_scopes_with_identical_candidates_have_independent_reproducible_orders():
+    def both(seed):
+        session = DrawSession(session_seed=seed)
+        return picks(session, scope="a"), picks(session, scope="b")
+    sequences = [both(seed) for seed in range(10)]
+    assert sequences == [both(seed) for seed in range(10)]
+    assert any(first != second for first, second in sequences)
+    # Advancing an unrelated scope never changes this one's cursor.
+    assert sequences[0][1] == picks(DrawSession(session_seed=0), scope="b")
+
+
+def test_pool_change_rebuilds_and_rehydrates_current_objects():
     session = DrawSession(session_seed=7)
     picks(session, count=3)
     assert set(picks(session, POOL + ["K"], 11)) == set(POOL + ["K"])
-    assert set(picks(session, ["one"], 4)) == {"one"}
+    for text in ("原文", "更新正文"):
+        item = session.pick([{"id": "one", "text": text}], key=lambda row: row["id"], scope="test")
+        assert item["text"] == text
 
 
-def test_repeat_seed_returns_same_item_without_advancing():
-    pool = [{"id": id_, "text": id_.lower()} for id_ in POOL]
-    session = DrawSession(session_seed=3)
-    kwargs = {"key": lambda x: x["id"], "policy": BAG, "scope": "test"}
-    first = session.pick(pool, repeat_seed=7, **kwargs)
-    edited = [{**item, "text": "编辑"} for item in pool]
-    for _ in range(5):
-        assert session.pick(edited, repeat_seed=7, **kwargs) == {**first, "text": "编辑"}
-        assert session.last_draw("test") == {"mode": "bag", "round": 0, "index": 0}
-    assert session.pick(pool, repeat_seed=8, **kwargs)["id"] != first["id"]
-    assert session.last_draw("test")["index"] == 1
-    edited = [item for item in edited if item["id"] != first["id"]]
-    assert session.pick(edited, repeat_seed=7, **kwargs) in edited
+@pytest.mark.parametrize(("count", "expected"), [
+    (0, 0), (1, 0), (2, 1), (5, 1), (9, 1), (10, 2),
+    (15, 3), (20, 4), (24, 4), (25, 5), (50000, 5),
+])
+def test_auto_window_counts_distinct_eligible_items(count, expected):
+    assert recent_window_size(count) == expected
+    if count:
+        pool = [str(i) for i in range(count)]
+        session = DrawSession(session_seed=2)
+        # Duplicate copies must not widen either the window or the bag.
+        session.take(pool * 2, min(6, count), key=str, scope="test")
+        recent = session.recent_for("test", stable_signature(pool))
+        assert len(recent) == len(set(recent)) == expected
 
 
-def test_avoid_recent_skips_recent_and_falls_back_when_all_recent():
-    pool = POOL[:5]
-    for size in (2, 5, 500):
-        policy = DrawPolicy(mode="bag", avoid_recent=size)
-        result = picks(DrawSession(session_seed=0), pool, count=10, policy=policy)
-        assert set(result[:5]) == set(result[5:]) == set(pool)
-        if size == 2:
-            assert set(result[3:5]).isdisjoint(result[5:8])
+def test_larger_window_expires_in_draw_order():
+    pool = [str(i) for i in range(25)]
+    for seed in range(10):
+        result = picks(DrawSession(session_seed=seed), pool, count=75)
+        for index, chosen in enumerate(result):
+            assert chosen not in result[max(0, index - 5):index]
 
 
 def test_take_never_returns_duplicates_within_one_call():
-    for avoid in (0, 1, 3, 500):
-        session = DrawSession(session_seed=19)
-        for count in (5, 5, 4, 3, 5, 2, 3, 5):
-            taken = session.take(POOL[:5], count, key=str, policy=DrawPolicy("bag", avoid))
-            assert len(taken) == len(set(taken)) == count
+    session = DrawSession(session_seed=19)
+    for count in (5, 5, 4, 3, 5, 2, 3, 5):
+        taken = session.take(POOL[:5], count, key=str)
+        assert len(taken) == len(set(taken)) == count
 
 
-def test_avoid_recent_large_window_expires_in_draw_order():
-    pool = POOL[:5]
-    for seed in range(20):
-        result = picks(DrawSession(session_seed=seed), pool, count=30, policy=DrawPolicy("bag", 4))
-        for index, chosen in enumerate(result):
-            assert chosen not in result[max(0, index - 4):index]
+@pytest.mark.parametrize(("pool_size", "count", "offset"), [(2, 2, 0), (2, 2, 1), (3, 2, 2), (5, 5, 1), (10, 3, 8)])
+def test_ordered_redraw_changes_only_a_complete_historical_match(pool_size, count, offset):
+    pool = POOL[:pool_size]
+    def draw(previous):
+        session = DrawSession(session_seed=1)
+        earlier = session.take(pool, offset, key=str, scope="test")
+        chosen = session.take(pool, count, key=str, scope="test", previous_order=previous)
+        window = recent_window_size(pool_size)
+        assert session.recent_updates() == {f"test|{stable_signature(pool)}": (earlier + chosen)[-window:]}
+        return chosen
+
+    native = draw(None)
+    assert draw(native) != native
+    assert draw([*native[:-1], "deleted"]) == native
 
 
 def test_signature_is_stable_across_processes():
@@ -85,20 +98,9 @@ def test_signature_is_stable_across_processes():
     assert stable_signature(POOL, {"A": 2}) != stable_signature(POOL)
 
 
-@pytest.mark.parametrize(("value", "word"), [
-    ([], "参数"), ({"mode": "x"}, "必须是 bag 或 uniform"), ({"avoid_recent": -1}, "0-500"),
-    ({"avoid_recent": True}, "0-500"), ({"avoid_recent": 501}, "0-500"),
-    ({"weights": {}}, "未知参数"), ({"other": 1}, "未知参数"),
-])
-def test_policy_parse_rejects_bad_values(value, word):
-    with pytest.raises(ValueError, match=word):
-        DrawPolicy.parse(value, path="pools.character.draw")
-    assert DrawPolicy.parse(None, path="pool.draw", default_mode="bag") == BAG
-
-
 def test_permutation_only_advances_checked_prefix_and_tracks_chosen_items():
     session = DrawSession(session_seed=4)
-    kwargs = {"key": str, "policy": DrawPolicy("bag", 3), "scope": "pose", "minimum_eligible": 2}
+    kwargs = {"key": str, "scope": "pose"}
     order = session.permutation(POOL, **kwargs)
     assert session.permutation(POOL[::-1], **kwargs) == order
     session.advance("pose", 4, selected_ids=[order[0], order[3]])
@@ -108,48 +110,33 @@ def test_permutation_only_advances_checked_prefix_and_tracks_chosen_items():
     assert set(session.permutation(POOL, **kwargs)) == set(POOL)
 
 
-def test_recent_state_only_exports_new_draws_for_merge():
-    pool = POOL[:5]
-    signature = stable_signature(pool)
+def test_recent_persists_across_batches_and_uses_last_automatic_window():
+    signature = stable_signature(POOL)
     store_key = f"test|{signature}"
-    imported = {store_key: ["A", "C", "B"]}
-    session = DrawSession(session_seed=1, recent=imported)
+    session = DrawSession(session_seed=1, recent={store_key: POOL})
     assert session.recent_updates() == {}
-    result = picks(session, pool, count=1, policy=DrawPolicy("bag", 3))
-    assert result[0] not in imported[store_key]
-    assert session.recent_for("test", signature) == ["C", "B", *result]
-    assert session.recent_updates() == {store_key: result}
+    actual = picks(session, count=4)
+    assert set(actual).isdisjoint(POOL[-2:])
+    assert session.recent_updates() == {store_key: actual[-2:]}
+    next_session = DrawSession(session_seed=2, recent=session.recent_updates())
+    assert set(picks(next_session, count=8)).isdisjoint(actual[-2:])
 
 
-def test_larger_window_in_next_batch_uses_actual_last_draws():
-    pool = POOL[:5]
-    session = DrawSession(session_seed=1)
-    first = picks(session, pool, count=4, policy=DrawPolicy("bag", 1))
-    next_batch = DrawSession(session_seed=1, recent=session.recent_updates())
-    assert picks(next_batch, pool, count=1, policy=DrawPolicy("bag", 4))[0] not in first
-
-
-def test_repeat_selection_returns_current_objects_and_preserves_cursor():
-    session = DrawSession(session_seed=2)
-    pool = [{"id": n} for n in POOL]
-    def resolve(items):
-        return session.repeat_selection(
-            items, key=lambda item: item["id"], scope="test", repeat_seed=5,
-            choose=lambda: session.take(items, 3, key=lambda item: item["id"], scope="test", policy=BAG),
-        )
-    initial = resolve(pool)
-    assert resolve([{**item, "changed": True} for item in pool]) == [{**item, "changed": True} for item in initial]
-    assert session.last_draw("test")["index"] == 2
+def test_reroll_previous_is_deferred_even_after_candidates_change():
+    for seed in range(20):
+        session = DrawSession(session_seed=seed, previous_ids={"test": "A"})
+        assert picks(session, ["A", "B"], count=2) == ["B", "A"]
+        single = DrawSession(session_seed=seed, previous_ids={"test": "A"})
+        assert picks(single, ["A"], count=2) == ["A", "A"]
 
 
 def test_weights_prioritize_early_positions_and_preserve_coverage():
     pool = POOL[:3]
     weights = {"A": 8}
     signature = stable_signature(pool, weights)
-    policy = DrawPolicy("bag", weights=weights)
     firsts = []
     for seed in range(100):
-        order = ordered_items(pool, key=str, policy=policy, session_seed=seed, signature=signature, round_index=0)
+        order = ordered_items(pool, key=str, weights=weights, session_seed=seed, signature=signature, round_index=0)
         assert set(order) == set(pool)
         firsts.append(order[0])
     assert firsts.count("A") > 60

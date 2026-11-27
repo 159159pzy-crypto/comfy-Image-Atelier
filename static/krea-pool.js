@@ -53,7 +53,7 @@ function clearKreaDrawResult() {
 async function inspectKreaDraw(coverage) {
   const token = ++kreaPoolView.drawRequest, context = kreaSelectionContext();
   const body = JSON.stringify({ krea_prompt_pool: {
-    enabled: true, ids: [...kreaPromptPoolSelection], excluded_ids: [...kreaPromptPoolExcluded], draw: readKreaDraw(),
+    enabled: true, ids: [...kreaPromptPoolSelection], excluded_ids: [...kreaPromptPoolExcluded],
   } });
   const target = ui.kreaDrawResult;
   target.hidden = false;
@@ -572,7 +572,6 @@ function initializeKreaPromptPool() {
   on("kreaPoolSelectPage", "click", () => kreaPoolResultsCurrent() ? selectKreaItems(kreaPromptPool.items || []) : undefined);
   on("kreaPoolSelectAll", "click", selectAllKreaFilteredItems);
   on("clearKreaPoolSelection", "click", () => { invalidateKreaPoolSelection(); kreaPromptPoolSelection = []; ui.krea_prompt_pool_enabled.checked = false; schedulePersist(); return loadKreaPromptPool(); });
-  for (const id of ["krea_prompt_pool_mode", "krea_prompt_pool_avoid"]) on(id, "change", () => { clearKreaDrawResult(); setKreaDraw(readKreaDraw()); schedulePersist(); });
   on("krea_prompt_pool_enabled", "change", () => { invalidateKreaPoolSelection(); schedulePersist(); return loadKreaPromptPool(); });
   on("kreaPoolPrev", "click", () => void loadKreaPromptPool({ page: Math.max(1, kreaPoolPage - 1) }));
   on("kreaPoolNext", "click", () => void loadKreaPromptPool({ page: Math.min(kreaPoolPages, kreaPoolPage + 1) }));

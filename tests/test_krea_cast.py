@@ -84,7 +84,8 @@ def test_six_subjects_are_distinct_outfits_are_balanced_and_fixed_seed_survives_
     motifs = Motifs()
     session = DrawSession(session_seed=547)
     recipe = resolve(catalog, motifs, config, 547, session)["selected"]["krea_cast"][0]
-    assert resolve(catalog, motifs, config, 547, session)["selected"]["krea_cast"][0] == recipe
+    next_recipe = resolve(catalog, motifs, config, 547, session)["selected"]["krea_cast"][0]
+    assert next_recipe["motif"]["id"] != recipe["motif"]["id"]
     assert resolve(catalog, motifs, config, 547)["selected"]["krea_cast"][0] == recipe
     assert len({actor["character"]["id"] for actor in recipe["actors"]}) == 6
     assert len({actor["outfit"]["id"] for actor in recipe["actors"][:3]}) == 3
@@ -98,7 +99,7 @@ def test_six_subjects_are_distinct_outfits_are_balanced_and_fixed_seed_survives_
         resolve(catalog, motifs, settings(10))
 
 
-def test_single_uniform_and_original_wardrobe(catalog):
+def test_single_outfit_and_original_wardrobe(catalog):
     motifs = Motifs()
     cfg = settings(6, clothing_pool={"mode": "include", "ids": ["o2"]})
     actors = resolve(catalog, motifs, cfg)["selected"]["krea_cast"][0]["actors"]
@@ -107,6 +108,20 @@ def test_single_uniform_and_original_wardrobe(catalog):
     recipe = resolve(catalog, motifs, original)["selected"]["krea_cast"][0]
     assert all(a["outfit"]["original"] and "red jacket" in a["outfit"]["text"] for a in recipe["actors"])
     assert krea_cast.redraw_reasons(original, catalog, motifs, recipe)["cast.outfit.0"]
+
+
+def test_weighted_motif_is_preferred_early_and_each_round_covers_both(catalog):
+    config, motifs = settings(), Motifs()
+    motifs.items[1]["weight"] = 100
+    sources = krea_cast.prepare_sources(config, catalog, motifs)
+    first_heavy = 0
+    for seed in range(32):
+        session = DrawSession(session_seed=seed)
+        order = [krea_cast.resolve(config, seed, sources, session)["selected"]["krea_cast"][0]["motif"]["id"]
+                 for _ in range(4)]
+        assert set(order[:2]) == set(order[2:]) == {"m1", "m2"}
+        first_heavy += order[0] == "m2"
+    assert first_heavy >= 28
 
 
 @pytest.mark.parametrize("template, expected, absent", [
@@ -183,16 +198,17 @@ def test_full_outfit_keeps_unclassified_items_and_descriptions(catalog):
     assert "on the left" not in layered and "on the right" not in layered
 
 
-def test_mixed_draw_modes_and_source_reordering_reproduce_the_same_group(catalog):
+def test_legacy_draw_modes_and_source_reordering_reproduce_the_same_sequence(catalog):
     cfg = settings(6, clothing_pool={"draw": {"mode": "uniform"}}, motif_pool={"draw": {"mode": "bag"}})
     motifs = Motifs()
-    first = resolve(catalog, motifs, cfg, 75)["selected"]
+    assert all("draw" not in cfg["krea_cast"][key] for key in ("character_pool", "motif_pool", "clothing_pool"))
+    session = DrawSession(session_seed=75)
+    original = [resolve(catalog, motifs, cfg, 75, session)["selected"] for _ in range(4)]
     for axis in ("character", "clothing"):
         catalog._items[axis].reverse()
     motifs.items.reverse()
     session = DrawSession(session_seed=75)
-    assert first == resolve(catalog, motifs, cfg, 75, session)["selected"]
-    assert first == resolve(catalog, motifs, cfg, 75, session)["selected"]
+    assert original == [resolve(catalog, motifs, cfg, 75, session)["selected"] for _ in range(4)]
 
 
 def test_exact_motif_rules_apply_before_render_and_frozen_redraw_uses_original_effective_motif(catalog, tmp_path):
@@ -235,8 +251,9 @@ async def _runner_recipe_roundtrip(tmp_path, catalog):
         await manager.start({**config, "count": 2}, seeds={"sample_seed": 31, "prompt_seed": 13})
         assert (await manager.wait())["status"] == "completed"
         first, second = comfy.submissions
-        assert first["resolved_selection"] == second["resolved_selection"]
+        assert first["prompt_seed"] == second["prompt_seed"] == 13
         recipe = first["resolved_selection"]["krea_cast"][0]
+        assert recipe["motif"]["id"] != second["resolved_selection"]["krea_cast"][0]["motif"]["id"]
         assert recipe["final_prompt"] == first["resolved_prompt_full"]
         manager.krea_motifs = None
         manager.catalog = None

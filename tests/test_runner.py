@@ -32,7 +32,7 @@ class FakeCatalog:
     def validate_settings(self, settings):
         return None
 
-    def resolve_prompt(self, settings, prompt_seed):
+    def resolve_prompt(self, settings, prompt_seed, *, draw_session=None, previous_orders=None):
         return {
             "composer_prompt": "requested character, ",
             "full_prompt": "quality, requested character, ",
@@ -103,8 +103,10 @@ class RedrawCatalog(FakeCatalog):
     def prompt_parts(self, item, section, character_detail="trigger_tags", strip_person_tags=False):
         return [item.get("prompt") or item.get("title") or ""]
 
-    def resolve_prompt(self, settings, prompt_seed):
+    def resolve_prompt(self, settings, prompt_seed, *, draw_session=None, previous_orders=None):
         pose_id = "pose:new" if prompt_seed % 2 else "pose:old"
+        if (previous_orders or {}).get("pose") == [pose_id]:
+            pose_id = "pose:old" if pose_id == "pose:new" else "pose:new"
         pose = {"id": pose_id, "title": pose_id, "prompt": pose_id}
         character = {"id": "character:new", "title": "character:new", "prompt": "character:new"}
         fixed_character = settings.get("fixed_character") or ""

@@ -112,7 +112,7 @@ class BindingCatalog:
     def validate_settings(self, settings):
         pass
 
-    def resolve_prompt(self, settings, prompt_seed):
+    def resolve_prompt(self, settings, prompt_seed, *, draw_session=None, previous_orders=None):
         name = ["A", "B", "C"][prompt_seed % 3]
         return {"composer_prompt": name, "full_prompt": name, "selected": selected(name)}
 

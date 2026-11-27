@@ -8,39 +8,15 @@ import random
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, TypeVar
+from typing import TypeVar
 
 
-DRAW_MODES = ("bag", "uniform")
 MAX_AVOID_RECENT = 500
 T = TypeVar("T")
 
 
-@dataclass(frozen=True)
-class DrawPolicy:
-    mode: str = "uniform"
-    avoid_recent: int = 0
-    weights: Mapping[str, int] = field(default_factory=dict)
-
-    @classmethod
-    def parse(cls, value: Any, *, path: str, default_mode: str = "uniform") -> DrawPolicy:
-        if value is None:
-            return cls(mode=default_mode)
-        if not isinstance(value, dict):
-            raise ValueError(f"{path} 参数必须是对象")
-        if value.keys() - {"mode", "avoid_recent"}:
-            raise ValueError(f"{path} 包含未知参数")
-        mode = value.get("mode", default_mode)
-        if mode not in DRAW_MODES:
-            raise ValueError(f"{path}.mode 必须是 bag 或 uniform")
-        avoid = value.get("avoid_recent", 0)
-        if type(avoid) is not int or not 0 <= avoid <= MAX_AVOID_RECENT:
-            raise ValueError(f"{path}.avoid_recent 必须在 0-{MAX_AVOID_RECENT} 之间")
-        return cls(mode=mode, avoid_recent=avoid)
-
-    def fingerprint(self) -> str:
-        weights = json.dumps(self.weights, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        return f"{self.mode}:{self.avoid_recent}:{weights}"
+def recent_window_size(candidate_count: int) -> int:
+    return 0 if candidate_count <= 1 else max(1, min(5, candidate_count // 5))
 
 
 def stable_signature(ids: Sequence[str], weights: Mapping[str, int] | None = None) -> str:
@@ -60,15 +36,13 @@ def derive_seed(session_seed: int, signature: str, round_index: int) -> int:
 
 
 def ordered_items(
-    candidates: Sequence[T], *, key: Callable[[T], str], policy: DrawPolicy,
-    session_seed: int, signature: str, round_index: int,
+    candidates: Sequence[T], *, key: Callable[[T], str], weights: Mapping[str, int] | None = None,
+    session_seed: int, signature: str, round_index: int, scope: str = "",
 ) -> list[T]:
-    if policy.mode == "uniform":
-        return list(candidates)
     ordered = sorted(candidates, key=key)
-    rng = random.Random(derive_seed(session_seed, signature, round_index))
-    if any(policy.weights.get(key(item), 1) != 1 for item in ordered):
-        ordered.sort(key=lambda item: rng.random() ** (1 / policy.weights.get(key(item), 1)), reverse=True)
+    rng = random.Random(derive_seed(session_seed, f"{scope}|{signature}", round_index))
+    if weights and any(weights.get(key(item), 1) != 1 for item in ordered):
+        ordered.sort(key=lambda item: rng.random() ** (1 / weights.get(key(item), 1)), reverse=True)
     else:
         rng.shuffle(ordered)
     return ordered
@@ -77,7 +51,6 @@ def ordered_items(
 @dataclass
 class _Bag:
     signature: str
-    fingerprint: str
     recent: deque[str]
     order: list[str] = field(default_factory=list)
     cursor: int = 0
@@ -88,117 +61,94 @@ class _Bag:
 class DrawSession:
     def __init__(
         self, *, session_seed: int, recent: Mapping[str, Sequence[str]] | None = None,
-        remember_repeat_seeds: bool = True, previous_ids: Mapping[str, str] | None = None,
+        previous_ids: Mapping[str, str] | None = None,
     ) -> None:
         self.session_seed = session_seed
-        self._remember_repeat_seeds = remember_repeat_seeds
         self._initial_recent = recent or {}
         self._previous_ids = dict(previous_ids or {})
         self._updates: dict[str, deque[str]] = {}
         self._states: dict[str, _Bag] = {}
-        self._repeat: dict[tuple[str, int], tuple[list[str], dict | None]] = {}
         self._last_draw: dict[str, dict] = {}
 
-    def _state(self, scope: str, ids: Sequence[str], policy: DrawPolicy) -> _Bag:
-        signature = stable_signature(ids, policy.weights)
-        fingerprint = policy.fingerprint()
+    def _state(self, scope: str, ids: Sequence[str], weights: Mapping[str, int] | None) -> _Bag:
+        signature = stable_signature(ids, weights)
         state = self._states.get(scope)
-        if state is None or (state.signature, state.fingerprint) != (signature, fingerprint):
+        if state is None or state.signature != signature:
             state_key = f"{scope}|{signature}"
-            recent = deque(self._initial_recent.get(state_key, ()), maxlen=policy.avoid_recent)
+            recent = deque(self._initial_recent.get(state_key, ()), maxlen=recent_window_size(len(ids)))
             recent.extend(self._updates.get(state_key, ()))
             # A history reroll should start with a different item when its source is still eligible.
             last_id = self._previous_ids.pop(scope, None) or (recent[-1] if recent else None)
-            state = _Bag(signature, fingerprint, recent, last_id=last_id)
+            state = _Bag(signature, recent, last_id=last_id)
             self._states[scope] = state
         return state
 
-    def _start_round(self, state: _Bag, ids: Sequence[str], policy: DrawPolicy, minimum_eligible: int) -> None:
+    def _start_round(self, scope: str, state: _Bag, ids: Sequence[str], weights: Mapping[str, int] | None) -> None:
         if state.order:
             return
         order = ordered_items(
-            ids, key=str, policy=policy, session_seed=self.session_seed,
-            signature=state.signature, round_index=state.round,
+            ids, key=str, weights=weights, session_seed=self.session_seed,
+            signature=state.signature, round_index=state.round, scope=scope,
         )
-        if policy.mode == "bag":
-            # Keep every item in the round. Put recent items last when enough others remain.
+        # Defer recent IDs until they expire, retaining the complete round for larger group picks.
+        if state.recent:
             last_position = {item: index for index, item in enumerate(state.recent)}
-            if last_position and sum(item not in last_position for item in order) >= minimum_eligible:
-                # Older IDs leave the window first as the next round advances.
-                order.sort(key=lambda item: last_position.get(item, -1))
-            if len(order) > 1 and order[0] == state.last_id:
-                order[0], order[1] = order[1], order[0]
+            order.sort(key=lambda item: last_position.get(item, -1))
+        if len(order) > 1 and order[0] == state.last_id:
+            order[0], order[1] = order[1], order[0]
         state.order = order
 
-    def repeat_selection(
-        self, candidates: Sequence[T], *, key: Callable[[T], str], scope: str,
-        repeat_seed: int | None, choose: Callable[[], list[T]],
-        accept_cached: Callable[[list[T]], bool] | None = None,
-    ) -> list[T]:
-        """Reuse a fixed seed's group while returning current candidate objects."""
-        if repeat_seed is None or not self._remember_repeat_seeds:
-            return choose()
-        repeat_key = (scope, repeat_seed)
-        previous = self._repeat.get(repeat_key)
-        if previous is not None:
-            ids, metadata = previous
-            current = {key(item): item for item in candidates}
-            if all(item in current for item in ids):
-                cached = [current[item] for item in ids]
-                if accept_cached is None or accept_cached(cached):
-                    if metadata is not None:
-                        self._last_draw[scope] = metadata
-                    return cached
-        chosen = choose()
-        self._repeat[repeat_key] = ([key(item) for item in chosen], self._last_draw.get(scope))
-        return chosen
-
     def pick(
-        self, candidates: Sequence[T], *, key: Callable[[T], str], policy: DrawPolicy,
-        scope: str = "", repeat_seed: int | None = None, minimum_eligible: int = 1,
+        self, candidates: Sequence[T], *, key: Callable[[T], str], scope: str = "",
+        weights: Mapping[str, int] | None = None,
     ) -> T:
-        def choose() -> list[T]:
-            by_id = {key(item): item for item in candidates}
-            if not by_id:
-                raise ValueError("抽选候选不能为空")
-            ids = list(by_id)
-            state = self._state(scope, ids, policy)
-            self._start_round(state, ids, policy, minimum_eligible)
-            chosen_id = state.order[state.cursor]
-            self.advance(scope, 1)
-            return [by_id[chosen_id]]
-
-        return self.repeat_selection(candidates, key=key, scope=scope, repeat_seed=repeat_seed, choose=choose)[0]
+        if not candidates:
+            raise ValueError("抽选候选不能为空")
+        return self.take(candidates, 1, key=key, scope=scope, weights=weights)[0]
 
     def take(
         self, candidates: Sequence[T], count: int, *, key: Callable[[T], str],
-        policy: DrawPolicy, scope: str = "",
+        weights: Mapping[str, int] | None = None, scope: str = "", previous_order: Sequence[str] | None = None,
     ) -> list[T]:
         by_id = {key(item): item for item in candidates}
         if not 0 <= count <= len(by_id):
             raise ValueError("抽取数量超出候选范围")
         ids = list(by_id)
-        state = self._state(scope, ids, policy)
+        state = self._state(scope, ids, weights)
         chosen: list[str] = []
+        previous = list(previous_order) if previous_order is not None else []
         while len(chosen) < count:
             if not state.order:
-                self._start_round(state, ids, policy, count)
+                self._start_round(scope, state, ids, weights)
                 if chosen:
                     # Crossing a round inside one image: defer IDs already used by that image.
                     state.order.sort(key=set(chosen).__contains__)
             length = min(count - len(chosen), len(state.order) - state.cursor)
+            if len(previous) == count and len(ids) > 1:
+                prospective = chosen + state.order[state.cursor:state.cursor + length]
+                # When drawing the whole pool, the last unused ID is already determined even across rounds.
+                forced_last = (len(ids) == count and len(prospective) == count - 1
+                               and prospective == previous[:-1]
+                               and previous[-1] in by_id and previous[-1] not in prospective)
+                if prospective == previous or forced_last:
+                    if state.cursor + 1 == len(state.order):
+                        # This tail cannot supply a different order. Consume it without recording a selection.
+                        self.advance(scope, 1, selected_ids=[])
+                        continue
+                    index = state.cursor + max(0, length - 2)
+                    state.order[index], state.order[index + 1] = state.order[index + 1], state.order[index]
             chosen.extend(state.order[state.cursor:state.cursor + length])
             self.advance(scope, length)
         return [by_id[item] for item in chosen]
 
     def permutation(
-        self, candidates: Sequence[T], *, key: Callable[[T], str], policy: DrawPolicy,
-        scope: str = "", minimum_eligible: int = 1,
+        self, candidates: Sequence[T], *, key: Callable[[T], str], scope: str = "",
+        weights: Mapping[str, int] | None = None,
     ) -> list[T]:
         by_id = {key(item): item for item in candidates}
         ids = list(by_id)
-        state = self._state(scope, ids, policy)
-        self._start_round(state, ids, policy, minimum_eligible)
+        state = self._state(scope, ids, weights)
+        self._start_round(scope, state, ids, weights)
         return [by_id[item] for item in state.order[state.cursor:]]
 
     def advance(self, scope: str, count: int, *, selected_ids: Sequence[str] | None = None) -> None:
@@ -214,8 +164,7 @@ class DrawSession:
             if state.recent.maxlen:
                 state.recent.extend(selected)
                 store_key = f"{scope}|{state.signature}"
-                # A later batch may choose a larger window. Keep the actual most recent draws.
-                self._updates.setdefault(store_key, deque(maxlen=MAX_AVOID_RECENT)).extend(selected)
+                self._updates.setdefault(store_key, deque(maxlen=state.recent.maxlen)).extend(selected)
         state.cursor = end
         if end == len(state.order):
             state.round += 1

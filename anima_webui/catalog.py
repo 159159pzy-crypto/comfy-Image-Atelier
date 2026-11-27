@@ -4,13 +4,12 @@ import copy
 import json
 import logging
 import os
-import random
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .character_clothing_tags import is_character_clothing_tag
-from .draw import DrawPolicy, DrawSession
+from .draw import DrawSession
 from .character_classification import CHARACTER_FIELDS, CharacterClassifier, CharacterClassificationError
 
 
@@ -599,8 +598,7 @@ class PromptCatalog:
             if mode == "all":
                 entries = [item for item in entries if item["id"] not in excluded_ids]
             else:
-                if predicate:
-                    ids.difference_update(excluded_ids)
+                ids.difference_update(excluded_ids)
                 entries = [item for item in entries if item["id"] in ids]
         favorite_keys_for_sort = favorite_keys or set()
         if sort == "favorite-first":
@@ -611,7 +609,7 @@ class PromptCatalog:
         if selection_state is not None:
             selected = self._selection_candidates(section, selection_state)
             if predicate:
-                eligible_ids = {item["id"] for item in universe} - set(selection_state.get("excluded_ids", []))
+                eligible_ids = {item["id"] for item in universe}
                 selected = [item for item in selected if item["id"] in eligible_ids]
             totals["selected_total"] = len(selected)
         if ids_only:
@@ -677,8 +675,8 @@ class PromptCatalog:
         return {"categories": categories, "traits": counted("traits", limit=len(values) * 128)}
 
     def resolve_selection(
-        self, section: str, selection: dict[str, Any], count: int, rng: random.Random, *,
-        draw_session: DrawSession | None = None, policy: DrawPolicy | None = None, repeat_seed: int | None = None,
+        self, section: str, selection: dict[str, Any], count: int, *, draw_session: DrawSession,
+        previous_order: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         self._check_section(section)
         candidates = self._selection_candidates(section, selection)
@@ -688,27 +686,25 @@ class PromptCatalog:
             raise CatalogError(f"{section} 随机池为空")
         if count > len(candidates):
             raise CatalogError(f"{section} 可用条目只有 {len(candidates)} 项，无法抽取 {count} 项")
-        policy = policy or DrawPolicy.parse(selection.get("draw"), path=f"pools.{section}.draw")
-        if policy.mode == "bag":
-            session = draw_session or DrawSession(session_seed=repeat_seed if repeat_seed is not None else rng.getrandbits(64))
+        if section == "pose" and count > 1:
+            resolved = self._pose_bag_sample(candidates, count, session=draw_session, previous_order=previous_order)
+        else:
+            resolved = draw_session.take(candidates, count, key=lambda item: item["id"], scope=section,
+                                         previous_order=previous_order)
+        return [copy.deepcopy(item) for item in resolved]
 
-            def choose() -> list[dict[str, Any]]:
-                if section == "pose":
-                    return self._pose_bag_sample(candidates, count, session=session, policy=policy)
-                return session.take(candidates, count, key=lambda item: item["id"], policy=policy, scope=section)
-
-            def compatible(cached: list[dict[str, Any]]) -> bool:
-                return len(cached) == count and (section != "pose" or self._compatible_pose_sample(cached, count, None) is not None)
-
-            resolved = session.repeat_selection(candidates, key=lambda item: item["id"], scope=section,
-                                                repeat_seed=repeat_seed, choose=choose, accept_cached=compatible)
-            return [copy.deepcopy(item) for item in resolved]
-        if section == "pose":
-            resolved = self._compatible_pose_sample(candidates, count, rng)
-            if resolved is None:
-                raise CatalogError(self._pose_conflict_error(candidates, count))
-            return [copy.deepcopy(item) for item in resolved]
-        return [copy.deepcopy(item) for item in rng.sample(candidates, count)]
+    def redraw_alternative(self, settings: dict[str, Any], section: str, previous_ids: list[str]) -> bool:
+        """Whether this dimension can produce a different ordered selection."""
+        if not settings.get(f"random_{section}"):
+            return False
+        candidates = self._selection_candidates(section, settings.get("pools", {}).get(section, {}))
+        count = settings.get(f"random_{section}_count", 1)
+        if count < 1 or count > len(candidates):
+            return False
+        # Two distinct entries already provide two different orders of the same compatible group.
+        if section == "pose" and count > 1 and self._compatible_pose_sample(candidates, count) is None:
+            return False
+        return len(candidates) > 1 or [candidates[0]["id"]] != previous_ids
 
     def prompt_parts(
         self,
@@ -740,7 +736,8 @@ class PromptCatalog:
             values = [value for value in values if normalize_text(value) not in PERSON_TAGS]
         return values
 
-    def validate_settings(self, settings: dict[str, Any]) -> None:
+    def validate_settings(self, settings: dict[str, Any], *, previous_orders: dict[str, list[str]] | None = None) -> None:
+        can_change = False
         for section in SECTIONS:
             if not settings.get(f"random_{section}"):
                 continue
@@ -756,13 +753,22 @@ class PromptCatalog:
                            and item.get("character_status") != "ready"]
                 if pending:
                     raise CharacterReviewRequired(pending)
-            if section == "pose" and self._compatible_pose_sample(available, count, random.Random(0)) is None:
+            if section == "pose" and self._compatible_pose_sample(available, count) is None:
                 raise CatalogError(self._pose_conflict_error(available, count))
+            if (previous_orders is not None and section in previous_orders
+                    and (len(available) > 1 or [available[0]["id"]] != previous_orders[section])):
+                can_change = True
+        if previous_orders is not None and not can_change:
+            raise CatalogError("所选维度无可用替代组合")
 
     def resolve_prompt(
         self, settings: dict[str, Any], prompt_seed: int, *, draw_session: DrawSession | None = None,
+        previous_orders: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
-        rng = random.Random(prompt_seed)
+        if previous_orders is not None:
+            # A pool can change between images; check every requested redraw before advancing any cursor.
+            self.validate_settings(settings, previous_orders=previous_orders)
+        session = draw_session or DrawSession(session_seed=prompt_seed)
         selected: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
         composer_parts = compose_people_tags(settings.get("female_count", 0), settings.get("male_count", 0))
         seen = {normalize_text(value) for value in composer_parts}
@@ -780,9 +786,8 @@ class PromptCatalog:
                 section,
                 settings.get("pools", {}).get(section, {}),
                 settings.get(f"random_{section}_count", 1),
-                rng,
-                draw_session=draw_session,
-                repeat_seed=prompt_seed,
+                draw_session=session,
+                previous_order=(previous_orders or {}).get(section),
             )
             selected[section] = entries
             for entry in entries:
@@ -869,40 +874,41 @@ class PromptCatalog:
 
     def _selection_candidates(self, section: str, selection: dict[str, Any]) -> list[dict[str, Any]]:
         mode = selection.get("mode", "include") if isinstance(selection, dict) else "include"
-        # 候选顺序参与固定种子抽样,必须按选中顺序确定性去重:
-        # set 的迭代顺序随进程哈希种子变化,会让"复现"在重启后抽出不同条目。
+        # 保留用户勾选的先后顺序。洗牌袋会按 ID 排序后再洗牌。
         ids = list(dict.fromkeys(str(value) for value in selection.get("ids", []))) if isinstance(selection, dict) else []
         excluded = {str(value) for value in selection.get("excluded_ids", [])} if isinstance(selection, dict) else set()
         if mode == "all":
             return [item for item in self._items[section] if item["id"] not in excluded]
-        return [self._by_id[item_id] for item_id in ids if item_id in self._by_id and self._by_id[item_id]["section"] == section]
+        return [self._by_id[item_id] for item_id in ids if item_id not in excluded
+                and item_id in self._by_id and self._by_id[item_id]["section"] == section]
 
     def _pose_bag_sample(
-        self, candidates: list[dict[str, Any]], count: int, *, session: DrawSession, policy: DrawPolicy,
+        self, candidates: list[dict[str, Any]], count: int, *, session: DrawSession, previous_order: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        for _ in range(8):
-            order = session.permutation(candidates, key=lambda item: item["id"], policy=policy,
-                                        scope="pose", minimum_eligible=count)
-            chosen = self._compatible_pose_sample(order, count, None)
+        # If this round's tail cannot satisfy the count, try one complete round.
+        while True:
+            order = session.permutation(candidates, key=lambda item: item["id"], scope="pose")
+            chosen = self._compatible_pose_sample(order, count)
             if chosen is not None:
-                session.advance("pose", order.index(chosen[-1]) + 1, selected_ids=[item["id"] for item in chosen])
+                inspected = order.index(chosen[-1]) + 1
+                if previous_order == [item["id"] for item in chosen]:
+                    # These poses are mutually compatible in either order.
+                    chosen[-2], chosen[-1] = chosen[-1], chosen[-2]
+                session.advance("pose", inspected, selected_ids=[item["id"] for item in chosen])
                 return chosen
             session.advance("pose", len(order), selected_ids=[])
-        raise CatalogError(self._pose_conflict_error(candidates, count))
+            if len(order) == len(candidates):
+                raise CatalogError(self._pose_conflict_error(candidates, count))
 
     @staticmethod
-    def _compatible_pose_sample(candidates: list[dict[str, Any]], count: int, rng: random.Random | None) -> list[dict[str, Any]] | None:
-        shuffled = list(candidates)
-        if rng is not None:
-            rng.shuffle(shuffled)
-
+    def _compatible_pose_sample(candidates: list[dict[str, Any]], count: int) -> list[dict[str, Any]] | None:
         def choose(start: int, picked: list[dict[str, Any]], used: set[str]) -> list[dict[str, Any]] | None:
             if len(picked) == count:
                 return picked
-            if len(shuffled) - start < count - len(picked):
+            if len(candidates) - start < count - len(picked):
                 return None
-            for index in range(start, len(shuffled)):
-                item = shuffled[index]
+            for index in range(start, len(candidates)):
+                item = candidates[index]
                 slots = set(item.get("conflict_slots") or [])
                 if slots & used:
                     continue

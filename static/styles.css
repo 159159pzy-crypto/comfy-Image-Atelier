@@ -481,9 +481,6 @@ input:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
 .dimension-mode button.active { color: var(--text); font-weight: 600; }
 .dimension-body { min-height: 36px; display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; margin-top: 9px; }
 .draw-count { display: grid; grid-template-columns: auto 52px; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 10px; }
-.dimension-draw { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; color: var(--text-secondary); }
-.dimension-draw select { width: auto; height: 33px; }
-.dimension-row:not(.mode-pool) .dimension-draw { display: none; }
 .draw-count input { height: 33px; text-align: center; }
 .mode-note { color: var(--text-tertiary); font-size: 9.5px; }
 .dimension-fixed { margin-top: 8px; }
@@ -1506,8 +1503,6 @@ html[data-motion-paused] .progress-track div::after { animation-play-state: paus
 #kreaCastControls[hidden], #kreaCastFields[hidden], .krea-cast-axis[hidden], .people-section[hidden] { display: none; }
 .krea-cast-axis { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .55rem .8rem; border-top: 1px solid var(--line, #8884); padding: .7rem 0 .15rem; }
 .krea-cast-axis small, .krea-motif-row small { display: block; color: var(--muted); }
-.krea-cast-axis .field { min-width: 0; font-size: .78rem; }
-.krea-cast-axis input { max-width: 7.5rem; }
 .krea-motifs-dialog { width: min(48rem, calc(100vw - 2rem)); }
 .krea-motifs-layout { padding: 1.2rem; display: grid; gap: .7rem; max-height: min(80vh, 54rem); overflow: auto; }
 .krea-motifs-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem .65rem; }

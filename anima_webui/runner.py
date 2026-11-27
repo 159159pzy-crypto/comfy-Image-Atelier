@@ -1091,7 +1091,7 @@ class BatchManager:
             if pool.get("enabled"):
                 if self.prompt_pools is None:
                     raise WorkflowError("Krea 2 自然语言提示词池服务不可用")
-                chosen, metadata = choose_record(eligible_records(self.prompt_pools, pool), pool=pool,
+                chosen, metadata = choose_record(eligible_records(self.prompt_pools, pool),
                                                  prompt_seed=prompt_seed, session=draw_session)
                 effective = chosen["text"]
                 if self.prompt_rules is not None:
@@ -1201,17 +1201,12 @@ class BatchManager:
             return None
         previous_ids = {}
         if settings.get("krea_cast", {}).get("enabled"):
-            cast = settings["krea_cast"]
-            keys = ["character_pool", "motif_pool"]
-            if cast["outfit_mode"] == "pool":
-                keys.append("clothing_pool")
-            uses_bag = any(cast[key]["draw"]["mode"] == "bag" for key in keys)
-            if uses_bag and mode == "settings_reroll":
+            if mode == "settings_reroll":
                 previous_ids = krea_cast.previous_ids(regeneration.get("original_selection"))
         elif settings["model_profile"] == "krea2":
-            pool = settings["krea_prompt_pool"]
-            uses_bag = pool["enabled"] and pool["draw"]["mode"] == "bag"
-            if uses_bag and mode == "settings_reroll":
+            if not settings["krea_prompt_pool"]["enabled"]:
+                return None
+            if mode == "settings_reroll":
                 original = regeneration.get("original_selection")
                 entries = original.get("krea_prompt_pool") if isinstance(original, dict) else None
                 if isinstance(entries, list) and entries and isinstance(entries[0], dict):
@@ -1220,14 +1215,12 @@ class BatchManager:
                         previous_ids["krea_prompt_pool"] = source_id
         else:
             sections = regeneration["redraw_sections"] if mode == "content_redraw" else PROMPT_SECTIONS
-            uses_bag = any(settings[f"random_{section}"] and settings["pools"][section]["draw"]["mode"] == "bag"
-                           for section in sections)
-        if not uses_bag:
-            return None
+            if not any(settings[f"random_{section}"] for section in sections):
+                return None
         fixed_seed = (seeds or {}).get("prompt_seed")
         return DrawSession(session_seed=fixed_seed if fixed_seed is not None else secrets.randbits(31),
                            recent=self.draw_store.snapshot() if self.draw_store and fixed_seed is None else None,
-                           remember_repeat_seeds=fixed_seed is not None, previous_ids=previous_ids)
+                           previous_ids=previous_ids)
 
     async def _run(
         self,
@@ -1255,7 +1248,7 @@ class BatchManager:
                     if frozen_check["issues"] or frozen_check["replacements"] or any(current_identities.get(key) != identity for key, identity in identities.items()):
                         detail = "；".join(item["message"] for item in frozen_check["issues"])
                         raise WorkflowError("入队后资源已变化，请重新提交任务：" + (detail or "已冻结的模型不可用或文件已变化"))
-                # 图像种子可单独固定；仅显式的提示词种子才冻结每张的抽取。
+                # 固定提示词种子可复现整批抽选顺序，每张仍保留原本的种子取值。
                 sample_seed = seeds["sample_seed"] if seeds else secrets.randbelow(MAX_SAMPLE_SEED + 1)
                 prompt_seed = (
                     seeds["prompt_seed"]
@@ -1268,17 +1261,6 @@ class BatchManager:
                 prefix = f"{'AnimaSingle' if settings.get('workbench') == 'single' else 'AnimaRandom'}/{date_folder}/{batch_id}/image"
                 if cast_sources is not None:
                     resolved = krea_cast.resolve(settings, prompt_seed, cast_sources, draw_session, regeneration)
-                elif regeneration and regeneration.get("mode") == "content_redraw":
-                    for attempt in range(512):
-                        candidate_seed = (prompt_seed + attempt) % (2**31)
-                        resolved = self._resolve_regeneration(
-                            settings, candidate_seed, regeneration, draw_session=draw_session,
-                        )
-                        if resolved.pop("_changed", False):
-                            prompt_seed = candidate_seed
-                            break
-                    else:
-                        raise WorkflowError("所选维度无可用替代组合")
                 elif regeneration:
                     resolved = self._resolve_regeneration(settings, prompt_seed, regeneration, draw_session=draw_session)
                 else:
@@ -1779,7 +1761,7 @@ class BatchManager:
             return self._resolve_prompt(settings, prompt_seed, draw_session=draw_session)
         if settings.get("krea_cast", {}).get("enabled"):
             sources = self._cast_sources(settings, regeneration)
-            return {**krea_cast.resolve(settings, prompt_seed, sources, draw_session, regeneration), "_changed": True}
+            return krea_cast.resolve(settings, prompt_seed, sources, draw_session, regeneration)
         if not self.catalog:
             raise WorkflowError("当前提示词目录不可用，无法重新抽取内容")
         restored, issues = resolve_history_selection(fixed_selection, settings, self.catalog)
@@ -1788,18 +1770,28 @@ class BatchManager:
                 raise WorkflowError(issues[section])
         fixed_selection = restored
         redraw_settings = copy.deepcopy(settings)
+        redraw_sections = regeneration["redraw_sections"]
+        original = regeneration.get("original_selection") or {}
+        previous_orders = {}
+        for section in redraw_sections:
+            entries = original.get(section)
+            if not isinstance(entries, list):
+                entries = []
+            previous_orders[section] = [item.get("id") for item in entries if isinstance(item, dict)]
+        for section in PROMPT_SECTIONS:
+            if section not in redraw_sections:
+                redraw_settings[f"random_{section}"] = False
         for section, entries in fixed_selection.items():
-            redraw_settings[f"random_{section}"] = False
             redraw_settings[f"fixed_{section}"] = ", ".join(item["prompt"] for item in entries)
-        resolved = self._resolve_prompt(redraw_settings, prompt_seed, draw_session=draw_session)
+        resolved = self.catalog.resolve_prompt(redraw_settings, prompt_seed, draw_session=draw_session,
+                                               previous_orders=previous_orders)
         merged = copy.deepcopy(resolved["selected"])
         for section, entries in fixed_selection.items():
             merged[section] = copy.deepcopy(entries)
-        redraw_sections = regeneration["redraw_sections"]
-        original = regeneration.get("original_selection") or {}
         changed = any(
-            [item.get("id") for item in merged.get(section, [])]
-            != [item.get("id") for item in original.get(section, [])]
+            [item.get("id") for item in merged.get(section, [])] != previous_orders[section]
             for section in redraw_sections
         )
-        return {**resolved, "selected": merged, "_changed": changed}
+        if not changed:
+            raise WorkflowError("所选维度无可用替代组合")
+        return {**resolved, "selected": merged}

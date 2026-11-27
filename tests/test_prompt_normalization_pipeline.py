@@ -12,7 +12,7 @@ from test_runner import FakeCatalog, FakeComfy, FakeTemplates
 
 
 class SettingsCatalog(FakeCatalog):
-    def resolve_prompt(self, settings, prompt_seed):
+    def resolve_prompt(self, settings, prompt_seed, *, draw_session=None, previous_orders=None):
         text = settings["extra_prompt"]
         return {
             "composer_prompt": text,

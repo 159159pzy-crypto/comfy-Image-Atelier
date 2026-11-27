@@ -246,11 +246,16 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         manager = self.client.server.app[MANAGER_KEY]
         records = [await manager.prompt_pools.create_item("krea2", f"Still life {n}") for n in range(5)]
         ids = [item["id"] for item in records]
-        pool = {"enabled": True, "ids": ids, "excluded_ids": [ids[-1]], "draw": {"mode": "bag", "avoid_recent": 2}}
+        pool = {"enabled": True, "ids": ids, "excluded_ids": [ids[-1]]}
         body = {"krea_prompt_pool": pool}
-        preview = await self.client.post("/api/prompt-pools/preview-draw", json=body)
-        self.assertEqual(preview.status, 200, await preview.text())
-        items = (await preview.json())["items"]
+        url = "/api/prompt-pools/preview-draw"
+        with mock.patch("anima_webui.server.secrets.randbits", return_value=12):
+            preview = await self.client.post(url, json=body)
+            self.assertEqual(preview.status, 200, await preview.text())
+            items = (await preview.json())["items"]
+            legacy = {**pool, "draw": {"mode": "uniform", "avoid_recent": 500}}
+            restored = await self.client.post(url, json={"krea_prompt_pool": legacy})
+            self.assertEqual((await restored.json())["items"], items)
         self.assertEqual({item["id"] for item in items[:4]}, set(ids[:4]))
         self.assertNotIn(ids[-1], [item["id"] for item in items])
         self.assertEqual([item["draw"]["round"] for item in items], [0, 0, 0, 0, 1])

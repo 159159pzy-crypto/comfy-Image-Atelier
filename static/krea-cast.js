@@ -11,8 +11,7 @@ const castElement = id => document.getElementById(id);
 function kreaCastSettings(value = {}) {
   const pool = source => ({
     mode: source?.mode === "include" ? "include" : "all",
-    ids: [...new Set(source?.ids || [])], excluded_ids: [...new Set(source?.excluded_ids || [])],
-    draw: normalizeDrawPolicy(source?.draw),
+    ids: [...(source?.mode === "include" ? includedPoolIds(source) : new Set(source?.ids))], excluded_ids: [...new Set(source?.excluded_ids || [])],
   });
   return {
     enabled: value?.enabled === true, people_count: value?.people_count ?? 1,
@@ -32,13 +31,6 @@ function kreaCastChanged() {
   updatePoolOverview();
   updateGenerationAvailability();
   schedulePersist();
-}
-function kreaCastSetIncluded(selection, id, checked) {
-  const key = selection.mode === "all" ? "excluded_ids" : "ids";
-  const ids = new Set(selection[key]);
-  if (selection.mode === "all" ? !checked : checked) ids.add(id);
-  else ids.delete(id);
-  selection[key] = [...ids];
 }
 function kreaCastPoolKey(section, pool) {
   return JSON.stringify([section, pool.mode, pool.ids, pool.excluded_ids]);
@@ -69,7 +61,7 @@ function kreaCastCount(section) {
   const pool = draft.krea_cast[section + "_pool"];
   if (section === "motif") {
     if (!kreaCastView.library) return null;
-    const ids = new Set(pool.mode === "all" ? pool.excluded_ids : pool.ids);
+    const ids = pool.mode === "all" ? new Set(pool.excluded_ids) : includedPoolIds(pool);
     let total = 0;
     for (const item of kreaCastView.library.items) if (pool.mode === "all" ? !ids.has(item.id) : ids.has(item.id)) total++;
     return total;
@@ -128,10 +120,6 @@ function renderKreaCast() {
     row.hidden = section === "clothing" && settings.outfit_mode === "original";
     const total = kreaCastCount(section);
     row.querySelector("[data-cast-total]").textContent = (pool.mode === "all" ? "整个词库" : "指定候选") + (total === null ? "" : ` · ${total} 项`);
-    row.querySelector("[data-cast-draw]").value = pool.draw.mode;
-    const recent = row.querySelector("[data-cast-recent]");
-    recent.disabled = pool.draw.mode === "uniform";
-    if (document.activeElement !== recent) recent.value = pool.draw.avoid_recent;
   }
   if (!kreaCastView.library && !kreaCastView.loading && !kreaCastView.loadError) void loadKreaMotifs();
   kreaCastRefreshTotals();
@@ -197,7 +185,7 @@ function renderKreaMotifs() {
   const group = castElement("kreaMotifGroupFilter").value;
   const selectedOnly = castElement("kreaMotifSelectedOnly").checked;
   const favoritesOnly = castElement("kreaMotifFavOnly").checked;
-  const ids = new Set(selection.mode === "all" ? selection.excluded_ids : selection.ids);
+  const ids = selection.mode === "all" ? new Set(selection.excluded_ids) : includedPoolIds(selection);
   const included = id => selection.mode === "all" ? !ids.has(id) : ids.has(id);
   const matches = library.items.filter(item => (!query || (item.title + " " + item.text).toLocaleLowerCase().includes(query))
     && (!group || item.group_ids.includes(group)) && (!favoritesOnly || item.favorite)
@@ -213,7 +201,7 @@ function renderKreaMotifs() {
     const label = kreaCastNode("label");
     const check = kreaCastNode("input");
     check.type = "checkbox"; check.checked = included(item.id);
-    check.addEventListener("change", () => { kreaCastSetIncluded(selection, item.id, check.checked); kreaCastChanged(); renderKreaMotifs(); });
+    check.addEventListener("change", () => { setPoolItemsSelected(selection, [item.id], check.checked); kreaCastChanged(); renderKreaMotifs(); });
     const copy = kreaCastNode("span"); copy.append(kreaCastNode("strong", item.title), kreaCastNode("small", item.text));
     label.append(check, copy);
     const actions = kreaCastNode("div", undefined, "krea-motifs-toolbar");
@@ -291,13 +279,7 @@ function initializeKreaCast() {
       else { kreaCastView.totals.clear(); void openPool(section); }
     });
     button.id = kreaCastButtonIds[section]; row.append(text, button);
-    const draw = kreaCastNode("label", "抽选方式", "field");
-    const select = kreaCastNode("select"); select.dataset.castDraw = ""; select.append(new Option("洗牌袋", "bag"), new Option("完全随机", "uniform")); draw.append(select);
-    const recent = kreaCastNode("label", "避开最近抽取", "field");
-    const field = kreaCastNode("input"); field.type = "number"; field.min = "0"; field.max = "500"; field.step = "1"; field.dataset.castRecent = ""; recent.append(field);
-    select.addEventListener("change", () => { draft.krea_cast[section + "_pool"].draw.mode = select.value; kreaCastChanged(); });
-    field.addEventListener("change", () => { draft.krea_cast[section + "_pool"].draw.avoid_recent = Math.min(500, Math.max(0, Math.trunc(field.valueAsNumber || 0))); kreaCastChanged(); });
-    row.append(draw, recent); castElement("kreaCastAxes").append(row);
+    castElement("kreaCastAxes").append(row);
   }
   on("kreaCastMode", "change", event => {
     draft.krea_cast ??= kreaCastSettings();

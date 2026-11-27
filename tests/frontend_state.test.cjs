@@ -151,6 +151,31 @@ test('partial redraw requires selecting every non-preservable dimension', () => 
   assert.equal(ctx.ui.variantStatus.dataset.state, 'ok');
 });
 
+test('Anima partial redraw blocks only selections known to have no alternative', () => {
+  const ctx = context();
+  ctx.ui.confirmVariant = {};
+  ctx.ui.variantStatus = { dataset: {} };
+  ctx.selectedRegenerationMode = () => 'content_redraw';
+  ctx.setRedrawSectionsVisible = () => {};
+  ctx.escapeHtml = String;
+  ctx.regenerationReasons = () => [];
+  ctx.regenerationOptions = { modes: { content_redraw: { available: true } }, sections: {
+    character: { hasAlternative: false }, clothing: { hasAlternative: false }, pose: { hasAlternative: true },
+    background: {}, 'cast.motif': { hasAlternative: false },
+  } };
+  vm.runInContext(functionSource('updateVariantDrawer'), ctx);
+  for (const [selection, blocked] of [
+    [['character'], true], [['character', 'clothing'], true], [['character', 'pose'], false],
+    [['background'], false], [['character', 'background'], false], [['cast.motif'], false],
+  ]) {
+    ctx.selectedRedrawSections = () => selection;
+    ctx.updateVariantDrawer();
+    assert.equal(ctx.ui.confirmVariant.disabled, blocked, selection.join('+'));
+    assert.equal(ctx.ui.variantStatus.dataset.state, blocked ? 'error' : 'ok');
+    if (blocked) assert.match(ctx.ui.variantStatus.innerHTML, /所选维度无可用替代组合/);
+  }
+});
+
 test('variant resource feedback follows the selected mode instead of the replay or global result', () => {
   const ctx = context();
   let mode = 'prompt_variant';
@@ -1047,32 +1072,18 @@ test('fullscreen restores focus after native close rendering without stealing a 
   frames.shift()(); frames.shift()(); assert.equal(focuses, 1);
 });
 
-test('Krea draw normalization preserves valid saved settings and migrates old or malformed values', () => {
+test('old Krea and Anima draw fields are omitted while candidate selections survive normalization and draft restore', () => {
   const ctx = context();
   ctx.canonicalArtists = value => value;
   ctx.defaultLorasForProfile = () => [];
   vm.runInContext(functionSource('normalizeSettings'), ctx);
-  const pool = draw => plain(ctx.normalizeSettings({ krea_prompt_pool: { enabled: true, ids: ['x'], draw } }).krea_prompt_pool);
-  assert.deepEqual(pool(), { enabled: true, ids: ['x'], excluded_ids: [], draw: { mode: 'bag', avoid_recent: 0 } });
-  assert.deepEqual(pool({ mode: 'uniform', avoid_recent: 12 }).draw, { mode: 'uniform', avoid_recent: 12 });
-  assert.deepEqual(pool({ mode: 'bad', avoid_recent: 700 }).draw, { mode: 'bag', avoid_recent: 500 });
-  assert.equal(pool({ avoid_recent: -1 }).draw.avoid_recent, 0);
-  assert.equal(pool({ avoid_recent: '2' }).draw.avoid_recent, 0);
-});
-
-test('each Anima pool starts uniform, keeps its own draw mode and recent window, and migrates partial drafts', () => {
-  const ctx = context();
-  ctx.canonicalArtists = value => value;
-  ctx.defaultLorasForProfile = () => [];
-  vm.runInContext(functionSource('normalizeSettings'), ctx);
-  const partial = { character: { mode: 'all', ids: [], excluded_ids: [], draw: { mode: 'bag', avoid_recent: 4 } },
+  const partial = { character: { mode: 'include', ids: ['eligible', 'excluded'], excluded_ids: ['excluded'], draw: { mode: 'bag', avoid_recent: 4 } },
     pose: { mode: 'all', ids: [], excluded_ids: [] } };
-  const settings = ctx.normalizeSettings({ pools: partial });
+  const krea = { enabled: true, ids: ['chosen'], excluded_ids: ['skip'], draw: { mode: 'uniform', avoid_recent: 2 } };
+  const settings = ctx.normalizeSettings({ pools: partial, krea_prompt_pool: krea });
+  assert.deepEqual(plain(settings.krea_prompt_pool), { enabled: true, ids: ['chosen'], excluded_ids: ['skip'] });
   ctx.restoreProfileDraft('anima', settings, { preferStored: false });
-  assert.equal(ctx.draft.pools.character.draw.mode, 'bag');
-  assert.equal(ctx.draft.pools.character.draw.avoid_recent, 4);
-  for (const section of ['pose', 'background', 'expression', 'clothing']) {
-    assert.deepEqual(plain(ctx.draft.pools[section].draw), { mode: 'uniform', avoid_recent: 0 });
-  }
-  assert.equal(partial.pose.draw, undefined);
+  assert.deepEqual(plain(ctx.draft.pools.character), { mode: 'include', ids: ['eligible'], excluded_ids: ['excluded'] });
+  for (const pool of Object.values(ctx.draft.pools)) assert.equal('draw' in pool, false);
+  assert.equal(partial.character.draw.mode, 'bag');
 });
