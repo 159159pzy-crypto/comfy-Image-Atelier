@@ -34,7 +34,7 @@ function setup(storage = new Map()) {
   const ctx = createFrontendContext({
     SECTIONS: sections, defaults: defaults(), draft: {}, profileDrafts: {}, activeProfileId: 'anima',
     pipelineContractState: { version: 5, source: {}, persistenceBlocked: false },
-    kreaPromptPoolSelection: [], initialized: false, loraInventoryLoaded: false,
+    kreaPromptPoolSelection: [], kreaPromptPoolExcluded: [], initialized: false, loraInventoryLoaded: false,
     ui, document: { getElementById: id => elements[id] },
     clone: plain, normalizeProfileId: profile => profile === 'krea2' ? 'krea2' : 'anima',
     normalizeSettings: raw => ({ ...defaults(raw.model_profile), ...plain(raw) }),
@@ -120,7 +120,7 @@ test('loading history retains live count and full pool editor state while import
 test('cross-workbench and cross-model history retains the target draft and leaves the source draft intact', () => {
   const h = setup();
   h.setCurrent({ model_profile: 'krea2', workbench: 'random', count: 11,
-    krea_prompt_pool: { enabled: false, ids: ['target-krea'], draw: { mode: 'uniform', avoid_recent: 4 } } }, composition());
+    krea_prompt_pool: { enabled: false, ids: ['target-krea'], excluded_ids: ['skip-me'], draw: { mode: 'uniform', avoid_recent: 4 } } }, composition());
   h.ctx.singleWorkbenchPersist();
   const targetPools = plain(h.ctx.draft.pools);
   h.ctx.singleWorkbenchSwitch('single', 'anima');
@@ -130,7 +130,7 @@ test('cross-workbench and cross-model history retains the target draft and leave
   const settings = h.ctx.readSettings();
   assert.equal(h.state.mode, 'random'); assert.equal(h.ctx.currentProfile(), 'krea2');
   assert.equal(settings.count, 11);
-  assert.deepEqual(plain(settings.krea_prompt_pool), { enabled: false, ids: ['target-krea'], draw: { mode: 'uniform', avoid_recent: 4 } });
+  assert.deepEqual(plain(settings.krea_prompt_pool), { enabled: false, ids: ['target-krea'], excluded_ids: ['skip-me'], draw: { mode: 'uniform', avoid_recent: 4 } });
   assert.deepEqual(plain(settings.pools), targetPools);
   assert.equal(settings.cfg, 4.5);
   assert.deepEqual(plain(h.state.drafts.single.anima), source);
@@ -145,7 +145,7 @@ test('history for a new target uses that target defaults instead of source or hi
   h.ctx.singleWorkbenchRestoreHistory(record('krea2'));
   assert.equal(h.ctx.readSettings().count, 4);
   assert.deepEqual(plain(h.ctx.readSettings().pools), emptyPools());
-  assert.deepEqual(plain(h.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [], draw: { mode: 'bag', avoid_recent: 0 } });
+  assert.deepEqual(plain(h.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [], excluded_ids: [], draw: { mode: 'bag', avoid_recent: 0 } });
   assert.equal(h.state.drafts.random.anima.settings.count, 17);
   h.ctx.singleWorkbenchRestoreHistory(record('anima', 'single'));
   assert.equal(h.ctx.readSettings().count, 1);
@@ -155,14 +155,14 @@ test('history for a new target uses that target defaults instead of source or hi
 test('enabled Krea pool survives history loading and round-trip persistence without restoring historical LoRAs', () => {
   const h = setup();
   h.setCurrent({ model_profile: 'krea2', workbench: 'random', count: 8,
-    krea_prompt_pool: { enabled: true, ids: ['kept-krea'], draw: { mode: 'bag', avoid_recent: 3 } } }, composition());
+    krea_prompt_pool: { enabled: true, ids: ['kept-krea'], excluded_ids: ['skip-other'], draw: { mode: 'bag', avoid_recent: 3 } } }, composition());
   h.ctx.singleWorkbenchRestoreHistory(record('krea2'));
   const saved = JSON.parse(h.storage.get('anima-studio:workbenches:v1'));
   const loaded = setup(h.storage);
   loaded.state.drafts = saved.drafts;
   loaded.ctx.singleWorkbenchSwitch(saved.mode, saved.profile, { save: false });
   assert.equal(loaded.ctx.readSettings().count, 8);
-  assert.deepEqual(plain(loaded.ctx.readSettings().krea_prompt_pool), { enabled: true, ids: ['kept-krea'], draw: { mode: 'bag', avoid_recent: 3 } });
+  assert.deepEqual(plain(loaded.ctx.readSettings().krea_prompt_pool), { enabled: true, ids: ['kept-krea'], excluded_ids: ['skip-other'], draw: { mode: 'bag', avoid_recent: 3 } });
   assert.deepEqual(plain(loaded.ctx.draft.fixed), composition().fixed);
   assert.deepEqual(plain(loaded.ctx.draft.pools), composition().pools);
   assert.deepEqual(plain(loaded.ctx.readSettings().loras), record('krea2').settings.loras);
@@ -173,10 +173,10 @@ test('enabled Krea pool survives history loading and round-trip persistence with
 test('single-workbench history and refresh retain hidden Krea selection without enabling random generation', () => {
   const h = setup();
   h.setCurrent({ model_profile: 'krea2', workbench: 'single',
-    krea_prompt_pool: { enabled: true, ids: ['hidden-krea'], draw: { mode: 'uniform', avoid_recent: 2 } } }, composition());
+    krea_prompt_pool: { enabled: true, ids: ['hidden-krea'], excluded_ids: ['skip-hidden'], draw: { mode: 'uniform', avoid_recent: 2 } } }, composition());
   h.ctx.singleWorkbenchRestoreHistory(record('krea2', 'single'));
   assert.equal(h.ctx.readSettings().count, 1);
-  assert.deepEqual(plain(h.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [], draw: { mode: 'uniform', avoid_recent: 2 } });
+  assert.deepEqual(plain(h.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [], excluded_ids: ['skip-hidden'], draw: { mode: 'uniform', avoid_recent: 2 } });
   const saved = JSON.parse(h.storage.get('anima-studio:workbenches:v1'));
   const loaded = setup(h.storage);
   loaded.state.drafts = saved.drafts;
@@ -184,7 +184,7 @@ test('single-workbench history and refresh retain hidden Krea selection without 
   assert.equal(loaded.ctx.ui.krea_prompt_pool_enabled.checked, true);
   assert.deepEqual(plain(loaded.ctx.kreaPromptPoolSelection), ['hidden-krea']);
   assert.deepEqual(plain(loaded.ctx.draft.fixed), composition().fixed);
-  assert.deepEqual(plain(loaded.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [], draw: { mode: 'uniform', avoid_recent: 2 } });
+  assert.deepEqual(plain(loaded.ctx.readSettings().krea_prompt_pool), { enabled: false, ids: [], excluded_ids: ['skip-hidden'], draw: { mode: 'uniform', avoid_recent: 2 } });
 });
 
 for (const mode of ['trigger_tags', 'trigger', 'trigger_tags_no_clothing']) {

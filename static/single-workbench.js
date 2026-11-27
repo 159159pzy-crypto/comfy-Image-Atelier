@@ -296,7 +296,7 @@ function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
     restored.base_denoise = stored.base_denoise ?? 1;
     restored.krea_variance = typeof sharedKreaFromSettings === "function" ? sharedKreaFromSettings({ ...stored, workbench: "random", model_profile: profile }) : { enabled: profile === "krea2", ...(stored.krea_variance || {}) };
     restored.lora_managed_triggers = singleWorkbenchClone(stored.managedTriggers || []);
-    restored.krea_prompt_pool = { enabled: Boolean(stored.kreaPromptPoolEnabled), ids: singleWorkbenchClone(stored.kreaPromptPoolSelection || []),
+    restored.krea_prompt_pool = { enabled: Boolean(stored.kreaPromptPoolEnabled), excluded_ids: singleWorkbenchClone(stored.kreaPromptPoolExcluded || []), ids: singleWorkbenchClone(stored.kreaPromptPoolSelection || []),
       draw: normalizeDrawPolicy({ mode: stored.kreaPromptPoolMode, avoid_recent: stored.kreaPromptPoolAvoid }) };
     for (const section of SECTIONS) { restored[`random_${section}`] = stored.modes?.[section] === "pool"; restored[`fixed_${section}`] = stored.modes?.[section] === "fixed" ? stored.fixed?.[section] || "" : ""; restored[`random_${section}_count`] = Number(stored.counts?.[section] || 1); }
     drafts[profile] = { settings: restored, profileDrafts: singleWorkbenchClone(legacyProfiles), seedMode: "random", seed: "0", promptSeed: "0" };
@@ -348,6 +348,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
       setKreaDraw({ mode: preservedPools.kreaPromptPoolMode, avoid_recent: preservedPools.kreaPromptPoolAvoid });
     }
     if (preservedPools.kreaPromptPoolEnabled !== undefined) ui.krea_prompt_pool_enabled.checked = Boolean(preservedPools.kreaPromptPoolEnabled);
+    if (preservedPools.kreaPromptPoolExcluded !== undefined) kreaPromptPoolExcluded = singleWorkbenchClone(preservedPools.kreaPromptPoolExcluded);
     if (preservedPools.kreaPromptPoolSelection !== undefined) kreaPromptPoolSelection = singleWorkbenchClone(preservedPools.kreaPromptPoolSelection);
     renderDimensions();
     renderKreaPromptPool();
@@ -578,6 +579,7 @@ async function singleWorkbenchRestoreHistory(record) {
   poolDraft.kreaPromptPoolMode = draw.mode;
   poolDraft.kreaPromptPoolAvoid = draw.avoid_recent;
   poolDraft.kreaPromptPoolEnabled = Boolean(storedPools?.kreaPromptPoolEnabled ?? current.krea_prompt_pool?.enabled);
+  poolDraft.kreaPromptPoolExcluded = singleWorkbenchClone(storedPools?.kreaPromptPoolExcluded ?? current.krea_prompt_pool?.excluded_ids ?? []);
   poolDraft.kreaPromptPoolSelection = singleWorkbenchClone(storedPools?.kreaPromptPoolSelection ?? current.krea_prompt_pool?.ids ?? []);
   const settings = { ...singleWorkbenchClone(record.settings || {}),
     count: mode === "single" ? 1 : current.count ?? fallback.count,
@@ -586,6 +588,7 @@ async function singleWorkbenchRestoreHistory(record) {
       enabled: poolDraft.kreaPromptPoolEnabled,
       draw,
       ids: singleWorkbenchClone(poolDraft.kreaPromptPoolSelection),
+      excluded_ids: singleWorkbenchClone(poolDraft.kreaPromptPoolExcluded),
     },
   };
   for (const section of SECTIONS) {

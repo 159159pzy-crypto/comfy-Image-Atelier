@@ -99,7 +99,7 @@
           </div>
           <div id="kreaPromptPoolControls" class="krea-prompt-pool" hidden>
             <div class="section-heading"><h3>Krea 2 自然语言池</h3><span id="kreaPromptPoolCount">0 项</span></div>
-            <label class="switch-row"><span><strong>随机抽取自然语言提示词</strong><small>按当前抽选方式使用 Krea 2 独立词池</small></span><input id="krea_prompt_pool_enabled" type="checkbox"></label>
+            <label class="switch-row"><span><strong>随机抽取自然语言提示词</strong><small>未选择词条时使用整池，排除项跳过</small></span><input id="krea_prompt_pool_enabled" type="checkbox"></label>
             <div class="parameter-grid">
               <label class="field"><span>抽选方式</span><select id="krea_prompt_pool_mode"><option value="bag">洗牌袋（每轮不重复）</option><option value="uniform">完全随机（可能重复）</option></select></label>
               <label class="field"><span>避开最近抽取</span><input id="krea_prompt_pool_avoid" type="number" min="0" max="500" step="1" value="0"></label>
@@ -450,10 +450,13 @@
       <button id="kreaPoolFavoriteSelection" class="button ghost" type="button" disabled>收藏本次选择</button>
       </div>
       <div class="pool-content-actions" role="group" aria-label="管理词条">
+      <button id="kreaDrawPreview" class="button ghost compact" type="button">试抽 5 次</button>
+      <button id="kreaDrawCoverage" class="button ghost compact" type="button">查看覆盖率</button>
       <button id="kreaPoolDeleteSelection" class="button danger compact" type="button" disabled>批量删除</button>
       <button id="kreaPoolOpenImport" class="button ghost compact" type="button">批量导入</button>
       <button id="kreaPoolAddItem" class="button primary compact" type="button">＋ 自定义</button>
       </div>
+      <div id="kreaDrawResult" class="krea-draw-result" aria-live="polite" hidden></div>
     </div>
     <div class="pool-browser krea-pool-browser"><nav id="kreaPoolSidebar" class="pool-sidebar" aria-label="自然语言池分类"></nav><section class="pool-results"><div id="kreaPromptPoolList" class="pool-grid" aria-live="polite"></div></section></div>
     <footer class="drawer-footer">
@@ -469,6 +472,7 @@
       <div class="dialog-heading"><div><span class="kicker">KREA 2 · PROMPT</span><h2 id="kreaPromptItemTitle">新增自然语言提示词</h2></div><button id="kreaPromptItemClose" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button></div>
       <label class="field"><span>主标题</span><input id="kreaPromptItemName" maxlength="200" required placeholder="给提示词取一个简短名称"></label>
       <label class="field"><span>副标题 / 说明</span><input id="kreaPromptItemSubtitle" maxlength="300" placeholder="场景或内容简述"></label>
+      <label class="field"><span>洗牌袋权重</span><input id="kreaPromptItemWeight" type="number" min="1" max="100" step="1" value="1" required><small>权重越高，越容易在每轮较早抽到。</small></label>
       <label class="field"><span>提示词文本</span><textarea id="kreaPromptItemText" rows="8" maxlength="20000" placeholder="输入一条自然语言提示词" required></textarea></label>
       <fieldset class="import-group-fieldset"><legend>自定义分组（可多选）</legend><div id="kreaPromptItemGroups" class="import-target-groups"></div></fieldset>
       <p id="kreaPromptItemError" class="field-hint" role="alert" hidden></p>

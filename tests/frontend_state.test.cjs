@@ -1053,7 +1053,7 @@ test('Krea draw normalization preserves valid saved settings and migrates old or
   ctx.defaultLorasForProfile = () => [];
   vm.runInContext(functionSource('normalizeSettings'), ctx);
   const pool = draw => plain(ctx.normalizeSettings({ krea_prompt_pool: { enabled: true, ids: ['x'], draw } }).krea_prompt_pool);
-  assert.deepEqual(pool(), { enabled: true, ids: ['x'], draw: { mode: 'bag', avoid_recent: 0 } });
+  assert.deepEqual(pool(), { enabled: true, ids: ['x'], excluded_ids: [], draw: { mode: 'bag', avoid_recent: 0 } });
   assert.deepEqual(pool({ mode: 'uniform', avoid_recent: 12 }).draw, { mode: 'uniform', avoid_recent: 12 });
   assert.deepEqual(pool({ mode: 'bad', avoid_recent: 700 }).draw, { mode: 'bag', avoid_recent: 500 });
   assert.equal(pool({ avoid_recent: -1 }).draw.avoid_recent, 0);

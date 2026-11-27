@@ -20,10 +20,13 @@ function prunePoolSourceSelections(profile, section, ids) {
       const selection = state.pools?.[section];
       if (selection) for (const key of ["ids", "excluded_ids"]) selection[key] = (selection[key] || []).filter(id => !deleted.has(id));
     } else {
+      if (state.kreaPromptPoolExcluded) state.kreaPromptPoolExcluded = state.kreaPromptPoolExcluded.filter(id => !deleted.has(id));
+      if (state.krea_prompt_pool?.excluded_ids) state.krea_prompt_pool.excluded_ids = state.krea_prompt_pool.excluded_ids.filter(id => !deleted.has(id));
+      const hadSelection = Boolean(state.kreaPromptPoolSelection?.length), hadIds = Boolean(state.krea_prompt_pool?.ids?.length);
       if (state.kreaPromptPoolSelection) state.kreaPromptPoolSelection = state.kreaPromptPoolSelection.filter(id => !deleted.has(id));
       if (state.krea_prompt_pool?.ids) state.krea_prompt_pool.ids = state.krea_prompt_pool.ids.filter(id => !deleted.has(id));
-      if (state.kreaPromptPoolSelection?.length === 0) state.kreaPromptPoolEnabled = false;
-      if (state.krea_prompt_pool?.ids?.length === 0) state.krea_prompt_pool.enabled = false;
+      if (hadSelection && !state.kreaPromptPoolSelection.length) state.kreaPromptPoolEnabled = false;
+      if (hadIds && !state.krea_prompt_pool.ids.length) state.krea_prompt_pool.enabled = false;
     }
   };
   if (typeof profileDrafts !== "undefined") prune(profileDrafts[profile]);
@@ -36,8 +39,10 @@ function prunePoolSourceSelections(profile, section, ids) {
   if (profile === currentProfile()) {
     if (profile === "anima" && typeof draft !== "undefined") prune(draft);
     if (profile === "krea2" && typeof kreaPromptPoolSelection !== "undefined") {
+      const hadSelection = Boolean(kreaPromptPoolSelection.length);
+      if (typeof kreaPromptPoolExcluded !== "undefined") kreaPromptPoolExcluded = kreaPromptPoolExcluded.filter(id => !deleted.has(id));
       kreaPromptPoolSelection = kreaPromptPoolSelection.filter(id => !deleted.has(id));
-      if (!kreaPromptPoolSelection.length && ui.krea_prompt_pool_enabled) ui.krea_prompt_pool_enabled.checked = false;
+      if (hadSelection && !kreaPromptPoolSelection.length && ui.krea_prompt_pool_enabled) ui.krea_prompt_pool_enabled.checked = false;
     }
   }
   if (typeof schedulePersist === "function") schedulePersist();
@@ -354,6 +359,7 @@ function sharedFavoriteOpen(workbench, { section = null, text = null, metadata =
   document.getElementById("sharedFavoriteHeading").textContent = `收藏提示词 · ${profile === "krea2" ? "Krea 2" : "Anima"}`;
   const captured = text === null ? sharedFavoriteCapturedSource(workbench) : { text, metadata };
   const content = captured.text;
+  if (profile === "krea2" && captured.metadata?.weight) editor.weight = captured.metadata.weight;
   document.getElementById("sharedFavoriteName").value = captured.metadata?.title || content.slice(0, 80);
   document.getElementById("sharedFavoriteSubtitle").value = captured.metadata?.subtitle || "";
   const textarea = document.getElementById("sharedFavoriteText"); textarea.value = content; textarea.readOnly = false;
@@ -376,7 +382,7 @@ async function sharedFavoriteSave(event) {
   if (!title || !text || !groupIds.length) { sharedFavoriteEditorError(!title ? "主标题不能为空" : !text ? "提示词内容不能为空" : "请选择至少一个收藏分组"); return; }
   editor.busy = true; sharedFavoriteValidate(); sharedFavoriteEditorError();
   try {
-    const body = { title, subtitle, text, groupIds };
+    const body = { title, subtitle, text, groupIds, ...(editor.weight ? { weight: editor.weight } : {}) };
     await request(sharedFavoriteUrl(editor.section, "/text", editor.profile), { method: "POST", body: JSON.stringify(body) });
     if (sharedFavoritesState.editor !== editor || editor.profile !== currentProfile()) return;
     motionDialog(document.getElementById("sharedFavoriteDialog"), false); sharedFavoritesState.editor = null;

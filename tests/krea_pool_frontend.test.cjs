@@ -32,7 +32,7 @@ function setup({ request, initialize = true } = {}) {
   const ui = new Proxy({}, { get: (target, id) => target[id] ||= get(id), set: (target, id, value) => { target[id] = value; return true; } });
   const ctx = createFrontendContext({
     ui, console, currentProfile: () => profile, sharedFavoritesState: { epoch: 0 }, poolContextRevision: 0,
-    kreaPromptPool: { items: [], count: 0 }, kreaPromptPoolSelection: [], kreaPromptPoolRequest: 0,
+    kreaPromptPool: { items: [], count: 0 }, kreaPromptPoolSelection: [], kreaPromptPoolExcluded: [], kreaPromptPoolRequest: 0,
     kreaPoolPage: 1, kreaPoolPages: 0, kreaPoolQueryCount: 0, kreaPoolTotalCount: 0, kreaPoolSearchTimer: null,
     editingKreaPromptItem: null, kreaImportRequest: 0, kreaImportPreview: null,
     document: { createElement: tag => element(tag), createDocumentFragment: () => element('fragment'), getElementById: get },
@@ -478,4 +478,53 @@ test('changing draw mode keeps the stored recent window when uniform temporarily
   assert.equal(h.ui.krea_prompt_pool_avoid.disabled, false);
   assert.deepEqual(plain(h.ctx.readKreaDraw()), { mode: 'bag', avoid_recent: 12 });
   assert.equal(h.persists(), 2);
+});
+
+test('draw inspection uses active exclusions and policy without changing the generation draft', async () => {
+  const item = { id: 'a', title: '名称', text: '正文', weight: 5 };
+  const h = setup({ request: call => {
+    if (call.url.endsWith('/query')) return { items: [item], count: 1, pool_count: 3, pages: 1 };
+    if (call.url.endsWith('/preview-draw')) return { items: [item, item, item, item, item], session_seed: 101 };
+    if (call.url.endsWith('/coverage')) return { eligible: 2, drawn: 1, remaining: 1, images: 4 };
+  } });
+  await h.ctx.loadKreaPromptPool();
+  assert.equal(h.ui.krea_prompt_pool_enabled.disabled, false, 'whole pool works with no explicit picks');
+  const toggle = h.ui.kreaPromptPoolList.children[0].children[2].children.find(button => button.textContent === '排除');
+  await toggle.click();
+  assert.deepEqual(plain(h.ctx.kreaPromptPoolExcluded), ['a']);
+  h.ui.krea_prompt_pool_mode.value = 'bag'; h.ui.krea_prompt_pool_avoid.value = '4';
+  await h.ui.kreaDrawPreview.emit('click');
+  assert.equal(h.ui.kreaDrawResult.children[1].children.length, 5);
+  assert.deepEqual(h.calls.find(call => call.url.endsWith('/preview-draw')).body.krea_prompt_pool,
+    { enabled: true, ids: [], excluded_ids: ['a'], draw: { mode: 'bag', avoid_recent: 4 } });
+  await h.ui.kreaDrawCoverage.emit('click');
+  assert.match(h.ui.kreaDrawResult.textContent, /50%（1 \/ 2 项）/);
+  assert.equal(h.ui.krea_prompt_pool_enabled.checked, false);
+  assert.equal(h.persists(), 1);
+  const restore = h.ui.kreaPromptPoolList.children[0].children[2].children.find(button => button.textContent === '恢复');
+  await restore.click();
+  assert.deepEqual(plain(h.ctx.kreaPromptPoolExcluded), []);
+  assert.equal(h.ui.kreaDrawResult.hidden, true);
+});
+test('a late trial draw cannot repopulate a different draft', async () => {
+  const gate = deferred();
+  const h = setup({ request: call => call.url.endsWith('/preview-draw') ? gate.promise : undefined });
+  const pending = h.ui.kreaDrawPreview.emit('click');
+  h.ctx.resetKreaPoolContext();
+  gate.resolve({ items: [{ text: 'stale' }] }); await pending;
+  assert.equal(h.ui.kreaDrawResult.hidden, true);
+  assert.deepEqual(h.ui.kreaDrawResult.children, []);
+});
+test('item weights survive the source editor and restoring standalone favorites to the pool', async () => {
+  const h = setup({ request: call => {
+    if (call.url.endsWith('/items')) return { id: 'stable' };
+    if (call.url.endsWith('/ensure-many')) return { items: [{ id: 'ensured', text: 'prompt' }] };
+  } });
+  h.ctx.openKreaPromptItemDialog({ id: 'stable', title: 'Title', weight: 5, text: 'Text' });
+  assert.equal(h.ui.kreaPromptItemWeight.value, 5);
+  h.ui.kreaPromptItemWeight.value = '8';
+  await h.ctx.saveKreaPromptItem({ preventDefault() {} });
+  assert.equal(h.calls.find(call => call.url.endsWith('/items')).body.weight, 8);
+  await h.ctx.selectKreaItems([{ in_pool: false, id: 'favorite', text: 'prompt', weight: 7 }]);
+  assert.equal(h.calls.find(call => call.url.endsWith('/ensure-many')).body.items[0].weight, 7);
 });
