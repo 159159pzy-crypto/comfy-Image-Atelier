@@ -252,15 +252,13 @@ class PoolLifecycleService:
             # response. Reload only when disk and this process disagree.
             if committed and _digest(self._source_text(source, profile).encode()) != journal["after_hash"]:
                 source.reload()
-                if profile == "anima" and source.migration_pending:
-                    # Its validated v4 bytes still match this transaction. The
-                    # in-memory v5 view is deliberately not written until the
-                    # journal has been fully recovered and removed.
+                if source.migration_pending:
+                    # Recovery hashes refer to the original source bytes on disk.
                     source.ensure_writable(allow_pending_migration=True)
                 else:
                     self._trusted(source)
             await asyncio.to_thread(path.unlink)
-            if profile == "anima" and source.migration_pending:
+            if source.migration_pending:
                 source.complete_pending_migration()
                 self._trusted(source)
         except Exception as error:
@@ -343,7 +341,7 @@ class PoolLifecycleService:
             if not isinstance(text, str) or not text.strip():
                 raise CatalogError("旧 Krea 收藏正文无效，关联迁移已停止")
             source = await planned.ensure_item("krea2", text, title=entry.get("title") or entry.get("nickname"),
-                                               subtitle=entry.get("subtitle", ""))
+                                               subtitle=entry.get("subtitle", ""), weight=entry.get("weight", 1))
             sync_source_fields(entry, source, prompt=True)
         return legacy
 

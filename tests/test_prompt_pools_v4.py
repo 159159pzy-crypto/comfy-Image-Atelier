@@ -28,7 +28,7 @@ class StablePromptIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.path.write_bytes(original)
         store = PromptPoolStore(self.path)
         self.assertTrue(store.load_trusted)
-        self.assertEqual(self.path.with_name("pools.json.v4.bak").read_bytes(), original)
+        self.assertEqual(self.path.with_name("pools.json.v5.bak").read_bytes(), original)
         item = store.all_items("krea2")[0]
         old_id = PromptPoolStore.item_id(text)
         self.assertEqual((item["id"], item["text"], item["groupIds"]), (old_id, text, ["g"]))
@@ -114,7 +114,7 @@ class StablePromptIdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(store.load_trusted)
                 backups = list(path.parent.glob(path.name + ".corrupt*.bak"))
                 self.assertEqual(backups[-1].read_bytes(), original)
-                self.assertFalse(path.with_name(path.name + ".v4.bak").exists())
+                self.assertFalse(path.with_name(path.name + ".v5.bak").exists())
                 self.assertEqual(path.read_bytes(), original)
                 with self.assertRaises(StorageReadOnlyError):
                     store.ensure_writable()

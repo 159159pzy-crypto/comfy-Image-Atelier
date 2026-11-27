@@ -55,13 +55,16 @@ def normalize_krea_entry(value: Any, *, require_title: bool = False) -> dict[str
         value = {"prompt": value}
     if not isinstance(value, dict):
         raise ValueError("提示词条目必须是对象")
-    unknown = set(value) - {"section", "title", "subtitle", "prompt", "text", "groups"}
+    unknown = set(value) - {"section", "title", "subtitle", "prompt", "text", "groups", "weight"}
     if unknown:
         raise ValueError(f"提示词条目包含未知字段: {', '.join(sorted(unknown))}")
     if value.get("section", "prompt") != "prompt":
         raise ValueError("Krea 2 导入条目的 section 必须是 prompt")
+    weight = value.get("weight", 1)
+    if type(weight) is not int or not 1 <= weight <= 100:
+        raise ValueError("条目权重必须是 1-100 之间的整数")
     item = normalize_prompt_entry(
-        {key: entry for key, entry in value.items() if key not in {"section", "groups"}},
+        {key: entry for key, entry in value.items() if key not in {"section", "groups", "weight"}},
         require_title=require_title,
     )
-    return {"section": "prompt", **item, "groups": normalize_group_names(value.get("groups"))}
+    return {"section": "prompt", **item, "groups": normalize_group_names(value.get("groups")), "weight": weight}

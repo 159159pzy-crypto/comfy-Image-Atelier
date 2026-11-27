@@ -180,6 +180,7 @@ def sync_source_fields(
     text = str(item.get("prompt", item.get("text", "")) or "")
     saved["customContent"] = text
     if prompt:
+        saved["weight"] = item.get("weight", 1)
         saved["text"] = text
         saved["source_item_id"] = str(item["id"])
 
@@ -467,7 +468,10 @@ class FavoritesService:
         section = self._section(section)
         if section == "artist":
             raise CatalogError("请将文本收藏到角色、服装、姿势、背景或表情分类")
-        if set(payload) - {"title", "subtitle", "text", "groupIds"}:
+        allowed = {"title", "subtitle", "text", "groupIds"}
+        if section == "prompt":
+            allowed.add("weight")
+        if set(payload) - allowed:
             raise CatalogError("文本收藏包含未知字段")
         title = payload.get("title")
         subtitle = payload.get("subtitle", "")
@@ -508,7 +512,8 @@ class FavoritesService:
             if existing is None:
                 if len(current["items"]) >= MAX_ITEMS:
                     raise CatalogError("收藏条目数量已达到上限")
-            source = await prompt_pools.ensure_item(self.model_profile, text, title=title, subtitle=subtitle)
+            source = await prompt_pools.ensure_item(self.model_profile, text, title=title, subtitle=subtitle,
+                                                    weight=payload.get("weight", 1))
             if existing is None:
                 item_id = f"favorite_{uuid.uuid4().hex}"
                 existing = {"id": item_id, "name": item_id, "isCustom": True, "groupIds": []}
@@ -518,6 +523,7 @@ class FavoritesService:
                 current["items"].append(existing)
                 created = True
             item_id = existing["id"]
+            existing["weight"] = source.get("weight", 1)
             existing["groupIds"] = list(dict.fromkeys([*existing["groupIds"], *groups]))
             try:
                 await self._save_section(section, current)
@@ -781,7 +787,7 @@ class FavoritesService:
                 existing = {"id": item_id, "name": item_id, "isCustom": True, "title": title,
                             "nickname": title, "subtitle": str(source.get("subtitle") or ""),
                             "text": text, "customContent": text, "groupIds": list(groups),
-                            "source_item_id": source_id}
+                            "source_item_id": source_id, "weight": source.get("weight", 1)}
                 current["items"].append(existing)
                 by_source[source_id] = existing
                 created += 1

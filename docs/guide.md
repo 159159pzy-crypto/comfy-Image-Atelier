@@ -137,20 +137,21 @@ JSON 导入示例：
       "title": "雨夜街景",
       "subtitle": "霓虹灯下的城市夜景",
       "prompt": "A rain-soaked city street illuminated by neon lights.",
-      "groups": ["城市", "夜景"]
+      "groups": ["城市", "夜景"],
+      "weight": 3
     }
   ]
 }
 ```
 
-CSV 使用 `section,title,subtitle,prompt,groups` 列，多个分组用 `|` 分隔，含逗号或换行的正文按 CSV 规则加引号：
+CSV 使用以下列名。多个分组用 `|` 分隔，含逗号或换行的正文按 CSV 规则加引号。
 
 ```csv
-section,title,subtitle,prompt,groups
-prompt,雨夜街景,霓虹灯下的城市夜景,A rain-soaked city street illuminated by neon lights.,城市|夜景
+section,title,subtitle,prompt,groups,weight
+prompt,雨夜街景,霓虹灯下的城市夜景,A rain-soaked city street illuminated by neon lights.,城市|夜景,3
 ```
 
-同正文条目默认跳过，覆盖只更新名称、说明和分组。
+权重 `weight` 为 1–100 的整数，省略时取 1。洗牌袋中权重越大的条目越容易排在本轮前面，每轮仍只出现一次。完全随机沿用等概率抽选。同正文条目默认跳过，选择覆盖会更新名称、说明、分组和权重。
 
 ### 批次、队列与种子
 

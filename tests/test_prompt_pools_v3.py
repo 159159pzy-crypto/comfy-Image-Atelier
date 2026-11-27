@@ -26,8 +26,8 @@ class StructuredPoolTests(unittest.IsolatedAsyncioTestCase):
         original = json.dumps({"version": 2, "profiles": {"anima": ["legacy"], "krea2": [prompt]}}).encode()
         self.path.write_bytes(original)
         store = PromptPoolStore(self.path)
-        self.assertEqual(self.path.with_name(self.path.name + ".v4.bak").read_bytes(), original)
-        self.assertEqual(json.loads(self.path.read_text())["version"], 4)
+        self.assertEqual(self.path.with_name(self.path.name + ".v5.bak").read_bytes(), original)
+        self.assertEqual(json.loads(self.path.read_text())["version"], 5)
         item = store.all_items("krea2")[0]
         self.assertEqual(item["id"], PromptPoolStore.item_id(prompt))
         self.assertEqual(item["title"], "A" * 200)

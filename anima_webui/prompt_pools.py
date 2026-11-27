@@ -16,7 +16,7 @@ from typing import Any
 
 from .async_utils import serialized_mutation
 from .model_profiles import DEFAULT_MODEL_PROFILE, ModelProfileError, normalize_model_profile
-from .persistence import StorageProtection, _discard_incomplete_backup, _reserve_backup, backup_for_migration
+from .persistence import StorageProtection, StorageReadOnlyError, _discard_incomplete_backup, _reserve_backup, backup_for_migration
 from .pool_entries import normalize_krea_entry, normalize_group_names
 from .workflow import WorkflowError
 
@@ -25,6 +25,8 @@ MAX_PROMPT_LENGTH = 20_000
 MAX_GROUPS = 512
 MAX_IMPORT_ROWS = 2000
 MAX_IMPORT_BYTES = 5 * 1024 * 1024
+POOL_VERSION = 5
+_UNSET = object()
 
 
 def _ids(value: Any, label: str = "groupIds") -> list[str]:
@@ -45,7 +47,8 @@ def _entry(value: Any) -> dict[str, Any]:
         item = normalize_krea_entry(raw)
     except ValueError as error:
         raise WorkflowError(str(error)) from error
-    return {"title": item["title"], "subtitle": item["subtitle"], "text": item["prompt"], "groupIds": group_ids}
+    return {"title": item["title"], "subtitle": item["subtitle"], "text": item["prompt"],
+            "groupIds": group_ids, "weight": item["weight"]}
 
 
 def _entries(values: Any) -> list[dict[str, Any]]:
@@ -75,6 +78,7 @@ class PromptPoolStore(StorageProtection):
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
+        self.migration_journal_path = self.path.parent / "favorites-lifecycle-krea2.json"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.items: dict[str, list[dict[str, Any]]] = {}
         self.groups: dict[str, list[dict[str, Any]]] = {}
@@ -109,10 +113,10 @@ class PromptPoolStore(StorageProtection):
             raise WorkflowError("提示词池 items 必须是数组且不能超过 50000 项")
         result, seen_ids, seen_texts = [], set(), set()
         for raw in values:
-            if version == 4 and not isinstance(raw, dict):
-                raise WorkflowError("提示词池 v4 条目必须包含持久标识")
+            if version >= 4 and not isinstance(raw, dict):
+                raise WorkflowError(f"提示词池 v{version} 条目必须包含持久标识")
             item = _entry(raw)
-            item_id = raw.get("id") if version == 4 and isinstance(raw, dict) else cls.item_id(item["text"])
+            item_id = raw.get("id") if version >= 4 else cls.item_id(item["text"])
             if not isinstance(item_id, str) or not item_id.startswith("prompt_") or item_id.strip() != item_id or len(item_id) <= 7:
                 raise WorkflowError("提示词池条目标识无效")
             if item_id in seen_ids or item["text"].casefold() in seen_texts:
@@ -164,6 +168,7 @@ class PromptPoolStore(StorageProtection):
             raise WorkflowError("自定义分组不存在或不是可加入的分组，请刷新后重试")
 
     def reload(self) -> None:
+        self.migration_pending = False
         self.load_warnings, self.read_only_reason = [], None
         self.load_trusted = False
         self.load_state = "missing"
@@ -175,7 +180,7 @@ class PromptPoolStore(StorageProtection):
         try:
             source_bytes = self.path.read_bytes()
             payload = json.loads(source_bytes.decode("utf-8"))
-            if not isinstance(payload, dict) or type(payload.get("version")) is not int or payload["version"] not in {1, 2, 3, 4}:
+            if not isinstance(payload, dict) or type(payload.get("version")) is not int or not 1 <= payload["version"] <= POOL_VERSION:
                 raise WorkflowError("自然语言提示词池文件版本无效")
             version = payload["version"]
             raw = payload.get("profiles", payload.get("items", {}))
@@ -207,14 +212,35 @@ class PromptPoolStore(StorageProtection):
             self.load_state = "unreadable" if isinstance(error, OSError) else "invalid"
             self._preserve_load_failure(error)
             return
-        if version < 4:
-            try:
-                backup = backup_for_migration(self.path, 4)
-                self._write_text(self._serialize(self.items, self.groups))
-                if backup:
-                    self.load_warnings.append(f"提示词池已迁移，原文件备份为 {backup.name}")
-            except OSError as error:
-                self._protect_storage(f"提示词池已在内存迁移，但迁移备份或写回失败({error})")
+        if version < POOL_VERSION:
+            self.migration_pending = True
+            self.complete_pending_migration()
+
+    def ensure_writable(self, *, allow_pending_migration: bool = False) -> None:
+        super().ensure_writable()
+        if not allow_pending_migration and self.migration_pending and self.migration_journal_path.exists():
+            raise StorageReadOnlyError(self.path, self.store_name, "收藏事务恢复后才能升级和写入自然语言词池")
+
+    def storage_status(self) -> dict[str, Any]:
+        status = super().storage_status()
+        if not status["read_only"] and self.migration_pending and self.migration_journal_path.exists():
+            status.update(read_only=True, reason="收藏事务恢复后才能升级和写入自然语言词池")
+        return status
+
+    def complete_pending_migration(self) -> None:
+        if not self.migration_pending or self.migration_journal_path.exists():
+            return
+        self.ensure_writable()
+        try:
+            if hashlib.sha256(self.path.read_bytes()).hexdigest() != self.disk_digest:
+                raise OSError("源词池在等待迁移期间发生外部变更")
+            backup = backup_for_migration(self.path, POOL_VERSION)
+            self._write_text(self._serialize(self.items, self.groups))
+            self.migration_pending = False
+            if backup:
+                self.load_warnings.append(f"提示词池已迁移，原文件备份为 {backup.name}")
+        except OSError as error:
+            self._protect_storage(f"提示词池已在内存迁移，但迁移备份或写回失败({error})")
 
     def _preserve_load_failure(self, error: Exception) -> None:
         """An invalid source must never become a trusted empty pool on restart."""
@@ -237,7 +263,7 @@ class PromptPoolStore(StorageProtection):
     @staticmethod
     def _serialize(items: dict[str, Any], groups: dict[str, Any]) -> str:
         profiles = {profile: {"items": values, "groups": groups.get(profile, [])} for profile, values in items.items()}
-        return json.dumps({"version": 4, "profiles": profiles}, ensure_ascii=False, indent=2) + "\n"
+        return json.dumps({"version": POOL_VERSION, "profiles": profiles}, ensure_ascii=False, indent=2) + "\n"
 
     async def _save(self, profiles: dict[str, Any], groups: dict[str, Any] | None = None) -> None:
         self.ensure_writable()
@@ -419,8 +445,8 @@ class PromptPoolStore(StorageProtection):
                 "valid_ids": [item["id"] for item in result_items]}
 
     @staticmethod
-    def _make_item(text: Any, title: Any, subtitle: Any, group_ids: Any) -> dict[str, Any]:
-        value = {"text": text}
+    def _make_item(text: Any, title: Any, subtitle: Any, group_ids: Any, *, weight: Any) -> dict[str, Any]:
+        value = {"text": text, "weight": weight}
         for key, field in (("title", title), ("subtitle", subtitle), ("groupIds", group_ids)):
             if field is not None:
                 value[key] = field
@@ -428,9 +454,9 @@ class PromptPoolStore(StorageProtection):
 
     @serialized_mutation
     async def create_item(self, model_profile: Any, text: Any, *, title: Any = None,
-                          subtitle: Any = None, group_ids: Any = None) -> dict[str, Any]:
+                          subtitle: Any = None, group_ids: Any = None, weight: Any = 1) -> dict[str, Any]:
         profile = self._profile(model_profile)
-        item = self._make_item(text, title, subtitle, group_ids)
+        item = self._make_item(text, title, subtitle, group_ids, weight=weight)
         self._validate_groups(item["groupIds"], self.groups.get(profile, []))
         self.ensure_writable()
         values = self.items.get(profile, [])
@@ -443,9 +469,9 @@ class PromptPoolStore(StorageProtection):
 
     @serialized_mutation
     async def ensure_item(self, model_profile: Any, text: Any, *, title: Any = None,
-                          subtitle: Any = None, group_ids: Any = None) -> dict[str, Any]:
+                          subtitle: Any = None, group_ids: Any = None, weight: Any = 1) -> dict[str, Any]:
         profile = self._profile(model_profile)
-        item = self._make_item(text, title, subtitle, group_ids)
+        item = self._make_item(text, title, subtitle, group_ids, weight=weight)
         self._validate_groups(item["groupIds"], self.groups.get(profile, []))
         values = self.items.get(profile, [])
         existing = next((value for value in values if value["text"].casefold() == item["text"].casefold()), None)
@@ -481,7 +507,7 @@ class PromptPoolStore(StorageProtection):
 
     @serialized_mutation
     async def update_item(self, model_profile: Any, item_id: Any, text: Any, *, title: Any = None,
-                          subtitle: Any = None, group_ids: Any = None) -> dict[str, Any]:
+                          subtitle: Any = None, group_ids: Any = None, weight: Any = _UNSET) -> dict[str, Any]:
         profile = self._profile(model_profile)
         self.ensure_writable()
         target = str(item_id or "").strip()
@@ -494,7 +520,8 @@ class PromptPoolStore(StorageProtection):
         old = values[index]
         item = self._make_item(text, old["title"] if title is None else title,
                                old["subtitle"] if subtitle is None else subtitle,
-                               old["groupIds"] if group_ids is None else group_ids)
+                               old["groupIds"] if group_ids is None else group_ids,
+                               weight=old["weight"] if weight is _UNSET else weight)
         item["id"] = old["id"]
         self._validate_groups(item["groupIds"], self.groups.get(profile, []))
         if any(i != index and value["text"].casefold() == item["text"].casefold() for i, value in enumerate(values)):
@@ -595,7 +622,8 @@ class PromptPoolStore(StorageProtection):
     @staticmethod
     def template(file_format: str) -> tuple[str, str, bytes]:
         example = {"section": "prompt", "title": "雾中森林", "subtitle": "清晨薄雾与柔和光线",
-                   "prompt": "A quiet forest at dawn, with soft light filtering through the mist.", "groups": ["自然风景"]}
+                   "prompt": "A quiet forest at dawn, with soft light filtering through the mist.",
+                   "groups": ["自然风景"], "weight": 1}
         if file_format == "json":
             body = json.dumps({"version": 1, "items": [example]}, ensure_ascii=False, indent=2) + "\n"
             return "krea-prompt-pool-template.json", "application/json", body.encode("utf-8")
@@ -773,6 +801,12 @@ def raw_prompt_import(value: Any, content_type: str = "") -> list[Any]:
                     if field in headers:
                         index = headers.index(field)
                         item[field] = row[index] if len(row) > index else ""
+                if "weight" in headers:
+                    index = headers.index("weight")
+                    weight = row[index].strip() if index < len(row) else ""
+                    if weight:
+                        # Preserve invalid values for row-level validation and error reporting.
+                        item["weight"] = int(weight) if weight.isascii() and weight.isdecimal() and len(weight) <= 3 else weight
                 result.append(item)
             return result
         return text.splitlines()

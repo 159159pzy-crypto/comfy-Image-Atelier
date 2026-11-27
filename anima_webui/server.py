@@ -1039,7 +1039,7 @@ def create_app(
         ))
 
     def _prompt_pool_item_fields(body: dict[str, Any], *, update: bool = False) -> dict[str, Any]:
-        allowed = {"model_profile", "text", "prompt", "title", "subtitle", "groupIds"}
+        allowed = {"model_profile", "text", "prompt", "title", "subtitle", "groupIds", "weight"}
         if update:
             allowed.add("id")
         if set(body) - allowed:
@@ -1053,7 +1053,10 @@ def create_app(
                 raise WorkflowError(f"{key} 必须是字符串")
         if "groupIds" in body and not isinstance(body["groupIds"], list):
             raise WorkflowError("groupIds 必须是数组")
-        return {"title": body.get("title"), "subtitle": body.get("subtitle"), "group_ids": body.get("groupIds")}
+        fields = {"title": body.get("title"), "subtitle": body.get("subtitle"), "group_ids": body.get("groupIds")}
+        if "weight" in body:
+            fields["weight"] = body["weight"]
+        return fields
 
     async def create_prompt_pool_item(request: web.Request) -> web.Response:
         body = await _json_body(request)
