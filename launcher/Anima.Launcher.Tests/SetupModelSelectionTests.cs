@@ -13,9 +13,26 @@ internal static class SetupModelSelectionTests
         { try { await action(); } catch (InvalidDataException) { Check(true, label); return; } throw new Exception("Expected InvalidDataException: " + label); }
 
         var choices = SetupModelSelection.Choices(models, profiles, "anima");
-        Check(choices.Length == 16 && choices.Count(choice => choice.ModelIds.Length == 2) == 4
+        Check(choices.Length == 19 && choices.Count(choice => choice.ModelIds.Length == 2) == 4
             && choices.Single(choice => choice.Id == "face-refine").ModelIds.Length == 2 && choices.Any(choice => choice.Id == "seedvr2"),
-            "onboarding offers both SeedVR2 variants, optional AnimeSharp download, Krea, faces, eight taggers and native runtimes");
+            "onboarding offers MOSS Base, SFT and Spectrum alongside the existing choices");
+        var mossPair = SetupModelSelection.SetChoiceSelected(choices, ["moss-sft", "moss-text", "moss-vae"], "moss-base", true);
+        Check(mossPair.Length == 4 && SetupModelSelection.SetChoiceSelected(choices, mossPair, "moss-sft", false)
+                .SequenceEqual(["moss-base", "moss-text", "moss-vae"]),
+            "MOSS checkpoint choices retain exactly one copy of their shared encoder and VAE");
+        var mossExtras = SetupModelSelection.Choices(models, profiles, "anima", selectedModelIds: mossPair);
+        var withSesqui = SetupModelSelection.SetChoiceSelected(mossExtras, mossPair, SetupFeatures.MossSesqui, true);
+        var onlyBase = SetupModelSelection.SetChoiceSelected(mossExtras, withSesqui, "moss-sft", false);
+        Check(mossExtras.Single(choice => choice.Id == SetupFeatures.MossSesqui).Size == SesquiRuntimePreparation.Flux2.Size
+            && SetupFeatures.Resolve(true, onlyBase).Contains(SetupFeatures.MossSesqui)
+            && !SetupModelSelection.SetChoiceSelected(mossExtras, onlyBase, "moss-base", false).Contains(SetupFeatures.Prefix + "sesqui"),
+            "fresh Anima exposes the extra MOSS adapter only with a selected MOSS and clears it after the last MOSS is deselected");
+        Check(SetupModelSelection.Choices(models, profiles, "anima", includeBase: true, selectedModelIds: mossPair)
+            .Single(choice => choice.Id == "sesqui").Size == SesquiRuntimePreparation.Weight.Size + SesquiRuntimePreparation.Flux2.Size,
+            "combined selection presents the size of both Sesqui adapters before installation");
+        Check(!SetupFeatures.SelectRuntime(runtime, []).Nodes.Any(node => node.Id == "comfyui-spectrum-moss")
+            && SetupFeatures.SelectRuntime(runtime, ["spectrum"]).Nodes.Any(node => node.RequiredClasses.Contains("SpectrumMOSSImageAdaptive")),
+            "Spectrum installation is opt-in");
         Check(choices.Single(choice => choice.Recommended).Id == "tagger-pixai-tagger-v0.9-timm",
             "tagger recommendation is metadata, not an automatic selection");
         Check(profiles.RequiredModels(models, "anima").Length == 3

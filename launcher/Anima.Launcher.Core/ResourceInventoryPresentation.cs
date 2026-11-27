@@ -66,14 +66,16 @@ public static class ResourceInventoryPresentation
         && Path.TrimEndingDirectorySeparator(Path.GetFullPath(first)).Equals(
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)), StringComparison.OrdinalIgnoreCase);
 
-    public static string[] FeaturesForPlan(InstallationPlan plan, RuntimeManifest runtime, IEnumerable<string>? skippedIds = null)
+    public static string[] FeaturesForPlan(InstallationPlan plan, RuntimeManifest runtime, IEnumerable<string>? skippedIds = null,
+        IEnumerable<string>? selectedModelIds = null)
     {
         if (plan.ResourcePolicyVersion == 0)
             return (plan.ResolvedRuntime ?? runtime).Nodes.Select(node => SetupFeatures.NodeFeature(node.Id))
                 .Where(feature => feature is not null).Select(feature => feature!).Distinct().ToArray();
-        return SetupFeatures.Resolve(plan.Fresh, plan.ModelIds.Concat(plan.Features
-            .Where(feature => feature is "sesqui" or "nvidia" or "dlss" or "prompt-assistant")
-            .Select(feature => SetupFeatures.Prefix + feature)).Except(skippedIds ?? []), plan.SelectedProfile);
+        return SetupFeatures.Resolve(plan.Fresh, (selectedModelIds ?? plan.ModelIds).Concat(plan.Features
+            .Where(SetupFeatures.IsRuntimeOption)
+            .Select(feature => SetupFeatures.Prefix + feature)).Except(skippedIds ?? []), plan.SelectedProfile)
+            .Where(feature => feature != SetupFeatures.MossSesqui || plan.Features.Contains(feature)).ToArray();
     }
 
     public static NodeInventoryItem[] Classify(IEnumerable<NodeStatus> nodes, IEnumerable<string> selectedFeatures)

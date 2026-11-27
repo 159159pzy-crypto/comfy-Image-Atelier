@@ -93,7 +93,7 @@
     selected: new Set(), selecting: false, read: 0, abort: null, busy: new Set(), pendingFavorites: new Map(), batchWrites: new Map(), editor: null, small: null, confirmation: null, loading: false, readError: "", view: savedView(), applying: new Map(), applyErrors: new Map(), filtersOpen: false, managerVisible: false };
   const ui = {};
   const profile = () => typeof currentProfile === "function" ? currentProfile() : "anima";
-  const profileText = value => value === "krea2" ? "Krea 2" : "Anima";
+  const profileText = value => ({ krea2: "Krea 2", moss_image: "MOSS-Image", anima: "Anima" }[value] || value);
   const notify = message => { if (typeof toast === "function") toast(message); };
   const writable = () => !(typeof config !== "undefined" && config.storage_status?.style_presets?.read_only);
   const h = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };

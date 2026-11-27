@@ -483,6 +483,10 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         (string Node, string Input, string Name)[] resources = [
             ("UNETLoader", "unet_name", "anima-base-v1.0.safetensors"),
             ("UNETLoader", "unet_name", "krea2_turbo_int8_convrot.safetensors"),
+            ("UNETLoader", "unet_name", "moss_image_sft_int8_convrot.safetensors"),
+            ("UNETLoader", "unet_name", "moss_image_base_int8_convrot.safetensors"),
+            ("CLIPLoader", "clip_name", "qwen3.5_9b_w4a8_gptq.safetensors"),
+            ("VAELoader", "vae_name", "flux2-vae_small.safetensors"),
             ("CLIPLoader", "clip_name", "qwen_3_06b_base.safetensors"),
             ("CLIPLoader", "clip_name", "qwen3vl_4b_fp8_scaled.safetensors"),
             ("VAELoader", "vae_name", "qwen_image_vae.safetensors"),
@@ -498,9 +502,10 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 if (choices[0].ValueKind == JsonValueKind.Array) values = choices[0].EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray();
                 else if (choices.GetArrayLength() > 1 && choices[1].ValueKind == JsonValueKind.Object && choices[1].TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Array) values = options.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray();
             }
-            values = values.Select(value => value.Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            // ComfyUI validates combo inputs against the original option string.
+            values = values.Distinct(StringComparer.Ordinal).ToArray();
             var exact = values.FirstOrDefault(value => value.Equals(item.Name, StringComparison.OrdinalIgnoreCase));
-            var matches = values.Where(value => Path.GetFileName(value).Equals(Path.GetFileName(item.Name), StringComparison.OrdinalIgnoreCase)).ToArray();
+            var matches = values.Where(value => Path.GetFileName(value.Replace('\\', '/')).Equals(item.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (exact is not null) bindings[item.Name] = exact;
             else if (matches.Length == 1) bindings[item.Name] = matches[0];
             else if (matches.Length == 0 && item.Name == "ema_vae_fp16.safetensors")
@@ -510,7 +515,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 // installation works without renaming a user's existing model.
                 const string alias = "seedvr2_ema_vae_fp16.safetensors";
                 var aliasExact = values.FirstOrDefault(value => value.Equals(alias, StringComparison.OrdinalIgnoreCase));
-                var aliases = values.Where(value => Path.GetFileName(value).Equals(alias, StringComparison.OrdinalIgnoreCase)).ToArray();
+                var aliases = values.Where(value => Path.GetFileName(value.Replace('\\', '/')).Equals(alias, StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (aliasExact is not null) bindings[item.Name] = aliasExact;
                 else if (aliases.Length == 1) bindings[item.Name] = aliases[0];
             }

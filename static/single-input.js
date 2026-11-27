@@ -5,7 +5,8 @@ function singleWorkbenchInputBlocked() {
   if (!singleWorkbenchActive()) return false;
   const state = singleWorkbenchState;
   const id = state.single?.input_image_id;
-  return Boolean(state.inputBusy || (id && state.inputImage?.id !== id)
+  const guideOnly = typeof currentProfile === "function" && currentProfile() === "moss_image" && state.generationMode === "txt2img";
+  return Boolean(state.inputBusy || (!guideOnly && id && state.inputImage?.id !== id)
     || (state.generationMode === "img2img" && !id));
 }
 
@@ -154,7 +155,8 @@ async function singleWorkbenchRestoreInput() {
   // A missing saved image remains visible and blocks generation until replaced or removed.
   state.inputImage = null;
   state.inputBusy = "restore";
-  state.generationMode = "img2img";
+  const activate = currentProfile() !== "moss_image" || state.generationMode === "img2img";
+  if (activate) state.generationMode = "img2img";
   const token = state.inputRequest, profile = currentProfile(), controller = new AbortController();
   state.inputAbort = controller;
   singleWorkbenchRenderInput();
@@ -165,7 +167,7 @@ async function singleWorkbenchRestoreInput() {
     const value = await request(`/api/input-images/${encodeURIComponent(id)}`, { signal: controller.signal });
     if (!current()) return;
     if (value.id !== id) throw new Error("返回的参考图与保存记录不匹配。");
-    singleWorkbenchSetInput(value);
+    singleWorkbenchSetInput(value, { activate });
   } catch (error) {
     if (!current()) return;
     state.inputError = `参考图不可用：${error.message}。请重新添加或移除后生成。`;
@@ -244,10 +246,12 @@ function initializeSingleInput() {
   document.getElementById("singleUseInputSize").addEventListener("click", () => {
     const image = state.inputImage;
     if (!image || image.id !== state.single.input_image_id) return;
-    ui.width.value = Math.max(64, Math.min(4096, Math.round(image.width / 8) * 8));
-    ui.height.value = Math.max(64, Math.min(4096, Math.round(image.height / 8) * 8));
+    const step = currentProfile() === "moss_image" ? 16 : 8;
+    ui.width.value = Math.max(64, Math.min(4096, Math.round(image.width / step) * step));
+    ui.height.value = Math.max(64, Math.min(4096, Math.round(image.height / step) * step));
+    if (typeof mossRenderControls === "function") mossRenderControls();
     schedulePersist();
-    toast("已按原图尺寸设置，取 8 的倍数");
+    toast(`已按原图尺寸设置，取 ${step} 的倍数`);
   });
   document.addEventListener("dragover", event => {
     if (!singleWorkbenchDragHasFiles(event)) return;

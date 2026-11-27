@@ -30,6 +30,7 @@ from .custom_prompts import CustomPromptStore
 from .favorites import FavoriteSavePendingError, FavoritesService, FavoritesExtensionStore, favorite_key
 from .pool_lifecycle import PoolLifecycleError, PoolLifecycleService
 from .input_images import InputImageStore, MAX_IMAGE_BYTES
+from .moss_layout import canvas_size, export_layout, import_layout
 from .image_location import ImageLocationError, reveal_image
 from .prompt_images import PromptImageStore
 from .single_workbench import SINGLE_DEFAULTS, active_lora_pipelines
@@ -67,7 +68,7 @@ from .model_profiles import (
 )
 from .launcher import configure_resources
 from .resource_service import ResourceService
-from .resource_resolution import resources_changed
+from .resource_resolution import changed_frozen_resources, resources_changed
 from .resource_usage import ResourceUsageStore
 
 
@@ -497,7 +498,7 @@ def create_app(
             # into the profile namespace; callers should use
             # /api/prompt-pools for Krea natural-language entries instead.
             raise WorkflowError("Krea 2 使用独立自然语言提示词池")
-        await pool_lifecycle.ensure_ready(model_profile)
+        await pool_lifecycle.ensure_ready("anima" if model_profile == "moss_image" else model_profile)
         try:
             page = 1 if ids_only else int(params.get("page") or 1)
             limit = 48 if ids_only else int(params.get("limit") or 48)
@@ -575,6 +576,8 @@ def create_app(
             profile = normalize_model_profile(request.query.get("model_profile", "anima"))
         except ValueError as error:
             raise WorkflowError(str(error)) from error
+        if profile == "moss_image":
+            profile = "krea2" if request.match_info["section"] == "prompt" else "anima"
         service = profile_favorites[profile]
         service._section(request.match_info["section"])
         return service
@@ -932,13 +935,24 @@ def create_app(
             profile_inventory = {**full_inventory, "models": profile_models}
             details = profile_public(profile_id, available=profile_inventory)
             profile_model_name = details["model_name"]
-            resolved_model_name = _find_inventory_model_match(
-                profile_model_name, model_names
-            )
+            if profile_id == "moss_image":
+                for variant, entry in details["variants"].items():
+                    candidates = [item["name"] for item in inventory["resource_catalog"]
+                                  if item["kind"] == "models" and item.get("moss_variant") == variant]
+                    entry["available"] = bool(candidates)
+                    entry["models"] = candidates
+                    if candidates:
+                        entry["model_name"] = _find_inventory_model_match(entry["model_name"], candidates) or candidates[0]
+                sft = details["variants"]["sft"]
+                resolved_model_name = sft["model_name"] if sft["available"] else None
+            else:
+                resolved_model_name = _find_inventory_model_match(profile_model_name, model_names)
             if resolved_model_name not in profile_models:
                 resolved_model_name = None
             if resolved_model_name is not None:
                 details["model_name"] = resolved_model_name
+                if profile_model_name in details["missing"]:
+                    details["missing"].remove(profile_model_name)
             # profile_public's basename-aware resource check intentionally
             # works for generic callers. Here ownership and ambiguity must be
             # reflected too: only an exact or unique match in this profile's
@@ -1311,7 +1325,8 @@ def create_app(
                 reason = classified.get("classification_reason") or f"插件分类为 {classified.get('base_model') or 'Unknown'}"
                 raise WorkflowError(f"LoRA 不适用于 {profile} 档案: {name}；{reason}，请在 LoRA Manager 中检查分类")
 
-    async def resolve_generation_settings(raw: dict[str, Any], *, refresh: bool = False) -> dict[str, Any]:
+    async def resolve_generation_settings(raw: dict[str, Any], *, refresh: bool = False,
+                                          frozen_spectrum: dict | None = None) -> dict[str, Any]:
         settings = validate_settings(raw)
         if raw.get("model_name"):
             settings["model_name"] = raw["model_name"]
@@ -1323,7 +1338,7 @@ def create_app(
         except ComfyError as error:
             return {"version": 1, "effective_settings": settings, "replacements": [], "ready": False,
                     "issues": [{"module": "connection", "field": "", "code": "inventory_unavailable", "message": str(error)}]}
-        resolution = resource_service.resolve(settings, inventory)
+        resolution = resource_service.resolve(settings, inventory, frozen_spectrum=frozen_spectrum)
         effective = resolution["effective_settings"]
         issues = resolution["issues"]
         try:
@@ -1340,6 +1355,9 @@ def create_app(
                    "dual_sampler": "base_dual", "dual_scheduler": "base_dual"}
         for issue in legacy_issues:
             kind = issue["type"]
+            if settings["model_profile"] == "moss_image" and issue["name"] == "SpectrumMOSSImageAdaptive" and kind in {"single_parameter", "sampling_parameter"}:
+                # The resolver checked the actual submission values, including any frozen historical overrides.
+                continue
             module = modules.get(kind, next((key for key in ("seedvr2", "face_refine", "pixel_hires", "latent", "post_sampler", "nvidia", "dlss") if kind.startswith(key)), "base"))
             if module == "base":
                 for label, owner in (("像素", "pixel_hires"), ("SeedVR2", "seedvr2"), ("脸部", "face_refine"),
@@ -1380,7 +1398,10 @@ def create_app(
         item = next((item for item in inventory["resource_catalog"] if item["kind"] == body["kind"] and item["name"] == body["name"]), None)
         if item is None or not item.get("fingerprint") or item["fingerprint"] != body["fingerprint"]:
             raise WorkflowError("模型文件已变化或无法确认身份，请刷新后重试")
-        if item.get("source") != "manual" and item.get("status") != "unknown":
+        assigning_variant = item.get("variant_assignment_only") is True
+        if assigning_variant and body["roles"] not in (["moss_image.base"], ["moss_image.sft"]):
+            raise WorkflowError("已识别的 MOSS 主模型仅可确认 Base 或 SFT 变体")
+        if item.get("source") != "manual" and item.get("status") != "unknown" and not assigning_variant:
             raise WorkflowError("已识别模型的兼容用途不能被手动覆盖")
         result = await resource_usages.set_usage(body["kind"], body["name"], body["roles"], body["fingerprint"], source_status="unknown")
         return web.json_response(result)
@@ -1430,11 +1451,13 @@ def create_app(
     async def launcher_test_generation(request: web.Request) -> web.Response:
         history.ensure_writable()
         body = await _json_body(request)
-        if set(body) != {"model_profile"} or body["model_profile"] not in ("anima", "krea2"):
+        if (set(body) - {"model_profile", "moss_variant"} or body.get("model_profile") not in ("anima", "krea2", "moss_image")
+                or ("moss_variant" in body and (body["model_profile"] != "moss_image" or body["moss_variant"] not in ("sft", "base")))):
             raise WorkflowError("请选择有效的模型档案。")
         profile = body["model_profile"]
         return await submit_batch({
             "model_profile": profile, "workbench": "single", "base_mode": "normal",
+            **({"moss_variant": body["moss_variant"]} if "moss_variant" in body else {}),
             "width": 512, "height": 512, "steps": 4, "count": 1,
             "pipeline_version": startup_defaults["pipeline_version"],
             "single": {"positive_prompt": "A red apple on a wooden table"},
@@ -1477,9 +1500,14 @@ def create_app(
                         profile_defaults[key] = templates.resource_paths.get(profile_defaults[key], profile_defaults[key])
                     launch_defaults = {**startup_defaults, **profile_defaults}
             body = {**launch_defaults, **supplied}
+            if body.get("model_profile") == "moss_image":
+                if "model_name" not in supplied:
+                    body.pop("model_name", None)
+                if "base_mode" not in supplied:
+                    body["base_mode"] = "normal"
             # Only a submitted version chooses interpretation. Fresh launcher
             # defaults must not hide legacy nested stage settings before validation.
-            body["pipeline_version"] = supplied.get("pipeline_version", 2)
+            body["pipeline_version"] = supplied.get("pipeline_version", 5 if body.get("model_profile") == "moss_image" else 2)
             # These fields depend on the submitted mode and legacy values.
             # Launcher defaults must not hide their absence before migration.
             for key in ("steps", "cfg", "sampler_name", "scheduler", "dual", "single", "krea_variance", "upscalers"):
@@ -1589,6 +1617,26 @@ def create_app(
     async def input_image_content(request: web.Request) -> web.Response:
         content = await imported_images.read_bytes("input", request.match_info["asset_id"])
         return web.Response(body=content, content_type="image/png")
+
+    async def prepared_input(request: web.Request) -> web.Response:
+        try:
+            width, height = canvas_size(int(request.query["width"]), int(request.query["height"]))
+        except (KeyError, ValueError) as error:
+            raise WorkflowError("预览需要有效的画布宽高") from error
+        content = await imported_images.prepare(request.match_info["asset_id"], width, height,
+                                                request.query.get("resize_mode", "crop"))
+        return web.Response(body=content, content_type="image/png")
+
+    async def convert_moss_layout(request: web.Request) -> web.Response:
+        body = await _json_body(request)
+        width, height = canvas_size(body.get("width"), body.get("height"))
+        if body.get("operation") == "import":
+            return web.json_response(import_layout(body.get("layout"), width, height))
+        if body.get("operation") == "export":
+            caption = body.get("caption", "")
+            return web.json_response({"layout": export_layout(body.get("layout"), caption, width, height),
+                                      "caption": caption})
+        raise WorkflowError("布局转换操作必须为 import 或 export")
 
     async def prompt_assistant_options(request: web.Request) -> web.Response:
         kind = request.query.get("kind", "rewrite")
@@ -1760,7 +1808,7 @@ def create_app(
                 break
         krea_random = is_krea_random(settings)
         saved_negative = record.get("negative_prompt")
-        if krea_random and isinstance(saved_negative, str):
+        if (krea_random or settings.get("model_profile") == "moss_image") and isinstance(saved_negative, str):
             # Empty is a valid saved final negative prompt, even when an old
             # settings snapshot contains a different authored value.
             negative = saved_negative
@@ -1771,7 +1819,8 @@ def create_app(
         if not isinstance(selected, dict):
             selected = {}
         cast_enabled = bool((settings.get("krea_cast") or {}).get("enabled"))
-        allows_redraw = check_live_pools and not krea_random
+        allows_redraw = (check_live_pools and not krea_random
+                         and (settings.get("model_profile") != "moss_image" or settings.get("workbench") != "single"))
         restored, preserve_issues = resolve_history_selection(selected, settings, catalog, positive) if allows_redraw else ({}, {})
         for section, items in restored.items():
             for item in items:
@@ -1787,12 +1836,20 @@ def create_app(
             return [{**issue, "type": issue["code"], "label": issue["module"], "name": issue["message"]}
                     for issue in resolution["issues"]]
 
-        frozen_resolution = await resolve_generation_settings(settings, refresh=True)
+        frozen_spectrum = (record.get("execution_context") or {}).get("moss_sampling", {}).get("spectrum")
+        frozen_resolution = await resolve_generation_settings(settings, refresh=True, frozen_spectrum=frozen_spectrum)
         frozen_resource_issues = historical_issues(frozen_resolution)
         runtime = record.get("lora_runtime") or {}
         has_lora_runtime = isinstance(runtime, dict) and runtime.get("version") == 1 and isinstance(runtime.get("manual_loras"), list)
         resource_resolution = frozen_resolution
         resource_issues = list(frozen_resource_issues)
+        if frozen_spectrum and not has_lora_runtime and any(x.get("field") == "spectrum_enabled" for x in frozen_resolution["issues"]):
+            resource_resolution = await resolve_generation_settings(settings)
+            resource_issues = historical_issues(resource_resolution)
+        if settings.get("model_profile") == "moss_image":
+            recorded = (record.get("bound_resources") or {}).get("resource_resolution") or {}
+            changes = changed_frozen_resources(recorded, frozen_resolution)
+            frozen_resource_issues.extend(historical_issues({"issues": changes}))
         if has_lora_runtime:
             if not frozen_resource_issues:
                 try:
@@ -1911,7 +1968,7 @@ def create_app(
             raise WorkflowError("mode 无效")
         record = await history.get_image(image_id)
         if mode == "content_redraw" and is_krea_random(record.get("settings") or {}):
-            raise WorkflowError("Krea 2 随机台仅支持按配置整组重抽")
+            raise WorkflowError("当前随机提示词来源仅支持按配置整组重抽")
         await client.status()
         context = await _regeneration_context(record, check_live_pools=mode not in {"replay", "prompt_variant"})
         relevant_issues = context["frozenResourceIssues"] if mode in {"replay", "prompt_variant"} else context["resourceIssues"]
@@ -1922,7 +1979,7 @@ def create_app(
             raise WorkflowError(f"历史资源不可用: {missing}")
         resolution = context["frozenResourceResolution"] if mode in {"replay", "prompt_variant"} else context["resourceResolution"]
         settings = copy.deepcopy(resolution["effective_settings"])
-        if mode in {"replay", "prompt_variant"} and is_krea_random(settings):
+        if mode in {"replay", "prompt_variant"} and (is_krea_random(settings) or settings.get("model_profile") == "moss_image"):
             settings["negative_prompt"] = context["negative"]
         if mode == "replay":
             if set(body) - {"mode"}:
@@ -2014,6 +2071,10 @@ def create_app(
                 settings["loras"] = copy.deepcopy(lora_runtime["manual_loras"])
                 settings["lora_managed_triggers"] = copy.deepcopy(lora_runtime.get("manual_managed_triggers", []))
         await validate_resource_ownership(settings, validate_model=False)
+        if mode in {"replay", "prompt_variant"} and settings.get("spectrum_enabled"):
+            frozen_spectrum = (record.get("execution_context") or {}).get("moss_sampling", {}).get("spectrum")
+            if frozen_spectrum is not None:
+                regeneration["frozen_spectrum"] = frozen_spectrum
         if settings.get("workbench") == "single" and mode in {"replay", "prompt_variant"}:
             runtime = record.get("single_runtime") or {}
             if not runtime.get("effective_positive"):
@@ -2241,6 +2302,8 @@ def create_app(
     app.router.add_post("/api/input-images/from-history", input_image_from_history)
     app.router.add_post("/api/input-images/from-prompt", input_image_from_prompt)
     app.router.add_get("/api/input-images/{asset_id}/image", input_image_content)
+    app.router.add_get("/api/input-images/{asset_id}/prepared", prepared_input)
+    app.router.add_post("/api/moss-layout/convert", convert_moss_layout)
     app.router.add_get("/api/input-images/{asset_id}", input_image_metadata)
     app.router.add_post("/api/prompt-images", upload_prompt_image)
     app.router.add_put("/api/prompt-images/leases/{client_id}", lease_prompt_images)

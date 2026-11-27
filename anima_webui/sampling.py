@@ -202,6 +202,13 @@ def enabled_postprocess_parameter_issues(settings: dict[str, Any], resources: di
     def check(node_type: str, values: dict[str, Any], label: str) -> None:
         issues.extend(node_input_issues(resources, node_type, values, label, issue_type=issue_type))
 
+    if settings.get("model_profile") == "moss_image" and settings.get("spectrum_enabled"):
+        from .moss_workflow import spectrum_parameters
+        try:
+            spectrum_parameters(resources["node_inputs"].get("SpectrumMOSSImageAdaptive"))
+        except ValueError as error:
+            issues.append({"type": issue_type, "name": "SpectrumMOSSImageAdaptive",
+                           "label": str(error)})
     if v3 and stages.get("pixel_hires", {}).get("enabled"):
         pixel = stages["pixel_hires"]
         check("UpscaleModelLoader", {"model_name": pixel["model_name"]}, "像素高清模型")

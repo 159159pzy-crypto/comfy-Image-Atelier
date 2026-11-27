@@ -603,7 +603,7 @@ internal sealed partial class LauncherState
         }, applyDrafts: false, setupOperation: true);
     }
 
-    public async Task<Uri?> GenerateSetupTestAsync(CancellationToken polling)
+    public async Task<Uri?> GenerateSetupTestAsync(CancellationToken polling, string? mossVariant = null)
     {
         if (Busy || Setup.Step != SetupStep.Complete || !Setup.InstallFinished) return null;
         TestImageUrl = null;
@@ -613,7 +613,7 @@ internal sealed partial class LauncherState
             if (!Setup.RuntimeVerified)
                 await VerifySetupRuntimeAsync((Setup.ReviewedPlan?.ModelIds.ToArray() ?? [])
                     .Except(Setup.SkippedOptionalModelIds).ToArray(), ct);
-            await TestGenerationAsync(ct);
+            await TestGenerationAsync(ct, mossVariant);
         }, applyDrafts: false, setupOperation: true, cancellationToken: polling,
             cancellationMessage: () => "已停止等待试生成。已提交的任务可在工作台查看。", allowRetry: () => false);
         return TestImageUrl;

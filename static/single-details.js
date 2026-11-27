@@ -5,6 +5,20 @@ function singleDetailValue(value) {
 function singleDetailRows(rows) {
   return rows.map(([label, value, key]) => `<div${key ? ` data-detail-value="${escapeHtml(key)}"` : ""}><dt>${escapeHtml(label)}</dt><dd${key === "model" ? ` title="${escapeHtml(singleDetailValue(value))}"` : ""}>${escapeHtml(singleDetailValue(value))}</dd></div>`).join("");
 }
+function mossSamplingHistoryMarkup(record) {
+  const actual = record.execution_context?.moss_sampling;
+  if (!Array.isArray(actual?.stages) || !actual.stages.length) return "";
+  const labels = { base: "底图采样", base_first: "第一段采样", base_second: "第二段采样", latent: "潜空间采样",
+    post_sampler: "整图后采样", face_refine: "脸部细化", seedvr2: "SeedVR2" };
+  const fields = [["seed", "实际种子"], ["start_at_step", "起始步"], ["end_at_step", "结束步"], ["steps", "总步数"],
+    ["cfg", "CFG"], ["sampler_name", "采样器"], ["scheduler", "调度器"], ["denoise", "降噪幅度"], ["spectrum_enabled", "Spectrum"]];
+  const stages = actual.stages.map(stage => {
+    const rows = fields.filter(([key]) => stage[key] != null).map(([key, label]) => [label, stage[key]]);
+    return `<section class="single-detail-parameter-group"><h4>${escapeHtml(labels[stage.stage] || stage.stage)}</h4><dl>${singleDetailRows(rows)}</dl></section>`;
+  });
+  if (actual.spectrum) stages.push(`<section class="single-detail-parameter-group"><h4>Spectrum 参数</h4><dl>${singleDetailRows(Object.entries(actual.spectrum))}</dl></section>`);
+  return `<details class="single-detail-other" data-moss-sampling><summary>MOSS 实际采样 · ${actual.stages.length} 段</summary>${stages.join("")}</details>`;
+}
 function singleDetailOtherParameters(groups = []) {
   const content = groups.filter(group => group.rows?.length).map(group => `<div class="single-detail-parameter-group"><h4>${escapeHtml(group.title)}</h4><dl>${singleDetailRows(group.rows)}</dl></div>`).join("");
   return content ? `<details class="single-detail-other"><summary>其他历史参数</summary>${content}</details>` : "";
@@ -99,13 +113,18 @@ function singleDetailData(record) {
     : v3 ? ["像素高清", "N 卡 VSR", "SeedVR2", "潜空间放大", "整图后采样", "脸部细化", "DLSS"] : ["潜空间放大", "SeedVR2", "N 卡放大", "脸部细化"];
   repairs.sort((a, b) => repairOrder.indexOf(a.title) - repairOrder.indexOf(b.title));
   const profile = bound.model_profile ?? settings.model_profile;
-  const basic = [["模型档案", profile === "anima" ? "Anima" : profile === "krea2" ? "Krea 2" : profile], ["主模型", bound.unet ?? settings.model_name],
+  const basic = [["模型档案", ({anima:"Anima", krea2:"Krea 2", moss_image:"MOSS-Image"})[profile] || profile], ["主模型", bound.unet ?? settings.model_name],
     ["工作流版本", `v${settings.pipeline_version ?? 2}`],
     ["生成方式", mode === "img2img" ? "图生图" : mode === "txt2img" ? "文生图" : undefined],
     ["底图模式", settings.base_mode === "dual_sampler" ? "双采样" : settings.base_mode === "normal" ? "普通采样" : undefined],
     ["图像种子", record.sample_seed], ["底图尺寸", settings.width != null && settings.height != null ? `${settings.width} × ${settings.height}` : undefined],
     ["最终图片尺寸", "读取中…", "output-size"], ["CLIP", bound.clip ?? settings.clip_name], ["VAE", bound.vae ?? settings.vae_name]];
-  if (mode === "img2img") basic.push(["参考图", runtime.input_image_id ?? single.input_image_id], ["尺寸适配", ({ crop: "填满并裁切", pad: "适应并留边", stretch: "拉伸" })[single.resize_mode] ?? single.resize_mode]);
+  const inputId = runtime.input_image_id || single.input_image_id;
+  if (mode === "img2img" || profile === "moss_image" && inputId) {
+    basic.push(["参考图", inputId], ["尺寸适配", ({ crop: "填满并裁切", pad: "适应并留边", stretch: "拉伸" })[single.resize_mode] ?? single.resize_mode]);
+  }
+  if (profile === "moss_image") basic.push(["权重版本", String(settings.moss_variant || "sft").toUpperCase()],
+    ["Spectrum", settings.spectrum_enabled ? "开启" : "关闭"], ["提示词种子", record.prompt_seed], ["布局区域", settings.moss_layout?.items?.length || 0]);
   if (variance?.enabled) basic.push(["Krea 变化控制", "开启"], ["变化种子", record.prompt_seed], ["随机比例", variance.randomize_percent], ["变化强度", variance.strength]);
   const promptSources = [];
   for (const [key, label] of [["prefix", "原始前缀"], ["positive_prompt", "原始画面描述"], ["suffix", "原始后缀"]]) {
@@ -178,6 +197,8 @@ function renderSingleDetail(record) {
   ui.detailPositive.value = data.positive ?? "未记录";
   ui.detailNegative.value = data.negative ?? "未记录";
   ui.detailSelection.innerHTML = singleDetailGroups(data) + (typeof resourceResolutionRecordMarkup === "function" ? resourceResolutionRecordMarkup(record) : "");
+  const actualSampling = mossSamplingHistoryMarkup(record);
+  if (actualSampling) ui.detailSelection.querySelector('[data-single-detail-group="sampling"] .single-detail-group-content').insertAdjacentHTML("afterbegin", actualSampling);
   ui.detailSelection.querySelector("[data-single-prompts]").append(ui.detailPositive.closest("label"), ui.detailNegative.closest("label"));
   bindSingleDetailGroups(ui.detailSelection);
   const reference = ui.detailSelection.querySelector("[data-single-reference]");

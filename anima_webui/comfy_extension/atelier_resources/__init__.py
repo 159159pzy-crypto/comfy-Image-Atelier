@@ -64,10 +64,12 @@ def register_routes() -> None:
                                   "lora_files": lora_files, "capabilities": capabilities})
 
 
-# Importing the pure inspector in tests does not require a running ComfyUI.
-try:
-    import folder_paths as _folder_paths  # noqa: F401
-except ImportError:
-    pass
-else:
-    register_routes()
+# The workbench also imports the inspector as a library. Only a ComfyUI
+# custom-node import owns the running PromptServer and may register routes.
+if not __name__.startswith("anima_webui."):
+    try:
+        import folder_paths as _folder_paths  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        register_routes()

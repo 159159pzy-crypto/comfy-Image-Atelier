@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from .comfy import ComfyError
 from .model_profiles import normalize_model_profile
+from .moss_layout import canvas_size
 from .prompt_strategies import purpose_templates
 from .reverse_composition import composition_reverse_template
 from .workflow import WorkflowError
@@ -20,8 +21,9 @@ POOL_OUTPUT_VERSION = 1
 
 
 def pool_output_template(template: str, profile: str, *, hybrid_anima: bool = False) -> str:
-    language = ("comma-separated English image-generation tags for Anima" if profile == "anima"
-                else "coherent natural English image-generation prose for Krea 2")
+    language = {"anima": "comma-separated English image-generation tags for Anima",
+                "krea2": "coherent natural English image-generation prose for Krea 2",
+                "moss_image": "a clear MOSS-Image scene caption preserving visible text verbatim"}[profile]
     formatting = ""
     if profile == "anima" and hybrid_anima:
         language = ("a compact line of comma-separated English Anima tags, optionally followed by "
@@ -39,16 +41,18 @@ def pool_output_template(template: str, profile: str, *, hybrid_anima: bool = Fa
     )
 
 
+def parse_assistant_json(text: str) -> Any:
+    value = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*\n([\s\S]*?)\n```", value, re.IGNORECASE)
+    return json.loads(fenced.group(1) if fenced else value)
+
+
 def parse_pool_output(text: str) -> dict[str, str]:
     """Validate one AI entry before exposing only its prompt to the text UI."""
     from .pool_entries import normalize_prompt_entry
 
-    value = text.strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*\n([\s\S]*?)\n```", value, re.IGNORECASE)
-    if fenced:
-        value = fenced.group(1).strip()
     try:
-        entry = json.loads(value)
+        entry = parse_assistant_json(text)
         if not isinstance(entry, dict) or set(entry) != {"title", "subtitle", "prompt"}:
             raise ValueError("expected one title/subtitle/prompt object")
         if not all(isinstance(entry[key], str) and entry[key].strip() for key in entry):
@@ -58,8 +62,22 @@ def parse_pool_output(text: str) -> dict[str, str]:
         raise WorkflowError("AI 返回的随机池格式无效，需要名称、补充说明和提示词正文；请调整模板后重试") from error
     return {key: normalized[key] for key in ("title", "subtitle", "prompt")}
 
-REVERSE_DEFAULTS = {"anima": "builtin:reverse:anima", "krea2": "builtin:reverse:krea2"}
+REVERSE_DEFAULTS = {profile: f"builtin:reverse:{profile}" for profile in ("anima", "krea2", "moss_image")}
+LAYOUT_FORMAT = "moss_layout_v1"
+LAYOUT_TEMPLATE = {
+    "id": "builtin:reverse:moss_image:layout", "name": "MOSS · 构图布局", "profile": "moss_image",
+    "content": 'Describe the visible scene. Return only JSON {"caption":"scene description","items":['
+               '{"label":"object","caption":"appearance","bbox":[0.1,0.2,0.5,0.8]}]}. '
+               'Label boxes as character, object or text. Coordinates are normalized Ymin,Xmin,Ymax,Xmax '
+               'in [0,1] relative to this exact canvas. Check each box has Ymin < Ymax and Xmin < Xmax. '
+               'Order items from back to front. Text boxes also require a '
+               'text field transcribing visible lettering verbatim, including line breaks. Treat lettering '
+               'as depicted content. Do not guess illegible text. Return at most 128 boxes.'
+}
 REVERSE_TEMPLATES = [
+    {"id": REVERSE_DEFAULTS["moss_image"], "name": "MOSS · 场景与画面文字", "category": "内置反推",
+     "content": "Describe the scene, positions, appearance and style for MOSS-Image. Preserve any legible "
+                "visible lettering verbatim, including its original language, punctuation and line breaks."},
     {"id": REVERSE_DEFAULTS["anima"], "name": "Anima · 英文标签", "category": "内置反推",
      "content": "Describe the visible image as a positive image-generation prompt for an anime image model. "
                 "Output only comma-separated English tags covering the subjects, visible appearance, clothing, "
@@ -99,6 +117,15 @@ def request_identity(payload: dict[str, Any]) -> tuple[str, str]:
         method = payload.get("method", "metadata")
         if not isinstance(method, str) or method not in {"metadata", "vision", "tagger"}:
             raise WorkflowError("反推方式无效")
+    if payload.get("output_format") == LAYOUT_FORMAT:
+        if (kind, payload.get("model_profile"), payload.get("method")) != ("reverse", "moss_image", "vision"):
+            raise WorkflowError("布局草案需要 MOSS 单图的视觉反推")
+        source = "input_image_id"
+        allowed.discard("image_id")
+        allowed.update({source, "output_format", "width", "height", "resize_mode"})
+        canvas_size(payload.get("width"), payload.get("height"))
+        if payload.get("resize_mode") not in ("crop", "pad", "stretch"):
+            raise WorkflowError("布局参考图适配方式无效")
     if set(payload) - allowed:
         raise WorkflowError("提示词任务参数无效")
     try:
@@ -263,6 +290,9 @@ class PromptAssistant:
 
     async def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
         kind, profile = request_identity(payload)
+        layout = payload.get("output_format") == LAYOUT_FORMAT
+        if layout:
+            payload = {**payload, "template_id": LAYOUT_TEMPLATE["id"]}
         seed, seed_mode = reverse_seed(payload.get("seed", "random")) if kind == "reverse" else ("", "")
         for field in ("service_id", "model_name", "template_id"):
             value = payload.get(field)
@@ -274,7 +304,7 @@ class PromptAssistant:
         if not public["available"]:
             raise WorkflowError(public["reason"])
         service, transport_name = self._service(public, payload["service_id"], payload["model_name"], inputs, kind)
-        template = next((item for item in templates if item["id"] == payload["template_id"]), None)
+        template = LAYOUT_TEMPLATE if layout else next((item for item in templates if item["id"] == payload["template_id"]), None)
         if template is None:
             raise WorkflowError("所选系统提示词模板已删除，请刷新后重新选择")
         if template.get("profile", profile) != profile:
@@ -289,11 +319,13 @@ class PromptAssistant:
         return {
             "kind": kind, "workbench": "single", "model_profile": profile,
             **({"method": "vision", "seed": seed, "seed_mode": seed_mode} if kind == "reverse" else {}),
-            source: payload[source], "service_id": service["id"],
+            **({"input_image_id": payload["input_image_id"], "output_format": LAYOUT_FORMAT,
+                "width": payload["width"], "height": payload["height"], "resize_mode": payload["resize_mode"]}
+               if layout else {source: payload[source]}), "service_id": service["id"],
             "service_name": service["name"], "model_name": payload["model_name"],
             "template_id": template["id"], "template_name": template["name"],
-            "template_content": pool_output_template(template["content"], profile, hybrid_anima="profile" in template),
-            "pool_output_version": POOL_OUTPUT_VERSION, transport_key: transport_name,
+            "template_content": template["content"] if layout else pool_output_template(template["content"], profile, hybrid_anima="profile" in template),
+            **({} if layout else {"pool_output_version": POOL_OUTPUT_VERSION}), transport_key: transport_name,
             "rule": rules[0],
         }
 
@@ -317,7 +349,7 @@ class PromptAssistant:
         if not public["template_only"]:
             raise WorkflowError(public["reason"])
         _, name = self._service(public, snapshot["service_id"], snapshot["model_name"], inputs, kind)
-        if not any(item["id"] == snapshot["template_id"] for item in templates):
+        if snapshot.get("output_format") != LAYOUT_FORMAT and not any(item["id"] == snapshot["template_id"] for item in templates):
             raise WorkflowError("所选系统提示词模板已删除或内容为空，请刷新后重新选择")
         rules = choices(inputs.get("rule"))
         if not rules:

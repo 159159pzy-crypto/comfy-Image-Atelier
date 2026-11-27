@@ -17,13 +17,23 @@ class ModelProfileError(ValueError):
 
 MODEL_PROFILE_VERSION = 1
 DEFAULT_MODEL_PROFILE = "anima"
-MODEL_PROFILE_IDS = ("anima", "krea2")
+MODEL_PROFILE_IDS = ("anima", "krea2", "moss_image")
+MOSS_VARIANTS = {
+    "sft": "moss_image_sft_int8_convrot.safetensors",
+    "base": "moss_image_base_int8_convrot.safetensors",
+}
+
+
+def uses_moss_tag_pool(settings: Mapping[str, Any]) -> bool:
+    return (settings.get("model_profile") == "moss_image" and settings.get("workbench", "random") == "random"
+            and settings.get("prompt_source", "anima_tags") == "anima_tags")
 
 # Missing fields in saved settings keep the defaults with which those settings
 # were originally interpreted. New drafts receive explicit profile defaults.
 LEGACY_SAMPLING_DEFAULTS = {
     "anima": {"steps": 30, "cfg": 8.0, "sampler_name": "euler", "scheduler": "simple"},
     "krea2": {"steps": 20, "cfg": 8.0, "sampler_name": "euler", "scheduler": "simple"},
+    "moss_image": {"steps": 25, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple"},
 }
 
 # Values intentionally contain filenames only.  Launcher resource mappings can
@@ -121,6 +131,36 @@ MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "style_namespace": "krea2",
         "legacy_model_names": (),
     },
+    "moss_image": {
+        "id": "moss_image", "label": "MOSS-Image",
+        "model_name": MOSS_VARIANTS["sft"],
+        "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+        "vae_name": "flux2-vae_small.safetensors", "clip_type": "moss_image",
+        "prompt_mode": "natural_language",
+        "defaults": {
+            "steps": 25, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple",
+            "base_mode": "normal", "moss_variant": "sft", "prompt_source": "anima_tags",
+            "spectrum_enabled": False, "moss_layout": {"items": []},
+        },
+        "dual_defaults": {
+            "switch_step": 8, "scale": 1.5, "second_cfg": 2.5,
+            "second_sampler_name": "er_sde", "second_scheduler": "simple",
+            "upscale_method": "bicubic", "model_format": "Flux2", "half_precision": True,
+        },
+        "face_refine_defaults": {
+            "steps": 16, "cfg_scale": 2.5, "sampler": "er_sde",
+            "scheduler": "simple", "denoise_strength": 0.3,
+        },
+        "seedvr2_model": "seedvr2_3b_int8_convrot.safetensors",
+        "seedvr2_vae": "ema_vae_fp16.safetensors",
+        "pixel_hires_model": "4x_foolhardy_Remacri.pth",
+        "post_sampler_defaults": {"enabled": False, "steps": 16, "cfg": 2.5, "denoise": 0.2,
+                                  "sampler_name": "er_sde", "scheduler": "simple"},
+        "latent_sampler_defaults": {"steps": 16, "cfg": 2.5, "denoise": 0.2,
+                                    "sampler_name": "er_sde", "scheduler": "simple"},
+        "lora_namespace": "moss_image", "pool_namespace": "moss_image",
+        "style_namespace": "moss_image", "legacy_model_names": (),
+    },
 }
 
 # Human-friendly values are accepted at API boundaries.  Persisted values are
@@ -134,6 +174,9 @@ _ALIASES = {
     "krea2": "krea2",
     "krea 2": "krea2",
     "krea-2": "krea2",
+    "moss_image": "moss_image",
+    "moss-image": "moss_image",
+    "moss": "moss_image",
 }
 
 
@@ -320,6 +363,9 @@ def profile_public(
         "nodes": node_status,
         "plugins": plugin_status,
     }
+    if profile["id"] == "moss_image":
+        result["variants"] = {key: {"model_name": filename, "available": _contains("models", filename)}
+                              for key, filename in MOSS_VARIANTS.items()}
     return result
 
 

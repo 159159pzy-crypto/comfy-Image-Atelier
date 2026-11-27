@@ -16,9 +16,11 @@ def classify_base_model(value: str | None) -> tuple[str | None, str, str]:
         return "anima", "recognized", ""
     if key in {"krea2", "krea2turbo"}:
         return "krea2", "recognized", ""
+    if key in {"mossimage", "mossimagebase", "mossimagesft"}:
+        return "moss_image", "recognized", ""
     if not key or key == "unknown":
         return None, "unknown", "LoRA Manager 尚未识别架构，请在插件中补充 base_model"
-    return None, "unsupported", f"LoRA Manager 标注为 {base_model}，当前仅支持 Anima 和 Krea 2"
+    return None, "unsupported", f"LoRA Manager 标注为 {base_model}，当前支持 Anima、Krea 2 和 MOSS-Image"
 
 
 def _absolute_path(value: Any) -> str:

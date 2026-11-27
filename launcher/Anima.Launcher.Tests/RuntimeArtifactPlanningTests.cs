@@ -59,6 +59,41 @@ internal static class RuntimeArtifactPlanningTests
         var noModelsPrepared = await RuntimeArtifactPlanning.PrepareAsync(noModels, runtime, default, Host);
         Check(noModelsPrepared.EstimatedDownloadBytes > 0, "native planning also covers imported environments with no selected model downloads");
 
+        var mossConfig = config.Clone();
+        mossConfig.SelectedProfile = "moss_image";
+        var plainMoss = SetupFeatures.Resolve(false, [], mossConfig.SelectedProfile);
+        var selectedMoss = SetupFeatures.Resolve(false, [SetupFeatures.Prefix + "sesqui"], mossConfig.SelectedProfile);
+        var mossPlan = original with { ResourcePolicyVersion = SetupFeatures.PolicyVersion, SelectedProfile = mossConfig.SelectedProfile,
+            ConfigurationJson = JsonSerializer.Serialize(mossConfig, JsonFile.Options), Features = plainMoss,
+            RuntimeArtifactsIdentity = RuntimeArtifactPlanning.IdentityFor(plainMoss) };
+        var plainPrepared = await RuntimeArtifactPlanning.PrepareAsync(mossPlan, runtime, default, Host);
+        Check(plainPrepared.FrozenRuntimeArtifacts.Length == 0 && plainPrepared.RuntimeArtifactEnvironmentReserve == 0,
+            "MOSS with ordinary or bicubic sampling has no Sesqui files or reserve");
+        var selectedManifest = SetupFeatures.SelectRuntime(runtime, selectedMoss);
+        Check(SetupFeatures.MossClasses.All(selectedManifest.Comfy.RequiredClasses.Contains)
+            && !SetupFeatures.SelectRuntime(runtime, ["sesqui"]).Comfy.RequiredClasses.Contains("EmptyFlux2LatentImage"),
+            "MOSS native classes are scoped to the selected model");
+        var selectedPlan = mossPlan with { Features = selectedMoss, RuntimeArtifactsIdentity = RuntimeArtifactPlanning.IdentityFor(selectedMoss) };
+        var fluxPrepared = await RuntimeArtifactPlanning.PrepareAsync(selectedPlan, runtime, default, Host);
+        var flux = SesquiRuntimePreparation.Flux2;
+        Check(fluxPrepared.FrozenRuntimeArtifacts.Select(file => file.Id).SequenceEqual([flux.Id])
+            && fluxPrepared.RuntimeArtifactCacheReserve == flux.Size && fluxPrepared.RuntimeArtifactEnvironmentReserve == flux.Size
+            && fluxPrepared.Downloads.Any(file => file.Sha256 == flux.Sha256 && file.Size == 12525400),
+            "MOSS with Sesqui freezes only its Flux2 adapter, download identity and unpacked/cache space");
+        var missingFlux = await SesquiRuntimePreparation.FilesIssuesAsync(mossConfig, selectedManifest, default);
+        Check(missingFlux.Length == 1 && missingFlux[0].Contains(flux.FileName), "MOSS readiness identifies the missing Flux2 adapter");
+        var shared = await SesquiRuntimePreparation.MissingAsync(config, selectedManifest, default);
+        Check(shared.Select(file => file.Id).ToHashSet().SetEquals([flux.Id, SesquiRuntimePreparation.Weight.Id]),
+            "combined Anima and MOSS preparation counts both distinct adapters");
+        var implicitAnima = SetupFeatures.Resolve(true, ["moss-base"], "anima");
+        var existingScope = await SesquiRuntimePreparation.MissingAsync(config, SetupFeatures.SelectRuntime(runtime, implicitAnima), default);
+        Check(existingScope.Select(file => file.Id).SequenceEqual([SesquiRuntimePreparation.Weight.Id])
+            && RuntimeArtifactPlanning.IdentityFor(implicitAnima) == RuntimeArtifactPlanning.Identity,
+            "fresh Anima's implicit Sesqui and a plain optional MOSS download do not add Flux2 or change the historical download identity");
+        RuntimeArtifactPlanning.ValidateIdentity(original);
+        await Reject(() => { RuntimeArtifactPlanning.ValidateIdentity(selectedPlan with { RuntimeArtifactsIdentity = RuntimeArtifactPlanning.Identity });
+            return Task.CompletedTask; }, "a changed MOSS Sesqui scope requires review while original Wan plans keep their identity");
+
         var sesqui = Path.Combine(config.ComfyRoot, "custom_nodes", "SesquiLSR");
         Directory.CreateDirectory(Path.Combine(sesqui, "models"));
         File.WriteAllText(Path.Combine(sesqui, "nodes.py"), "class SesquiLatentUpscale:\n    pass\n");

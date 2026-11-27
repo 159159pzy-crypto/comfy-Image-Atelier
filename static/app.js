@@ -615,7 +615,7 @@ async function request(path, options = {}) {
   const requestHost = favoriteSection ? currentProfile() : null;
   const favoriteEpoch = typeof sharedFavoritesState !== "undefined" ? sharedFavoritesState.epoch : 0;
   if (favoriteSection && !/[?&]model_profile=/.test(path)) {
-    path += `${path.includes("?") ? "&" : "?"}model_profile=${encodeURIComponent(currentProfile())}`;
+    path += `${path.includes("?") ? "&" : "?"}model_profile=${encodeURIComponent(currentProfile(favoriteSection))}`;
   }
   const favoriteProfile = favoriteSection ? new URLSearchParams(path.split("?")[1]).get("model_profile") : null;
   const response = await fetch(path, {
@@ -797,7 +797,7 @@ function setNormalizationUndo(changes, elements = {}) {
 function clearNormalizationUndo(message = "") {
   normalizationUndo = null;
   ui.undoPromptNormalization.hidden = true;
-  const natural = currentProfile() === "krea2";
+  const natural = currentProfile() !== "anima";
   ui.promptNormalizationStatus.textContent = message || (natural ? "编辑结束后整理自然语言格式，保留原意、大小写与段落。" : "编辑结束后自动按 Anima Tag 规范整理。");
   const singleUndo = document.getElementById("singleUndoNormalization"), singleStatus = document.getElementById("singleNormalizationStatus");
   if (singleUndo) singleUndo.hidden = true;
@@ -960,6 +960,7 @@ function initialTheme() {
 
 function normalizeProfileId(value) {
   const normalized = String(value || "").trim().toLowerCase();
+  if (["moss", "moss-image", "moss_image"].includes(normalized)) return "moss_image";
   return normalized === "krea2" || normalized.includes("krea2") ? "krea2" : "anima";
 }
 // Rendering may expose legacy aliases; serialization retains the source contract.
@@ -1040,7 +1041,7 @@ function profileConfig(profile) {
 }
 function profileLabel(profile) {
   const value = profileConfig(profile);
-  return value.label || (normalizeProfileId(profile) === "krea2" ? "Krea 2" : "Anima");
+  return value.label || ({ anima: "Anima", krea2: "Krea 2", moss_image: "MOSS-Image" }[normalizeProfileId(profile)]);
 }
 function profileStateFrom(settings) {
   return {
@@ -1054,13 +1055,15 @@ function profileStateFrom(settings) {
 }
 function currentProfile(catalogSection = null) {
   if (catalogSection && typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(catalogSection)) return "anima";
-  return normalizeProfileId(activeProfileId || ui.model_profile?.value || defaults?.model_profile || "anima");
+  const profile = normalizeProfileId(activeProfileId || ui.model_profile?.value || defaults?.model_profile || "anima");
+  if (profile === "moss_image" && catalogSection) return catalogSection === "prompt" ? "krea2" : "anima";
+  return profile;
 }
 function saveCurrentProfileDraft() {
   if (!ui.model_profile) return;
   profileDrafts[currentProfile()] = {
     ...clone(profileDraftFromDraft()),
-    ...(currentProfile() === "krea2" && draft.krea_cast ? { krea_cast: clone(draft.krea_cast) } : {}),
+    ...(["krea2", "moss_image"].includes(currentProfile()) && draft.krea_cast ? { krea_cast: clone(draft.krea_cast) } : {}),
     kreaPromptPoolEnabled: Boolean(currentProfile() === "krea2" && ui.krea_prompt_pool_enabled?.checked),
     kreaPromptPoolSelection: [...kreaPromptPoolSelection],
     kreaPromptPoolExcluded: [...kreaPromptPoolExcluded],
@@ -1100,7 +1103,7 @@ function restoreProfileDraft(profile, settings = {}, { preferStored = true } = {
     modes: clone(source.modes || {}), counts: clone(source.counts || {}), fixed: clone(source.fixed || {}),
     pools: normalizeAnimaPools(source.pools), loras: clone(source.loras || []), managedTriggers: clone(source.managedTriggers || []),
   };
-  if (targetProfile === "krea2" && typeof kreaCastSettings === "function") {
+  if (["krea2", "moss_image"].includes(targetProfile) && typeof kreaCastSettings === "function") {
     draft.krea_cast = kreaCastSettings((preferStored ? stored?.krea_cast : null) ?? settings.krea_cast);
   }
   if (!stored && sourceProfile !== targetProfile && normalizeProfileId(profile) === "krea2" && !defaults?.profile_settings?.krea2 && !defaults?.profiles?.krea2?.settings) {
@@ -1358,6 +1361,7 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   const previousProfile = currentProfile();
   activeProfileId = settings.model_profile;
   if (ui.model_profile) ui.model_profile.value = settings.model_profile;
+  if (typeof mossApplySettings === "function") mossApplySettings(settings);
   if (typeof invalidateCustomImport === "function") invalidateCustomImport();
   if (typeof stylePresetContextChanged === "function") stylePresetContextChanged();
   clearNormalizationUndo();
@@ -1382,7 +1386,7 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   if (typeof sharedParametersApply === "function") sharedParametersApply(settings, raw);
   restoreProfileDraft(settings.model_profile, useProfileDraft ? (profileDrafts[settings.model_profile] || settings) : settings, { preferStored: useProfileDraft });
   if (keptPools) {
-    if (keptPools.krea_cast && settings.model_profile === "krea2") draft.krea_cast = profileDrafts.krea2.krea_cast = keptPools.krea_cast;
+    if (keptPools.krea_cast && ["krea2", "moss_image"].includes(settings.model_profile)) draft.krea_cast = profileDrafts[settings.model_profile].krea_cast = keptPools.krea_cast;
     for (const key of ["modes", "counts", "fixed", "pools"]) {
       draft[key] = clone(keptPools[key]);
       profileDrafts[settings.model_profile][key] = clone(keptPools[key]);
@@ -1456,13 +1460,15 @@ function readSettings() {
     settings[`random_${section}_count`] = Number(draft.counts[section] || 1);
     settings[`fixed_${section}`] = draft.modes[section] === "fixed" ? draft.fixed[section] || "" : "";
   }
-  if (currentProfile() === "krea2" && draft.krea_cast) {
+  if ((currentProfile() === "krea2" || currentProfile() === "moss_image" && typeof kreaCastActive === "function" && kreaCastActive()) && draft.krea_cast) {
     settings.krea_cast = kreaCastSettings(draft.krea_cast);
     if (settings.krea_cast.enabled) settings.krea_prompt_pool.enabled = false;
   } else {
     delete settings.krea_cast;
   }
-  return typeof singleWorkbenchRead === "function" ? singleWorkbenchRead(settings) : settings;
+  const result = typeof singleWorkbenchRead === "function" ? singleWorkbenchRead(settings) : settings;
+  if (typeof mossReadSettings === "function") mossReadSettings(result);
+  return result;
 }
 
 function formatSavedTime(timestamp) {
@@ -1566,7 +1572,7 @@ async function refreshPoolSelectionTotals({ throwOnError = false } = {}) {
   // Workbench/history restoration finishes restoring its complete editor draft
   // synchronously after applySettings; count that final state, not its interim one.
   await Promise.resolve();
-  if (requestId !== poolTotalsRequest || currentProfile() !== "anima") return;
+  if (requestId !== poolTotalsRequest || currentProfile("character") !== "anima" || typeof kreaCastActive === "function" && kreaCastActive()) return;
   const pools = draft.pools;
   const results = await Promise.allSettled(SECTIONS.map(async section => {
     const selection = clone(pools[section]);
@@ -1575,7 +1581,7 @@ async function refreshPoolSelectionTotals({ throwOnError = false } = {}) {
     }) });
     return { section, selectionKey: JSON.stringify(selection), data };
   }));
-  if (requestId !== poolTotalsRequest || currentProfile() !== "anima" || pools !== draft.pools) return;
+  if (requestId !== poolTotalsRequest || currentProfile("character") !== "anima" || pools !== draft.pools) return;
   for (const result of results) {
     if (result.status !== "fulfilled") continue;
     const { section, selectionKey, data } = result.value;
@@ -2851,17 +2857,26 @@ function renderDetail(record, sourceImage = null) {
     return;
   }
   const settings = normalizeSettings(record.settings || {});
-  if (typeof resetSingleDetail === "function") resetSingleDetail(settings.model_profile === "krea2");
+  if (typeof resetSingleDetail === "function") resetSingleDetail(settings.model_profile === "krea2" || settings.model_profile === "moss_image" && settings.prompt_source === "krea_cards");
   const selected = record.resolved_selection || {};
   const cast = selected.krea_cast?.[0];
+  const mossPeople = selected.moss_people?.[0];
+  let people = `${settings.female_count || 0} 女 / ${settings.male_count || 0} 男`;
+  if (cast?.character_mode === "off") people = "由母题决定";
+  else if (cast?.actors) people = `${cast.actors.length} 人`;
+  else if (mossPeople?.source === "draw") people = `抽取 ${mossPeople.count} 人`;
+  else if (mossPeople?.source === "fixed") people = "固定角色文本";
+  else if (mossPeople?.source === "none") people = "未抽取角色";
   const stats = [
     ["尺寸", `${settings.width} × ${settings.height}`],
     ["采样", `${settings.sampler_name} / ${settings.scheduler} / ${settings.steps} steps / CFG ${settings.cfg}`],
     ["图像种子", record.sample_seed],
     ["提示词种子", record.prompt_seed],
-    ["人物", cast?.character_mode === "off" ? "由母题决定" : cast?.actors ? `${cast.actors.length} 人` : `${settings.female_count || 0} 女 / ${settings.male_count || 0} 男`],
+    ["人物", people],
     ["负向条件", settings.zero_negative ? "置零" : "使用负面提示词"],
   ];
+  if (settings.model_profile === "moss_image") stats.push(["模型档案", `MOSS-Image ${String(settings.moss_variant || "sft").toUpperCase()}`],
+    ["提示词来源", settings.prompt_source === "krea_cards" ? "Krea 三卡" : "Anima 标签池"], ["Spectrum", settings.spectrum_enabled ? "开启" : "关闭"]);
   ui.detailNegative.closest("label").firstChild.textContent = settings.zero_negative ? "负面提示词 · 编码后条件置零" : "负面提示词";
   ui.detailStats.innerHTML = stats
     .map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`)
@@ -2879,7 +2894,8 @@ function renderDetail(record, sourceImage = null) {
        }),
        ...(cast.warnings || []).map(warning => `<span><b>装配提示</b>${escapeHtml(warning)}</span>`)].join("")
     : SECTIONS.map(section => `<span><b>${SECTION_META[section].label}</b>${(selected[section] || []).map(item => escapeHtml(item.title)).join("、") || "未使用"}</span>`).join("");
-  ui.detailSelection.innerHTML = `<span class="kicker">ACTUAL DRAW</span><div>${drawn}<span><b>LoRA</b>${loraText}</span></div>${loraRuntimeMarkup(record.lora_runtime)}${typeof resourceResolutionRecordMarkup === "function" ? resourceResolutionRecordMarkup(record) : ""}`;
+  const actualSampling = typeof mossSamplingHistoryMarkup === "function" ? mossSamplingHistoryMarkup(record) : "";
+  ui.detailSelection.innerHTML = `<span class="kicker">ACTUAL DRAW</span><div>${drawn}<span><b>LoRA</b>${loraText}</span></div>${actualSampling}${loraRuntimeMarkup(record.lora_runtime)}${typeof resourceResolutionRecordMarkup === "function" ? resourceResolutionRecordMarkup(record) : ""}`;
 }
 
 function updateDetailRecord(record, sourceImage = null) {
@@ -6197,8 +6213,9 @@ function refreshCurrentModelSelection() {
   const exact = allNames.find((value) => normalizedPath(value) === normalizedPath(selected));
   const matches = allNames.filter((value) => normalizedPath(value).split("/").pop() === normalizedPath(selected));
   const resolved = exact || (!normalizedPath(selected).includes("/") && matches.length === 1 ? matches[0] : selected);
-  populateModelSelect(ui.model_name, values, resolved, modelSelectionIssue(resolved));
-  ui.model_name.disabled = values.length === 0;
+  const compatible = currentProfile() === "moss_image" && typeof mossModelsForVariant === "function" ? mossModelsForVariant(values) : values;
+  populateModelSelect(ui.model_name, compatible, resolved, modelSelectionIssue(resolved));
+  ui.model_name.disabled = compatible.length === 0;
 }
 function modelLabel(value) {
   const filename = String(value || "未选择模型")
@@ -6213,7 +6230,7 @@ function profileEntries() {
 }
 function updateProfileResources() {
   const profile = profileConfig(currentProfile());
-  ui.modelProfileHint.textContent = `${profileLabel(currentProfile())} 使用兼容的主模型、文本编码器与 VAE；缺失时自动选择可用模型。`;
+  ui.modelProfileHint.textContent = currentProfile() === "moss_image" ? "主模型按所选 SFT 或 Base 版本匹配，文本编码器与 VAE 使用 MOSS 兼容资源。" : `${profileLabel(currentProfile())} 使用兼容的主模型、文本编码器与 VAE；缺失时自动选择可用模型。`;
   ui.seedvr2_model_name.title = profile.seedvr2_model ? `档案默认：${profile.seedvr2_model}` : "请选择 SeedVR2 模型";
   ui.model_name.title = `${profileLabel(currentProfile())} 主模型`;
 }
@@ -6223,6 +6240,7 @@ function profileOptionsFromResources() {
   return [
     { id: "anima", label: "Anima" },
     { id: "krea2", label: "Krea 2" },
+    { id: "moss_image", label: "MOSS-Image" },
   ];
 }
 async function loadResources({ refresh = false } = {}) {
@@ -6805,12 +6823,14 @@ function renderPromptRules() {
 async function loadPromptRules() {
   const profile = currentProfile(), requestId = ++promptRulesRequest;
   const kicker = document.getElementById("promptRuleKicker"), title = document.getElementById("promptRuleTitle");
-  if (kicker) kicker.textContent = profile === "krea2" ? "KREA 2 · NATURAL LANGUAGE" : "ANIMA · TAG RULES";
-  if (title) title.textContent = `${profile === "krea2" ? "Krea 2" : "Anima"} 规范与替换`;
+  const natural = profile !== "anima";
+  const modelLabel = { anima: "Anima", krea2: "Krea 2", moss_image: "MOSS-Image" }[profile];
+  if (kicker) kicker.textContent = natural ? modelLabel.toUpperCase() + " · NATURAL LANGUAGE" : "ANIMA · TAG RULES";
+  if (title) title.textContent = `${modelLabel} 规范与替换`;
   const hint = document.getElementById("promptRuleHint");
-  if (hint) hint.textContent = profile === "krea2" ? "Krea 2 仅整理空白格式；自定义替换按完整文本、区分大小写匹配，支持逗号和换行，不替换句子中的片段。" : "Anima 按 Tag 规范整理；自定义规则精确匹配单个 Tag，不区分大小写。";
-  ui.promptRuleFrom.placeholder = profile === "krea2" ? "需要完整匹配的文本（区分大小写）" : "例如 bad_tag";
-  ui.promptRuleTo.placeholder = profile === "krea2" ? "替换后的完整文本" : "例如 good tag";
+  if (hint) hint.textContent = natural ? "仅整理空白格式；自定义替换按完整文本、区分大小写匹配，支持逗号和换行，不替换句子中的片段。" : "Anima 按 Tag 规范整理；自定义规则精确匹配单个 Tag，不区分大小写。";
+  ui.promptRuleFrom.placeholder = natural ? "需要完整匹配的文本（区分大小写）" : "例如 bad_tag";
+  ui.promptRuleTo.placeholder = natural ? "替换后的完整文本" : "例如 good tag";
   if (promptRulesProfile !== profile) { promptRulesProfile = profile; promptRules = []; renderPromptRules(); }
   let data;
   try { data = await request(`/api/prompt-rules?model_profile=${encodeURIComponent(profile)}`); }
@@ -6955,16 +6975,16 @@ function normalizeArtistField(finalize = false) {
   if (document.activeElement === input) input.setSelectionRange(nextCaret, nextCaret);
 }
 async function loadArtistFavorites() {
-  const profile = currentProfile();
+  const profile = currentProfile("artist");
   const token = (loadArtistFavorites.sequence || 0) + 1;
   loadArtistFavorites.sequence = token;
   if (profile !== "anima") { artistFavoritesData = { groups: [], items: [] }; renderArtistFavorites(); return; }
   try {
     const payload = await request("/api/favorites/artist?model_profile=anima");
-    if (token !== loadArtistFavorites.sequence || profile !== currentProfile()) return;
+    if (token !== loadArtistFavorites.sequence || profile !== currentProfile("artist")) return;
     artistFavoritesData = payload;
   } catch {
-    if (token !== loadArtistFavorites.sequence || profile !== currentProfile()) return;
+    if (token !== loadArtistFavorites.sequence || profile !== currentProfile("artist")) return;
     artistFavoritesData = { groups: [], items: [] };
   }
   renderArtistFavorites();
@@ -7003,11 +7023,11 @@ function renderArtistFavorites() {
   );
 }
 async function openArtistDialog() {
-  const profile = currentProfile();
+  const profile = currentProfile("artist");
   const epoch = typeof sharedFavoritesState !== "undefined" ? sharedFavoritesState.epoch : 0;
   if (profile !== "anima") return;
   await loadArtistFavorites();
-  if (profile !== currentProfile() || (typeof sharedFavoritesState !== "undefined" && epoch !== sharedFavoritesState.epoch)) return;
+  if (profile !== currentProfile("artist") || (typeof sharedFavoritesState !== "undefined" && epoch !== sharedFavoritesState.epoch)) return;
   motionDialog(ui.artistDialog, true);
 }
 async function saveCurrentArtistFavorites() {

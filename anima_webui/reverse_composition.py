@@ -5,6 +5,8 @@ from .model_profiles import MODEL_PROFILES
 
 
 _OUTPUT_GUIDANCE = {
+    "moss_image": "Describe the composition in natural language with precise positions. Quote legible "
+                  "lettering in its original language and include the layout of text within the scene.",
     "anima": (
         "Use a compact line of comma-separated English Anima tags for shot type, viewpoint, "
         "subjects, and other stable visual anchors. After one blank line, use short English "

@@ -23,9 +23,11 @@ public static class RuntimeCapabilities
             "forbidden-vision" or "RES4LYF" => selected.Any(IsFaceModel),
             "nvidia-rtx-vsr-pro" or "DLSS5-Comfyui" => selected.Contains(NvidiaCapabilityId),
             "ComfyUI-WD-Timm-Tagger" => selected.Any(IsTaggerModel),
+            "comfyui-spectrum-moss" => selected.Contains(SetupFeatures.Prefix + "spectrum"),
             _ => true,
         }).SelectMany(node => node.RequiredClasses));
         if (selected.Any(IsTaggerModel)) classes = classes.Append("WDTimmTagger");
+        if (selected.Overlaps(["moss-base", "moss-sft"])) classes = classes.Concat(SetupFeatures.MossClasses);
         return classes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     }
 
@@ -52,12 +54,15 @@ public static class RuntimeCapabilities
         }
         Inputs("SesquiLatentUpscale", "latent", "scale", "half_precision");
         Choice("SesquiLatentUpscale", "model_format", "Wan 2.1");
+        if (selected.Contains(SetupFeatures.Prefix + "sesqui") && selected.Overlaps(["moss-base", "moss-sft"]))
+            Choice("SesquiLatentUpscale", "model_format", "Flux2");
         Inputs("SeedVR2Conditioning", "model", "vae_conditioning");
         Inputs("SeedVR2Preprocess", "resized_images");
         Inputs("SeedVR2PostProcessing", "images", "original_resized_images");
         Choice("SeedVR2PostProcessing", "color_correction_method", "lab");
         Choice("CLIPLoader", "type", "stable_diffusion");
         if (selected.Contains("krea2-turbo") || selected.Contains("qwen3vl-krea2")) Choice("CLIPLoader", "type", "krea2");
+        if (selected.Overlaps(["moss-base", "moss-sft"])) Choice("CLIPLoader", "type", "moss_image");
         Inputs("PromptExpand", "template_only");
         Inputs("ImageCaptionNode", "image", "vlm_service", "custom_rule", "custom_rule_content");
         if (selected.Any(IsFaceModel))

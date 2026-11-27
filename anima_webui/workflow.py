@@ -18,8 +18,10 @@ from .model_profiles import (
     LEGACY_SAMPLING_DEFAULTS,
     ModelProfileError,
     MODEL_PROFILES,
+    MOSS_VARIANTS,
     get_model_profile,
     normalize_model_profile,
+    uses_moss_tag_pool,
 )
 
 
@@ -64,6 +66,7 @@ MIN_LORA_STRENGTH = -100.0
 MAX_LORA_STRENGTH = 100.0
 PROMPT_SECTIONS = ("character", "clothing", "pose", "background", "expression")
 CURRENT_PIPELINE_VERSION = 5
+MOSS_FIELDS = {"moss_variant", "prompt_source", "spectrum_enabled", "moss_layout"}
 DEFAULT_SETTINGS = {
     "pipeline_version": CURRENT_PIPELINE_VERSION,
     "workbench": "random",
@@ -372,6 +375,9 @@ def default_settings_for_profile(
     stages["latent"]["sampler"] = copy.deepcopy(profile["latent_sampler_defaults"])
     stages["face_refine"].update(copy.deepcopy(profile["face_refine_defaults"]))
     stages["seedvr2"].update(model_name=profile["seedvr2_model"], vae_name=profile["seedvr2_vae"])
+    if profile["id"] == "moss_image":
+        settings["single"]["latent"].update(model_format="Flux2", upscale_method="bicubic")
+        stages["latent"].update(model_format="Flux2", upscale_method="bicubic")
     if workbench == "single":
         settings.update(count=1, base_mode="normal")
     return settings
@@ -954,7 +960,7 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         source = copy.deepcopy(overrides)
     else:
         raise WorkflowError("设置必须是对象")
-    allowed = set(DEFAULT_SETTINGS) | _LEGACY_SETTING_KEYS
+    allowed = set(DEFAULT_SETTINGS) | _LEGACY_SETTING_KEYS | MOSS_FIELDS
     unknown = set(source) - allowed
     if unknown:
         raise WorkflowError(f"未知参数: {', '.join(sorted(unknown))}")
@@ -973,7 +979,10 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     # Missing versions belong to persisted v1/v2 snapshots. New entry points
     # explicitly use DEFAULT_SETTINGS instead. Loading or editing a snapshot
     # must retain the execution semantics recorded by its source version.
-    result["pipeline_version"] = _integer("pipeline_version", source.get("pipeline_version", 2), 2, CURRENT_PIPELINE_VERSION)
+    is_moss = profile_id == "moss_image"
+    result["pipeline_version"] = _integer("pipeline_version", source.get("pipeline_version", 5 if is_moss else 2), 2, CURRENT_PIPELINE_VERSION)
+    if is_moss and result["pipeline_version"] != 5:
+        raise WorkflowError("MOSS-Image 需要 v5 生成流程")
     result["model_profile"] = profile_id
     workbench = source.get("workbench", "random")
     if not isinstance(workbench, str) or workbench not in {"random", "single"}:
@@ -988,6 +997,42 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     raw_single = source.get("single", {})
     if not isinstance(raw_single, dict):
         raise WorkflowError("single 必须是对象")
+    if is_moss:
+        from .moss_layout import validate_layout
+        for key in MOSS_FIELDS:
+            result.setdefault(key, copy.deepcopy(profile["defaults"][key]))
+        variant = result["moss_variant"]
+        if not isinstance(variant, str) or variant not in MOSS_VARIANTS:
+            raise WorkflowError("moss_variant 必须为 sft 或 base")
+        if result["prompt_source"] not in ("anima_tags", "krea_cards"):
+            raise WorkflowError("prompt_source 必须为 anima_tags 或 krea_cards")
+        result["spectrum_enabled"] = _boolean("spectrum_enabled", result["spectrum_enabled"])
+        result["moss_layout"] = validate_layout(result["moss_layout"])
+        if result["moss_layout"]["items"] and workbench != "single":
+            raise WorkflowError("MOSS 布局控制仅支持单图工作台")
+        for key, defaults in (("dual", profile["dual_defaults"]),
+                              ("latent", {"upscale_method": "bicubic", "model_format": "Flux2"})):
+            if key in raw_single and not isinstance(raw_single[key], dict):
+                raise WorkflowError(f"single.{key} 必须是对象")
+            raw_single[key] = {**defaults, **raw_single.get(key, {})}
+        result["single"] = raw_single
+        cast = result.setdefault("krea_cast", {})
+        if isinstance(cast, dict):
+            cast["enabled"] = workbench == "random" and result["prompt_source"] == "krea_cards"
+            if cast["enabled"]:
+                cast.setdefault("version", 2)
+                if cast["version"] != 2:
+                    raise WorkflowError("MOSS 三卡需要 v2 人物、服装与母题配置")
+        if "dual" not in result:
+            result["dual"] = copy.deepcopy(profile["dual_defaults"])
+        if not isinstance(result["dual"], dict):
+            raise WorkflowError("MOSS dual 必须是对象")
+        result["dual"] = {**profile["dual_defaults"], **result["dual"]}
+    else:
+        # Settings assembled from a previously selected MOSS tab can carry
+        # dormant controls. Keep legacy snapshots free of MOSS-only fields.
+        for key in MOSS_FIELDS:
+            result.pop(key, None)
     # Explicit resource choices are shared by both workbenches. Compatibility
     # and substitutions belong to the live resolver, not offline migration.
     # The historical single.unlock_resources flag remains readable but no
@@ -997,7 +1042,9 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     # Preserve explicit model identities for live compatibility resolution,
     # so every automatic substitution can be reported and recorded.
     raw_model_name = str(source.get("model_name") or "")
-    result["model_name"] = raw_model_name or profile["model_name"]
+    result["model_name"] = raw_model_name or (MOSS_VARIANTS[result["moss_variant"]] if is_moss else profile["model_name"])
+    if is_moss and result["clip_type"] != "moss_image":
+        raise WorkflowError("MOSS-Image 需要 moss_image CLIP 类型")
     for key in ("steps", "cfg", "sampler_name", "scheduler"):
         if key not in result:
             result[key] = LEGACY_SAMPLING_DEFAULTS[profile_id][key]
@@ -1014,7 +1061,7 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     if not isinstance(raw_base, str) or raw_base not in {"normal", "dual_sampler"}:
         raise WorkflowError("base_mode 必须是 normal 或 dual_sampler")
     result["base_mode"] = raw_base
-    if "steps" not in source:
+    if "steps" not in source and not is_moss:
         result["steps"] = 30 if raw_base == "dual_sampler" else 20
     # New clients send explicit shared defaults. Older snapshots keep their
     # effective variance behavior and all hidden controls during migration.
@@ -1024,12 +1071,14 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         result["krea_variance"] = {**copy.deepcopy(raw_single["krea_variance"]), **source["krea_variance"]}
     if "base_denoise" not in source:
         result["base_denoise"] = 1.0
-    if "dual" not in source:
+    if "dual" not in source and not is_moss:
         result["dual"] = None
     if workbench == "single":
         result.setdefault("count", 1)
 
     upscalers = copy.deepcopy(_LEGACY_DEFAULT_SETTINGS["upscalers"])
+    if is_moss:
+        upscalers["latent"].update(upscale_method="bicubic", model_format="Flux2")
     upscalers["pixel_hires"]["model_name"] = profile["pixel_hires_model"]
     upscalers["post_sampler"] = copy.deepcopy(profile["post_sampler_defaults"])
     if result["pipeline_version"] >= 4:
@@ -1162,7 +1211,7 @@ def upgrade_pipeline_settings(overrides: dict[str, Any] | None = None) -> dict[s
 def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     raw_overrides = copy.deepcopy(overrides or {})
     overrides = migrate_settings(raw_overrides)
-    unknown = set(overrides) - set(DEFAULT_SETTINGS)
+    unknown = set(overrides) - set(DEFAULT_SETTINGS) - MOSS_FIELDS
     if unknown:
         raise WorkflowError(f"未知参数: {', '.join(sorted(unknown))}")
 
@@ -1233,13 +1282,21 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
         settings[name] = _integer(name, settings[name], 1, 5)
     if settings["random_expression_count"] != 1:
         raise WorkflowError("表情随机池每张只能抽取 1 项")
-    settings["female_count"] = _integer("女性人数", settings["female_count"], 0, 5)
-    settings["male_count"] = _integer("男性人数", settings["male_count"], 0, 5)
-    total_people = settings["female_count"] + settings["male_count"]
-    if total_people > 5:
-        raise WorkflowError("画面总人数不能超过 5")
-    if settings["random_character"] and total_people and settings["random_character_count"] > total_people:
-        raise WorkflowError("指定角色数不能超过画面总人数")
+    tag_pool = uses_moss_tag_pool(settings)
+    if profile_id == "moss_image" and settings["workbench"] == "random":
+        # Older MOSS history can still report the original authored composition.
+        # Each MOSS source determines its own composition.
+        for key in ("female_count", "male_count"):
+            old = overrides.get(key)
+            settings[key] = old if type(old) is int and 0 <= old <= 5 else 0
+    else:
+        settings["female_count"] = _integer("女性人数", settings["female_count"], 0, 5)
+        settings["male_count"] = _integer("男性人数", settings["male_count"], 0, 5)
+        total_people = settings["female_count"] + settings["male_count"]
+        if total_people > 5:
+            raise WorkflowError("画面总人数不能超过 5")
+        if settings["random_character"] and total_people and settings["random_character_count"] > total_people:
+            raise WorkflowError("指定角色数不能超过画面总人数")
 
     pools = settings.get("pools")
     if legacy_pools:
@@ -1274,8 +1331,8 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
         settings.get("krea_prompt_pool", DEFAULT_SETTINGS["krea_prompt_pool"])
     )
     settings["krea_cast"] = validate_krea_cast(settings["krea_cast"])
-    if settings["krea_cast"]["enabled"] and (settings["workbench"] != "random" or profile_id != "krea2"):
-        raise WorkflowError("人物、服装与母题抽选仅适用于 Krea 2 随机台")
+    if settings["krea_cast"]["enabled"] and (settings["workbench"] != "random" or profile_id not in {"krea2", "moss_image"}):
+        raise WorkflowError("人物、服装与母题抽选仅适用于 Krea 2 随机台或 MOSS 三卡")
     settings["model_name"] = _text("model_name", settings["model_name"])
     if not settings["model_name"]:
         raise WorkflowError("model_name 不能为空")
@@ -1296,7 +1353,7 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
         raise WorkflowError("character_detail 必须是 trigger、trigger_tags 或 trigger_tags_no_clothing")
 
     settings["manual_artist"] = (
-        normalize_artist_tags(settings["manual_artist"]) if profile_id == "anima"
+        normalize_artist_tags(settings["manual_artist"]) if profile_id == "anima" or tag_pool
         else _text("manual_artist", settings["manual_artist"])
     )
     for name in (
@@ -1313,8 +1370,9 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
 
     for name in ("width", "height"):
         settings[name] = _integer(name, settings[name], 64, 4096)
-        if settings[name] % 8:
-            raise WorkflowError(f"{name} 必须能被 8 整除")
+        alignment = 16 if profile_id == "moss_image" else 8
+        if settings[name] % alignment:
+            raise WorkflowError(f"{name} 必须能被 {alignment} 整除")
 
     settings["steps"] = _integer("steps", settings["steps"], 1, 150)
     if isinstance(settings["cfg"], bool) or not isinstance(settings["cfg"], (int, float)):
@@ -1343,6 +1401,24 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
                               "upscalers.latent.scale_by", maximum=8 if settings["pipeline_version"] >= 4 else 64,
                               active=resize_active)
     settings["single"] = validate_single_settings(settings.get("single", {}), settings)
+    if profile_id == "moss_image":
+        # The native LoRA loader validates a filename against its exact combo
+        # choices. The live resolver already selected the ComfyUI spelling,
+        # including Windows separators. Keep it after validating path safety.
+        for normalized, raw in (
+            (settings["loras"], overrides.get("loras", [])),
+            (settings["single"]["loras_secondary"], overrides["single"].get("loras_secondary", [])),
+        ):
+            for row, original in zip(normalized, raw):
+                row["filename"] = original["filename"].strip()
+        single = settings["workbench"] == "single"
+        resize_settings = []
+        if settings["base_mode"] == "dual_sampler":
+            resize_settings.append(settings["single"]["dual"] if single else settings["dual"])
+        if latent["enabled"]:
+            resize_settings.append(settings["single"]["latent"] if single else latent)
+        if any(r["upscale_method"] == "sesqui" and r["model_format"] != "Flux2" for r in resize_settings):
+            raise WorkflowError("MOSS-Image 的 Sesqui 放大需要 Flux2 格式")
     return settings
 
 
@@ -1769,7 +1845,7 @@ def _mapped_resource_name(
     identity = str(value).replace("\\", "/").casefold()
     for source, target in resource_paths.items():
         if str(source).replace("\\", "/").casefold() == identity:
-            return str(target).replace("\\", "/")
+            return str(target)
     return value
 
 
@@ -2321,6 +2397,7 @@ def render_workflows(
     *,
     single_runtime: dict[str, Any] | None = None,
     execution_nonce: int | None = None,
+    spectrum_inputs: dict | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     raw_settings = copy.deepcopy(settings)
     settings = validate_settings(settings)
@@ -2328,6 +2405,11 @@ def render_workflows(
         raise WorkflowError("sample_seed 超出范围")
     if not 0 <= prompt_seed <= 2**31 - 1:
         raise WorkflowError("prompt_seed 超出范围")
+    if settings["model_profile"] == "moss_image":
+        from .moss_workflow import render_moss
+        return render_moss(ui_template, settings, sample_seed, prompt_seed, filename_prefix,
+                           resolved_prompt, resolved_prompt_full, frozen_positive_prompt, frozen_negative_prompt,
+                           resource_paths, single_runtime, execution_nonce, spectrum_inputs)
 
     # graphToPrompt exports from the v2 attachment use namespaced ids and a
     # different node contract.  Keep the mature v1 renderer below intact for
@@ -2576,6 +2658,7 @@ def build_submission(
     *,
     single_runtime: dict[str, Any] | None = None,
     execution_nonce: int | None = None,
+    spectrum_inputs: dict | None = None,
 ) -> dict[str, Any]:
     api, ui = render_workflows(
         api_template,
@@ -2592,16 +2675,19 @@ def build_submission(
         resource_paths,
         single_runtime=single_runtime,
         execution_nonce=execution_nonce,
+        spectrum_inputs=spectrum_inputs,
     )
     metadata_settings = validate_settings(settings)
-    if _is_v2_api_template(api_template):
+    native_moss = metadata_settings.get("model_profile") == "moss_image"
+    if _is_v2_api_template(api_template) or native_moss:
         for legacy_key in _LEGACY_SETTING_KEYS:
             metadata_settings.pop(legacy_key, None)
-    final_positive = (
-        frozen_positive_prompt or _v2_prompt(metadata_settings, resolved_prompt, resolved_prompt_full)
-        if _is_v2_api_template(api_template)
-        else api[str(POSITIVE_ID)]["inputs"]["text"]
-    )
+    if native_moss and metadata_settings["workbench"] == "single":
+        final_positive = ui["extra"]["single_workbench"]["positive"]
+    elif _is_v2_api_template(api_template) or native_moss:
+        final_positive = frozen_positive_prompt or _v2_prompt(metadata_settings, resolved_prompt, resolved_prompt_full)
+    else:
+        final_positive = api[str(POSITIVE_ID)]["inputs"]["text"]
     metadata = {
         "settings": metadata_settings,
         "sample_seed": sample_seed,
@@ -2615,6 +2701,9 @@ def build_submission(
     pipeline = (ui.get("extra") or {}).get("pipeline") or {}
     if pipeline.get("version", 2) >= 3:
         metadata["execution_context"] = {"execution_nonce": pipeline["execution_nonce"]}
+        if native_moss:
+            from .moss_workflow import sampling_record
+            metadata["execution_context"]["moss_sampling"] = sampling_record(api)
     if metadata_settings["workbench"] == "single":
         single_meta = (ui.get("extra") or {}).get("single_workbench") or {}
         metadata["resolved_prompt_full"] = single_meta.get("positive", "")
@@ -2674,6 +2763,7 @@ class WorkflowTemplates:
         single_runtime: dict[str, Any] | None = None,
         execution_nonce: int | None = None,
         resolved_resources: bool = False,
+        spectrum_inputs: dict | None = None,
     ) -> dict[str, Any]:
         return build_submission(
             self.api,
@@ -2692,4 +2782,5 @@ class WorkflowTemplates:
             {} if resolved_resources else self.resource_paths,
             single_runtime=single_runtime,
             execution_nonce=execution_nonce,
+            spectrum_inputs=spectrum_inputs,
         )

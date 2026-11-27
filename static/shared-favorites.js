@@ -7,6 +7,15 @@ const sharedFavoritesState = {
   changeRevision: 0, reconciled: new Map(), refreshFailed: false,
 };
 
+function favoriteSourceProfile() {
+  const profile = currentProfile();
+  if (profile !== "moss_image") return profile;
+  if (typeof singleWorkbenchActive === "function" && singleWorkbenchActive()) {
+    return document.getElementById("mossFavoriteSource")?.value || "krea2";
+  }
+  return document.getElementById("mossPromptSource")?.value === "krea_cards" ? "krea2" : "anima";
+}
+
 // Source changes own cache invalidation; retrying this refresh never repeats a write.
 function poolSourceChanged(change = {}, broadcast = true) {
   sharedFavoritesChanged({ ...change, sourceChange: true }, broadcast);
@@ -29,14 +38,19 @@ function prunePoolSourceSelections(profile, section, ids) {
       if (hadIds && !state.krea_prompt_pool.ids.length) state.krea_prompt_pool.enabled = false;
     }
   };
-  if (typeof profileDrafts !== "undefined") prune(profileDrafts[profile]);
+  if (typeof profileDrafts !== "undefined") {
+    prune(profileDrafts[profile]);
+    if (profile === "anima") prune(profileDrafts.moss_image);
+  }
   if (typeof singleWorkbenchState !== "undefined") for (const workbench of Object.values(singleWorkbenchState.drafts || {})) {
     for (const [savedProfile, saved] of Object.entries(workbench || {})) {
-      if (savedProfile === profile) prune(saved?.settings);
+      if (savedProfile === profile || savedProfile === "moss_image" && profile === "anima") prune(saved?.settings);
       prune(saved?.profileDrafts?.[profile]);
+      if (profile === "anima") prune(saved?.profileDrafts?.moss_image);
     }
   }
-  if (profile === currentProfile()) {
+  if (currentProfile() === "moss_image" && profile === "anima" && typeof draft !== "undefined") prune(draft);
+  if (profile === favoriteSourceProfile()) {
     if (profile === "anima" && typeof draft !== "undefined") prune(draft);
     if (profile === "krea2" && typeof kreaPromptPoolSelection !== "undefined") {
       const hadSelection = Boolean(kreaPromptPoolSelection.length);
@@ -55,7 +69,7 @@ function poolMutationError(error, context = {}) {
   }
   return `${payload.source_committed === false ? "更改未提交，编辑内容已保留。" : ""}${error.message}${payload.recovery_required ? " 请恢复存储后重试，编辑内容已保留。" : ""}`;
 }
-async function ensurePoolReconciled(profile = currentProfile(), section = sharedFavoritesView(profile).section) {
+async function ensurePoolReconciled(profile = favoriteSourceProfile(), section = sharedFavoritesView(profile).section) {
   if (section === "artist") return;
   const key = `${profile}:${section}`, state = sharedFavoritesState;
   if (!state.reconciled.has(key)) {
@@ -79,7 +93,7 @@ function showPoolRefreshFailure(failed, message = "内容已保存，列表刷�
   if (text) text.textContent = message;
 }
 async function refreshPoolLifecycle() {
-  const state = sharedFavoritesState, profile = currentProfile();
+  const state = sharedFavoritesState, profile = favoriteSourceProfile();
   const revision = state.changeRevision;
   const tasks = [];
   if (state.ready) tasks.push(sharedFavoritesLoad({ throwOnError: true, reconcile: false }));
@@ -88,20 +102,20 @@ async function refreshPoolLifecycle() {
     if (typeof activeSection !== "undefined" && ui.poolDrawer?.classList.contains("open")) {
       const section = activeSection;
       tasks.push(Promise.all([loadFavorites(section, { throwOnError: true }), loadCustomGroups(section, { throwOnError: true })]).then(() => {
-        if (profile === currentProfile() && section === activeSection && revision === state.changeRevision) return loadPool({ throwOnError: true });
+        if (profile === favoriteSourceProfile() && section === activeSection && revision === state.changeRevision) return loadPool({ throwOnError: true });
       }));
     }
     if (typeof loadArtistFavorites === "function" && sharedFavoritesView().section === "artist") tasks.push(loadArtistFavorites());
   } else if (typeof loadKreaPromptPool === "function") tasks.push(loadKreaPromptPool({ throwOnError: true }));
   const results = await Promise.allSettled(tasks);
-  if (revision !== state.changeRevision || profile !== currentProfile()) return;
+  if (revision !== state.changeRevision || profile !== favoriteSourceProfile()) return;
   showPoolRefreshFailure(results.some(result => result.status === "rejected"));
 }
 
-function sharedFavoriteUrl(section, suffix = "", profile = currentProfile()) {
+function sharedFavoriteUrl(section, suffix = "", profile = favoriteSourceProfile()) {
   return `/api/favorites/${section}${suffix}${suffix.includes("?") ? "&" : "?"}model_profile=${encodeURIComponent(profile)}`;
 }
-function sharedFavoritesView(profile = currentProfile()) {
+function sharedFavoritesView(profile = favoriteSourceProfile()) {
   const view = sharedFavoritesState.views[profile] ||= { section: profile === "krea2" ? "prompt" : "character", groups: {} };
   if (profile === "krea2") view.section = "prompt";
   else if (![...SECTIONS, "artist"].includes(view.section)) view.section = "character";
@@ -143,7 +157,7 @@ function sharedFavoriteInsert(text, workbench) {
   if (!target) return;
   const start = target.selectionStart ?? target.value.length, end = target.selectionEnd ?? start;
   const before = target.value.slice(0, start), after = target.value.slice(end);
-  const separator = currentProfile() === "krea2" ? "\n" : ", ";
+  const separator = favoriteSourceProfile() === "krea2" ? "\n" : ", ";
   const prefix = before && !/[\s,，]$/.test(before) ? separator : "";
   const suffix = after && !/^[\s,，]/.test(after) ? separator : "";
   target.setRangeText(`${prefix}${text}${suffix}`, start, end, "end");
@@ -170,7 +184,7 @@ function sharedFavoriteKey(item, section) {
   return String(section === "character" || section === "artist" ? item.name || item.id : item.id || item.name);
 }
 function sharedFavoritesCurrent(profile, section, epoch = sharedFavoritesState.epoch) {
-  return currentProfile() === profile && sharedFavoritesView(profile).section === section && epoch === sharedFavoritesState.epoch;
+  return favoriteSourceProfile() === profile && sharedFavoritesView(profile).section === section && epoch === sharedFavoritesState.epoch;
 }
 function sharedFavoritesStatus(message) {
   for (const prefix of ["single"]) {
@@ -180,8 +194,8 @@ function sharedFavoritesStatus(message) {
 }
 function sharedFavoritesResetModel() {
   const state = sharedFavoritesState;
-  if (!state.ready || state.profile === currentProfile()) return;
-  state.profile = currentProfile();
+  if (!state.ready || state.profile === favoriteSourceProfile()) return;
+  state.profile = favoriteSourceProfile();
   state.epoch++; state.request++; state.data = null; state.items = [];
   if (typeof resetKreaPoolContext === "function") resetKreaPoolContext();
   state.targets = {}; state.saveTargets = {}; state.editor = null; state.groupEditor = null;
@@ -196,13 +210,13 @@ function sharedFavoritesResetModel() {
   sharedFavoritesRender();
   sharedFavoritesStatus("正在读取当前模型收藏…");
   void sharedFavoritesLoad();
-  if (currentProfile() === "anima") void loadArtistFavorites();
+  if (favoriteSourceProfile() === "anima") void loadArtistFavorites();
 }
 async function sharedFavoritesLoad({ throwOnError = false, reconcile = true } = {}) {
   const state = sharedFavoritesState;
   if (!state.ready) return;
-  if (state.profile !== currentProfile()) { if (reconcile) sharedFavoritesResetModel(); return; }
-  const profile = currentProfile(), section = sharedFavoritesView(profile).section, epoch = state.epoch;
+  if (state.profile !== favoriteSourceProfile()) { if (reconcile) sharedFavoritesResetModel(); return; }
+  const profile = favoriteSourceProfile(), section = sharedFavoritesView(profile).section, epoch = state.epoch;
   try { if (reconcile && state.reconciled.get(`${profile}:${section}`) !== true) await ensurePoolReconciled(profile, section); }
   catch (error) { sharedFavoritesStatus(poolMutationError(error, { model_profile: profile, section })); if (throwOnError) throw error; return; }
   if (!sharedFavoritesCurrent(profile, section, epoch)) return;
@@ -245,7 +259,7 @@ async function sharedFavoritesLoad({ throwOnError = false, reconcile = true } = 
   }
 }
 function sharedFavoritesRender() {
-  const state = sharedFavoritesState, profile = currentProfile(), view = sharedFavoritesView(profile), section = view.section;
+  const state = sharedFavoritesState, profile = favoriteSourceProfile(), view = sharedFavoritesView(profile), section = view.section;
   const data = state.data, groups = data?.groups || [];
   if (data && !groups.some(group => group.id === view.groups[section])) view.groups[section] = "__all__";
   const group = view.groups[section] || "__all__", groupIds = sharedFavoriteGroupIds(data, group);
@@ -328,9 +342,9 @@ async function sharedFavoriteEditorGroups(editor, selected) {
   document.getElementById("sharedFavoriteGroups").replaceChildren();
   try {
     if (sharedFavoritesState.reconciled.get(`${editor.profile}:${section}`) !== true) await ensurePoolReconciled(editor.profile, section);
-    if (sharedFavoritesState.editor !== editor || editor.profile !== currentProfile() || token !== editor.request || section !== editor.section) return;
+    if (sharedFavoritesState.editor !== editor || editor.profile !== favoriteSourceProfile() || token !== editor.request || section !== editor.section) return;
     const data = await request(sharedFavoriteUrl(section, "", editor.profile));
-    if (sharedFavoritesState.editor !== editor || editor.profile !== currentProfile() || token !== editor.request || section !== editor.section) return;
+    if (sharedFavoritesState.editor !== editor || editor.profile !== favoriteSourceProfile() || token !== editor.request || section !== editor.section) return;
     editor.data = data;
     sharedFavoriteRenderChecks(data.groups || [], selected);
     sharedFavoriteEditorError();
@@ -352,7 +366,7 @@ function sharedFavoriteValidate() {
   if (typeof protectStorageControls === "function") protectStorageControls();
 }
 function sharedFavoriteOpen(workbench, { section = null, text = null, metadata = null } = {}) {
-  const profile = currentProfile(), view = sharedFavoritesView(profile);
+  const profile = favoriteSourceProfile(), view = sharedFavoritesView(profile);
   section ||= profile === "krea2" ? "prompt" : view.section === "artist" ? "character" : view.section;
   const editor = { profile, section, workbench, request: 0, data: null, busy: false };
   sharedFavoritesState.editor = editor;
@@ -375,7 +389,7 @@ function sharedFavoriteOpen(workbench, { section = null, text = null, metadata =
 async function sharedFavoriteSave(event) {
   event.preventDefault();
   const editor = sharedFavoritesState.editor;
-  if (!editor || editor.profile !== currentProfile() || editor.busy || !editor.data) return;
+  if (!editor || editor.profile !== favoriteSourceProfile() || editor.busy || !editor.data) return;
   const text = document.getElementById("sharedFavoriteText").value.trim(), title = document.getElementById("sharedFavoriteName").value.trim();
   const subtitle = document.getElementById("sharedFavoriteSubtitle").value.trim();
   const groupIds = [...document.querySelectorAll("#sharedFavoriteGroups input:checked")].map(input => input.value);
@@ -384,7 +398,7 @@ async function sharedFavoriteSave(event) {
   try {
     const body = { title, subtitle, text, groupIds, ...(editor.weight ? { weight: editor.weight } : {}) };
     await request(sharedFavoriteUrl(editor.section, "/text", editor.profile), { method: "POST", body: JSON.stringify(body) });
-    if (sharedFavoritesState.editor !== editor || editor.profile !== currentProfile()) return;
+    if (sharedFavoritesState.editor !== editor || editor.profile !== favoriteSourceProfile()) return;
     motionDialog(document.getElementById("sharedFavoriteDialog"), false); sharedFavoritesState.editor = null;
     toast("已收藏并加入词池");
   } catch (error) { if (sharedFavoritesState.editor === editor) sharedFavoriteEditorError(poolMutationError(error, { model_profile: editor.profile, section: editor.section })); }
@@ -392,7 +406,7 @@ async function sharedFavoriteSave(event) {
 }
 async function sharedFavoriteCreateGroup() {
   const editor = sharedFavoritesState.editor, name = document.getElementById("sharedFavoriteNewGroup").value.trim();
-  if (!editor || !name || editor.profile !== currentProfile()) return;
+  if (!editor || !name || editor.profile !== favoriteSourceProfile()) return;
   const section = editor.section, token = editor.request;
   document.getElementById("sharedFavoriteCreateGroup").disabled = true;
   try {
@@ -406,14 +420,14 @@ async function sharedFavoriteCreateGroup() {
   finally { if (sharedFavoritesState.editor === editor && editor.section === section && editor.request === token) document.getElementById("sharedFavoriteCreateGroup").disabled = false; }
 }
 function sharedFavoritesChanged(change = {}, broadcast = true) {
-  const { model_profile = currentProfile(), section = sharedFavoritesView(model_profile).section, deletedItemIds = [], updatedItemIds = [], refresh = true } = change;
+  const { model_profile = favoriteSourceProfile(), section = sharedFavoritesView(model_profile).section, deletedItemIds = [], updatedItemIds = [], refresh = true } = change;
   const state = sharedFavoritesState;
   prunePoolSourceSelections(model_profile, section, deletedItemIds);
   if (typeof kreaCastCatalogChanged === "function" && model_profile === "anima" && ["character", "clothing"].includes(section)) kreaCastCatalogChanged(section, deletedItemIds, refresh);
   if (broadcast) {
     try { localStorage.setItem(SHARED_FAVORITES_KEY, JSON.stringify({ model_profile, section, deletedItemIds, updatedItemIds, sourceChange: Boolean(change.sourceChange), nonce: `${Date.now()}-${Math.random()}` })); } catch { /* Same-page refresh remains available. */ }
   }
-  if (model_profile !== currentProfile()) return;
+  if (model_profile !== favoriteSourceProfile()) return;
   state.changeRevision++; state.request++;
   if (section === sharedFavoritesView(model_profile).section) { state.data = null; state.items = []; if (state.ready) sharedFavoritesRender(); }
   if (typeof favoritesRequest !== "undefined") favoritesRequest++;
@@ -431,11 +445,11 @@ function sharedFavoritesChanged(change = {}, broadcast = true) {
   if (typeof kreaPoolView !== "undefined") { kreaPoolView.selectionSummary = null; kreaPoolView.resultContext = null; }
   if (!state.ready || !refresh) return;
   clearTimeout(state.refreshTimer);
-  state.refreshTimer = setTimeout(() => { if (model_profile === currentProfile()) void refreshPoolLifecycle(); }, 0);
+  state.refreshTimer = setTimeout(() => { if (model_profile === favoriteSourceProfile()) void refreshPoolLifecycle(); }, 0);
 }
 function sharedFavoriteManageGroups() {
   if (!sharedFavoritesState.data) return;
-  sharedFavoritesState.groupEditor = { profile: currentProfile(), section: sharedFavoritesView().section, data: sharedFavoritesState.data, id: "", busy: false };
+  sharedFavoritesState.groupEditor = { profile: favoriteSourceProfile(), section: sharedFavoritesView().section, data: sharedFavoritesState.data, id: "", busy: false };
   sharedFavoriteRenderGroupManager();
   motionDialog(document.getElementById("sharedFavoriteGroupDialog"), true);
 }
@@ -459,7 +473,7 @@ function sharedFavoriteRenderGroupManager() {
 }
 async function sharedFavoriteMutateGroup(remove = null) {
   const editor = sharedFavoritesState.groupEditor;
-  if (!editor || editor.busy || editor.profile !== currentProfile()) return;
+  if (!editor || editor.busy || editor.profile !== favoriteSourceProfile()) return;
   const name = document.getElementById("sharedFavoriteGroupName").value.trim();
   if (!remove && !name) { document.getElementById("sharedFavoriteGroupError").textContent = "请输入分组名称"; return; }
   editor.busy = true;
@@ -467,7 +481,7 @@ async function sharedFavoriteMutateGroup(remove = null) {
   const suffix = id ? `/groups/${encodeURIComponent(id)}${remove ? "?deleteItems=false" : ""}` : "/groups";
   try {
     const data = await request(sharedFavoriteUrl(editor.section, suffix, editor.profile), { method: remove ? "DELETE" : id ? "PUT" : "POST", ...(!remove ? { body: JSON.stringify({ name }) } : {}) });
-    if (sharedFavoritesState.groupEditor !== editor || editor.profile !== currentProfile()) return;
+    if (sharedFavoritesState.groupEditor !== editor || editor.profile !== favoriteSourceProfile()) return;
     editor.data = data; editor.id = ""; editor.busy = false; sharedFavoriteRenderGroupManager();
   } catch (error) { if (sharedFavoritesState.groupEditor === editor) document.getElementById("sharedFavoriteGroupError").textContent = error.message; }
   finally { editor.busy = false; if (sharedFavoritesState.groupEditor === editor) document.getElementById("sharedFavoriteGroupSave").disabled = false; }
@@ -514,6 +528,6 @@ function initializeSharedFavorites() {
     if (event.key !== SHARED_FAVORITES_KEY || !event.newValue) return;
     try { const message = JSON.parse(event.newValue); if (message.model_profile && message.section) sharedFavoritesChanged(message, false); } catch { /* Ignore legacy/non-JSON notifications. */ }
   });
-  window.addEventListener("focus", () => sharedFavoritesChanged({ model_profile: currentProfile() }, false));
+  window.addEventListener("focus", () => sharedFavoritesChanged({ model_profile: favoriteSourceProfile() }, false));
   state.ready = true; sharedFavoritesResetModel();
 }

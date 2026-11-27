@@ -21,6 +21,16 @@
       "clipType": "krea2",
       "seedvr2Model": "seedvr2_3b_int8_convrot.safetensors",
       "seedvr2Vae": "ema_vae_fp16.safetensors"
+    },
+    {
+      "id": "moss_image",
+      "label": "MOSS-Image",
+      "modelName": "moss_image_sft_int8_convrot.safetensors",
+      "clipName": "qwen3.5_9b_w4a8_gptq.safetensors",
+      "vaeName": "flux2-vae_small.safetensors",
+      "clipType": "moss_image",
+      "seedvr2Model": "seedvr2_3b_int8_convrot.safetensors",
+      "seedvr2Vae": "ema_vae_fp16.safetensors"
     }
   ]
 }

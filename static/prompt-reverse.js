@@ -274,7 +274,7 @@ async function promptReverseLoadOptions() {
     const options = await request("/api/prompt-assistant/options?kind=reverse");
     if (token !== promptReverseState.optionsRequest) return;
     promptReverseState.options = options;
-    for (const profile of ["anima", "krea2"]) {
+    for (const profile of ["anima", "krea2", "moss_image"]) {
       const draft = promptReverseDraft(profile);
       const defaults = options.methods?.tagger?.defaults;
       if (!draft.taggerConfigured && defaults) {
@@ -594,7 +594,7 @@ function initializePromptReverse() {
     const saved = JSON.parse(localStorage.getItem(PROMPT_REVERSE_KEY) || localStorage.getItem(PROMPT_REVERSE_LEGACY_KEY) || "null");
     if ([1, 2].includes(saved?.version)) {
       promptReverseState.mode = saved.mode === "reverse" ? "reverse" : "rewrite";
-      for (const profile of ["anima", "krea2"]) {
+      for (const profile of ["anima", "krea2", "moss_image"]) {
         const value = saved.drafts?.[profile]; if (!value || typeof value !== "object") continue;
         const draft = promptReverseDraft(profile);
         for (const key of ["imageId", "service", "model", "template", "seed", "fixedSeed", "jobId", "jobFingerprint", "jobImageId"]) if (typeof value[key] === "string") draft[key] = value[key];
@@ -661,7 +661,7 @@ function initializePromptReverse() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeImages(); });
   promptReverseRender(); promptReverseState.optionsPromise = promptReverseLoadOptions();
   const epoch = promptReverseState.epoch;
-  const savedDrafts = ["anima", "krea2"].map(profile => ({ profile, draft: promptReverseDraft(profile), token: promptReverseRuntime(profile).request }));
+  const savedDrafts = ["anima", "krea2", "moss_image"].map(profile => ({ profile, draft: promptReverseDraft(profile), token: promptReverseRuntime(profile).request }));
   // Protect persisted references before reading them; startup cleanup may run
   // concurrently. The server gives new uploads a separate short grace period.
   void promptReverseRenewLease().then(() => {

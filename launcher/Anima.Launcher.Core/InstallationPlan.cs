@@ -202,15 +202,16 @@ public static class InstallationPlanner
 
     private static async Task<NodeRelease[]> ResolveInstallVersionsAsync(Repository[] missing, NodeReleases releases, CancellationToken ct)
     {
-        // New installs use a build-tested source for the download-management patch.
-        // Explicit updates validate newer source in staging before switching the active node.
+        // Keep the download-management patch and the versioned Spectrum node contract pinned.
         ct.ThrowIfCancellationRequested();
-        var pinned = missing.Where(node => node.Id == ForbiddenVisionCompatibility.NodeId).Select(node =>
+        static bool IsPinned(Repository node) => node.Id is ForbiddenVisionCompatibility.NodeId or "comfyui-spectrum-moss";
+        var pinned = missing.Where(IsPinned).Select(node =>
         {
-            ForbiddenVisionCompatibility.ValidatePlannedVersion(node.Id, node.Commit);
+            if (node.Id == ForbiddenVisionCompatibility.NodeId)
+                ForbiddenVisionCompatibility.ValidatePlannedVersion(node.Id, node.Commit);
             return new NodeRelease(node.Id, node.Url, "已验证版本", node.Commit);
         }).ToArray();
-        var latest = await releases.ResolveAsync(missing.Where(node => node.Id != ForbiddenVisionCompatibility.NodeId), ct);
+        var latest = await releases.ResolveAsync(missing.Where(node => !IsPinned(node)), ct);
         foreach (var version in latest) PromptAssistantCompatibility.ValidatePlannedVersion(version.Id, version.Commit);
         return [.. latest, .. pinned];
     }
@@ -300,7 +301,7 @@ public static class InstallationPlanner
             ModelIds = required.Select(model => model.Id).ToImmutableArray(), MandatoryModelIds = mandatory.Select(model => model.Id).ToImmutableArray(), FrozenModels = required,
             FrozenProfile = profiles?.Get(snapshot.SelectedProfile), DeferredModelBytes = deferredBytes, ModelPathsDeferred = deferredBytes > 0,
             ExternalRepairBackupId = !fresh && snapshot.ExternalEnvironmentMode == "repair" ? Guid.NewGuid().ToString("N") : "",
-            RuntimeArtifactsIdentity = RuntimeArtifactPlanning.Identity };
+            RuntimeArtifactsIdentity = RuntimeArtifactPlanning.IdentityFor(features) };
     }
 
     public static (string Id, string Title)[] SetupStages(bool fresh) => fresh

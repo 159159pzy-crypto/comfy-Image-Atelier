@@ -201,7 +201,8 @@ public sealed partial class ModelsPage : LauncherPage
     {
         if (displayedFeatureOwner is { } owner) Shell.OpenDownloads(2, owner);
     }
-    private async void TestImage_Click(object sender, RoutedEventArgs e) => await RunModelTask(State.TestGenerationAsync);
+    private async void TestImage_Click(object sender, RoutedEventArgs e) =>
+        await RunModelTask(ct => State.TestGenerationAsync(ct, (sender as FrameworkElement)?.Tag as string));
 
     private void AllDownloads_Click(object sender, RoutedEventArgs e) => Shell.OpenDownloads(2);
     private async void ModelDownloadAction_Click(object sender, RoutedEventArgs e)

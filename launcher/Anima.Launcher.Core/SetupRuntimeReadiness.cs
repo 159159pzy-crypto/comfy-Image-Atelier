@@ -71,11 +71,15 @@ public sealed class SetupRuntimeReadiness : IDisposable
         var configuration = await Read(config.WebUrl + "/api/config", "随机数据");
         if (configuration is not null) ValidateCatalog(configuration.Value, config.ReadOnlyConnection ? configurationIssues : required);
         var nodes = await Read(config.ComfyUrl + "/object_info", "节点");
-        if (effectiveFeatures.Overlaps(["prompt-assistant", "tagger", "krea2", "seedvr2", "pixel_hires"]))
+        if (nodes is not null && effectiveFeatures.Contains("moss_image"))
+            foreach (var name in SetupFeatures.MossClasses.Where(name => !nodes.Value.TryGetProperty(name, out _)))
+                FeatureIssue(config.SelectedProfile == "moss_image" ? "base" : "moss_image", "MOSS 生成缺少节点：" + name,
+                    selected.Contains("moss-sft") ? "moss-sft" : "moss-base");
+        if (effectiveFeatures.Overlaps(["prompt-assistant", "tagger", "krea2", "spectrum", "seedvr2", "pixel_hires"]))
         {
             if (nodes is not null)
                 foreach (var node in SetupFeatures.SelectRuntime(runtime, effectiveFeatures).Nodes
-                    .Where(node => SetupFeatures.NodeFeature(node.Id) is "prompt-assistant" or "tagger" or "krea2"))
+                    .Where(node => SetupFeatures.NodeFeature(node.Id) is "prompt-assistant" or "tagger" or "krea2" or "spectrum"))
                     foreach (var name in node.RequiredClasses.Concat(node.Id == "ComfyUI-WD-Timm-Tagger" ? new[] { "WDTimmTagger" } : []))
                         if (!nodes.Value.TryGetProperty(name, out _))
                             FeatureIssue(SetupFeatures.NodeFeature(node.Id)!, "所选功能缺少节点：" + name, SetupFeatures.Prefix + SetupFeatures.NodeFeature(node.Id));
@@ -97,6 +101,13 @@ public sealed class SetupRuntimeReadiness : IDisposable
                 model.Category == "diffusion_models" && model.RelativePath == profile.ModelName
                 || model.Category == "text_encoders" && model.RelativePath == profile.ClipName)).ToArray();
             if (selectedProfiles.Length == 0) selectedProfiles = [profiles.Get(config.SelectedProfile)];
+            if (selectedModels.FirstOrDefault(model => model.Id == "moss-base") is { } mossBase)
+            {
+                var moss = profiles.Get("moss_image");
+                if (!selectedModels.Any(model => model.Id == "moss-sft"))
+                    selectedProfiles = selectedProfiles.Where(profile => profile.Id != moss.Id).ToArray();
+                selectedProfiles = [.. selectedProfiles, moss with { ModelName = mossBase.RelativePath }];
+            }
             foreach (var validationProfile in selectedProfiles)
             foreach (var selectedVariant in variants)
             {
@@ -125,6 +136,14 @@ public sealed class SetupRuntimeReadiness : IDisposable
                     ["loras"] = Array.Empty<object>(), ["upscalers"] = stages
                 };
                 foreach (var binding in expected.Where(binding => !binding.Key.Contains('.'))) settings[binding.Key] = binding.Value;
+                if (validationProfile.Id == "moss_image")
+                {
+                    settings["moss_variant"] = validationProfile.ModelName.StartsWith("moss_image_base_", StringComparison.Ordinal) ? "base" : "sft";
+                    settings["spectrum_enabled"] = effectiveFeatures.Contains("spectrum");
+                    settings["base_mode"] = effectiveFeatures.Contains(SetupFeatures.MossSesqui) ? "dual_sampler" : "normal";
+                    if (effectiveFeatures.Contains(SetupFeatures.MossSesqui))
+                        settings["dual"] = new { upscale_method = "sesqui", model_format = "Flux2" };
+                }
                 using var response = await http.PostAsJsonAsync(config.WebUrl + "/api/resources/resolve", new { settings }, ct);
                 response.EnsureSuccessStatusCode();
                 using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
@@ -242,12 +261,12 @@ public sealed class SetupRuntimeReadiness : IDisposable
         if (choices.ValueKind != JsonValueKind.Array && !(schema.GetArrayLength() > 1 && schema[1].ValueKind == JsonValueKind.Object && schema[1].TryGetProperty("options", out choices)))
             return model.RelativePath;
         if (choices.ValueKind != JsonValueKind.Array) return model.RelativePath;
-        var values = choices.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!.Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var values = choices.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!).Distinct(StringComparer.Ordinal).ToArray();
         foreach (var name in new[] { model.RelativePath }.Concat(model.Aliases))
         {
-            var exact = values.FirstOrDefault(value => value.Equals(name.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase));
+            var exact = values.FirstOrDefault(value => value.Replace('\\', '/').Equals(name.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase));
             if (exact is not null) return exact;
-            var matches = values.Where(value => Path.GetFileName(value).Equals(Path.GetFileName(name), StringComparison.OrdinalIgnoreCase)).ToArray();
+            var matches = values.Where(value => Path.GetFileName(value.Replace('\\', '/')).Equals(Path.GetFileName(name.Replace('\\', '/')), StringComparison.OrdinalIgnoreCase)).ToArray();
             if (matches.Length == 1) return matches[0];
             if (matches.Length > 1) return model.RelativePath;
         }

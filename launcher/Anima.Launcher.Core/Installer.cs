@@ -804,7 +804,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         else if (featureScoped)
         {
             var selectedRuntime = manifest;
-            var coreFeatures = fresh ? new[] { "sesqui" } : Array.Empty<string>();
+            var coreFeatures = fresh && config.SelectedProfile == "anima" ? new[] { "sesqui" } : Array.Empty<string>();
             var baseline = SetupFeatures.SelectRuntime(selectedRuntime, coreFeatures);
             async Task PrepareNodes(RuntimeManifest scope, IEnumerable<NodeInstallPlan> planned)
             {
@@ -820,16 +820,35 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 await WithInstallationCheckpoint(config, () => CompleteNodeInstallers(config, items, ct));
             }
             await PrepareNodes(baseline, nodePlans.Where(node => baseline.Nodes.Any(item => item.Id == node.Repository.Id)));
-            if (fresh) await SesquiRuntimePreparation.PrepareAsync(config, baseline, runtimeDirectory, downloads, log, progress, ct);
-            foreach (var group in nodePlans.Where(node => !baseline.Nodes.Any(item => item.Id == node.Repository.Id))
-                .GroupBy(node => SetupFeatures.NodeFeature(node.Repository.Id)!))
+            if (baseline.Nodes.Any(node => node.Id == "SesquiLSR"))
+            {
+                await SesquiRuntimePreparation.PrepareAsync(config, baseline, runtimeDirectory, downloads, log, progress, ct);
+                if (selectedRuntime.MossSesqui)
+                    await PrepareOptional("sesqui", () => SesquiRuntimePreparation.PrepareAsync(config, selectedRuntime, runtimeDirectory, downloads, log, progress, ct));
+            }
+            async Task PrepareOptional(string feature, Func<Task> prepare)
             {
                 try
                 {
                     using var optionalScope = optionalDownloadScope?.Invoke();
+                    await prepare();
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                {
+                    var issue = new SetupRuntimeIssue(feature, "可选功能尚未准备：" + feature + "：" + DiagnosticRedaction.Text(error.Message), SetupFeatures.Prefix + feature);
+                    OptionalFailures.Add(issue);
+                    log(issue.Message);
+                }
+            }
+            foreach (var group in nodePlans.Where(node => !baseline.Nodes.Any(item => item.Id == node.Repository.Id))
+                .GroupBy(node => SetupFeatures.NodeFeature(node.Repository.Id)!))
+            {
+                await PrepareOptional(group.Key, async () =>
+                {
                     var scope = selectedRuntime with { Nodes = baseline.Nodes.Concat(group.Select(node => node.Repository)).DistinctBy(node => node.Id).ToArray() };
                     await PrepareNodes(scope, group);
-                    if (group.Key == "sesqui") await SesquiRuntimePreparation.PrepareAsync(config, scope, runtimeDirectory, downloads, log, progress, ct);
+                    if (group.Key == "sesqui") await SesquiRuntimePreparation.PrepareAsync(config, selectedRuntime, runtimeDirectory, downloads, log, progress, ct);
                     if (group.Key == "prompt-assistant" && PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant)
                         await PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistant, true, ct);
                     if (group.Key == "face-refine" && ForbiddenVisionCompatibility.ResolveDirectory(config.ComfyRoot) is { } face)
@@ -842,14 +861,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                             if (!native.Ready) throw new InvalidOperationException(native.Detail);
                         });
                     }
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-                {
-                    var issue = new SetupRuntimeIssue(group.Key, "可选功能尚未准备：" + group.Key + "：" + DiagnosticRedaction.Text(error.Message), SetupFeatures.Prefix + group.Key);
-                    OptionalFailures.Add(issue);
-                    log(issue.Message);
-                }
+                });
             }
             manifest = selectedRuntime;
         }

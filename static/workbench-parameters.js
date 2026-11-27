@@ -40,7 +40,8 @@ function randomDualFromSettings(settings = {}) {
 function randomWorkbenchDefaultSettings(profile = "anima") {
   const settings = JSON.parse(JSON.stringify(profileSettingsDefaults(profile)));
   const upscalers = sharedUpscalerDefaults(profile, settings.upscalers);
-  Object.assign(upscalers.latent, { upscale_method: "sesqui", model_format: "Wan 2.1", half_precision: true, scale_by: 1.5 });
+  Object.assign(upscalers.latent, { upscale_method: profile === "moss_image" ? "bicubic" : "sesqui",
+    model_format: profile === "moss_image" ? "Flux2" : "Wan 2.1", half_precision: true, scale_by: 1.5 });
   const mode = settings.base_mode === "dual_sampler" ? "dual_sampler" : "normal";
   const sampling = sharedSamplingDefaults(mode, profile);
   delete sampling.seedMode; delete sampling.seed;
@@ -56,7 +57,7 @@ function sharedLatentMethodChoice(element, method, format) {
   ensureSelectValue(element, value);
   if (value.startsWith("legacy:")) {
     const option = [...(element.options || [])].find(item => item.value === value);
-    if (option) { option.textContent = `旧算法：${method}`; if (option.dataset) delete option.dataset.missing; }
+    if (option) { option.textContent = typeof currentProfile === "function" && currentProfile() === "moss_image" ? `插值：${method}` : `旧算法：${method}`; if (option.dataset) delete option.dataset.missing; }
   }
 }
 function setRandomDualControls(settings) {
@@ -166,7 +167,7 @@ function sharedParameterVisibility() {
   }
   const dualFormat = document.getElementById("random_dual_model_format");
   const dualFormatLabel = dualFormat?.closest?.("label")?.querySelector("span");
-  if (dualFormatLabel) dualFormatLabel.textContent = String(dualFormat.value).startsWith("legacy:") ? "旧放大算法" : "潜空间格式";
+  if (dualFormatLabel) dualFormatLabel.textContent = typeof currentProfile === "function" && currentProfile() === "moss_image" ? "中间放大方式" : String(dualFormat.value).startsWith("legacy:") ? "旧放大算法" : "潜空间格式";
   const dualHint = document.getElementById("dualSamplingHint");
   if (dualHint) {
     dualHint.hidden = !dual;
@@ -221,6 +222,16 @@ function sharedParameterResources() {
       populateSelect(element, ["SDXL", "Flux", "Flux2", "Ideogram 4", "Wan 2.1"], selected);
     }
     if (id === "random_dual_model_format") sharedLatentMethodChoice(element, document.getElementById("random_dual_upscale_method")?.value, sharedParameterState.dual.model_format);
+    if (typeof currentProfile === "function" && currentProfile() === "moss_image") {
+      const selected = element.value;
+      const dual = id === "random_dual_model_format";
+      const canUseSesqui = !formatSpec || (formatSpec[0] || []).includes("Flux2");
+      const choices = dual ? [new Option("双三次插值", "legacy:bicubic")] : [];
+      if (canUseSesqui) choices.push(new Option("Flux2 · Sesqui", "Flux2"));
+      if (dual && selected.startsWith("legacy:") && selected !== "legacy:bicubic") choices.push(new Option(selected.slice(7), selected));
+      element.replaceChildren(...choices);
+      if (choices.some(option => option.value === selected)) element.value = selected;
+    }
   }
   const dlss = resources.node_inputs?.DLSS5NeuralRender || {};
   for (const key of NVIDIA_DLSS_KEYS) applyNodeInputControl(ui[`nvidia_dlss_${key}`], dlss[key]);
@@ -234,6 +245,12 @@ function sharedParameterResourceIssues(settings) {
   if (version === 2) { post.pixel_hires.enabled = false; post.post_sampler.enabled = post.latent.enabled && post.latent.second_sampler.enabled; }
   const available = Array.isArray(resources.node_types) && resources.node_types.length ? new Set(resources.node_types) : null;
   const requireNodes = (enabled, label, names) => { if (enabled && available) for (const name of names) if (!available.has(name)) issues.push(`${label}节点不可用：${name}`); };
+  if (settings.model_profile === "moss_image") {
+    requireNodes(true, "MOSS", ["SkipLayerGuidanceDiTSimple"]);
+    requireNodes(settings.generation_mode !== "img2img", "MOSS 文生图", ["EmptyFlux2LatentImage"]);
+    requireNodes(settings.spectrum_enabled, "Spectrum 加速", ["SpectrumMOSSImageAdaptive"]);
+    if (settings.width % 16 || settings.height % 16) issues.push("MOSS 的宽高需要是 16 的倍数");
+  }
   requireNodes(post.pixel_hires?.enabled, "像素高清", ["UpscaleModelLoader", "ImageUpscaleWithModel", ...(version >= 5 || !post.post_sampler?.enabled ? ["ImageScaleBy"] : [])]);
   requireNodes(post.nvidia?.enabled, "N 卡 VSR", ["RTXVideoSuperResolution"]);
   requireNodes(post.dlss?.enabled, "DLSS", ["DLSS5NeuralRender"]);

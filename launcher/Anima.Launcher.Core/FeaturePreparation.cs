@@ -68,7 +68,7 @@ public static class FeaturePreparation
         Validate(plan);
         var modules = plan.Features.Select(feature => feature == "face-refine" ? "face_refine" : feature).ToHashSet(StringComparer.Ordinal);
         if (plan.Features.Contains("sesqui")) modules.Add("base_dual");
-        if (plan.RequestedChoices.Contains("base") || plan.RequestedChoices.Contains("krea2")) modules.Add("base");
+        if (plan.RequestedChoices.Any(id => id is "base" or "krea2" or "moss-base" or "moss-sft")) modules.Add("base");
         return report.RequiredIssues.Concat(report.OptionalIssues)
             .Concat(report.ConfigurationIssues.Where(issue => modules.Contains(issue.Feature))).Distinct().ToArray();
     }

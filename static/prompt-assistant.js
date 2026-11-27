@@ -298,7 +298,7 @@ function initializePromptAssistant() {
   if (promptAssistantState.ready) return;
   try {
     const saved = JSON.parse(localStorage.getItem(PROMPT_ASSISTANT_KEY) || "null");
-    if (saved?.version === 1) for (const profile of ["anima", "krea2"]) {
+    if (saved?.version === 1) for (const profile of ["anima", "krea2", "moss_image"]) {
       const value = saved.drafts?.[profile];
       if (!value || typeof value !== "object") continue;
       const draft = promptAssistantDraft(profile);
@@ -328,5 +328,5 @@ function initializePromptAssistant() {
   });
   promptAssistantRender();
   void promptAssistantLoadOptions();
-  for (const profile of ["anima", "krea2"]) if (promptAssistantDraft(profile).jobId) void promptAssistantResume(profile);
+  for (const profile of ["anima", "krea2", "moss_image"]) if (promptAssistantDraft(profile).jobId) void promptAssistantResume(profile);
 }

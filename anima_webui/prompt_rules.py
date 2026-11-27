@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .async_utils import serialized_mutation
-from .model_profiles import normalize_model_profile
+from .model_profiles import MODEL_PROFILE_IDS, normalize_model_profile
 from .persistence import StorageProtection, backup_for_migration
 from .workflow import WorkflowError
 
@@ -181,12 +181,12 @@ class PromptRuleStore(StorageProtection):
     def _reset(self) -> None:
         self.profiles = {
             profile: {"disabledBuiltins": set(), "rules": []}
-            for profile in ("anima", "krea2")
+            for profile in MODEL_PROFILE_IDS
         }
 
     @staticmethod
     def _builtins(model_profile: str) -> tuple:
-        return KREA_BUILTIN_RULES if model_profile == "krea2" else BUILTIN_RULES
+        return KREA_BUILTIN_RULES if model_profile in {"krea2", "moss_image"} else BUILTIN_RULES
 
     def reload(self) -> None:
         self.load_warnings = []
@@ -200,7 +200,7 @@ class PromptRuleStore(StorageProtection):
                 raise WorkflowError("提示词规则文件版本无效")
             legacy = payload["version"] == 1
             profiles = {"anima": payload} if legacy else payload.get("profiles")
-            if not isinstance(profiles, dict) or set(profiles) - {"anima", "krea2"}:
+            if not isinstance(profiles, dict) or set(profiles) - set(MODEL_PROFILE_IDS):
                 raise WorkflowError("提示词规则文件内容无效")
             for profile, data in profiles.items():
                 if not isinstance(data, dict):
@@ -419,9 +419,9 @@ class PromptRuleStore(StorageProtection):
         model_profile = _profile(model_profile)
         if scope not in SCOPES:
             raise WorkflowError(f"无效提示词作用域: {scope}")
-        if model_profile == "krea2":
+        if model_profile in {"krea2", "moss_image"}:
             return self._normalize_natural(value, scope, apply_custom=apply_custom,
-                                           protected_lora_words=protected_lora_words)
+                                           protected_lora_words=protected_lora_words, model_profile=model_profile)
         protected = {item.casefold() for item in protected_lora_words or []}
         parts = _split_top_level(value)
         rules_used: set[str] = set()
@@ -449,10 +449,10 @@ class PromptRuleStore(StorageProtection):
 
     def _normalize_natural(
         self, value: str, scope: str, *, apply_custom: bool,
-        protected_lora_words: list[str] | None = None,
+        protected_lora_words: list[str] | None = None, model_profile: str,
     ) -> tuple[str, set[str]]:
         """Never tokenize prose; even commas and repeated words are authored text."""
-        state = self.profiles["krea2"]
+        state = self.profiles[model_profile]
         used: set[str] = set()
         cleanup = "natural-whitespace" not in state["disabledBuiltins"]
         part = _natural_whitespace(value) if cleanup else value
@@ -560,13 +560,13 @@ class PromptRuleStore(StorageProtection):
         for index, raw in enumerate(value):
             if not isinstance(raw, str):
                 raise WorkflowError(f"managedTriggers[{index}] 必须是字符串")
-            if model_profile == "krea2":
-                part, _ = self._normalize_natural(raw, "lora", apply_custom=apply_custom)
+            if model_profile in {"krea2", "moss_image"}:
+                part, _ = self._normalize_natural(raw, "lora", apply_custom=apply_custom, model_profile=model_profile)
             else:
                 part, _ = self._normalize_part(raw.strip(), "lora", apply_custom=apply_custom)
             if len(part) > MAX_RULE_TEXT:
                 raise WorkflowError(f"managedTriggers[{index}] 过长")
-            identity = part if model_profile == "krea2" else part.casefold()
+            identity = part if model_profile in {"krea2", "moss_image"} else part.casefold()
             if part and identity not in seen:
                 result.append(part)
                 seen.add(identity)
@@ -588,7 +588,7 @@ class PromptRuleStore(StorageProtection):
             raise WorkflowError("替换原词和规范词不能为空")
         if len(source) > MAX_RULE_TEXT or len(target) > MAX_RULE_TEXT:
             raise WorkflowError(f"替换词不能超过 {MAX_RULE_TEXT} 个字符")
-        if model_profile == "krea2":
+        if model_profile in {"krea2", "moss_image"}:
             source, target = _natural_whitespace(source), _natural_whitespace(target)
         elif len(_split_top_level(source)) != 1 or len(_split_top_level(target)) != 1:
             raise WorkflowError("自定义规则只能精确替换单个 Tag")
@@ -613,7 +613,7 @@ class PromptRuleStore(StorageProtection):
         self, item: dict[str, Any], excluding_id: str | None = None, *, model_profile: str = "anima",
     ) -> None:
         def identity(value: str) -> str:
-            return value if model_profile == "krea2" else value.casefold()
+            return value if model_profile in {"krea2", "moss_image"} else value.casefold()
         source = identity(item["from"])
         scopes = set(item["scopes"])
         if any(

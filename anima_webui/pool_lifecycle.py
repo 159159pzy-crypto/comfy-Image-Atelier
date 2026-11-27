@@ -119,7 +119,7 @@ class PoolLifecycleService:
             profile = normalize_model_profile(profile)
         except ModelProfileError as error:
             raise CatalogError(str(error)) from error
-        if (profile == "krea2" and section != "prompt") or (profile == "anima" and section not in SECTIONS):
+        if profile not in {"anima", "krea2"} or (profile == "krea2" and section != "prompt") or (profile == "anima" and section not in SECTIONS):
             raise CatalogError("模型与收藏分类不匹配")
         return profile
 

@@ -112,7 +112,7 @@ class ComfyClient:
         if self.session is not None and not self.session.closed:
             await self.session.close()
 
-    async def _json(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+    async def _json(self, method: str, path: str, *, expected_type: type = dict, **kwargs: Any) -> Any:
         session = await self._get_session()
         try:
             async with session.request(method, f"{self.base_url}{path}", **kwargs) as response:
@@ -126,7 +126,7 @@ class ComfyClient:
                 if response.status >= 400:
                     message = data.get("error") if isinstance(data, dict) else raw[:200]
                     raise ComfyHTTPError(f"ComfyUI 返回 {response.status}: {message}", response.status)
-                if not isinstance(data, dict):
+                if not isinstance(data, expected_type):
                     raise ComfyError("ComfyUI 返回了无效数据")
                 return data
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
@@ -502,6 +502,7 @@ class ComfyClient:
             "node_inputs": {
                 name: (object_info[name].get("input") or {}).get("required", {})
                 for name in ("UNETLoader", "CLIPLoader", "VAELoader", "KSampler", "KSamplerAdvanced",
+                             "SpectrumMOSSImageAdaptive", "SkipLayerGuidanceDiTSimple", "EmptyFlux2LatentImage",
                              "VAEDecodeTiled", "VAEEncodeTiled", "VAEDecode", "VAEEncode", "LoadImage",
                              "SesquiLatentUpscale", "LatentUpscaleBy", "DLSS5NeuralRender", "KreaSeedVarianceEnhancer",
                              "ForbiddenVisionFaceProcessorIntegrated", "RTXVideoSuperResolution", "SeedVR2PostProcessing", "PromptExpand",
@@ -511,6 +512,13 @@ class ComfyClient:
             },
             "node_types": sorted(node_names),
         }
+        spectrum = object_info.get("SpectrumMOSSImageAdaptive")
+        if spectrum:
+            required = result["node_inputs"]["SpectrumMOSSImageAdaptive"]
+            declared_order = (spectrum.get("input_order") or {}).get("required") or []
+            result["node_inputs"]["SpectrumMOSSImageAdaptive"] = {
+                key: required[key] for key in dict.fromkeys([*declared_order, *required]) if key in required
+            }
         # Preserve the compact inventory shape used by stock/legacy test
         # clients which do not expose CLIP/VAE or optional plugin nodes.  A
         # modern ComfyUI advertises those nodes, so the extended v2 contract
@@ -544,6 +552,15 @@ class ComfyClient:
                 result = await self._json("GET", "/anima/resources/inspect" + query)
                 if result.get("version") != 1 or not isinstance(result.get("items"), list) or not isinstance(result.get("capabilities"), dict):
                     raise ComfyError("模型检查扩展返回了无效数据")
+                if urlparse(self.base_url).hostname in {"localhost", "127.0.0.1", "::1"}:
+                    from .moss_resources import pending_local_headers, recheck_local_headers
+                    pending = pending_local_headers(result["items"])
+                    if pending:
+                        try:
+                            folders = await self._json("GET", "/experiment/models", expected_type=list, allow_redirects=False)
+                        except ComfyError:
+                            folders = []
+                        await asyncio.to_thread(recheck_local_headers, pending, folders)
             except ComfyError as error:
                 result = {"version": 1, "supported": False, "items": [], "capabilities": {}, "error": str(error)}
             self._inspection_cache[selected] = (now, result)

@@ -430,8 +430,10 @@ public sealed partial class SetupPage : LauncherPage
         SetupModelChoicesHost.Visibility = Visible(!State.Setup.Draft.ReadOnlyConnection);
         if (State.Setup.Draft.ReadOnlyConnection) return;
         SetupModelChoicesHost.IsEnabled = !State.Busy;
+        var selectedIds = (State.Setup.OptionalModelIds ?? []).ToHashSet(StringComparer.Ordinal);
         var selection = string.Join("|", State.Setup.OptionalModelIds ?? []);
-        var mode = State.Setup.Fresh + "|" + State.Setup.Draft.SelectedProfile;
+        var mode = State.Setup.Fresh + "|" + State.Setup.Draft.SelectedProfile + "|"
+            + selectedIds.Overlaps(["moss-sft", "moss-base"]) + "|" + selectedIds.Contains("krea2-turbo");
         if (SetupModelChoices.Children.Count > 0 && renderedChoiceMode == mode
             && (ReferenceEquals(renderedChoicesPlan, State.SetupPlan) || State.SetupSelectionNeedsReview))
         {
@@ -462,7 +464,8 @@ public sealed partial class SetupPage : LauncherPage
         });
         foreach (var model in required) SetupModelChoices.Children.Add(ModelChoiceDetails(model));
         var taggers = new StackPanel { Spacing = 14 };
-        foreach (var choice in SetupModelSelection.Choices(Program.Models, Program.ModelProfiles, profile, includeBase: !State.Setup.Fresh))
+        foreach (var choice in SetupModelSelection.Choices(Program.Models, Program.ModelProfiles, profile, includeBase: !State.Setup.Fresh,
+            selectedModelIds: selectedIds))
         {
             var selected = choice.ModelIds.All(id => (State.Setup.OptionalModelIds ?? []).Contains(id));
             var box = new CheckBox
@@ -1038,7 +1041,7 @@ public sealed partial class SetupPage : LauncherPage
         SmokeResult.Text = "正在检查服务并试生成…";
         try
         {
-            var image = await State.GenerateSetupTestAsync(polling.Token);
+            var image = await State.GenerateSetupTestAsync(polling.Token, (SmokeModel.SelectedItem as ComboBoxItem)?.Tag as string);
             if (!active || polling.IsCancellationRequested) return;
             if (image is null) { SmokeResult.Text = State.SetupError; return; }
             SmokeResult.Text = "图片已保存，正在读取预览…";

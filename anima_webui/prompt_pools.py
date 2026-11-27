@@ -89,9 +89,12 @@ class PromptPoolStore(StorageProtection):
     @staticmethod
     def _profile(value: Any) -> str:
         try:
-            return normalize_model_profile(value)
+            profile = normalize_model_profile(value)
         except ModelProfileError as error:
             raise WorkflowError(str(error)) from error
+        if profile == "moss_image":
+            raise WorkflowError("MOSS-Image 使用共享标签池或人物、服装与母题三卡")
+        return profile
 
     @staticmethod
     def item_id(text: str) -> str:

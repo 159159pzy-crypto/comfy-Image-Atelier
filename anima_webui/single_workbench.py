@@ -225,6 +225,8 @@ def single_resource_issues(settings: dict[str, Any], resources: dict[str, Any]) 
     advertised = resources.get("node_types")
     node_types = set(advertised) if isinstance(advertised, list) else None
     required = {"UNETLoader", "CLIPLoader", "VAELoader", "CLIPTextEncode", "Lora Loader (LoraManager)", "SaveImage"}
+    if settings.get("model_profile") == "moss_image":
+        required.discard("Lora Loader (LoraManager)")
     v3 = settings.get("pipeline_version", 2) >= 3
     if v3:
         from .pipeline_v3 import needs_main_encode, required_node_classes
@@ -320,16 +322,10 @@ def _prune_graph(api: dict[str, Any], sink: str) -> dict[str, Any]:
     return {key: value for key, value in api.items() if key in required}
 
 
-def render_single_workflows(api_template: dict[str, Any], ui_template: dict[str, Any], settings: dict[str, Any],
-                            sample_seed: int, prompt_seed: int, filename_prefix: str,
-                            *, single_runtime: dict[str, Any] | None = None,
-                            frozen_positive_prompt: str = "", frozen_negative_prompt: str = "",
-                            resource_paths: dict[str, str] | None = None,
-                            execution_nonce: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-    from .workflow import (
-        WorkflowError, _render_v2_workflows, _mapped_resource_name, normalize_lora_path, V2_OUTPUT_ID,
-        _lora_manager_values, _v2_set_ui_loras,
-    )
+def resolve_single_runtime(settings: dict[str, Any], single_runtime: dict[str, Any] | None,
+                           frozen_positive_prompt: str, frozen_negative_prompt: str
+                           ) -> tuple[dict[str, Any], str, dict[str, str], str]:
+    from .workflow import WorkflowError, normalize_lora_path
     runtime = copy.deepcopy(single_runtime or {})
     if not isinstance(runtime, dict) or set(runtime) - {"input_image", "positive", "effective_positive", "negative", "prompt_job_id", "input_image_id"}:
         raise WorkflowError("single_runtime 无效")
@@ -350,6 +346,23 @@ def render_single_workflows(api_template: dict[str, Any], ui_template: dict[str,
     negative = runtime.get("negative", frozen_negative_prompt or settings["negative_prompt"])
     if not isinstance(negative, str):
         raise WorkflowError("运行期负向提示词必须是字符串")
+    return runtime, positive, effective, negative
+
+
+def render_single_workflows(api_template: dict[str, Any], ui_template: dict[str, Any], settings: dict[str, Any],
+                            sample_seed: int, prompt_seed: int, filename_prefix: str,
+                            *, single_runtime: dict[str, Any] | None = None,
+                            frozen_positive_prompt: str = "", frozen_negative_prompt: str = "",
+                            resource_paths: dict[str, str] | None = None,
+                            execution_nonce: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    from .workflow import (
+        WorkflowError, _render_v2_workflows, _mapped_resource_name, normalize_lora_path, V2_OUTPUT_ID,
+        _lora_manager_values, _v2_set_ui_loras,
+    )
+    runtime, positive, effective, negative = resolve_single_runtime(
+        settings, single_runtime, frozen_positive_prompt, frozen_negative_prompt,
+    )
+    s = settings["single"]
     api, ui = _render_v2_workflows(api_template, ui_template, settings, sample_seed, prompt_seed,
                                   filename_prefix, positive, positive, positive, negative, resource_paths)
 

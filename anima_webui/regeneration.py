@@ -4,13 +4,17 @@ from __future__ import annotations
 from typing import Any
 
 from .krea_draw import EMPTY_POOL, eligible_records
+from .model_profiles import MODEL_PROFILE_IDS
 from .workflow import WorkflowError, migrate_settings
 
 
 def is_krea_random(settings: dict[str, Any]) -> bool:
-    if settings.get("model_profile") not in ("anima", "krea2"):
+    if settings.get("model_profile") not in MODEL_PROFILE_IDS:
         settings = migrate_settings(settings)
-    return settings.get("model_profile") == "krea2" and settings.get("workbench", "random") == "random"
+    if settings.get("workbench", "random") != "random":
+        return False
+    return (settings.get("model_profile") == "krea2" or
+            settings.get("model_profile") == "moss_image" and settings.get("prompt_source") == "krea_cards")
 
 
 def uses_frozen_prompt(regeneration: dict[str, Any] | None) -> bool:

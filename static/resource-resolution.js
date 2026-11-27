@@ -8,7 +8,8 @@ function resourceResolutionKey(settings) {
   const single = settings.single || {};
   const relevant = Object.fromEntries(["workbench", "model_profile", "pipeline_version", "base_mode", "generation_mode",
     "model_name", "clip_name", "vae_name", "clip_type", "sampler_name", "scheduler", "steps", "cfg", "base_denoise",
-    "zero_negative", "dual", "krea_variance", "loras"].map(key => [key, settings[key]]));
+    "zero_negative", "dual", "krea_variance", "loras", "moss_variant", "spectrum_enabled"].map(key => [key, settings[key]]));
+  if (settings.model_profile === "moss_image") relevant.layout = Boolean(settings.moss_layout?.items?.length);
   relevant.upscalers = post;
   relevant.single = Object.fromEntries(["normal_pipeline", "face_pipeline", "dual", "latent", "loras_secondary", "input_image_id",
     "vae_encode", "vae_decode", "zero_negative", "secondary_zero_negative", "weight_dtype", "denoise"].map(key => [key, single[key]]));
@@ -258,9 +259,9 @@ function resourceResolutionRecordMarkup(record) {
   return `<details class="lora-runtime-details resource-runtime-details"><summary>本张实际使用的替代模型</summary><ul>${items}</ul><small>任务入队时已固定模型；本记录保留实际使用的资源。</small></details>`;
 }
 function resourceUsageRoles(kind) {
-  return { models: [["anima.model", "Anima 主模型"], ["krea2.model", "Krea 2 主模型"], ["seedvr2.model", "SeedVR2 模型"]],
-    clips: [["anima.clip", "Anima 文本编码器"], ["krea2.clip", "Krea 2 文本编码器"]],
-    vaes: [["anima.vae", "Anima VAE"], ["krea2.vae", "Krea 2 VAE"], ["seedvr2.vae", "SeedVR2 VAE"]],
+  return { models: [["anima.model", "Anima 主模型"], ["krea2.model", "Krea 2 主模型"], ["moss_image.sft", "MOSS-Image SFT"], ["moss_image.base", "MOSS-Image Base"], ["seedvr2.model", "SeedVR2 模型"]],
+    clips: [["anima.clip", "Anima 文本编码器"], ["krea2.clip", "Krea 2 文本编码器"], ["moss_image.clip", "MOSS-Image 文本编码器"]],
+    vaes: [["anima.vae", "Anima VAE"], ["krea2.vae", "Krea 2 VAE"], ["moss_image.vae", "MOSS-Image VAE"], ["seedvr2.vae", "SeedVR2 VAE"]],
     upscale_models: [["upscale", "像素 / 脸部放大模型"]] }[kind] || [];
 }
 function renderResourceUsageItem(item) {
@@ -270,16 +271,20 @@ function renderResourceUsageItem(item) {
   const path = document.createElement("small"); path.textContent = item.name; path.title = item.name;
   const reason = document.createElement("small"); reason.className = "ownership-reason";
   const roleLabels = new Map(resourceUsageRoles(item.kind));
-  reason.textContent = item.status === "recognized" ? `用途：${(item.roles || []).map(role => roleLabels.get(role) || role).join("、")}`
+  const mossModel = item.roles?.includes("moss_image.model");
+  const verifiedRoles = (item.roles || []).filter(role => role !== "moss_image.model");
+  reason.textContent = mossModel && !item.moss_variant ? "已识别为 MOSS 主模型，请核实并指定 Base 或 SFT。"
+    : item.status === "recognized" ? `用途：${verifiedRoles.map(role => roleLabels.get(role) || role).join("、")}`
     : item.status === "unknown" ? (item.fingerprint ? "尚未识别用途；确认模型兼容后可在这里指定。" : "尚未读取文件身份，请刷新资源清单后再指定用途。") : item.status === "invalid" ? "文件已变化，请刷新清单后重新检查用途。" : "不兼容当前支持的模型架构。";
   copy.append(name, path, reason); row.append(copy);
   const actions = document.createElement("div"); actions.className = "ownership-metadata";
   const manual = ["manual", "user", "user_assignment", "usage_override"].includes(item.source);
-  if (item.status === "unknown" || manual) {
+  if (item.status === "unknown" || manual || mossModel && !item.moss_variant) {
     const select = document.createElement("select"); select.setAttribute("aria-label", `${name.textContent} 的用途`);
-    select.append(new Option("选择模型用途", ""), ...resourceUsageRoles(item.kind).map(([value, label]) => new Option(label, value)));
+    const roles = resourceUsageRoles(item.kind).filter(([value]) => !mossModel || value.startsWith("moss_image."));
+    select.append(new Option("选择模型用途", ""), ...roles.map(([value, label]) => new Option(label, value)));
     if (item.kind === "vaes") select.append(new Option("Anima / Krea 2 共用 VAE", "anima.vae,krea2.vae"));
-    select.value = item.roles?.length > 1 ? [...item.roles].sort().join(",") : item.roles?.[0] || "";
+    select.value = verifiedRoles.length > 1 ? verifiedRoles.sort().join(",") : verifiedRoles[0] || "";
     const save = document.createElement("button"); save.type = "button"; save.className = "button ghost compact"; save.textContent = "保存用途";
     save.disabled = !select.value || !item.fingerprint; select.addEventListener("change", () => { save.disabled = !select.value || !item.fingerprint; });
     save.addEventListener("click", () => void saveResourceUsage(item, select.value.split(","), row));

@@ -15,9 +15,9 @@ from .workflow import WorkflowError, normalize_lora_path
 
 
 RESOURCE_ROLES = {
-    "models": {"anima.model", "krea2.model", "seedvr2.model"},
-    "clips": {"anima.clip", "krea2.clip"},
-    "vaes": {"anima.vae", "krea2.vae", "seedvr2.vae"},
+    "models": {"anima.model", "krea2.model", "seedvr2.model", "moss_image.model", "moss_image.sft", "moss_image.base"},
+    "clips": {"anima.clip", "krea2.clip", "moss_image.clip"},
+    "vaes": {"anima.vae", "krea2.vae", "seedvr2.vae", "moss_image.vae"},
     "upscale_models": {"upscale"},
 }
 

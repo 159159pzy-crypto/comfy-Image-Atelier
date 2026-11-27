@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable
 
 from .character_clothing_tags import is_character_clothing_tag
 from .draw import DrawSession
+from .model_profiles import uses_moss_tag_pool
 from .character_classification import CHARACTER_FIELDS, CharacterClassifier, CharacterClassificationError
 
 
@@ -56,6 +57,8 @@ PERSON_TAGS = {
     "1other", "2others", "multiple people", "multiple persons", "solo",
     "no humans", "no human",
 }
+MOSS_PERSON_TAGS = PERSON_TAGS | {"1 person", "one person", *(f"{n} people" for n in range(2, 6)),
+                                "1person", *(f"{n}people" for n in range(2, 6))}
 
 POSE_SLOT_LABELS = {
     "hand_action": "手部动作",
@@ -712,6 +715,7 @@ class PromptCatalog:
         section: str,
         character_detail: str = "trigger_tags",
         strip_person_tags: bool = False,
+        person_tags: set[str] = PERSON_TAGS,
     ) -> list[str]:
         if section == "character" and item.get("builtin") is False and "character_parts" in item:
             if character_detail != "trigger_tags" and item.get("character_status") != "ready":
@@ -733,7 +737,7 @@ class PromptCatalog:
         else:
             values = split_prompt(item.get("tags") or item.get("prompt"))
         if strip_person_tags:
-            values = [value for value in values if normalize_text(value) not in PERSON_TAGS]
+            values = [value for value in values if normalize_text(value) not in person_tags]
         return values
 
     def validate_settings(self, settings: dict[str, Any], *, previous_orders: dict[str, list[str]] | None = None) -> None:
@@ -763,16 +767,26 @@ class PromptCatalog:
 
     def resolve_prompt(
         self, settings: dict[str, Any], prompt_seed: int, *, draw_session: DrawSession | None = None,
-        previous_orders: dict[str, list[str]] | None = None,
+        previous_orders: dict[str, list[str]] | None = None, preserved_characters: list[dict] | None = None,
     ) -> dict[str, Any]:
         if previous_orders is not None:
             # A pool can change between images; check every requested redraw before advancing any cursor.
             self.validate_settings(settings, previous_orders=previous_orders)
         session = draw_session or DrawSession(session_seed=prompt_seed)
         selected: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
-        composer_parts = compose_people_tags(settings.get("female_count", 0), settings.get("male_count", 0))
+        for section in SECTIONS:
+            if settings.get(f"random_{section}"):
+                selected[section] = self.resolve_selection(
+                    section, settings.get("pools", {}).get(section, {}), settings.get(f"random_{section}_count", 1),
+                    draw_session=session, previous_order=(previous_orders or {}).get(section),
+                )
+        moss = uses_moss_tag_pool(settings)
+        characters = selected["character"] if preserved_characters is None else preserved_characters
+        composer_parts = (moss_character_tags(characters) if moss
+                          else compose_people_tags(settings.get("female_count", 0), settings.get("male_count", 0)))
         seen = {normalize_text(value) for value in composer_parts}
         strip_people = bool(composer_parts)
+        person_tags = MOSS_PERSON_TAGS if moss else PERSON_TAGS
         for section in SECTIONS:
             if not settings.get(f"random_{section}"):
                 if section == "expression":
@@ -782,20 +796,12 @@ class PromptCatalog:
                             seen.add(key)
                             composer_parts.append(part)
                 continue
-            entries = self.resolve_selection(
-                section,
-                settings.get("pools", {}).get(section, {}),
-                settings.get(f"random_{section}_count", 1),
-                draw_session=session,
-                previous_order=(previous_orders or {}).get(section),
-            )
-            selected[section] = entries
-            for entry in entries:
+            for entry in selected[section]:
                 for part in self.prompt_parts(
                     entry,
                     section,
                     settings.get("character_detail", "trigger_tags"),
-                    strip_people and section == "character",
+                    strip_people and (moss or section == "character"), person_tags,
                 ):
                     key = normalize_text(part)
                     if key and key not in seen:
@@ -831,10 +837,16 @@ class PromptCatalog:
                 snapshot["snapshot_version"] = 2
                 snapshot["prompt"] = ", ".join(self.prompt_parts(
                     item, section, settings.get("character_detail", "trigger_tags"),
-                    strip_people and section == "character",
+                    strip_people and (moss or section == "character"), person_tags,
                 ))
                 snapshots.append(snapshot)
             public_selected[section] = snapshots
+        if moss:
+            if characters:
+                people = {"source": "draw", "count": len(characters)}
+            else:
+                people = {"source": "fixed" if settings.get("fixed_character", "").strip() else "none"}
+            public_selected["moss_people"] = [people]
         return {
             "composer_prompt": f"{', '.join(composer_parts)}, " if composer_parts else "",
             "full_prompt": f"{', '.join(full_parts)}, " if full_parts else "",
@@ -940,6 +952,15 @@ def compose_people_tags(female_count: int, male_count: int) -> list[str]:
     if male_count > 0:
         parts.append("1boy" if male_count == 1 else f"{male_count}boys")
     return parts
+
+
+def moss_character_tags(characters: list[dict]) -> list[str]:
+    women = sum(item.get("gender") == "1girl" for item in characters)
+    men = sum(item.get("gender") == "1boy" for item in characters)
+    count = len(characters)
+    if count == women + men:
+        return compose_people_tags(women, men)
+    return ["1 person" if count == 1 else f"{count} people"]
 
 
 def _quote_path(value: str) -> str:

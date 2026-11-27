@@ -7,6 +7,7 @@ next enabled operation actually requires the other representation.
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 from typing import Any
 
 from .sampling import latent_upscale_node, pixel_hires_resizes
@@ -21,6 +22,17 @@ STAGE_ORDER = tuple(STAGE_LABELS)
 STAGE_ORDER_V4 = ("base", "pixel_hires", "latent", "post_sampler", "face_refine", "seedvr2", "nvidia", "dlss", "export")
 MAX_EXECUTION_NONCE = 2**53 - 1
 _TILING = {"tiled": True, "tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8}
+
+
+@dataclass(frozen=True)
+class BaseGraph:
+    """References from an independently built base graph into the shared repair chain."""
+
+    first_sampler: str
+    final_sampler: str
+    vae: str = "167:58"
+    face: str = "1253:1215"
+    repair_model: list[Any] | None = None
 
 
 def _link(value: Any) -> bool:
@@ -43,6 +55,9 @@ def required_node_classes(settings: dict[str, Any]) -> set[str]:
     """Return repair-stage requirements, in addition to existing base checks."""
     stages = settings["upscalers"]
     required: set[str] = {"PrimitiveInt", "ComfyMathExpression", "VRAM_Debug"}
+    if settings.get("model_profile") == "moss_image":
+        from .moss_workflow import required_moss_nodes
+        required.update(required_moss_nodes(settings))
     if stages["pixel_hires"]["enabled"]:
         required.update({"UpscaleModelLoader", "ImageUpscaleWithModel"})
         if pixel_hires_resizes(settings):
@@ -102,7 +117,8 @@ def _simplify_base(api: dict[str, Any], settings: dict[str, Any], prompt_seed: i
 def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: dict[str, Any],
                    sample_seed: int, prompt_seed: int, filename_prefix: str, *,
                    resource_paths: dict[str, str] | None = None,
-                   execution_nonce: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+                   execution_nonce: int | None = None,
+                   base_graph: BaseGraph | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     from .single_workbench import _prune_graph
     from .workflow import V2_OUTPUT_ID, WorkflowError, _mapped_resource_name
 
@@ -113,9 +129,14 @@ def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: d
     api = copy.deepcopy(api)
     version = settings["pipeline_version"]
     stages = settings["upscalers"]
-    final_sampler_id = "701:1246" if settings["base_mode"] == "dual_sampler" else "691:1240"
+    if base_graph is None:
+        base_graph = (BaseGraph("701:1245", "701:1246") if settings["base_mode"] == "dual_sampler"
+                      else BaseGraph("691:1240", "691:1240"))
+    final_sampler_id = base_graph.final_sampler
     final_sampler = api[final_sampler_id]["inputs"]
     inherited = {key: copy.deepcopy(final_sampler[key]) for key in ("model", "positive", "negative")}
+    if base_graph.repair_model is not None:
+        inherited["model"] = list(base_graph.repair_model)
     for node in api.values():
         node.setdefault("_meta", {}).update(pipeline_stage="base")
 
@@ -139,7 +160,7 @@ def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: d
             codec_index += 1
             config = decode_config
             image = add(f"v3:decode:{codec_index}", "VAEDecodeTiled" if config["tiled"] else "VAEDecode",
-                        latent_stage, samples=list(latent), vae=["167:58", 0],
+                        latent_stage, samples=list(latent), vae=[base_graph.vae, 0],
                         **({k: v for k, v in config.items() if k != "tiled"} if config["tiled"] else {}))
         return list(image)
 
@@ -150,7 +171,7 @@ def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: d
             codec_index += 1
             config = encode_config
             latent = add(f"v3:encode:{codec_index}", "VAEEncodeTiled" if config["tiled"] else "VAEEncode",
-                         stage, pixels=list(image), vae=["167:58", 0],
+                         stage, pixels=list(image), vae=[base_graph.vae, 0],
                          **({k: v for k, v in config.items() if k != "tiled"} if config["tiled"] else {}))
             latent_stage = stage
         return list(latent)
@@ -235,7 +256,7 @@ def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: d
     def face_refine_stage() -> None:
         nonlocal image, latent
         # Single-workbench overrides have already selected the face stack.
-        face_inputs = copy.deepcopy(api["1253:1215"]["inputs"])
+        face_inputs = copy.deepcopy(api[base_graph.face]["inputs"])
         face_inputs["image"] = ensure_image()
         image = add("v3:face", "ForbiddenVisionFaceProcessorIntegrated", "face_refine", **face_inputs)
         latent = None
@@ -260,8 +281,8 @@ def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: d
     nonce = add("v3:run:nonce", "PrimitiveInt", "base", value=execution_nonce)
     add("v3:run:gate", "ComfyMathExpression", "base", expression="a",
         **{"values.a": seed, "values.b": nonce})
-    first_sampler_id = "701:1245" if settings["base_mode"] == "dual_sampler" else "691:1240"
-    seed_input = "noise_seed" if settings["base_mode"] == "dual_sampler" else "seed"
+    first_sampler_id = base_graph.first_sampler
+    seed_input = "noise_seed" if api[first_sampler_id]["class_type"] == "KSamplerAdvanced" else "seed"
     api[first_sampler_id]["inputs"][seed_input] = ["v3:run:gate", 1]
     api = _prune_graph(api, V2_OUTPUT_ID)
     ui = export_ui_workflow(api, ui_template, pipeline_version=version)
@@ -278,6 +299,7 @@ def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: d
 _WIDGETS = {
     "VRAM_Debug": ["empty_cache", "gc_collect", "unload_all_models"],
     "PrimitiveInt": ["value", "@fixed"], "ComfyMathExpression": ["expression"],
+    "PrimitiveStringMultiline": ["value"],
     "UNETLoader": ["unet_name", "weight_dtype"], "CLIPLoader": ["clip_name", "type", "device"],
     "VAELoader": ["vae_name"], "CLIPTextEncode": ["text"], "LoadImage": ["image", "upload"],
     "Lora Loader (LoraManager)": ["__lm_autocomplete_meta_text", "text", "loras"],
@@ -285,6 +307,9 @@ _WIDGETS = {
     "KSamplerAdvanced": ["add_noise", "noise_seed", "@fixed", "steps", "cfg", "sampler_name", "scheduler",
                          "start_at_step", "end_at_step", "return_with_leftover_noise"],
     "EmptyLatentImage": ["width", "height", "batch_size"],
+    "EmptyFlux2LatentImage": ["width", "height", "batch_size"],
+    "LoraLoaderModelOnly": ["lora_name", "strength_model"],
+    "SkipLayerGuidanceDiTSimple": ["double_layers", "single_layers", "start_percent", "end_percent"],
     "VAEDecodeTiled": ["tile_size", "overlap", "temporal_size", "temporal_overlap"],
     "VAEEncodeTiled": ["tile_size", "overlap", "temporal_size", "temporal_overlap"],
     "SesquiLatentUpscale": ["model_format", "scale", "half_precision"],
@@ -292,6 +317,14 @@ _WIDGETS = {
     "ImageScaleBy": ["upscale_method", "scale_by"], "SeedVR2PostProcessing": ["color_correction_method"],
     "RTXVideoSuperResolution": ["resize_type", "resize_type.scale", "quality"],
     "DLSS5NeuralRender": ["style", "intensity", "local_tone", "local_struct", "output_view", "output_mix", "gpu_gen"],
+    "ForbiddenVisionFaceProcessorIntegrated": [
+        "steps", "cfg_scale", "sampler", "scheduler", "denoise_strength", "seed", "@fixed", "face_selection",
+        "detection_confidence", "manual_rotation", "processing_resolution", "enable_pre_upscale", "upscaler_model",
+        "crop_padding", "face_positive_prompt", "replace_positive_prompt", "face_negative_prompt",
+        "replace_negative_prompt", "exclusions", "blend_softness", "mask_expansion", "sampling_mask_blur_size",
+        "sampling_mask_blur_strength", "enable_color_correction", "enable_segmentation",
+        "enable_differential_diffusion", "enable_lightness_rescue", "enable_final_refinement", "offload_models_to_cpu",
+    ],
     "SaveImage": ["filename_prefix"],
     "KreaSeedVarianceEnhancer": ["randomize_percent", "auto_strength_factor", "strength", "noise_insert",
         "steps_switchover_percent", "seed", "@fixed", "mask_starts_at", "mask_percent", "log_to_console",
@@ -300,6 +333,7 @@ _WIDGETS = {
 _OUTPUTS = {
     "VRAM_Debug": ["*", "IMAGE", "MODEL", "INT", "INT"],
     "PrimitiveInt": ["INT"], "ComfyMathExpression": ["FLOAT", "INT", "BOOLEAN"],
+    "PrimitiveStringMultiline": ["STRING"],
     "UNETLoader": ["MODEL"], "CLIPLoader": ["CLIP"], "VAELoader": ["VAE"],
     "Lora Loader (LoraManager)": ["MODEL", "CLIP", "STRING", "STRING"],
     "CLIPTextEncode": ["CONDITIONING"], "ConditioningZeroOut": ["CONDITIONING"],
@@ -311,6 +345,8 @@ _OUTPUTS = {
     "SeedVR2Preprocess": ["IMAGE"], "SeedVR2PostProcessing": ["IMAGE"],
     "RTXVideoSuperResolution": ["IMAGE", "FLOAT", "INT", "INT"], "DLSS5NeuralRender": ["IMAGE"],
     "LoadImage": ["IMAGE", "MASK"], "SaveImage": [],
+    "EmptyFlux2LatentImage": ["LATENT"], "LoraLoaderModelOnly": ["MODEL"],
+    "SkipLayerGuidanceDiTSimple": ["MODEL"], "SpectrumMOSSImageAdaptive": ["MODEL"],
 }
 _INPUT_SOCKETS = {
     "VRAM_Debug": [("any_input", "*"), ("image_pass", "IMAGE"), ("model_pass", "MODEL")],
@@ -342,10 +378,9 @@ def export_ui_workflow(api: dict[str, Any], template: dict[str, Any], *, pipelin
         inputs = source["inputs"]
         widget_names = _WIDGETS.get(kind)
         if widget_names is None:
-            # Face processor's API inputs preserve its declared widget order.
+            # Spectrum's scalar input order comes from this peer's object_info;
+            # plugin releases have changed widget positions and added switches.
             widget_names = [name for name, value in inputs.items() if not _link(value)]
-            if kind == "ForbiddenVisionFaceProcessorIntegrated":
-                widget_names.insert(widget_names.index("seed") + 1, "@fixed")
         values = []
         for name in widget_names:
             if name == "@fixed":

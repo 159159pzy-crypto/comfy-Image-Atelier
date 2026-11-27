@@ -28,6 +28,8 @@ _FINAL_CHECK = (
 )
 
 _RENDERING = {
+    "moss_image": "Write a concrete scene caption for MOSS-Image. Relate each subject to its setting "
+                  "and position. Keep requested visible lettering verbatim, including line breaks.",
     "anima": (
         "Start with a short comma-separated block of familiar Booru-style tags for stable visual anchors such "
         "as subject count, appearance, objects, framing or medium. Use lowercase and spaces for newly added "

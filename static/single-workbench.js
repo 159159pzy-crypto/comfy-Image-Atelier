@@ -122,6 +122,7 @@ function singleWorkbenchDefaultSettings(profile = "anima", { legacy = false } = 
     dlss: { enabled: false, style: "电影", intensity: 1, local_tone: 1, local_struct: 1, output_view: "处理", output_mix: 1, gpu_gen: "Auto" },
   };
   const mergedSingle = singleWorkbenchMerge(single, typeof config !== "undefined" ? config.single_defaults || config.defaults?.single : {});
+  if (profile === "moss_image" && !legacy) Object.assign(mergedSingle.latent, { upscale_method: "bicubic", model_format: "Flux2" });
   const sampling = typeof sharedSamplingDefaults === "function" ? sharedSamplingDefaults("normal", profile) : {};
   delete sampling.seedMode; delete sampling.seed;
   if (!legacy) Object.assign(mergedSingle.dual, sampling.dual || profileConfig(profile).dual_defaults);
@@ -215,12 +216,15 @@ function singleWorkbenchBuild() {
     '<img id="singleInputPreview" alt="图生图参考图片" hidden></div>' +
     '<div class="single-inline-actions"><button id="singleUseInputSize" type="button" class="button ghost compact" hidden>使用原图尺寸</button><button id="singleInputRemove" type="button" class="button ghost compact" hidden>移除参考图</button></div>' +
     '<div id="singleInputFields" class="single-advanced-grid" hidden>' + number("denoise", "重绘强度", 0, 1, .01) + field("resize_mode", "尺寸适配", "text", [["crop", "填满并裁切"], ["pad", "适应并留边"], ["stretch", "拉伸"]]) + '<p class="field-hint wide">强度越低越保留原图；较高强度和后续二次采样会进一步改变画面。强度为 0 时基础阶段仅重建原图，后处理仍按配置执行。</p></div></section>' +
-    '<section class="control-section single-prompt-section"><div class="section-heading"><h2>提示词</h2><span>描述你的下一张作品</span></div>' +
+    '<section class="control-section single-prompt-section"><div class="section-heading"><h2>提示词</h2></div><div class="single-prompt-fields">' +
     '<label class="field single-prompt-main"><span>画面描述</span><textarea id="single_positive_prompt" data-single-path="positive_prompt" data-single-prompt rows="5" placeholder="描述主体、场景、动作与画面细节…"></textarea></label>' +
-    '<label class="field"><span>负面提示词</span><textarea id="singleNegative" data-single-prompt rows="3"></textarea></label>' +
+    '<label class="field single-prompt-negative"><span>负面提示词</span><textarea id="singleNegative" data-single-prompt rows="3"></textarea></label>' +
     '<label class="field"><span>前缀</span><textarea id="single_prefix" data-single-path="prefix" data-single-prompt rows="2" placeholder="风格、画面基调…"></textarea></label>' +
     '<label class="field"><span>后缀</span><textarea id="single_suffix" data-single-path="suffix" data-single-prompt rows="2" placeholder="补充细节、质量词…"></textarea></label>' +
-    '<div class="single-prompt-tools"><button id="singleFavoriteOpen" type="button" class="button ghost compact">♡ 共享收藏</button><button id="singleFavoriteSave" type="button" class="button ghost compact">收藏提示词</button><button id="singleNormalize" type="button" class="button ghost compact">规范当前提示词框</button><button id="singleManagePromptRules" type="button" class="button ghost compact">管理规范与替换</button><button id="singleUndoNormalization" type="button" class="button ghost compact" hidden>撤销上次规范</button></div><p id="singleNormalizationStatus" class="field-hint" role="status"></p>' +
+    '</div><div class="single-prompt-tools"><div class="single-prompt-action-group" role="group" aria-label="共享收藏操作">' +
+    '<label id="mossFavoriteField" class="single-favorite-source" hidden><span>共享收藏来源</span><select id="mossFavoriteSource"><option value="krea2">Krea 自然语言正文</option><option value="anima">Anima 分类标签</option></select></label>' +
+    '<button id="singleFavoriteOpen" type="button" class="button ghost compact">♡ 共享收藏</button><button id="singleFavoriteSave" type="button" class="button ghost compact">收藏提示词</button></div>' +
+    '<div class="single-prompt-action-group" role="group" aria-label="提示词规范"><button id="singleNormalize" type="button" class="button ghost compact">规范当前提示词框</button><button id="singleManagePromptRules" type="button" class="button ghost compact">管理规范与替换</button><button id="singleUndoNormalization" type="button" class="button ghost compact" hidden>撤销上次规范</button></div></div><p id="singleNormalizationStatus" class="field-hint" role="status"></p>' +
     sharedFavoritesPanelMarkup("single") + '</section>' +
     '<div id="singleParameterTabs" role="tablist" aria-label="参数分类"><span id="singleTabIndicator" aria-hidden="true"></span>' +
     [["common","常用参数"],["prompt","提示词处理"],["repair","放大修复"],["more","风格预设"]].map(([id,label]) => '<button id="singleCategory_' + id + '" type="button" role="tab" data-single-category="' + id + '" aria-selected="' + (id === "common") + '" tabindex="' + (id === "common" ? 0 : -1) + '">' + label + '</button>').join("") + '</div>' +
@@ -284,12 +288,13 @@ function singleWorkbenchApply(raw, { preservePromptProcessing = false } = {}) {
 }
 function singleWorkbenchCapture() {
   const settings = readSettings();
-  return { settings: singleWorkbenchClone(settings), profileDrafts: singleWorkbenchClone(profileDrafts), seedMode: document.getElementById("singleSeedMode").value, seed: document.getElementById("singleSampleSeed").value, promptSeed: singleWorkbenchState.promptSeed, samplingModes: typeof sharedSamplingDrafts === "function" ? sharedSamplingDrafts() : {} };
+  return { settings: singleWorkbenchClone(settings), profileDrafts: singleWorkbenchClone(profileDrafts), seedMode: document.getElementById("singleSeedMode").value, seed: document.getElementById("singleSampleSeed").value, promptSeed: singleWorkbenchState.promptSeed, samplingModes: typeof sharedSamplingDrafts === "function" ? sharedSamplingDrafts() : {},
+    ...(settings.model_profile === "moss_image" && settings.workbench === "single" ? { favoriteSource: document.getElementById("mossFavoriteSource")?.value || "krea2" } : {}) };
 }
 function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
   const drafts = {};
   for (const [profile, stored] of Object.entries(legacyProfiles || {})) {
-    if (!["anima", "krea2"].includes(profile) || !stored || typeof stored !== "object") continue;
+    if (!["anima", "krea2", "moss_image"].includes(profile) || !stored || typeof stored !== "object") continue;
     // Inactive v4 profile drafts may still contain nested v2 stages even when
     // the active profile was upgraded while loading the page.
     const restored = { ...singleWorkbenchClone(settings), ...singleWorkbenchClone(stored.sourceSettings || {}), pipeline_version: stored.pipeline_version ?? 2, model_profile: profile, workbench: "random", generation_mode: "txt2img" };
@@ -334,6 +339,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   if (document.getElementById("singleCancelPrompt")) document.getElementById("singleCancelPrompt").hidden = true;
   state.promptTarget = null;
   const target = state.drafts[mode]?.[profile];
+  if (profile === "moss_image" && mode === "single" && document.getElementById("mossFavoriteSource")) document.getElementById("mossFavoriteSource").value = target?.favoriteSource === "anima" ? "anima" : "krea2";
   state.mode = mode;
   state.restoring = true;
   profileDrafts = singleWorkbenchClone(target?.profileDrafts || {});
@@ -348,7 +354,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
         draft[key] = key === "pools" ? normalizeAnimaPools(preservedPools.pools) : singleWorkbenchClone(preservedPools[key]);
       }
     }
-    if (preservedPools.krea_cast && profile === "krea2") draft.krea_cast = kreaCastSettings(preservedPools.krea_cast);
+    if (preservedPools.krea_cast && ["krea2", "moss_image"].includes(profile)) draft.krea_cast = kreaCastSettings(preservedPools.krea_cast);
     if (preservedPools.kreaPromptPoolEnabled !== undefined) ui.krea_prompt_pool_enabled.checked = Boolean(preservedPools.kreaPromptPoolEnabled);
     if (preservedPools.kreaPromptPoolExcluded !== undefined) kreaPromptPoolExcluded = singleWorkbenchClone(preservedPools.kreaPromptPoolExcluded);
     if (preservedPools.kreaPromptPoolSelection !== undefined) kreaPromptPoolSelection = singleWorkbenchClone(preservedPools.kreaPromptPoolSelection);
@@ -391,6 +397,7 @@ function singleWorkbenchRenderMode({ animate = false } = {}) {
   if (typeof singleWorkbenchLayout === "function") singleWorkbenchLayout();
   if (typeof singleGalleryMode === "function") singleGalleryMode(active);
   if (typeof sharedParameterVisibility === "function") sharedParameterVisibility();
+  if (typeof mossRenderControls === "function") mossRenderControls();
   if (typeof promptAssistantRender === "function") promptAssistantRender();
   // Applying a draft renders once while restoring. Preserve the old indicator
   // until the final render knows whether this was a user switch or a restore.
@@ -574,7 +581,7 @@ async function singleWorkbenchRestoreHistory(record) {
   for (const key of ["modes", "counts", "fixed", "pools"]) {
     if (storedPools?.[key] !== undefined) poolDraft[key] = singleWorkbenchClone(storedPools[key]);
   }
-  if (profile === "krea2" && (storedPools?.krea_cast || current.krea_cast)) poolDraft.krea_cast = singleWorkbenchClone(storedPools?.krea_cast || current.krea_cast);
+  if (["krea2", "moss_image"].includes(profile) && (storedPools?.krea_cast || current.krea_cast)) poolDraft.krea_cast = singleWorkbenchClone(storedPools?.krea_cast || current.krea_cast);
   poolDraft.kreaPromptPoolEnabled = Boolean(storedPools?.kreaPromptPoolEnabled ?? current.krea_prompt_pool?.enabled);
   poolDraft.kreaPromptPoolExcluded = singleWorkbenchClone(storedPools?.kreaPromptPoolExcluded ?? current.krea_prompt_pool?.excluded_ids ?? []);
   poolDraft.kreaPromptPoolSelection = singleWorkbenchClone(storedPools?.kreaPromptPoolSelection ?? current.krea_prompt_pool?.ids ?? []);
@@ -697,6 +704,7 @@ async function initializeSingleWorkbench({ legacyRestored = false } = {}) {
     ? { settings: singleWorkbenchClone(pipelineContractState.source), profileDrafts: singleWorkbenchClone(profileDrafts), seedMode: legacyRestored ? "random" : "fixed", seed: "0", promptSeed: 0, samplingModes: {} }
     : null;
   singleWorkbenchBuild();
+  if (typeof initializeMossWorkbench === "function") initializeMossWorkbench();
   const state = singleWorkbenchState;
   state.ready = true;
   if (typeof initializePromptAssistant === "function") initializePromptAssistant();

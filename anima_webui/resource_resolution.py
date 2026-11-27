@@ -4,7 +4,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .model_profiles import get_model_profile
+from .model_profiles import MODEL_PROFILE_IDS, MOSS_VARIANTS, get_model_profile
+from .comfy_extension.atelier_resources.inspector import MOSS_MODEL_DIGESTS
 from .resource_usage import RESOURCE_ROLES, ResourceUsageStore
 
 
@@ -28,7 +29,9 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
     for kind in RESOURCE_ROLES:
         seen = set()
         for raw_name in inventory.get(kind) or []:
-            name = str(raw_name).replace("\\", "/")
+            # Combo validation compares the exact loader string on the peer.
+            # Normalize only the identity used to find the corresponding row.
+            name = str(raw_name)
             identity = _identity(name)
             if identity in seen:
                 continue
@@ -41,12 +44,15 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
                              ("roles", "source", "status", "fingerprint", "message") if key in probe})
                 item["roles"] = [role for role in item["roles"] if role in RESOURCE_ROLES[kind]]
             metadata = classified.get(identity) if kind == "models" else None
+            verified_variant = MOSS_MODEL_DIGESTS.get(str((metadata or {}).get("sha256", "")).lower())
             if metadata:
                 item.update({key: metadata[key] for key in ("classification_reason", "base_model") if key in metadata})
             if item["status"] == "unknown" and metadata:
                 profile = metadata.get("model_profile")
                 status = metadata.get("classification_status")
-                if profile in {"anima", "krea2"} and status in {None, "recognized"}:
+                if verified_variant:
+                    item.update(roles=["moss_image.model"], status="recognized", source="manifest-sha256")
+                elif profile in MODEL_PROFILE_IDS and status in {None, "recognized"}:
                     item.update(roles=[profile + ".model"], status="recognized", source="lora-manager")
                 elif status == "unsupported":
                     item.update(status="incompatible", source="lora-manager",
@@ -55,10 +61,21 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
                     item["fingerprint"] = "sha256:" + str(metadata["sha256"]).lower()
             if kind == "upscale_models" and item["status"] == "unknown":
                 item.update(roles=["upscale"], status="recognized", source="loader")
-            if item["status"] == "unknown" and usage_store:
+            if item["roles"] == ["moss_image.model"] and verified_variant:
+                item["roles"].append("moss_image." + verified_variant)
+            unconfirmed_variant = item["roles"] == ["moss_image.model"]
+            if unconfirmed_variant:
+                item["variant_assignment_only"] = True
+            if (item["status"] == "unknown" or unconfirmed_variant) and usage_store:
                 usage = usage_store.lookup(kind, name, item["fingerprint"])
-                if usage:
+                if usage and (not unconfirmed_variant or usage["roles"] in (["moss_image.base"], ["moss_image.sft"])):
                     item.update(roles=usage["roles"], status="recognized", source="manual")
+            for variant in MOSS_VARIANTS:
+                if f"moss_image.{variant}" in item["roles"]:
+                    item["moss_variant"] = variant
+                    if "moss_image.model" not in item["roles"]:
+                        item["roles"] = ["moss_image.model", *item["roles"]]
+                    break
             result.append(item)
     return sorted(result, key=lambda item: (item["kind"], _identity(item["name"]), item["name"]))
 
@@ -100,7 +117,19 @@ def resources_changed(replacements: list[dict[str, str]]) -> bool:
     return any(item.get("reason") != "path_normalized" for item in replacements)
 
 
-def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any]) -> dict[str, Any]:
+def changed_frozen_resources(expected: dict[str, Any], actual: dict[str, Any]) -> list[dict[str, str]]:
+    by_field = {row["field"]: row for row in actual.get("resources", [])}
+    issues = []
+    for old in expected.get("resources", []):
+        current = by_field.get(old["field"], {})
+        if (_identity(current.get("name")) != _identity(old["name"]) or
+                old.get("fingerprint") and current.get("fingerprint") != old["fingerprint"]):
+            issues.append({"module": old["kind"], "field": old["field"], "code": "historical_resource_changed",
+                           "message": f"历史文件已改变或不可用：{old['name']}"})
+    return issues
+
+
+def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, frozen_spectrum: dict | None = None) -> dict[str, Any]:
     """Resolve missing weights without mutating settings or choosing unknowns.
 
     Missing enabled LoRAs remain errors. Every caller, including historical
@@ -128,6 +157,8 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any]) -> di
         if kind not in inventory and not by_kind[kind]:
             # Embedded/legacy clients may not advertise codecs at all. An
             # explicitly advertised [] is missing and does not take this path.
+            if profile_id == "moss_image":
+                issue(module, field, "missing_inventory", f"当前 ComfyUI 未提供 {kind} 清单，无法核验 MOSS 资源")
             return
         current = str(_get(settings, field, recommended) or "")
         items = by_kind[kind]
@@ -139,6 +170,14 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any]) -> di
             issue(module, field, "ambiguous_path", f"{current} 的 basename 匹配不唯一，请选择完整模型路径")
             return
         selected = exact or (matches[0] if len(matches) == 1 else None)
+        if kind == "models" and role in {"moss_image.base", "moss_image.sft"} and selected:
+            selected_variant = selected.get("moss_variant")
+            if selected_variant and role != "moss_image." + selected_variant:
+                issue(module, field, "incompatible_variant", f"{current} 属于 {selected_variant.upper()}，与所选 MOSS 变体不符")
+                return
+            if selected.get("roles") == ["moss_image.model"]:
+                issue(module, field, "unknown_variant", f"请先确认 {current} 的 MOSS 变体（Base 或 SFT）")
+                return
         if selected in compatible:
             target = selected
         else:
@@ -168,7 +207,13 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any]) -> di
         else:
             issue(module, field, "missing_model", f"缺少可用于当前模块的模型：{current or recommended}")
 
-    choose("base", "model_name", "models", profile_id + ".model", profile["model_name"])
+    if profile_id == "moss_image":
+        variant = settings.get("moss_variant", "sft")
+        choose("base", "model_name", "models", "moss_image." + variant, MOSS_VARIANTS[variant])
+        if "moss_image" not in (inventory.get("clip_types") or []):
+            issue("base", "clip_type", "missing_encoder_type", "当前 ComfyUI 的 CLIPLoader 未提供 moss_image 类型")
+    else:
+        choose("base", "model_name", "models", profile_id + ".model", profile["model_name"])
     choose("base", "clip_name", "clips", profile_id + ".clip", profile["clip_name"])
     choose("base", "vae_name", "vaes", profile_id + ".vae", profile["vae_name"])
     if effective.get("clip_type") != profile["clip_type"]:
@@ -238,6 +283,9 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any]) -> di
         # Older peers have no capabilities API. Do not invent success; the
         # node/resource checks still run and the UI can show probe support.
         if not isinstance(value, dict):
+            if profile_id == "moss_image" and key == "sesqui.Flux2":
+                issue(module, "capabilities." + key, "dependency_unknown",
+                      "未能确认 upscaler_Flux2.safetensors，请更新 ComfyUI 资源检查扩展或改用 bicubic 放大")
             return
         status = value.get("status")
         if status != "ready":
@@ -301,5 +349,13 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any]) -> di
                     else:
                         selected_resources.append({"field": field, "kind": "loras", "name": file["name"],
                                                    "fingerprint": fingerprint})
+    spectrum_inputs = None
+    if profile_id == "moss_image" and settings.get("spectrum_enabled"):
+        from .moss_workflow import spectrum_parameters
+        try:
+            spectrum_inputs = spectrum_parameters((inventory.get("node_inputs") or {}).get("SpectrumMOSSImageAdaptive"), frozen_spectrum)
+        except ValueError as error:
+            issue("base", "spectrum_enabled", "incompatible_spectrum", str(error))
     return {"version": 1, "effective_settings": effective, "issues": issues,
-            "replacements": replacements, "resources": selected_resources, "ready": not issues}
+            "replacements": replacements, "resources": selected_resources, "ready": not issues,
+            **({"spectrum_inputs": spectrum_inputs} if spectrum_inputs is not None else {})}

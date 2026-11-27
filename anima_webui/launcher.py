@@ -21,7 +21,10 @@ def configure_resources(templates: WorkflowTemplates, mapping: dict[str, str] | 
         return defaults
     if not isinstance(mapping, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in mapping.items()):
         raise WorkflowError("启动器模型映射必须是字符串字典")
-    paths = {normalize_lora_path(key): normalize_lora_path(value) for key, value in mapping.items()}
+    paths = {}
+    for key, value in mapping.items():
+        normalize_lora_path(value)
+        paths[normalize_lora_path(key)] = value.strip()
     templates.resource_paths = paths
 
     def replace(value: Any) -> Any:

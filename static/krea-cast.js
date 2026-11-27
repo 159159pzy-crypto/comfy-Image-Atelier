@@ -27,7 +27,7 @@ function kreaCastSettings(value = {}) {
   return settings;
 }
 function kreaCastActive() {
-  return currentProfile() === "krea2" && draft?.krea_cast?.enabled === true
+  return (currentProfile() === "krea2" || currentProfile() === "moss_image" && castElement("mossPromptSource")?.value === "krea_cards") && draft?.krea_cast?.enabled === true
     && !(typeof singleWorkbenchActive === "function" && singleWorkbenchActive());
 }
 function kreaCastUsesCatalog(section) {
@@ -41,18 +41,23 @@ function kreaCastChanged() {
 function kreaCastPoolKey(section, pool) {
   return JSON.stringify([section, pool.mode, pool.ids, pool.excluded_ids]);
 }
+function kreaCastFilterCandidates(section, keep) {
+  const prune = settings => {
+    const selection = settings?.krea_cast?.[section + "_pool"];
+    if (selection) for (const key of ["ids", "excluded_ids"]) selection[key] = (selection[key] || []).filter(keep);
+  };
+  if (["krea2", "moss_image"].includes(currentProfile())) prune(draft);
+  for (const profile of ["krea2", "moss_image"]) {
+    prune(profileDrafts[profile]);
+    const saved = typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.drafts?.random?.[profile];
+    prune(saved?.settings); prune(saved?.profileDrafts?.[profile]);
+  }
+}
 function kreaCastCatalogChanged(section, removed, refresh) {
   kreaCastView.totals.clear();
   if (removed.length) {
     const ids = new Set(removed);
-    const prune = settings => {
-      const selection = settings?.krea_cast?.[section + "_pool"];
-      if (selection) for (const key of ["ids", "excluded_ids"]) selection[key] = selection[key].filter(id => !ids.has(id));
-    };
-    if (currentProfile() === "krea2") prune(draft);
-    prune(profileDrafts.krea2);
-    const saved = typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.drafts?.random?.krea2;
-    prune(saved?.settings); prune(saved?.profileDrafts?.krea2);
+    kreaCastFilterCandidates(section, id => !ids.has(id));
   }
   if (!kreaCastActive()) return;
   renderKreaCast();
@@ -160,7 +165,7 @@ function renderKreaCast() {
   const active = kreaCastActive();
   panel.hidden = !active;
   const peopleSection = document.querySelector(".people-section");
-  if (peopleSection) peopleSection.hidden = active;
+  if (peopleSection) peopleSection.hidden = active || currentProfile() === "moss_image";
   if (!active) {
     const count = castElement("kreaCastPeopleCount");
     if (count) count.disabled = true;
@@ -341,14 +346,12 @@ async function mutateKreaMotif(statusId, action) {
   try {
     await action(session);
     await loadKreaMotifs();
-    if (kreaCastActive()) {
-      const ids = new Set(kreaCastView.library?.items.map(item => item.id));
-      if (!kreaCastView.loadError && ids) for (const field of ["ids","excluded_ids"]) {
-        const pool = draft.krea_cast.motif_pool;
-        pool[field] = pool[field].filter(id => ids.has(id));
-      }
-      kreaCastChanged();
+    if (!kreaCastView.loadError && Array.isArray(kreaCastView.library?.items)) {
+      const ids = new Set(kreaCastView.library.items.map(item => item.id));
+      kreaCastFilterCandidates("motif", id => ids.has(id));
+      schedulePersist();
     }
+    if (kreaCastActive()) kreaCastChanged();
   } catch (error) {
     if (dialog.open && dialog.dataset.motifSession === session) status.textContent = error.message;
   } finally { kreaCastView.busy = false; }

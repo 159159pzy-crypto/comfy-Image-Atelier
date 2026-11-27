@@ -16,10 +16,15 @@ public static class RuntimeArtifactPlanning
     private const long GiB = 1024L * 1024 * 1024;
     public static string Identity => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         JsonSerializer.Serialize(new { Nvidia = NvidiaRuntimePreparation.Catalog(), Sesqui = SesquiRuntimePreparation.Weight }, JsonFile.Options))));
+    public static string IdentityFor(IEnumerable<string> features) =>
+        features.Contains(SetupFeatures.MossSesqui)
+            ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(new { Existing = Identity, Flux2 = SesquiRuntimePreparation.Flux2 }, JsonFile.Options))))
+            : Identity;
 
     public static void ValidateIdentity(InstallationPlan plan)
     {
-        if (plan.RuntimeArtifactsIdentity.Length > 0 && plan.RuntimeArtifactsIdentity != Identity)
+        if (plan.RuntimeArtifactsIdentity.Length > 0 && plan.RuntimeArtifactsIdentity != IdentityFor(plan.Features))
             throw new InstallationPlanChangedException("已确认计划的 NVIDIA/放大运行资源与当前安装包不同。已保留原安装现场与下载，请重新检查安装计划后继续。");
     }
 
@@ -100,11 +105,11 @@ print(json.dumps(dict(pythonTag='cp'+str(sys.version_info.major)+str(sys.version
         var artifacts = new List<Artifact>();
         long environmentReserve = 0, cacheReserve = 0;
         RuntimeArtifactHost? host = null;
-        if ((await SesquiRuntimePreparation.FilesIssuesAsync(config, runtime, ct)).Length > 0)
+        foreach (var weight in await SesquiRuntimePreparation.MissingAsync(config, runtime, ct))
         {
-            artifacts.Add(SesquiRuntimePreparation.Weight);
-            environmentReserve += SesquiRuntimePreparation.Weight.Size;
-            cacheReserve += SesquiRuntimePreparation.Weight.Size;
+            artifacts.Add(weight);
+            environmentReserve += weight.Size;
+            cacheReserve += weight.Size;
         }
         if (runtime.Nodes.Any(node => node.Id is "nvidia-rtx-vsr-pro" or "DLSS5-Comfyui"))
         {

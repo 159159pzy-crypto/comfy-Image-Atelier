@@ -17,7 +17,8 @@ internal sealed partial class LauncherState
     public Task SelectSetupModelsAsync(SetupModelChoice choice, bool selected)
     {
         if (Busy || Setup.Step != SetupStep.Review) return Task.CompletedTask;
-        var choices = SetupModelSelection.Choices(Program.Models, Program.ModelProfiles, Setup.Draft.SelectedProfile, includeBase: !Setup.Fresh);
+        var choices = SetupModelSelection.Choices(Program.Models, Program.ModelProfiles, Setup.Draft.SelectedProfile, includeBase: !Setup.Fresh,
+            selectedModelIds: Setup.OptionalModelIds);
         Setup.OptionalModelIds = SetupModelSelection.SetChoiceSelected(choices, Setup.OptionalModelIds ?? [], choice.Id, selected);
         InvalidateSetupReview();
         Setup.SelectionNeedsReview = true;

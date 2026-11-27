@@ -7,14 +7,21 @@ namespace Anima.Launcher.Core;
 
 public static class WorkbenchTestGeneration
 {
-    public static async Task<Uri> RunAsync(LauncherConfig config, Action<string> progress, CancellationToken ct)
+    public static async Task<Uri> RunAsync(LauncherConfig config, Action<string> progress, CancellationToken ct, string? mossVariant = null)
     {
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
             { BaseAddress = new Uri(config.WebUrl), Timeout = TimeSpan.FromSeconds(30) };
         var health = await http.GetFromJsonAsync<JsonElement>("/api/launcher-health", ct);
         if (!ServiceManager.IsOurWebUi(health, config))
             throw new InvalidOperationException("当前工作台与选定环境不一致，请重新检查运行状态。");
-        using var response = await http.PostAsJsonAsync("/api/launcher-test-generation", new { model_profile = config.SelectedProfile }, ct);
+        var request = new Dictionary<string, string> { ["model_profile"] = config.SelectedProfile };
+        if (mossVariant is not null)
+        {
+            if (mossVariant is not ("base" or "sft")) throw new ArgumentOutOfRangeException(nameof(mossVariant));
+            request["model_profile"] = "moss_image";
+            request["moss_variant"] = mossVariant;
+        }
+        using var response = await http.PostAsJsonAsync("/api/launcher-test-generation", request, ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
             throw new InvalidOperationException("此工作台版本尚不支持试生成，请先更新工作台。");
         if (response.StatusCode == HttpStatusCode.Conflict)

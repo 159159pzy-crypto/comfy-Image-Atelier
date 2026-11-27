@@ -131,13 +131,42 @@ class ReverseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(options["methods"]["vision"]["available"])
         self.assertFalse(options["methods"]["tagger"]["available"])
         self.assertEqual(options["services"][0]["models"], [{"name": "vision/model"}])
-        self.assertEqual(set(options["defaults"]), {"anima", "krea2"})
+        self.assertEqual(set(options["defaults"]), {"anima", "krea2", "moss_image"})
         self.assertIn("vision_custom", [item["id"] for item in options["templates"]])
         for forbidden in ("secret", "api_key", "base_url", "Describe the picture", "expand_custom"):
             self.assertNotIn(forbidden, json.dumps(options))
         rewrite = await (await self.client.get("/api/prompt-assistant/options")).json()
         self.assertFalse(rewrite["available"])
         self.assertEqual((await self.client.get("/api/prompt-assistant/options?kind=other")).status, 400)
+
+    async def test_moss_layout_job_sees_the_adapted_input_and_returns_editable_boxes(self):
+        form = FormData()
+        form.add_field("image", source_image(), filename="reference.png", content_type="image/png")
+        image = await (await self.client.post("/api/input-images", data=form)).json()
+        item = {"label": "text", "text": "开门\n见山", "caption": "Blue ink", "bbox": [0, .25, 1, .5]}
+        ai_response = {"caption": "A greeting card", "items": [
+            {**item, "bbox": [0, .5, 1, .25]}, {"label": "object", "bbox": [0, 0, 0, 0]}]}
+        job_input = {"kind": "reverse", "method": "vision", "model_profile": "moss_image",
+                     "output_format": "moss_layout_v1", "input_image_id": image["id"],
+                     "width": 64, "height": 96, "resize_mode": "pad",
+                     "service_id": "service_1", "model_name": "vision/model"}
+        async def vision_history(*args, **kwargs):
+            return {"status": {"status_str": "success", "completed": True},
+                    "outputs": {OUTPUT_NODE: {"text": [json.dumps(ai_response, ensure_ascii=False)]}}}
+        with patch.object(self.comfy, "wait_for_history", vision_history):
+            response = await self.client.post("/api/prompt-jobs", json=job_input)
+            self.assertEqual(response.status, 201, await response.text())
+            job = await response.json()
+            await self.manager.wait()
+        saved = await self.manager.prompt_jobs.get(job["id"])
+        self.assertEqual(saved["status"], "completed", saved["error"])
+        self.assertEqual(saved["result"]["layout"], {"items": [item]})
+        self.assertEqual(saved["result"]["caption"], ai_response["caption"])
+        self.assertEqual(saved["result"]["warnings"], ["原始第 1 个框的坐标顺序已校正。", "原始第 2 个框的宽或高为零，已跳过。"])
+        preview = await self.client.get(f"/api/input-images/{image['id']}/prepared?width=64&height=96&resize_mode=pad")
+        prepared = await preview.read()
+        self.assertEqual(Image.open(io.BytesIO(prepared)).size, (64, 96))
+        self.assertIn(prepared, self.comfy.uploads[0])
 
     async def test_no_metadata_submits_one_image_graph_and_no_generated_artwork(self):
         asset = await self.upload()

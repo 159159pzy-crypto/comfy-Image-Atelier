@@ -7,7 +7,7 @@ from typing import Any
 from .model_profiles import get_model_profile, normalize_model_profile
 from .prompt_rules import PromptRuleStore
 from .sampling import DUAL_DEFAULTS
-from .workflow import CURRENT_PIPELINE_VERSION, DEFAULT_SETTINGS, WorkflowError, validate_settings
+from .workflow import CURRENT_PIPELINE_VERSION, DEFAULT_SETTINGS, MOSS_FIELDS, WorkflowError, validate_settings
 
 
 INCLUDE_KEYS = ("size", "repair", "img2img", "affixes")
@@ -15,7 +15,7 @@ CORE_KEYS = (
     "model_profile", "model_name", "clip_name", "vae_name", "clip_type", "loras",
     "lora_managed_triggers", "manual_artist", "quality_prompt", "extra_prompt",
     "negative_prompt", "zero_negative", "steps", "cfg", "sampler_name", "scheduler",
-    "base_mode", "base_denoise", "krea_variance",
+    "base_mode", "base_denoise", "krea_variance", "moss_variant", "spectrum_enabled",
 )
 DUAL_KEYS = tuple(key for key in DUAL_DEFAULTS if key != "half_precision")
 SINGLE_CORE_KEYS = (
@@ -119,7 +119,7 @@ def preset_settings(
     """
     if not isinstance(value, dict):
         raise WorkflowError("风格预设 settings 必须是对象")
-    unknown = set(value) - set(DEFAULT_SETTINGS)
+    unknown = set(value) - set(DEFAULT_SETTINGS) - MOSS_FIELDS
     if unknown:
         raise WorkflowError(f"风格预设包含未知参数: {', '.join(sorted(unknown))}")
     flags = normalize_include(include)

@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from .comfy import ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyResultUnavailable, extract_images, extract_positive_prompt
-from .catalog import PromptCatalog, resolve_history_selection, split_prompt
+from .catalog import MOSS_PERSON_TAGS, PromptCatalog, normalize_text, resolve_history_selection, split_prompt
 from .draw import DrawSession
 from .draw_state import DrawStateStore
 from .krea_draw import choose_record, eligible_records
@@ -19,11 +19,13 @@ from . import krea_cast
 from .history import HistoryStore
 from .prompt_rules import PromptRuleStore
 from .prompt_pools import PromptPoolStore
-from .model_profiles import get_model_profile
-from .resource_resolution import merge_resource_replacements, resources_changed
+from .model_profiles import get_model_profile, uses_moss_tag_pool
+from .resource_resolution import changed_frozen_resources, merge_resource_replacements, resources_changed
 from .lora_binding import (append_trigger_words, binding_policy, manual_settings,
                            resolve_character_loras, runtime_snapshot, validate_frozen_resources)
 from .prompt_jobs import PromptJobStore
+from .moss_layout import parse_vision_layout
+from .prompt_assistant import LAYOUT_FORMAT
 from .prompt_assistant import PromptAssistant, generation_settings, parse_pool_output, request_identity, rewrite_fingerprint
 from .prompt_tagger import PromptTagger
 from .single_workbench import active_lora_pipelines
@@ -217,8 +219,10 @@ class BatchManager:
         }
 
         def resolve(filename: Any) -> str:
+            if self.resource_resolver is not None:
+                return str(filename or "")
             value = str(filename or "").replace("\\", "/")
-            return value if self.resource_resolver is not None else mapped.get(value.casefold(), value)
+            return mapped.get(value.casefold(), value)
 
         v2 = self._uses_v2_workflow()
         active = active_lora_pipelines(settings)
@@ -229,6 +233,8 @@ class BatchManager:
         ]
         return {
             "model_profile": profile["id"],
+            **({"moss_variant": settings["moss_variant"], "spectrum_enabled": settings["spectrum_enabled"]}
+               if profile["id"] == "moss_image" else {}),
             "unet": resolve(settings.get("model_name") if v2 else settings.get("model_name")),
             "clip": resolve(settings.get("clip_name")),
             "vae": resolve(settings.get("vae_name")),
@@ -262,6 +268,7 @@ class BatchManager:
             "prompt_seed",
             "single_runtime",
             "lora_runtime",
+            "frozen_spectrum",
         }
         if unknown:
             raise WorkflowError(
@@ -272,6 +279,8 @@ class BatchManager:
             raise WorkflowError("regeneration.mode 无效")
         result = copy.deepcopy(value)
         result["mode"] = mode
+        if "frozen_spectrum" in result and (mode not in {"replay", "prompt_variant"} or not isinstance(result["frozen_spectrum"], dict)):
+            raise WorkflowError("历史 Spectrum 参数快照无效")
         if "single_runtime" in result and not isinstance(result["single_runtime"], dict):
             raise WorkflowError("历史单图运行快照无效")
         if "lora_runtime" in result and not isinstance(result["lora_runtime"], dict):
@@ -594,10 +603,14 @@ class BatchManager:
             kind, profile = request_identity(payload)
             if kind != "reverse" or self.prompt_images is None:
                 raise WorkflowError("图像反推服务不可用")
-            asset = (await self.imported_images.read("prompt", payload["image_id"])
+            layout = payload.get("output_format") == LAYOUT_FORMAT
+            source_kind = "input" if layout else "prompt"
+            source_id = payload["input_image_id" if layout else "image_id"]
+            store = self.input_images if layout else self.prompt_images
+            asset = (await self.imported_images.read(source_kind, source_id)
                      if self.imported_images is not None else
-                     await asyncio.to_thread(self.prompt_images.get, payload["image_id"]))
-            metadata = asset["metadata"]
+                     await asyncio.to_thread(store.get, source_id))
+            metadata = {} if layout else asset["metadata"]
             method = payload.get("method", "metadata")
             has_metadata = metadata.get("source") == "metadata" and bool(metadata.get("candidates"))
             if method == "metadata":
@@ -694,14 +707,20 @@ class BatchManager:
                 method = settings.get("method", "vision")  # Old frozen visual jobs lack method.
                 snapshot = (await self.prompt_tagger.transport(settings) if method == "tagger"
                             else await self.prompt_assistant.transport(settings))
-                if self.imported_images is not None:
+                if settings.get("output_format") == LAYOUT_FORMAT:
+                    params = (settings["input_image_id"], settings["width"], settings["height"], settings["resize_mode"])
+                    body = (await self.imported_images.prepare(*params) if self.imported_images else
+                            await asyncio.to_thread(self.input_images.prepare, *params))
+                    filename = f"layout-{params[0]}-{params[1]}x{params[2]}-{params[3]}.png"
+                elif self.imported_images is not None:
                     body = await self.imported_images.read_bytes("prompt", settings["image_id"])
+                    filename = "reverse-" + settings["image_id"] + ".png"
                 else:
                     path = await asyncio.to_thread(self.prompt_images.image_path, settings["image_id"])
                     body = await asyncio.to_thread(path.read_bytes)
+                    filename = "reverse-" + settings["image_id"] + ".png"
                 if self.stop_requested:
                     raise ComfyAborted("收到停止请求")
-                filename = "reverse-" + settings["image_id"] + ".png"
                 image = (await self.imported_images.upload_comfy(body, filename)
                          if self.imported_images is not None else await self.comfy.upload_image(body, filename))
                 graph = (build_tagger_graph(snapshot, self.client_id, image) if method == "tagger" else
@@ -737,7 +756,10 @@ class BatchManager:
             if settings.get("pool_output_version") == 1 and (rewrite or reverse and method == "vision"):
                 pool_item = parse_pool_output(text)
                 text = pool_item["prompt"]
-            if reverse:
+            if settings.get("output_format") == LAYOUT_FORMAT:
+                result = {**parse_vision_layout(text), "input_image_id": settings["input_image_id"],
+                          "format": LAYOUT_FORMAT, "method": "vision", "source": "ai"}
+            elif reverse:
                 if len(text) > 100000:
                     raise WorkflowError("反推结果过长，请调整识别设置后重试")
                 tagger = method == "tagger"
@@ -835,6 +857,10 @@ class BatchManager:
             final = final_prompts(settings, text)
             runtime = {"positive": text, "effective_positive": {key: final[key] for key in ("primary", "secondary")},
                        "negative": final["negative"], "prompt_job_id": ""}
+            if settings.get("model_profile") == "moss_image":
+                # The MOSS renderer composes each LoRA stack with its layout.
+                # Only historical effective_positive is already compiled.
+                runtime.pop("effective_positive")
         if self.stop_requested:
             raise ComfyAborted("收到停止请求")
         if settings.get("generation_mode") == "img2img":
@@ -891,9 +917,9 @@ class BatchManager:
                 except ValueError as error:
                     raise WorkflowError(str(error)) from error
                 normalized_overrides, _ = self.prompt_rules.normalize_settings(
-                    overrides, model_profile=profile, apply_custom=profile == "krea2",
+                    overrides, model_profile=profile, apply_custom=profile in {"krea2", "moss_image"},
                 )
-                if profile != "krea2":
+                if profile == "anima":
                     if "negative_prompt" in overrides:
                         negative = self.prompt_rules.normalize_fields(
                             {"negative_prompt": overrides["negative_prompt"]}, model_profile=profile
@@ -906,7 +932,7 @@ class BatchManager:
                     normalized_overrides["lora_managed_triggers"] = managed["lora_managed_triggers"]
             settings = validate_settings(normalized_overrides)
             if (regeneration or {}).get("mode") == "content_redraw" and is_krea_random(settings):
-                raise WorkflowError("Krea 2 随机台仅支持按配置整组重抽")
+                raise WorkflowError("当前随机提示词来源仅支持按配置整组重抽")
             v2_workflow = self._uses_v2_workflow()
             if v2_workflow:
                 # Keep queue entries, batch snapshots and history on the v2
@@ -914,7 +940,10 @@ class BatchManager:
                 # with the four deprecated aliases attached.
                 settings = migrate_settings(settings)
             if self.resource_resolver is not None:
-                resolved = await self.resource_resolver(settings, refresh=True)
+                frozen = (regeneration or {}).get("frozen_spectrum")
+                resolved = await self.resource_resolver(settings, refresh=True, **({"frozen_spectrum": frozen} if frozen is not None else {}))
+                if settings["model_profile"] == "moss_image" and (regeneration or {}).get("mode") in {"replay", "prompt_variant"}:
+                    resolved["issues"].extend(changed_frozen_resources(resource_resolution or {}, resolved))
                 if resolved["issues"]:
                     raise WorkflowError("；".join(item["message"] for item in resolved["issues"]))
                 settings = resolved["effective_settings"]
@@ -1075,10 +1104,10 @@ class BatchManager:
         if settings.get("workbench") == "single":
             text = compose_prompt(settings)
             return {"composer_prompt": text, "full_prompt": text, "selected": {}}
+        if settings.get("krea_cast", {}).get("enabled"):
+            sources = self.prepare_cast_sources(settings)
+            return krea_cast.resolve(settings, prompt_seed, sources, draw_session)
         if settings.get("model_profile") == "krea2":
-            if settings.get("krea_cast", {}).get("enabled"):
-                sources = self.prepare_cast_sources(settings)
-                return krea_cast.resolve(settings, prompt_seed, sources, draw_session)
             resolved: dict[str, Any] = {
                 "composer_prompt": "",
                 "full_prompt": "",
@@ -1237,8 +1266,10 @@ class BatchManager:
             for sequence in range(1, settings["count"] + 1):
                 if self.stop_requested:
                     break
+                spectrum_inputs = None
+                frozen = (regeneration or {}).get("frozen_spectrum")
                 if self.resource_resolver is not None:
-                    frozen_check = await self.resource_resolver(settings, refresh=True)
+                    frozen_check = await self.resource_resolver(settings, refresh=True, **({"frozen_spectrum": frozen} if frozen is not None else {}))
                     identities = {item["field"]: (item["name"], item["fingerprint"])
                                   for item in (resource_resolution or {}).get("resources", []) if item.get("fingerprint")}
                     current_identities = {item["field"]: (item["name"], item.get("fingerprint", ""))
@@ -1246,6 +1277,11 @@ class BatchManager:
                     if frozen_check["issues"] or frozen_check["replacements"] or any(current_identities.get(key) != identity for key, identity in identities.items()):
                         detail = "；".join(item["message"] for item in frozen_check["issues"])
                         raise WorkflowError("入队后资源已变化，请重新提交任务：" + (detail or "已冻结的模型不可用或文件已变化"))
+                    spectrum_inputs = frozen_check.get("spectrum_inputs")
+                if settings.get("spectrum_enabled") and spectrum_inputs is None:
+                    from .moss_workflow import spectrum_parameters
+                    inventory = await self.comfy.resource_inventory()
+                    spectrum_inputs = spectrum_parameters((inventory.get("node_inputs") or {}).get("SpectrumMOSSImageAdaptive"), frozen)
                 # 固定提示词种子可复现整批抽选顺序，每张仍保留原本的种子取值。
                 sample_seed = seeds["sample_seed"] if seeds else secrets.randbelow(MAX_SAMPLE_SEED + 1)
                 prompt_seed = (
@@ -1277,13 +1313,13 @@ class BatchManager:
                         resolved["composer_prompt"],
                         "positive",
                         protected_lora_words=protected,
-                        model_profile=settings["model_profile"], apply_custom=settings["model_profile"] != "krea2",
+                        model_profile=settings["model_profile"], apply_custom=settings["model_profile"] == "anima",
                     )
                     full_prompt, _ = self.prompt_rules.normalize_text(
                         resolved["full_prompt"],
                         "positive",
                         protected_lora_words=protected,
-                        model_profile=settings["model_profile"], apply_custom=settings["model_profile"] != "krea2",
+                        model_profile=settings["model_profile"], apply_custom=settings["model_profile"] == "anima",
                     )
                     selected = copy.deepcopy(resolved["selected"])
                     for entries in selected.values():
@@ -1330,10 +1366,16 @@ class BatchManager:
                     ),
                     **({"single_runtime": single_runtime} if single_runtime is not None else {}),
                     **({"execution_nonce": execution_context["execution_nonce"]} if execution_context is not None else {}),
+                    **({"spectrum_inputs": spectrum_inputs} if spectrum_inputs is not None else {}),
                     **({"resolved_resources": True} if self.resource_resolver is not None else {}),
                 )
+                if single_runtime is not None and settings["model_profile"] == "moss_image":
+                    compiled = payload["extra_data"]["extra_pnginfo"]["anima_random_webui"]["single_runtime"]
+                    single_runtime = {**single_runtime, "effective_positive": copy.deepcopy(compiled["effective_positive"])}
                 if execution_context is not None:
                     metadata = payload.setdefault("extra_data", {}).setdefault("extra_pnginfo", {}).setdefault("anima_random_webui", {})
+                    if settings["model_profile"] == "moss_image":
+                        execution_context["moss_sampling"] = metadata["execution_context"]["moss_sampling"]
                     metadata["execution_context"] = copy.deepcopy(execution_context)
                     self.state["execution_context"] = copy.deepcopy(execution_context)
                 if lora_runtime:
@@ -1373,7 +1415,7 @@ class BatchManager:
                     active_pipeline = settings["single"]["dual"]["second_pipeline"] if settings.get("base_mode") == "dual_sampler" else settings["single"]["normal_pipeline"]
                 if single_runtime:
                     positive = single_runtime["effective_positive"][active_pipeline]
-                elif lora_runtime or settings["krea_cast"]["enabled"]:
+                elif lora_runtime or settings["krea_cast"]["enabled"] or settings["model_profile"] == "moss_image":
                     # These paths submit the exact resolved text to the encoder. External
                     # Comfy nodes may report unrelated prompt metadata in their history.
                     positive = frozen_positive or resolved["full_prompt"]
@@ -1763,7 +1805,7 @@ class BatchManager:
         if mode == "settings_reroll":
             return self._resolve_prompt(settings, prompt_seed, draw_session=draw_session)
         if is_krea_random(settings):
-            raise WorkflowError("Krea 2 随机台仅支持按配置整组重抽")
+            raise WorkflowError("当前随机提示词来源仅支持按配置整组重抽")
         if not self.catalog:
             raise WorkflowError("当前提示词目录不可用，无法重新抽取内容")
         restored, issues = resolve_history_selection(fixed_selection, settings, self.catalog)
@@ -1783,10 +1825,17 @@ class BatchManager:
         for section in PROMPT_SECTIONS:
             if section not in redraw_sections:
                 redraw_settings[f"random_{section}"] = False
+        moss_draw = uses_moss_tag_pool(settings) and settings["random_character"]
         for section, entries in fixed_selection.items():
+            if moss_draw:
+                for entry in entries:
+                    entry["prompt"] = ", ".join(part for part in split_prompt(entry["prompt"])
+                                                if normalize_text(part) not in MOSS_PERSON_TAGS)
             redraw_settings[f"fixed_{section}"] = ", ".join(item["prompt"] for item in entries)
         resolved = self.catalog.resolve_prompt(redraw_settings, prompt_seed, draw_session=draw_session,
-                                               previous_orders=previous_orders)
+                                               previous_orders=previous_orders,
+                                               **({"preserved_characters": fixed_selection["character"]}
+                                                  if moss_draw and "character" in fixed_selection else {}))
         merged = copy.deepcopy(resolved["selected"])
         for section, entries in fixed_selection.items():
             merged[section] = copy.deepcopy(entries)

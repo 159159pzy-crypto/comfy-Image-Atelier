@@ -1,5 +1,7 @@
 # 依赖说明
 
+MOSS-Image 的 Base 和 SFT 使用同一份 Qwen3.5 编码器与 FLUX.2 小 VAE。启动器为两个主权重分别校验 SHA-256，记录共享依赖。MOSS 需要原生支持 `CLIPLoader(type=moss_image)`、FLUX.2 latent 和跳层引导的 ComfyUI。普通采样和 bicubic 双采可以直接使用，首轮 Spectrum 加速按需安装，选择 Sesqui 潜空间放大时额外准备 Flux2 格式的权重。[模型清单](../launcher/manifests/model-manifest.json) · [运行时清单](../launcher/manifests/launcher-manifest.json)
+
 安装器支持 [SesquiLSR](https://github.com/LoganBooker/SesquiLSR)、[Forbidden Vision](https://github.com/luxdelux7/ComfyUI-Forbidden-Vision)、[RES4LYF](https://github.com/ClownsharkBatwing/RES4LYF)、[NVIDIA RTX VSR Pro](https://github.com/whmc76/ComfyUI-NVIDIA-RTX-VSR-Pro) 和 [DLSS5-Comfyui](https://github.com/storyAura/DLSS5-Comfyui)。依赖以工作台实际提交的图为准；原始工作流专用的自动补全、订阅管理和图像选择器不作为本项目必装项。新建 Anima 环境默认准备基础三件套与 Sesqui；SeedVR2、脸部细化等增强功能按需选装。当前集成脸部节点使用检测与分割模型，独立神经校正器不列入默认组。
 
 SeedVR2 使用 ComfyUI 原生节点，提供 3B INT8 与 7B Sharp INT8 两个选装变体，VAE 按内容去重并兼容上游另名。像素高清的 Remacri 和 AnimeSharp 也由模型清单管理。模型大小、SHA-256、固定来源提交、署名及许可见 `launcher/manifests/model-manifest.json`；官方下载校验与实际功能就绪分开判断。完整功能准备会补齐插件与运行库，单独下载模型不会隐式安装插件。

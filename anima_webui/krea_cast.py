@@ -454,7 +454,8 @@ def apply_motif_rules(sources: dict[str, list] | None, settings: dict, rules: An
     protected = settings.get("lora_managed_triggers", [])
     normalized = []
     for item in sources["motif"]:
-        effective, _ = rules.normalize_text(item["text"], "positive", model_profile="krea2", protected_lora_words=protected)
+        effective, _ = rules.normalize_text(item["text"], "positive", model_profile=settings.get("model_profile", "krea2"),
+                                            protected_lora_words=protected)
         validate_template(effective)
         normalized.append({**item, "effective_text": effective})
     cast = settings["krea_cast"]

@@ -15,7 +15,8 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/styles.css?v=20261127-three-cards">
-  <link rel="stylesheet" href="/static/single-layout.css?v=20261024-motion">
+  <link rel="stylesheet" href="/static/single-layout.css?v=20261127-prompt-layout">
+  <link rel="stylesheet" href="/static/moss-layout.css?v=20261127-model-spacing">
   <link rel="stylesheet" href="/static/single-details.css?v=20261024-motion">
   <link rel="stylesheet" href="/static/history-detail.css?v=20261120-sharp-detail">
   <link rel="stylesheet" href="/static/history-filters.css?v=20261115-filter-window">
@@ -84,6 +85,7 @@
         </details>
 
         <section id="randomPromptControls" class="control-section" data-random-only>
+          <label id="mossSourceField" class="field" hidden><span>MOSS 随机提示词来源</span><select id="mossPromptSource"><option value="anima_tags">Anima 标签池</option><option value="krea_cards">Krea 人物、服装与母题</option></select></label>
           <div class="section-heading"><h2>提示词池</h2><span id="poolOverview">0 项已选</span></div>
           <div id="kreaCastControls" hidden>
             <div id="kreaCastAxes" class="dimension-list"></div>
@@ -135,8 +137,13 @@
             <label class="field"><span>模型档案</span><select id="model_profile">
               <option value="anima">Anima</option>
               <option value="krea2">Krea 2</option>
+              <option value="moss_image">MOSS-Image</option>
             </select></label>
             <p id="modelProfileHint" class="field-hint">选择当前档案兼容的模型；缺失时自动选择可用模型。</p>
+            <div id="mossModelControls" class="parameter-grid" hidden>
+              <label class="field"><span>MOSS 权重版本</span><select id="mossVariant"><option value="sft">SFT</option><option value="base">Base</option></select></label>
+              <label class="switch-row"><span>Spectrum 加速</span><input id="mossSpectrum" type="checkbox"></label>
+            </div>
             <label class="field"><span>主模型</span><select id="model_name"><option value="">正在读取模型...</option></select></label>
             <div class="parameter-grid compact-parameter-grid">
               <label class="field"><span>文本编码器 / CLIP</span><select id="clip_name"><option value="">正在读取模型...</option></select></label>
@@ -713,7 +720,7 @@
         <section id="lmFilters" class="lm-filters" aria-label="筛选 LoRA" hidden>
         <div class="lm-filter-heading"><strong>筛选</strong><button id="lmClearFilters" class="lm-text-button" type="button">清除筛选</button></div>
         <div class="lm-filter-fields">
-        <label><span>模型范围</span><select id="lmProfile"><option value="current">当前模型</option><option value="all">全部模型</option><option value="anima">Anima</option><option value="krea2">Krea 2</option></select></label>
+        <label><span>模型范围</span><select id="lmProfile"><option value="current">当前模型</option><option value="all">全部模型</option><option value="anima">Anima</option><option value="krea2">Krea 2</option><option value="moss_image">MOSS-Image</option></select></label>
         <label><span>基础模型</span><select id="lmBaseModelFilter"><option value="">全部基础模型</option></select></label>
         <label><span>预览</span><select id="lmPreviewFilter"><option value="">全部预览状态</option><option value="true">有预览</option><option value="false">无预览</option></select></label>
         <label><span>人物绑定</span><select id="lmBoundFilter"><option value="">全部绑定状态</option><option value="true">已绑定人物</option><option value="false">未绑定人物</option></select></label>
@@ -937,30 +944,31 @@
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="/static/request-state.js?v=20261107-mutation-context" defer></script>
   <script src="/static/motion.js?v=20261024-motion" defer></script>
-  <script src="/static/workbench-parameters.js?v=20261127-krea-cast" defer></script>
+  <script src="/static/workbench-parameters.js?v=20261127-moss" defer></script>
   <script src="/static/artwork-thumbnails.js?v=20261114-thumbnail-recovery" defer></script>
   <script src="/static/detail-image-intent.js?v=20261120-sharp-detail" defer></script>
-  <script src="/static/single-layout.js?v=20261114-thumbnail-recovery" defer></script>
+  <script src="/static/single-layout.js?v=20261127-prompt-layout" defer></script>
   <script src="/static/single-gallery.js?v=20261120-detail-image" defer></script>
-  <script src="/static/shared-favorites.js?v=20261127-krea-cast" defer></script>
-  <script src="/static/prompt-reverse.js?v=20261120-reverse-reference" defer></script>
-  <script src="/static/prompt-assistant.js?v=20261120-purpose" defer></script>
-  <script src="/static/single-workbench.js?v=20261127-krea-cast" defer></script>
-  <script src="/static/single-input.js?v=20261028-remove-artwork-management" defer></script>
+  <script src="/static/shared-favorites.js?v=20261127-moss" defer></script>
+  <script src="/static/prompt-reverse.js?v=20261127-moss" defer></script>
+  <script src="/static/prompt-assistant.js?v=20261127-moss" defer></script>
+  <script src="/static/single-workbench.js?v=20261127-prompt-layout" defer></script>
+  <script src="/static/single-input.js?v=20261127-moss" defer></script>
+  <script src="/static/moss-workbench.js?v=20261127-layout-preview" defer></script>
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
-  <script src="/static/single-details.js?v=20261120-detail-image" defer></script>
-  <script src="/static/krea-pool.js?v=20261127-three-cards" defer></script>
-  <script src="/static/krea-cast.js?v=20261127-three-cards" defer></script>
+  <script src="/static/single-details.js?v=20261127-moss" defer></script>
+  <script src="/static/krea-pool.js?v=20261127-moss" defer></script>
+  <script src="/static/krea-cast.js?v=20261127-drawn-people" defer></script>
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filters.js?v=20261115-filter-window" defer></script>
   <script src="/static/artwork-favorites.js?v=20261114-thumbnail-recovery" defer></script>
   <script src="/static/detail-actions.js?v=20261027-history-polish" defer></script>
-  <script src="/static/lora-manager.js?v=20261112-preview-retry" defer></script>
+  <script src="/static/lora-manager.js?v=20261127-moss" defer></script>
   <script src="/static/pool-browser.js?v=20261107-binding" defer></script>
-  <script src="/static/resource-resolution.js?v=20261127-three-cards" defer></script>
+  <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
-  <script src="/static/style-preset-manager.js?v=20261115-presets-favorites" defer></script>
-  <script src="/static/app.js?v=20261127-three-cards" defer></script>
+  <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
+  <script src="/static/app.js?v=20261127-drawn-people" defer></script>
 </body>
 </html>

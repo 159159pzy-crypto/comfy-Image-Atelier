@@ -52,7 +52,8 @@ public static class SetupModelSelection
         return MandatoryModels(models, profiles, plan.SelectedProfile).Where(model => !required.Contains(model.Id)).ToArray();
     }
 
-    public static ImmutableArray<SetupModelChoice> Choices(ModelManifest models, ModelProfilesManifest profiles, string profile, bool includeBase = false)
+    public static ImmutableArray<SetupModelChoice> Choices(ModelManifest models, ModelProfilesManifest profiles, string profile,
+        bool includeBase = false, IEnumerable<string>? selectedModelIds = null)
     {
         var required = (includeBase ? [] : profiles.RequiredModels(models, profile).Select(model => model.Id)).ToHashSet(StringComparer.Ordinal);
         var byId = models.Models.ToDictionary(model => model.Id, StringComparer.Ordinal);
@@ -69,10 +70,23 @@ public static class SetupModelSelection
             Add("seedvr2-7b", "SeedVR2 7B Sharp INT8", "可选的 7B Sharp 模型，与 3B 共用 VAE；安装后可在工作台选择。", ["seedvr2-7b-sharp", "seedvr2-vae"]);
         Add("pixel_hires", "4x AnimeSharp 通用放大模型", "准备可选的像素放大模型下载；工作台默认模型和生成参数保持不变。", ["pixel-animesharp"]);
         if (profile != "krea2") Add("krea2", "Krea 2 图像生成", "Krea 2 Turbo 与文本编码器，共用基础 Qwen VAE。", ["krea2-turbo", "qwen3vl-krea2", "qwen-vae"]);
+        if (profile != "moss_image") Add("moss-sft", "MOSS-Image SFT", "适合场景描述与文字布局，与 Base 共用编码器和 VAE。", ["moss-sft", "moss-text", "moss-vae"]);
+        Add("moss-base", "MOSS-Image Base", "基础权重，与 SFT 共用编码器和 VAE。", ["moss-base", "moss-text", "moss-vae"]);
+        choices.Add(new("spectrum", "MOSS Spectrum 加速", "在 MOSS 首轮采样启用可选的加速节点。", [SetupFeatures.Prefix + "spectrum"], 0));
         Add("face-refine", "脸部细化默认模型", "集成脸部细化使用的人脸检测与分割模型。", ["forbidden-vision-detect", "forbidden-vision-segment"]);
         foreach (var model in models.Models.Where(model => model.Category == "wd_taggers").OrderByDescending(model => model.Recommended))
             Add(model.Id, "本地反推 · " + model.Name, "从图片提取标签；各反推模型可独立选择。", [model.Id], model.Recommended);
-        if (includeBase || profile == "krea2") choices.Add(new("sesqui", "Sesqui 潜变量处理", "用于双采样中间处理或 Sesqui 潜空间放大。", [SetupFeatures.Prefix + "sesqui"], SesquiRuntimePreparation.Weight.Size));
+        var selectedIds = (selectedModelIds ?? []).ToHashSet(StringComparer.Ordinal);
+        var moss = profile == "moss_image" || selectedIds.Overlaps(["moss-base", "moss-sft"]);
+        if (includeBase || profile != "anima")
+        {
+            var wan = profile != "moss_image" || selectedIds.Contains("krea2-turbo");
+            choices.Add(new("sesqui", "Sesqui 潜变量处理", "用于双采样中间处理或 Sesqui 潜空间放大。MOSS 使用 Flux2 适配器，Anima 和 Krea 2 使用 Wan 2.1。",
+                [SetupFeatures.Prefix + "sesqui"], (moss ? SesquiRuntimePreparation.Flux2.Size : 0) + (wan ? SesquiRuntimePreparation.Weight.Size : 0)));
+        }
+        else if (moss)
+            choices.Add(new(SetupFeatures.MossSesqui, "MOSS 双采样 · Sesqui", "为所选的 MOSS 模型准备 Flux2 适配器。普通采样与双三次插值可直接使用。",
+                [SetupFeatures.Prefix + "sesqui"], SesquiRuntimePreparation.Flux2.Size));
         choices.Add(new("nvidia", "N 卡 VSR", "独立准备 VSR 节点与 VFX 运行库，支持情况在检查时确认。", [SetupFeatures.Prefix + "nvidia"], 0));
         choices.Add(new("dlss", "DLSS", "独立准备 DLSS 节点与当前显卡对应运行库。", [SetupFeatures.Prefix + "dlss"], 0));
         choices.Add(new("prompt-assistant", "提示词助手", "需要重写或视觉反推时安装对应节点。", [SetupFeatures.Prefix + "prompt-assistant"], 0));
@@ -92,6 +106,8 @@ public static class SetupModelSelection
                 .SelectMany(item => item.ModelIds).ToArray();
             ids.ExceptWith(choice.ModelIds);
             ids.UnionWith(retained);
+            if (available.Any(item => item.Id == SetupFeatures.MossSesqui) && !ids.Overlaps(["moss-base", "moss-sft"]))
+                ids.Remove(SetupFeatures.Prefix + "sesqui");
         }
         return ids.Order(StringComparer.Ordinal).ToArray();
     }
@@ -101,6 +117,7 @@ public static class SetupModelSelection
     {
         var ids = modelIds.ToHashSet(StringComparer.Ordinal);
         if (ids.Overlaps(["seedvr2-model", "seedvr2-7b-sharp"])) ids.Add("seedvr2-vae");
+        if (ids.Overlaps(["moss-base", "moss-sft"])) ids.UnionWith(["moss-text", "moss-vae"]);
         return ids.Order(StringComparer.Ordinal).ToArray();
     }
 

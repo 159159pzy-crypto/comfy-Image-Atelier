@@ -72,10 +72,6 @@ function initializeSingleLayout() {
   mark(document.getElementById("singleProcessedSection"), "processed", 20, "prompt", true);
   mark(document.getElementById("singleDlssSection"), "dlss", 28, "repair");
   mark(document.getElementById("singleCompatibilitySection"), "compatibility", 41, "more", true);
-  for (const name of ["prefix", "positive_prompt", "suffix"]) {
-    document.getElementById(`single_${name}`)?.closest("label")?.classList.add(`single-prompt-${name}`);
-  }
-  document.getElementById("singleNegative")?.closest("label")?.classList.add("single-prompt-negative");
 
   for (const [name, enabledId] of [
     ["pixel_hires", "pixel_hires_enabled"], ["latent", "latent_upscale_enabled"], ["post_sampler", "latent_second_sampler_enabled"],

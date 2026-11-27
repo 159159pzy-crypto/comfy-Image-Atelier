@@ -20,6 +20,7 @@ from .async_utils import serialized_mutation
 from .comfy import ComfyError, ComfyMetadataPendingError
 from .http_security import strict_json_loads
 from .lora_triggers import normalize_trigger_words
+from .model_profiles import MODEL_PROFILE_IDS
 from .persistence import StorageProtection
 from .resource_classification import _absolute_path, _path_key, classify_base_model
 from .workflow import MAX_LORA_STRENGTH, MIN_LORA_STRENGTH, WorkflowError, normalize_lora_path
@@ -336,7 +337,7 @@ class LoraLibraryService:
             resource_id = saved_matches[0][0] if len(saved_matches) == 1 else "lora_" + hashlib.sha256(path_key.encode()).hexdigest()[:24]
             local = saved.get(resource_id, {})
             words = (raw.get("civitai") or {}).get("trainedWords", [])
-            words, overridden = self.trigger_store.effective(filename, words, profile if profile in {"anima", "krea2"} else "anima")
+            words, overridden = self.trigger_store.effective(filename, words, profile if profile in MODEL_PROFILE_IDS else "anima")
             preview = str(raw.get("preview_url") or "")
             result.append({"id": resource_id, "name": normalize_lora_path(filename), "filename": filename,
                            "normalized_path": normalize_lora_path(filename), "file_path": path, "root": root,
@@ -403,7 +404,7 @@ class LoraLibraryService:
                 return False
             raise WorkflowError(f"{key} 必须是布尔值")
         profile = params.get("model_profile", "all")
-        if not isinstance(profile, str) or profile not in {"all", "anima", "krea2"}:
+        if not isinstance(profile, str) or (profile != "all" and profile not in MODEL_PROFILE_IDS):
             raise WorkflowError("模型档案无效")
         items = await self.inventory(refresh=boolean("refresh") is True, model_profile=profile, allow_cached=True)
         connection = self._connection_state()

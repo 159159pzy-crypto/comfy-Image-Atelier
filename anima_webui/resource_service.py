@@ -5,6 +5,7 @@ import copy
 from typing import Any
 
 from .comfy import ComfyError
+from .model_profiles import MODEL_PROFILE_IDS
 from .resource_resolution import build_resource_catalog, resolve_resources
 
 
@@ -14,12 +15,17 @@ class ResourceService:
         self.usage_store = usage_store
 
     async def inventory(self, *, refresh: bool = False, modules: list[str] | None = None) -> dict[str, Any]:
-        inventory = copy.deepcopy(await self.client.resource_inventory())
+        classification_error = None
         try:
             classified = await self.client.resource_classifications("models", refresh=refresh)
         except ComfyError as error:
             classified = {"items": [], "source": "unavailable", "manager_url": ""}
-            inventory["classification_error"] = str(error)
+            classification_error = str(error)
+        # A live classification refresh invalidates the client's cached
+        # object_info. Read the loader choices and node schemas afterwards.
+        inventory = copy.deepcopy(await self.client.resource_inventory())
+        if classification_error is not None:
+            inventory["classification_error"] = classification_error
         inventory["model_items"] = copy.deepcopy(classified["items"])
         inventory["source"] = classified.get("source", "")
         inventory["manager_url"] = classified.get("manager_url", "")
@@ -39,7 +45,7 @@ class ResourceService:
         catalog = inventory["resource_catalog"]
         inventory["profile_models"] = {
             profile: [item["name"] for item in catalog if f"{profile}.model" in item.get("roles", [])]
-            for profile in ("anima", "krea2")
+            for profile in MODEL_PROFILE_IDS
         }
         # Extended clients use the identified roles rather than the historic
         # filename heuristic. Keep compact legacy inventories usable in embeds.
@@ -49,5 +55,5 @@ class ResourceService:
         return inventory
 
     @staticmethod
-    def resolve(settings: dict[str, Any], inventory: dict[str, Any]) -> dict[str, Any]:
-        return resolve_resources(settings, inventory)
+    def resolve(settings: dict[str, Any], inventory: dict[str, Any], *, frozen_spectrum: dict | None = None) -> dict[str, Any]:
+        return resolve_resources(settings, inventory, frozen_spectrum=frozen_spectrum)

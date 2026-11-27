@@ -109,7 +109,7 @@ public static class DownloadOwnerRecovery
             optional = frozen.ModelIds.Where(id => !required.Contains(id)).ToArray();
         }
         if (frozen.ResourcePolicyVersion > 0)
-            optional = optional.Concat(frozen.Features.Where(feature => feature is "nvidia" or "dlss" or "prompt-assistant" || feature == "sesqui" && !frozen.Fresh)
+            optional = optional.Concat(frozen.Features.Where(feature => SetupFeatures.IsRuntimeOption(feature) && (feature != "sesqui" || !frozen.Fresh))
                 .Select(feature => SetupFeatures.Prefix + feature)).Distinct(StringComparer.Ordinal).ToArray();
         var setup = sameSetup ? DownloadTaskIdentity.Copy(savedSetup!) : new SetupRecord { AssistantStatus = AssistantSetupStatus.Pending };
         setup.InstallationOwnerId = owner.Id;

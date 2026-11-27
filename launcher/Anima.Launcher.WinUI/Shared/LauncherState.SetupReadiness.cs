@@ -57,9 +57,7 @@ internal sealed partial class LauncherState
         SetupServicesReached = true;
         using var readiness = new SetupRuntimeReadiness();
         var features = plan is { ResourcePolicyVersion: > 0 }
-            ? SetupFeatures.Resolve(plan.Fresh, selectedIds.Concat(plan.Features
-                .Where(feature => feature is "sesqui" or "nvidia" or "dlss" or "prompt-assistant")
-                .Select(feature => SetupFeatures.Prefix + feature)).Except(Setup.SkippedOptionalModelIds), Config.SelectedProfile)
+            ? ResourceInventoryPresentation.FeaturesForPlan(plan, Program.Runtime, Setup.SkippedOptionalModelIds, selectedIds)
             : null;
         var report = await readiness.CheckAsync(Config, Program.Runtime, OperationModels, OperationProfiles, selectedIds, ct, AppendLog,
             InstallationPlanner.ResolveRuntimeRoot(Config, Program.StateDir), features,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,23 @@ MAX_HEADER_BYTES = 32 * 1024 * 1024
 MAX_TENSORS = 200_000
 KINDS = {"models": "diffusion_models", "clips": "text_encoders", "vaes": "vae", "upscale_models": "upscale_models"}
 _FILE_CACHE: dict[tuple[str, str], tuple[tuple, dict[str, Any]]] = {}
+MOSS_MODEL_DIGESTS = {
+    "b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f": "sft",
+    "f601c1e1161915fb3fea003da0c1782e374dd960fbb3978bc0e4e3fa1f2d8e6f": "base",
+}
+MOSS_QUANTIZED_BYTES = 5413698958
+
+
+@lru_cache(maxsize=32)
+def _moss_variant(path: Path, identity: tuple) -> str | None:
+    # The two published quantized weights have identical header, architecture
+    # and size. Only the content digest (or an explicit user role) distinguishes them.
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    stat = path.stat()
+    if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) != identity:
+        raise ValueError("校验期间 MOSS 权重发生变化，请刷新重试")
+    return MOSS_MODEL_DIGESTS.get(digest)
 
 
 def read_header(path: str | Path) -> tuple[dict[str, Any], str]:
@@ -84,12 +102,20 @@ def recognize_header(header: dict[str, Any], kind: str, *, _cross_check: bool = 
             roles = ["anima.model"]
         elif "txtfusion.projector.weight" in values and "first.weight" in values and "blocks.0.attn.wq.weight" in values:
             roles = ["krea2.model"]
+        elif (shape("layers.0.proj.qkv.weight") == [9216, 3072]
+              and shape("text_embedder.blocks.0.qkv.weight") == [9216, 3072]
+              and shape("text_embedder.blocks.1.q_norm.weight") == [128]):
+            roles = ["moss_image.model"]
         elif ("blocks.31.mlp.all.proj_in_gate.weight" in values or "blocks.35.mlp.all.proj_in_gate.weight" in values
               or shape("blocks.35.mlp.vid.proj_out.weight")[:1] == [3072]):
             roles = ["seedvr2.model"]
         else:
             known_other = any(key in values for key in ("input_blocks.0.0.weight", "double_blocks.0.img_attn.qkv.weight", "head.modulation"))
     elif kind == "clips":
+        if (shape("model.language_model.embed_tokens.weight") == [248320, 4096]
+                and shape("model.language_model.layers.0.linear_attn.A_log") == [32]
+                and shape("model.language_model.layers.3.self_attn.q_norm.weight") == [256]):
+            return ["moss_image.clip"], "recognized"
         if "model.visual.deepstack_merger_list.0.norm.weight" in values:
             if shape("model.visual.merger.linear_fc2.weight")[:1] == [2560]:
                 roles = ["krea2.clip"]
@@ -103,7 +129,11 @@ def recognize_header(header: dict[str, Any], kind: str, *, _cross_check: bool = 
         else:
             known_other = any(key in values for key in ("text_model.encoder.layers.0.mlp.fc1.weight", "encoder.block.0.layer.0.SelfAttention.k.weight"))
     elif kind == "vaes":
-        if "decoder.up_blocks.2.upsamplers.0.upscale_conv.weight" in values:
+        if (shape("bn.running_mean") == [128] and shape("bn.running_var") == [128]
+                and shape("post_quant_conv.weight") == [32, 32, 1, 1]
+                and shape("decoder.conv_in.weight")[1:] == [32, 3, 3]):
+            roles = ["moss_image.vae"]
+        elif "decoder.up_blocks.2.upsamplers.0.upscale_conv.weight" in values:
             roles = ["seedvr2.vae"]
         elif "decoder.middle.0.residual.0.gamma" in values:
             # Wan 2.2/Qwen Image 2.1 use different latent channels/scale.
@@ -133,6 +163,14 @@ def inspect_file(kind: str, name: str, path: str | Path) -> dict[str, Any]:
         if Path(path).suffix.casefold() in {".safetensors", ".sft"}:
             header, item["fingerprint"] = read_header(path)
             item["roles"], item["status"] = recognize_header(header, kind)
+            if item["roles"] == ["moss_image.model"]:
+                actual = Path(path).resolve()
+                stat = actual.stat()
+                if stat.st_size == MOSS_QUANTIZED_BYTES:
+                    identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                    variant = _moss_variant(actual, identity)
+                    if variant:
+                        item["roles"].append("moss_image." + variant)
         else:
             item["fingerprint"] = file_fingerprint(path)
             item["source"] = "loader" if kind == "upscale_models" else "file"

@@ -259,6 +259,11 @@
                         <Button x:Name="StopSetupServicesButton" AutomationProperties.AutomationId="SetupStopStarted" Content="停止本次启动的服务" Click="StopSetupServices_Click" />
                         <Button x:Name="RepairSetupButton" AutomationProperties.AutomationId="SetupRepair" Content="返回环境检查" Click="RepairSetup_Click" />
                         <Button x:Name="SetupLogDirectoryButton" Content="打开日志目录" Click="OpenLogDirectory_Click" />
+                        <ComboBox x:Name="SmokeModel" Header="试生成模型" SelectedIndex="0">
+                            <ComboBoxItem Content="当前模型档案" />
+                            <ComboBoxItem Content="MOSS-Image SFT" Tag="sft" />
+                            <ComboBoxItem Content="MOSS-Image Base" Tag="base" />
+                        </ComboBox>
                         <Button x:Name="SmokeButton" AutomationProperties.AutomationId="SetupSmoke" Content="试生成一张 512 × 512 图片" Click="Smoke_Click" />
                         <Image x:Name="SmokePreview" AutomationProperties.AutomationId="SetupSmokePreview" MaxWidth="256" MaxHeight="256" HorizontalAlignment="Left" ImageOpened="SmokePreview_Opened" ImageFailed="SmokePreview_Failed" />
                         <TextBlock x:Name="SmokeResult" AutomationProperties.AutomationId="SetupSmokeResult" IsTextSelectionEnabled="True" TextWrapping="Wrap" />

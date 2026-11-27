@@ -66,7 +66,7 @@ public sealed class LauncherConfig
         if (SchemaVersion != 1) throw new InvalidDataException("不支持此配置版本，请使用对应版本的启动器。");
         if (ExternalEnvironmentMode is not (null or "readOnly" or "repair"))
             throw new InvalidDataException("无法识别此环境的连接方式，请重新检查导入设置。");
-        if (SelectedProfile is not ("anima" or "krea2")) throw new InvalidDataException("请选择 Anima 或 Krea 2 模型档案。");
+        if (SelectedProfile is not ("anima" or "krea2" or "moss_image")) throw new InvalidDataException("请选择有效的图像模型档案。");
         NetworkPolicySnapshot.ValidateSettings(NetworkMode, ProxyAddress);
         if (ComfyPort is < 1024 or > 65535 || WebPort is < 1024 or > 65535 || ComfyPort == WebPort) throw new InvalidDataException("端口需为 1024–65535 的两个不同值。");
         foreach (var url in new[] { GitMirror, ModelMirror, PipIndex, CustomRepository }.Where(x => x.Length > 0)) Safety.Https(url.Replace("{url}", "https://github.com/example/repo.git"));
@@ -100,6 +100,8 @@ public sealed record ModelFile(string Path, long Size, string Sha256, string[] U
 }
 public sealed record RuntimeManifest(int SchemaVersion, string Version, string Validation, Repository Comfy, string PythonVersion, string TorchVersion, string TorchVisionVersion, string TorchAudioVersion, string TorchIndex, Artifact[] Tools, Repository[] Nodes, Artifact[] TorchWheels, string[] PythonConstraints, string Sam2Commit)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MossSesqui { get; init; }
     public PythonRuntimeArtifact? PythonRuntime { get; init; }
 }
 public sealed record ModelItem(string Id, string Name, string Group, string Category, string RelativePath, string[] Aliases, long Size, string Sha256, string[] Urls, string License, string LicenseUrl)

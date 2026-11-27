@@ -5,7 +5,7 @@
   "comfy": {
     "id": "ComfyUI",
     "url": "https://github.com/Comfy-Org/ComfyUI.git",
-    "commit": "c9602625e445e9ee37d3ac6faf5ea9ec1e0de87e",
+    "commit": "989d93d0d968e704c589ce0146bb18c77f6b50cc",
     "requiredClasses": [
       "CLIPLoader",
       "CLIPTextEncode",
@@ -229,6 +229,14 @@
       "requiredClasses": [
         "DLSS5NeuralRender"
       ]
+    },
+    {
+      "id": "comfyui-spectrum-moss",
+      "url": "https://github.com/Rkkss/ComfyUI-Spectrum-MOSS.git",
+      "commit": "d3f7e243ea2db6cc3ff26f42b935b167f938b599",
+      "requiredClasses": [
+        "SpectrumMOSSImageAdaptive"
+      ]
     }
   ],
   "torchWheels": [
@@ -278,10 +286,10 @@
     "cloudpickle==3.1.2",
     "color-matcher==0.6.0",
     "colorama==0.4.6",
-    "comfy-aimdo==0.4.10",
+    "comfy-aimdo==0.6.0",
     "comfy-angle==0.1.1",
-    "comfy-kitchen==0.2.22",
-    "comfyui-embedded-docs==0.5.8",
+    "comfy-kitchen==0.2.41",
+    "comfyui-embedded-docs==0.5.16",
     "comfyui-workflow-templates-core==0.3.275",
     "comfyui-workflow-templates-json==0.1.9",
     "comfyui-workflow-templates-media-api==0.3.84",
@@ -289,8 +297,8 @@
     "comfyui-workflow-templates-media-image==0.3.160",
     "comfyui-workflow-templates-media-other==0.3.229",
     "comfyui-workflow-templates-media-video==0.3.101",
-    "comfyui_frontend_package==1.45.21",
-    "comfyui_workflow_templates==0.11.12",
+    "comfyui_frontend_package==1.58.5",
+    "comfyui_workflow_templates==0.11.105",
     "contourpy==1.3.3",
     "cycler==0.12.1",
     "ddt==1.7.2",

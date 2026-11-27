@@ -48,6 +48,8 @@
                                         <MenuFlyoutItem Text="完整哈希检查" Click="HashScan_Click" />
                                         <MenuFlyoutSeparator />
                                         <MenuFlyoutItem Text="生成一张测试图" Click="TestImage_Click" />
+                                        <MenuFlyoutItem Text="试生成 MOSS-Image SFT" Tag="sft" Click="TestImage_Click" />
+                                        <MenuFlyoutItem Text="试生成 MOSS-Image Base" Tag="base" Click="TestImage_Click" />
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>

@@ -79,8 +79,8 @@ public static class DownloadSourceTests
         if (manifest is not null)
         {
             var mapped = manifest.Models.Where(model => model.ModelScope is not null).ToArray();
-            Check(mapped.Length == 7 && mapped.All(model => model.CanDownload && model.ModelScope!.Revision != model.Revision),
-                "all seven verified base and optional models have independent ModelScope mappings");
+            Check(mapped.Length == 11 && mapped.All(model => model.CanDownload && model.ModelScope!.Revision != model.Revision),
+                "base and optional models including the four MOSS files have independent ModelScope mappings");
             foreach (var model in mapped) model.ModelScope!.Validate();
         }
 

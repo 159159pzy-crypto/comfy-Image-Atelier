@@ -1000,10 +1000,10 @@ internal sealed partial class LauncherState : IDisposable
 
     public Uri? TestImageUrl { get; private set; }
     public bool BrowserOpenPending { get; private set; }
-    public async Task TestGenerationAsync(CancellationToken ct)
+    public async Task TestGenerationAsync(CancellationToken ct, string? mossVariant = null)
     {
         TestImageUrl = null;
-        TestImageUrl = await WorkbenchTestGeneration.RunAsync(Config, SetStatus, ct);
+        TestImageUrl = await WorkbenchTestGeneration.RunAsync(Config, SetStatus, ct, mossVariant);
         SetStatus("试生成成功，已保存一张 512 × 512 图片。");
         if (!SetupActive) OpenWorkbenchInBrowser(TestImageUrl.ToString());
     }

@@ -168,7 +168,7 @@ async function loadKreaPromptPool({ page = kreaPoolPage, throwOnError = false } 
 }
 function renderKreaPromptPool() {
   const enabled = currentProfile() === "krea2", selected = new Set(kreaPromptPoolSelection), selectedCount = kreaSelectedCount();
-  ui.animaPromptPoolControls.hidden = enabled;
+  ui.animaPromptPoolControls.hidden = enabled || typeof kreaCastActive === "function" && kreaCastActive();
   if (typeof renderKreaCast === "function") renderKreaCast();
   ui.krea_prompt_pool_enabled.disabled = !enabled || !Number(kreaPromptPool.count || 0) || (kreaPromptPoolSelection.length > 0 && !selectedCount);
   ui.kreaPoolMeta.textContent = `${kreaPoolQueryCount} 项匹配 · ${selectedCount} 项已选`;

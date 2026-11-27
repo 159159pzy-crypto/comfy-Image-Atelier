@@ -1,6 +1,7 @@
 /* LoRA library. The host owns generation drafts; this module owns browsing and organization. */
 (() => {
   "use strict";
+  const modelLabelForProfile = profile => ({anima:"Anima",krea2:"Krea 2",moss_image:"MOSS-Image"}[profile] || "未识别模型");
   const API = "/api/lora-library", VIEW_KEY = "anima-studio:lora-library-view:v1";
   const copy = value => JSON.parse(JSON.stringify(value));
   const identity = item => String(item?.id || item?.filename || "");
@@ -291,7 +292,7 @@
     ui.loraCatalog.setAttribute("aria-busy", String(state.loading || !resultsCurrent));
     ui.loraCatalog.inert = state.loading || !resultsCurrent;
     ui.lmRefresh.disabled = state.loading || state.revalidating;
-    ui.loraCatalogMeta.textContent = state.loading || !resultsCurrent && !state.error ? "正在读取资料库…" : state.offline&&state.cached?`${state.total.toLocaleString()} 个 LoRA · 只读缓存`:state.error ? "资料库暂不可用" : `${state.total.toLocaleString()} 个 LoRA${state.scope === "current" ? ` · ${host.getProfile() === "anima" ? "Anima" : "Krea 2"}` : ""}`;
+    ui.loraCatalogMeta.textContent = state.loading || !resultsCurrent && !state.error ? "正在读取资料库…" : state.offline&&state.cached?`${state.total.toLocaleString()} 个 LoRA · 只读缓存`:state.error ? "资料库暂不可用" : `${state.total.toLocaleString()} 个 LoRA${state.scope === "current" ? ` · ${modelLabelForProfile(host.getProfile())}` : ""}`;
     ui.lmPage.textContent = `${state.page} / ${state.pages}`;
     ui.lmPrev.disabled = state.loading || state.page <= 1; ui.lmNext.disabled = state.loading || state.page >= state.pages;
     renderBreadcrumbs(); renderFilterChips();
@@ -369,7 +370,7 @@
     add.classList.toggle("is-configured",added);add.setAttribute("aria-label",`${added?"移出当前配置":"加入当前配置"} ${title(item)}`);add.title=added?"移出当前配置":allowed?"加入当前配置":"与当前模型不兼容";
     if(add.dataset.added!==String(added)){add.innerHTML=added?icons.minus:icons.plus;add.dataset.added=String(added);}
     add.disabled=!added&&(!allowed||!writable());
-    card.querySelector(".lm-card-copy small").textContent=!allowed?`${item.model_profile==="krea2"?"Krea 2":item.model_profile==="anima"?"Anima":"未识别模型"} · 当前不可启用`:item.folder||item.base_model||"根目录";
+    card.querySelector(".lm-card-copy small").textContent=!allowed?`${modelLabelForProfile(item.model_profile)} · 当前不可启用`:item.folder||item.base_model||"根目录";
     badge.hidden=!item.bindings?.length;badge.textContent=`${item.bindings?.length||0} 个人物`;
   }
 
@@ -470,7 +471,7 @@
   function renderFilterChips() {
     const state=currentState(),chips=[];
     const add=(key,label,value="")=>chips.push({key,label,value});
-    if(state.scope!=="current")add("scope",state.scope==="all"?"全部模型":state.scope==="anima"?"Anima":"Krea 2","current");
+    if(state.scope!=="current")add("scope",state.scope==="all"?"全部模型":modelLabelForProfile(state.scope),"current");
     if(state.base_model)add("base_model",state.base_model);
     if(state.has_preview!=="")add("has_preview",state.has_preview==="true"?"有预览":"无预览");
     if(state.bound!=="")add("bound",state.bound==="true"?"已绑定人物":"未绑定人物");

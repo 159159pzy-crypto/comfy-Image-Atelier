@@ -80,7 +80,7 @@ class ModelProfileContractTests(unittest.TestCase):
         self.assertEqual(vae["inputs"]["vae_name"], "qwen_image_vae.safetensors")
 
     def test_public_profiles_match_the_attached_workflow_resources(self):
-        self.assertEqual(MODEL_PROFILE_IDS, ("anima", "krea2"))
+        self.assertEqual(MODEL_PROFILE_IDS, ("anima", "krea2", "moss_image"))
         self.assertEqual(DEFAULT_MODEL_PROFILE, "anima")
         self.assertEqual(
             (MODEL_PROFILES["anima"]["model_name"], MODEL_PROFILES["anima"]["clip_name"], MODEL_PROFILES["anima"]["vae_name"]),
