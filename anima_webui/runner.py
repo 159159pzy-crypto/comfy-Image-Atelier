@@ -1179,13 +1179,22 @@ class BatchManager:
     def _new_draw_session(
         self, settings: dict[str, Any], *, seeds: dict[str, int] | None, regeneration: dict[str, Any] | None,
     ) -> DrawSession | None:
-        if settings["workbench"] != "random" or (regeneration and regeneration["mode"] != "content_redraw"):
+        mode = (regeneration or {}).get("mode")
+        if settings["workbench"] != "random" or mode in {"replay", "prompt_variant"}:
             return None
+        previous_ids = {}
         if settings["model_profile"] == "krea2":
             pool = settings["krea_prompt_pool"]
             uses_bag = pool["enabled"] and pool["draw"]["mode"] == "bag"
+            if uses_bag and mode == "settings_reroll":
+                original = regeneration.get("original_selection")
+                entries = original.get("krea_prompt_pool") if isinstance(original, dict) else None
+                if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+                    source_id = entries[0].get("id")
+                    if isinstance(source_id, str):
+                        previous_ids["krea_prompt_pool"] = source_id
         else:
-            sections = regeneration["redraw_sections"] if regeneration else PROMPT_SECTIONS
+            sections = regeneration["redraw_sections"] if mode == "content_redraw" else PROMPT_SECTIONS
             uses_bag = any(settings[f"random_{section}"] and settings["pools"][section]["draw"]["mode"] == "bag"
                            for section in sections)
         if not uses_bag:
@@ -1193,7 +1202,7 @@ class BatchManager:
         fixed_seed = (seeds or {}).get("prompt_seed")
         return DrawSession(session_seed=fixed_seed if fixed_seed is not None else secrets.randbits(31),
                            recent=self.draw_store.snapshot() if self.draw_store and fixed_seed is None else None,
-                           remember_repeat_seeds=fixed_seed is not None)
+                           remember_repeat_seeds=fixed_seed is not None, previous_ids=previous_ids)
 
     async def _run(
         self,
@@ -1737,7 +1746,7 @@ class BatchManager:
                 "selected": fixed_selection,
             }
         if mode == "settings_reroll":
-            return self._resolve_prompt(settings, prompt_seed, draw_session=None)
+            return self._resolve_prompt(settings, prompt_seed, draw_session=draw_session)
         if not self.catalog:
             raise WorkflowError("当前提示词目录不可用，无法重新抽取内容")
         restored, issues = resolve_history_selection(fixed_selection, settings, self.catalog)

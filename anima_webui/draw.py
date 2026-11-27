@@ -88,11 +88,12 @@ class _Bag:
 class DrawSession:
     def __init__(
         self, *, session_seed: int, recent: Mapping[str, Sequence[str]] | None = None,
-        remember_repeat_seeds: bool = True,
+        remember_repeat_seeds: bool = True, previous_ids: Mapping[str, str] | None = None,
     ) -> None:
         self.session_seed = session_seed
         self._remember_repeat_seeds = remember_repeat_seeds
         self._initial_recent = recent or {}
+        self._previous_ids = dict(previous_ids or {})
         self._updates: dict[str, deque[str]] = {}
         self._states: dict[str, _Bag] = {}
         self._repeat: dict[tuple[str, int], tuple[list[str], dict | None]] = {}
@@ -106,7 +107,9 @@ class DrawSession:
             state_key = f"{scope}|{signature}"
             recent = deque(self._initial_recent.get(state_key, ()), maxlen=policy.avoid_recent)
             recent.extend(self._updates.get(state_key, ()))
-            state = _Bag(signature, fingerprint, recent, last_id=recent[-1] if recent else None)
+            # A history reroll should start with a different item when its source is still eligible.
+            last_id = self._previous_ids.pop(scope, None) or (recent[-1] if recent else None)
+            state = _Bag(signature, fingerprint, recent, last_id=last_id)
             self._states[scope] = state
         return state
 

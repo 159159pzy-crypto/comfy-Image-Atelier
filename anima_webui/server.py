@@ -1950,7 +1950,7 @@ def create_app(
             elif mode == "settings_reroll":
                 if "sections" in body:
                     raise WorkflowError("settings_reroll 不接受 sections")
-                regeneration = {"mode": mode}
+                regeneration = {"mode": mode, "original_selection": context["selected"]}
             else:
                 sections = body.get("sections")
                 if not isinstance(sections, list) or not sections:

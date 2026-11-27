@@ -2,6 +2,7 @@
 import copy
 import asyncio
 import unittest
+from unittest.mock import patch
 
 import test_single_backend as fixtures
 from anima_webui.server import HISTORY_KEY
@@ -51,6 +52,34 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post('/api/batches', json=settings)
         self.assertEqual((await response.json())['total'], 1)
         await self.manager.wait()
+
+    async def test_krea_settings_reroll_starts_a_new_full_bag_and_defers_source_image(self):
+        inventory = await self.fixture.comfy.resource_inventory()
+        inventory["models"].append("krea2_turbo_int8_convrot.safetensors")
+        async def with_krea():
+            return inventory
+        self.fixture.comfy.resource_inventory = with_krea
+        await self.manager.prompt_pools.import_items("krea2", ["Lake", "Cloud", "Tree"])
+        settings = validate_settings({"model_profile": "krea2", "count": 1, "krea_prompt_pool": {"enabled": True}})
+        # Reusing the session seed makes the raw first draw identical to the original.
+        with patch("anima_webui.runner.secrets.randbits", return_value=17):
+            response = await self.client.post("/api/batches", json=settings)
+            self.assertEqual(response.status, 201, await response.text())
+            await self.manager.wait()
+            source = (await self.history.list_images())["items"][0]
+            response = await self.client.post(f"/api/history/{source['id']}/regenerate",
+                                              json={"mode": "settings_reroll", "count": 6})
+            self.assertEqual(response.status, 201, await response.text())
+            batch_id = (await response.json())["id"]
+            result = await self.manager.wait()
+        self.assertEqual(result["status"], "completed", result)
+        history = (await self.history.list_images())["items"]
+        images = sorted((entry for entry in history if entry["batch_id"] == batch_id), key=lambda entry: entry["sequence"])
+        chosen = [image["resolved_selection"]["krea_prompt_pool"][0] for image in images]
+        self.assertNotEqual(chosen[0]["id"], source["resolved_selection"]["krea_prompt_pool"][0]["id"])
+        self.assertEqual([entry["draw"]["round"] for entry in chosen], [0, 0, 0, 1, 1, 1])
+        self.assertEqual(len({entry["id"] for entry in chosen[:3]}), 3)
+        self.assertEqual({entry["id"] for entry in chosen[:3]}, {entry["id"] for entry in chosen[3:]})
 
     async def test_queued_single_variant_preserves_count_and_rejects_over_limit(self):
         original = await self.original()

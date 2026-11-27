@@ -256,6 +256,16 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             pool.pop("draw")
         self.assertEqual([self.catalog.resolve_prompt(settings, seed) for seed in (2, 42, 260)], snapshots)
 
+    def test_anima_settings_reroll_keeps_one_bag_for_the_batch(self):
+        settings = self.clothing_bag_settings()
+        manager = BatchManager(FakeTemplates(), object(), FakeComfy(), catalog=self.catalog)
+        regen = {"mode": "settings_reroll"}
+        session = manager._new_draw_session(settings, seeds=None, regeneration=regen)
+        self.assertIsNotNone(session)
+        ids = [manager._resolve_regeneration(settings, 0, regen, draw_session=session)["selected"]["clothing"][0]["id"]
+               for _ in range(5)]
+        self.assertEqual(len(set(ids)), 5)
+
     def test_anima_pose_bag_respects_conflict_slots(self):
         settings = validate_settings({"random_pose": True, "random_pose_count": 2,
                                       "pools": {"pose": {"mode": "all", "draw": {"mode": "bag", "avoid_recent": 2}}}})
