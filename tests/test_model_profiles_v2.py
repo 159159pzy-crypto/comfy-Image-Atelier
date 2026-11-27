@@ -1,8 +1,11 @@
 import copy
+import json
+import random
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import call, patch
 
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -19,6 +22,8 @@ from anima_webui.model_profiles import (  # noqa: E402
     profile_public,
 )
 from anima_webui.lora_triggers import LoraTriggerOverrideStore  # noqa: E402
+from anima_webui.draw import DrawSession  # noqa: E402
+from anima_webui.history import HistoryStore  # noqa: E402
 from anima_webui.prompt_pools import PromptPoolStore  # noqa: E402
 from anima_webui.runner import BatchManager  # noqa: E402
 from anima_webui.style_presets import PRESET_SETTING_KEYS, StylePresetStore  # noqa: E402
@@ -28,6 +33,7 @@ from anima_webui.workflow import (  # noqa: E402
     migrate_settings,
     validate_settings,
 )
+from test_runner import FakeComfy, FakeTemplates  # noqa: E402
 
 
 class ModelProfileContractTests(unittest.TestCase):
@@ -356,6 +362,83 @@ class ProfileNamespaceIsolationTests(unittest.IsolatedAsyncioTestCase):
             )
             with self.assertRaisesRegex(WorkflowError, "提示词池为空"):
                 manager._resolve_prompt(settings, 123)
+
+
+class KreaDrawTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.store = PromptPoolStore(root / "pool.json")
+        await self.store.import_items("krea2", ["Coast", "Forest", "Desert", "Sky", "Glacier"])
+        self.records = self.store.resolve_records("krea2")
+        history = HistoryStore(root / "history.sqlite3")
+        self.addAsyncCleanup(history.close)
+        self.comfy = FakeComfy()
+        defaults = model_profile_defaults("krea2")
+        self.comfy.available_models.append(defaults["model_name"])
+        self.comfy.available_samplers.append(defaults["sampler_name"])
+        self.manager = BatchManager(FakeTemplates(), history, self.comfy, prompt_pools=self.store)
+        self.settings = validate_settings({
+            **defaults, "loras": [], "krea_prompt_pool": {"enabled": True, "ids": []},
+        })
+
+    def pick(self, seed, session):
+        resolved = self.manager._resolve_prompt(self.settings, seed, draw_session=session)
+        selected = resolved["selected"]["krea_prompt_pool"][0]
+        self.assertEqual(resolved["composer_prompt"], selected["text"])
+        return selected["id"]
+
+    async def test_krea_bag_draws_whole_pool_before_repeating(self):
+        # Even identical randomly generated seeds must not freeze the batch.
+        with patch("anima_webui.runner.secrets.randbelow", return_value=11) as entropy:
+            await self.manager.start({**self.settings, "count": 12}, seeds={"sample_seed": 99})
+            result = await self.manager.wait()
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(entropy.call_args_list, [call(2**31)] * 12)
+        ids = [item["resolved_selection"]["krea_prompt_pool"][0]["id"] for item in self.comfy.submissions]
+        expected = {record["id"] for record in self.records}
+        self.assertEqual(set(ids[:5]), expected)
+        self.assertEqual(set(ids[5:10]), expected)
+        self.assertEqual(len(set(ids[10:])), 2)
+        self.assertTrue(all(left != right for left, right in zip(ids, ids[1:])))
+
+    async def test_krea_fixed_prompt_seed_returns_same_text(self):
+        with patch("anima_webui.runner.secrets.randbits") as entropy:
+            await self.manager.start({**self.settings, "count": 5}, seeds={"sample_seed": 1, "prompt_seed": 0})
+            result = await self.manager.wait()
+        self.assertEqual(result["status"], "completed", result)
+        entropy.assert_not_called()
+        self.assertEqual(len({item["resolved_prompt"] for item in self.comfy.submissions}), 1)
+
+    def test_krea_uniform_mode_matches_legacy_choice(self):
+        self.settings["krea_prompt_pool"]["draw"] = {"mode": "uniform", "avoid_recent": 100}
+        session = DrawSession(session_seed=17)
+        for seed in range(15):
+            self.assertEqual(self.pick(seed, session), random.Random(seed).choice(self.records)["id"])
+
+    def test_krea_bag_is_independent_of_pool_file_order(self):
+        def sequence():
+            session = DrawSession(session_seed=28)
+            return [self.pick(seed, session) for seed in range(10)]
+        before = sequence()
+        payload = json.loads(self.store.path.read_text(encoding="utf-8"))
+        payload["profiles"]["krea2"]["items"].reverse()
+        self.store.path.write_text(json.dumps(payload), encoding="utf-8")
+        self.store.reload()
+        self.assertEqual(sequence(), before)
+
+    async def test_krea_bag_handles_pool_deleted_mid_batch(self):
+        session = DrawSession(session_seed=12)
+        removed = self.pick(1, session)
+        await self.store.delete_item("krea2", removed)
+        self.assertNotEqual(self.pick(1, session), removed)
+
+    def test_krea_draw_settings_validation(self):
+        self.assertEqual(self.settings["krea_prompt_pool"]["draw"], {"mode": "bag", "avoid_recent": 0})
+        for draw in ({"mode": "other"}, {"avoid_recent": True}, {"avoid_recent": 501}, {"weights": {"x": 2}}):
+            with self.subTest(draw=draw), self.assertRaisesRegex(WorkflowError, "krea_prompt_pool.draw"):
+                validate_settings({"krea_prompt_pool": {"draw": draw}})
 
 
 if __name__ == "__main__":

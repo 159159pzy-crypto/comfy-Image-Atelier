@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .draw import DrawPolicy
 from .single_workbench import SINGLE_DEFAULTS, validate_single_settings
 from .sampling import (
     latent_upscale_node, validate_random_dual, validate_resize_options, validate_resize_scale,
@@ -109,7 +110,7 @@ DEFAULT_SETTINGS = {
     # Krea 2 uses natural-language entries instead of the five Anima
     # taxonomy pools.  Entries are persisted by profile and selected with the
     # prompt seed by the batch runner.
-    "krea_prompt_pool": {"enabled": False, "ids": []},
+    "krea_prompt_pool": {"enabled": False, "ids": [], "draw": {"mode": "bag", "avoid_recent": 0}},
     "character_detail": "trigger_tags",
     "manual_artist": "",
     "quality_prompt": DEFAULT_QUALITY,
@@ -846,10 +847,18 @@ def _validate_upscalers(value: Any, profile_id: str = DEFAULT_MODEL_PROFILE, pip
     return result
 
 
+def _validate_draw(value: Any, *, path: str, default_mode: str) -> dict[str, Any]:
+    try:
+        policy = DrawPolicy.parse(value, path=path, default_mode=default_mode)
+    except ValueError as exc:
+        raise WorkflowError(str(exc)) from exc
+    return {"mode": policy.mode, "avoid_recent": policy.avoid_recent}
+
+
 def _validate_krea_prompt_pool(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise WorkflowError("krea_prompt_pool 必须是对象")
-    unknown = set(value) - {"enabled", "ids"}
+    unknown = set(value) - {"enabled", "ids", "draw"}
     if unknown:
         raise WorkflowError(f"未知 krea_prompt_pool 参数: {', '.join(sorted(unknown))}")
     enabled = _boolean("krea_prompt_pool.enabled", value.get("enabled", False))
@@ -866,7 +875,8 @@ def _validate_krea_prompt_pool(value: Any) -> dict[str, Any]:
         if text and identity not in seen:
             normalized.append(text)
             seen.add(identity)
-    return {"enabled": enabled, "ids": normalized}
+    draw = _validate_draw(value.get("draw"), path="krea_prompt_pool.draw", default_mode="bag")
+    return {"enabled": enabled, "ids": normalized, "draw": draw}
 
 
 _LEGACY_SETTING_KEYS = {"hires", "detailers", "cfg_zero_star", "second_sampler"}

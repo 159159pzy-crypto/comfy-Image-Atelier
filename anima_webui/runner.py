@@ -13,6 +13,7 @@ from typing import Any
 
 from .comfy import ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyResultUnavailable, extract_images, extract_positive_prompt
 from .catalog import PromptCatalog, resolve_history_selection, split_prompt
+from .draw import DrawPolicy, DrawSession
 from .history import HistoryStore
 from .prompt_rules import PromptRuleStore
 from .prompt_pools import PromptPoolStore
@@ -1053,7 +1054,9 @@ class BatchManager:
             for index, entry in enumerate(self.queue)
         ]
 
-    def _resolve_prompt(self, settings: dict[str, Any], prompt_seed: int) -> dict[str, Any]:
+    def _resolve_prompt(
+        self, settings: dict[str, Any], prompt_seed: int, *, draw_session: DrawSession | None = None,
+    ) -> dict[str, Any]:
         """Resolve Anima taxonomy pools or one seeded Krea natural prompt."""
         if settings.get("workbench") == "single":
             text = compose_prompt(settings)
@@ -1071,7 +1074,13 @@ class BatchManager:
                 candidates = self.prompt_pools.resolve_records("krea2", pool.get("ids"))
                 if not candidates:
                     raise WorkflowError("Krea 2 自然语言提示词池为空，请先导入提示词")
-                chosen = random.Random(prompt_seed).choice(candidates)
+                policy = DrawPolicy.parse(pool.get("draw"), path="krea_prompt_pool.draw", default_mode="bag")
+                if policy.mode == "uniform":
+                    chosen = random.Random(prompt_seed).choice(candidates)
+                else:
+                    session = draw_session or DrawSession(session_seed=prompt_seed)
+                    chosen = session.pick(candidates, key=lambda item: item["id"], policy=policy,
+                                          scope="krea_prompt_pool", repeat_seed=prompt_seed)
                 effective = chosen["text"]
                 if self.prompt_rules is not None:
                     effective, _ = self.prompt_rules.normalize_text(
@@ -1180,6 +1189,13 @@ class BatchManager:
     ) -> None:
         try:
             single_runtime = await self._prepare_single_runtime(settings, regeneration) if settings.get("workbench") == "single" else None
+            draw_session = None
+            pool = settings["krea_prompt_pool"]
+            if (not regeneration and settings["workbench"] == "random" and settings["model_profile"] == "krea2"
+                    and pool["enabled"] and pool["draw"]["mode"] == "bag"):
+                fixed_seed = (seeds or {}).get("prompt_seed")
+                draw_session = DrawSession(session_seed=fixed_seed if fixed_seed is not None else secrets.randbits(31),
+                                           remember_repeat_seeds=fixed_seed is not None)
             for sequence in range(1, settings["count"] + 1):
                 if self.stop_requested:
                     break
@@ -1203,12 +1219,15 @@ class BatchManager:
                 )
                 date_folder = datetime.now().strftime("%Y-%m-%d")
                 prefix = f"{'AnimaSingle' if settings.get('workbench') == 'single' else 'AnimaRandom'}/{date_folder}/{batch_id}/image"
-                resolved = self._resolve_regeneration(settings, prompt_seed, regeneration) if regeneration else self._resolve_prompt(settings, prompt_seed)
+                if regeneration:
+                    resolved = self._resolve_regeneration(settings, prompt_seed, regeneration, draw_session=draw_session)
+                else:
+                    resolved = self._resolve_prompt(settings, prompt_seed, draw_session=draw_session)
                 if regeneration and regeneration.get("mode") == "content_redraw":
                     for attempt in range(512):
                         candidate_seed = (prompt_seed + attempt) % (2**31)
                         resolved = self._resolve_regeneration(
-                            settings, candidate_seed, regeneration
+                            settings, candidate_seed, regeneration, draw_session=draw_session,
                         )
                         if resolved.pop("_changed", False):
                             prompt_seed = candidate_seed
@@ -1689,6 +1708,8 @@ class BatchManager:
         settings: dict[str, Any],
         prompt_seed: int,
         regeneration: dict[str, Any],
+        *,
+        draw_session: DrawSession | None = None,
     ) -> dict[str, Any]:
         mode = regeneration["mode"]
         fixed_selection = copy.deepcopy(regeneration.get("fixed_selection") or {})
@@ -1700,7 +1721,7 @@ class BatchManager:
                 "selected": fixed_selection,
             }
         if mode == "settings_reroll":
-            return self._resolve_prompt(settings, prompt_seed)
+            return self._resolve_prompt(settings, prompt_seed, draw_session=None)
         if not self.catalog:
             raise WorkflowError("当前提示词目录不可用，无法重新抽取内容")
         restored, issues = resolve_history_selection(fixed_selection, settings, self.catalog)
