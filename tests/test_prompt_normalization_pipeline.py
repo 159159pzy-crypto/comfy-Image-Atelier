@@ -7,6 +7,7 @@ from anima_webui.model_profiles import model_profile_defaults
 from anima_webui.prompt_pools import PromptPoolStore
 from anima_webui.prompt_rules import PromptRuleStore
 from anima_webui.runner import BatchManager
+from anima_webui.workflow import WorkflowTemplates
 from test_runner import FakeCatalog, FakeComfy, FakeTemplates
 
 
@@ -75,3 +76,25 @@ class PromptNormalizationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["resolved_prompt_full"], "middle")
         self.assertEqual(payload["resolved_selection"]["krea_prompt_pool"][0]["text"], "original")
         self.assertEqual(self.pools.resolve("krea2"), ["original"])
+
+    async def test_krea_pool_extra_prompt_reaches_graph_once_and_frozen_replay_stays_exact(self):
+        self.manager.templates = WorkflowTemplates.load(Path(__file__).resolve().parents[1] / "templates")
+        pool_body = "A coast at dawn.\nWaves, then mist."
+        await self.pools.create_item("krea2", pool_body)
+        settings = {**model_profile_defaults("krea2"), "pipeline_version": 2, "count": 1,
+                    "extra_prompt": "original", "krea_prompt_pool": {"enabled": True}, "loras": []}
+        expected = f"{pool_body}\nmiddle"
+        for mode in ("new", "replay", "prompt_variant"):
+            regeneration = None if mode == "new" else {"mode": mode, "frozen_positive_prompt": pool_body,
+                                                      "frozen_negative_prompt": "old negative", "prompt_seed": 42}
+            await self.manager.start(settings, regeneration=regeneration)
+            result = await self.manager.wait()
+            self.assertEqual(result["status"], "completed", result)
+            payload = self.comfy.submissions[-1]
+            metadata = payload["extra_data"]["extra_pnginfo"]["anima_random_webui"]
+            final = expected if mode == "new" else pool_body
+            self.assertEqual(payload["prompt"]["1010:995"]["inputs"]["text"], final)
+            self.assertEqual(metadata["resolved_prompt_full"], final)
+            if mode == "new":
+                self.assertEqual(metadata["resolved_selection"]["krea_prompt_pool"][0]["text"], pool_body)
+        self.assertEqual(self.pools.resolve("krea2"), [pool_body])

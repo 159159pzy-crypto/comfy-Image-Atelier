@@ -1068,6 +1068,7 @@ class BatchManager:
                 "selected": {},
             }
             pool = settings.get("krea_prompt_pool") or {}
+            extra = str(settings.get("extra_prompt") or "").strip()
             if pool.get("enabled"):
                 if self.prompt_pools is None:
                     raise WorkflowError("Krea 2 自然语言提示词池服务不可用")
@@ -1087,15 +1088,16 @@ class BatchManager:
                         chosen["text"], "positive", model_profile="krea2",
                         protected_lora_words=settings.get("lora_managed_triggers", []),
                     )
-                resolved["composer_prompt"] = effective
-                resolved["full_prompt"] = effective
+                # Krea settings and the selected prose have already had their own rules applied.
+                text = f"{effective}\n{extra}" if extra else effective
+                resolved["composer_prompt"] = text
+                resolved["full_prompt"] = text
                 resolved["selected"] = {
                     "krea_prompt_pool": [
                         {"id": chosen["id"], "text": chosen["text"]}
                     ]
                 }
             else:
-                extra = str(settings.get("extra_prompt") or "").strip()
                 resolved["composer_prompt"] = extra
                 resolved["full_prompt"] = extra
             return resolved
