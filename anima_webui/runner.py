@@ -15,6 +15,7 @@ from .catalog import PromptCatalog, resolve_history_selection, split_prompt
 from .draw import DrawSession
 from .draw_state import DrawStateStore
 from .krea_draw import choose_record, eligible_records
+from . import krea_cast
 from .history import HistoryStore
 from .prompt_rules import PromptRuleStore
 from .prompt_pools import PromptPoolStore
@@ -108,6 +109,7 @@ class BatchManager:
         self.catalog = catalog
         self.prompt_rules = prompt_rules
         self.prompt_pools = prompt_pools
+        self.krea_motifs = None
         self.draw_store: DrawStateStore | None = None
         self.input_images = input_images
         self.prompt_images = prompt_images
@@ -301,7 +303,8 @@ class BatchManager:
                 raise WorkflowError("regeneration.redraw_sections 必须是字符串数组")
             if len(sections) != len(set(sections)):
                 raise WorkflowError("重抽维度不能重复")
-            invalid = set(sections) - set(PROMPT_SECTIONS)
+            invalid = {section for section in sections if section not in PROMPT_SECTIONS
+                       and section != "cast.motif" and not krea_cast.REDRAW_TOKEN.fullmatch(section)}
             if invalid:
                 raise WorkflowError(f"不支持的重抽维度: {', '.join(sorted(invalid))}")
             fixed_selection = value.get("fixed_selection") or {}
@@ -917,7 +920,11 @@ class BatchManager:
                 replacements = merge_resource_replacements((resource_resolution or {}).get("replacements", []), resolved["replacements"])
                 resource_resolution = {"version": 1, "replacements": replacements, "resourceChanged": resources_changed(replacements),
                                        "resources": copy.deepcopy(resolved.get("resources", []))}
-            source_issues = prompt_source_issues(settings, self.prompt_pools, regeneration)
+            cast_sources = self._cast_sources(settings, regeneration)
+            if (regeneration or {}).get("mode") == "content_redraw" and not settings["krea_cast"]["enabled"]:
+                if set(regeneration["redraw_sections"]) - set(PROMPT_SECTIONS):
+                    raise WorkflowError("历史设置不支持人物搭配单项重抽")
+            source_issues = [] if settings["krea_cast"]["enabled"] else prompt_source_issues(settings, self.prompt_pools, regeneration)
             if source_issues:
                 raise WorkflowError(source_issues[0]["name"])
             seeds = validate_seeds(seeds)
@@ -926,7 +933,7 @@ class BatchManager:
                     if self.input_images is None:
                         raise WorkflowError("输入图片服务不可用")
                     self.input_images.get(settings["single"]["input_image_id"])
-            if self.catalog and settings.get("workbench") != "single" and not (
+            if self.catalog and not settings["krea_cast"]["enabled"] and settings.get("workbench") != "single" and not (
                 regeneration and regeneration.get("frozen_positive_prompt")
             ):
                 validation_settings = settings
@@ -993,6 +1000,7 @@ class BatchManager:
                     "seeds": seeds,
                     "regeneration": regeneration,
                     "binding_snapshot": binding_snapshot,
+                    "cast_sources": cast_sources,
                     "kind": "generation",
                     "resource_resolution": resource_resolution,
                 }
@@ -1004,7 +1012,7 @@ class BatchManager:
                     "count": settings["count"],
                     "resource_resolution": resource_resolution,
                 }
-            await self._begin_batch(settings, seeds, regeneration, binding_snapshot, resource_resolution)
+            await self._begin_batch(settings, seeds, regeneration, binding_snapshot, resource_resolution, cast_sources)
             return self.snapshot()
 
     async def _begin_batch(
@@ -1014,6 +1022,7 @@ class BatchManager:
         regeneration: dict[str, Any] | None = None,
         binding_snapshot: dict[str, Any] | None = None,
         resource_resolution: dict[str, Any] | None = None,
+        cast_sources: dict[str, list] | None = None,
     ) -> None:
         batch_id = uuid.uuid4().hex[:12]
         self.stop_requested = False
@@ -1037,7 +1046,7 @@ class BatchManager:
             "resource_resolution": resource_resolution,
         }
         await self.history.create_batch(batch_id, settings["count"], settings)
-        self.task = asyncio.create_task(self._run(batch_id, settings, seeds, regeneration, binding_snapshot, resource_resolution))
+        self.task = asyncio.create_task(self._run(batch_id, settings, seeds, regeneration, binding_snapshot, resource_resolution, cast_sources))
         self._ensure_monitor()
 
     def queue_snapshot(self) -> list[dict[str, Any]]:
@@ -1056,6 +1065,11 @@ class BatchManager:
             for index, entry in enumerate(self.queue)
         ]
 
+    def _cast_sources(self, settings: dict, regeneration: dict | None = None) -> dict[str, list] | None:
+        sources = krea_cast.prepare_sources(settings, self.catalog, self.krea_motifs, regeneration)
+        krea_cast.apply_motif_rules(sources, settings, self.prompt_rules)
+        return sources
+
     def _resolve_prompt(
         self, settings: dict[str, Any], prompt_seed: int, *, draw_session: DrawSession | None = None,
     ) -> dict[str, Any]:
@@ -1064,6 +1078,9 @@ class BatchManager:
             text = compose_prompt(settings)
             return {"composer_prompt": text, "full_prompt": text, "selected": {}}
         if settings.get("model_profile") == "krea2":
+            if settings.get("krea_cast", {}).get("enabled"):
+                sources = self._cast_sources(settings)
+                return krea_cast.resolve(settings, prompt_seed, sources, draw_session)
             resolved: dict[str, Any] = {
                 "composer_prompt": "",
                 "full_prompt": "",
@@ -1183,7 +1200,15 @@ class BatchManager:
         if settings["workbench"] != "random" or mode in {"replay", "prompt_variant"}:
             return None
         previous_ids = {}
-        if settings["model_profile"] == "krea2":
+        if settings.get("krea_cast", {}).get("enabled"):
+            cast = settings["krea_cast"]
+            keys = ["character_pool", "motif_pool"]
+            if cast["outfit_mode"] == "pool":
+                keys.append("clothing_pool")
+            uses_bag = any(cast[key]["draw"]["mode"] == "bag" for key in keys)
+            if uses_bag and mode == "settings_reroll":
+                previous_ids = krea_cast.previous_ids(regeneration.get("original_selection"))
+        elif settings["model_profile"] == "krea2":
             pool = settings["krea_prompt_pool"]
             uses_bag = pool["enabled"] and pool["draw"]["mode"] == "bag"
             if uses_bag and mode == "settings_reroll":
@@ -1212,6 +1237,7 @@ class BatchManager:
         regeneration: dict[str, Any] | None = None,
         binding_snapshot: dict[str, Any] | None = None,
         resource_resolution: dict[str, Any] | None = None,
+        cast_sources: dict[str, list] | None = None,
     ) -> None:
         draw_session = None
         try:
@@ -1240,7 +1266,9 @@ class BatchManager:
                 )
                 date_folder = datetime.now().strftime("%Y-%m-%d")
                 prefix = f"{'AnimaSingle' if settings.get('workbench') == 'single' else 'AnimaRandom'}/{date_folder}/{batch_id}/image"
-                if regeneration and regeneration.get("mode") == "content_redraw":
+                if cast_sources is not None:
+                    resolved = krea_cast.resolve(settings, prompt_seed, cast_sources, draw_session, regeneration)
+                elif regeneration and regeneration.get("mode") == "content_redraw":
                     for attempt in range(512):
                         candidate_seed = (prompt_seed + attempt) % (2**31)
                         resolved = self._resolve_regeneration(
@@ -1299,6 +1327,8 @@ class BatchManager:
                         "full_prompt": full_prompt,
                         "selected": selected,
                     }
+                    if selected.get("krea_cast"):
+                        selected["krea_cast"][0]["final_prompt"] = full_prompt
                 submission_args = (
                     effective_settings, sample_seed, prompt_seed, prefix, self.client_id, sequence
                 )
@@ -1438,7 +1468,7 @@ class BatchManager:
                             continue
                         await self._begin_prompt_preview(job)
                     else:
-                        await self._begin_batch(entry["settings"], entry["seeds"], entry.get("regeneration"), entry.get("binding_snapshot"), entry.get("resource_resolution"))
+                        await self._begin_batch(entry["settings"], entry["seeds"], entry.get("regeneration"), entry.get("binding_snapshot"), entry.get("resource_resolution"), entry.get("cast_sources"))
                     return
                 except Exception as error:
                     logger.warning("队列任务启动失败: %s", error)
@@ -1747,6 +1777,9 @@ class BatchManager:
             }
         if mode == "settings_reroll":
             return self._resolve_prompt(settings, prompt_seed, draw_session=draw_session)
+        if settings.get("krea_cast", {}).get("enabled"):
+            sources = self._cast_sources(settings, regeneration)
+            return {**krea_cast.resolve(settings, prompt_seed, sources, draw_session, regeneration), "_changed": True}
         if not self.catalog:
             raise WorkflowError("当前提示词目录不可用，无法重新抽取内容")
         restored, issues = resolve_history_selection(fixed_selection, settings, self.catalog)

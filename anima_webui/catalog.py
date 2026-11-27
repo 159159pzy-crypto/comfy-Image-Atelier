@@ -7,7 +7,7 @@ import os
 import random
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .character_clothing_tags import is_character_clothing_tag
 from .draw import DrawPolicy, DrawSession
@@ -546,11 +546,15 @@ class PromptCatalog:
         selection: dict[str, Any] | None = None,
         selection_state: dict[str, Any] | None = None,
         ids_only: bool = False,
+        *, predicate: Callable[[dict[str, Any]], bool] | None = None,
     ) -> dict[str, Any]:
         self._check_section(section)
         category_values = list(categories or ([] if not category else ([category] if isinstance(category, str) else category)))
         trait_values = [normalize_text(value) for value in (traits or []) if normalize_text(value)]
-        entries = self._items[section]
+        universe = self._items[section]
+        if predicate:
+            universe = [item for item in universe if predicate(item)]
+        entries = universe
         if custom_group:
             custom_group_ids = (
                 {custom_group}
@@ -595,15 +599,21 @@ class PromptCatalog:
             if mode == "all":
                 entries = [item for item in entries if item["id"] not in excluded_ids]
             else:
+                if predicate:
+                    ids.difference_update(excluded_ids)
                 entries = [item for item in entries if item["id"] in ids]
         favorite_keys_for_sort = favorite_keys or set()
         if sort == "favorite-first":
             entries = sorted(entries, key=lambda item: (item.get("favorite_key") not in favorite_keys_for_sort, normalize_text(item.get("title"))))
         elif section == "character":
             entries = sorted(entries, key=lambda item: (-int(item.get("post_count") or 0), normalize_text(item.get("title"))))
-        totals = {"total": len(entries), "pool_total": len(self._items[section])}
+        totals = {"total": len(entries), "pool_total": len(universe)}
         if selection_state is not None:
-            totals["selected_total"] = len(self._selection_candidates(section, selection_state))
+            selected = self._selection_candidates(section, selection_state)
+            if predicate:
+                eligible_ids = {item["id"] for item in universe} - set(selection_state.get("excluded_ids", []))
+                selected = [item for item in selected if item["id"] in eligible_ids]
+            totals["selected_total"] = len(selected)
         if ids_only:
             return {"ids": [item["id"] for item in entries], **totals}
         page = max(1, int(page or 1))
@@ -618,13 +628,14 @@ class PromptCatalog:
             "pages": pages,
             "limit": limit,
             **totals,
-            "categories": sorted({value for item in self._items[section] for value in item.get("categories") or []}),
-            "facets": self.facets(section),
+            "categories": sorted({value for item in universe for value in item.get("categories") or []}),
+            "facets": self.facets(section, values=universe),
         }
 
-    def facets(self, section: str) -> dict[str, list[dict[str, Any]]]:
+    def facets(self, section: str, *, values: list[dict[str, Any]] | None = None) -> dict[str, list[dict[str, Any]]]:
         self._check_section(section)
-        values = self._items[section]
+        if values is None:
+            values = self._items[section]
 
         def counted(field: str, *, limit: int | None = None, normalize_category: bool = False) -> list[dict[str, Any]]:
             counts: Counter[str] = Counter()
@@ -845,6 +856,11 @@ class PromptCatalog:
     def get(self, item_id: str) -> dict[str, Any] | None:
         item = self._by_id.get(item_id)
         return copy.deepcopy(item) if item else None
+
+    def selected_records(self, section: str, pool: dict[str, Any]) -> list[dict[str, Any]]:
+        """Read-only candidate references. Catalog reloads replace the source records."""
+        self._check_section(section)
+        return self._selection_candidates(section, pool)
 
     @staticmethod
     def _check_section(section: str) -> None:

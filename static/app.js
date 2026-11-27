@@ -617,6 +617,7 @@ let poolViews = Object.fromEntries(SECTIONS.map((section) => [section, defaultVi
 
 async function request(path, options = {}) {
   const favoriteSection = path.match(/^\/api\/favorites\/([^/?]+)/)?.[1];
+  const requestHost = favoriteSection ? currentProfile() : null;
   const favoriteEpoch = typeof sharedFavoritesState !== "undefined" ? sharedFavoritesState.epoch : 0;
   if (favoriteSection && !/[?&]model_profile=/.test(path)) {
     path += `${path.includes("?") ? "&" : "?"}model_profile=${encodeURIComponent(currentProfile())}`;
@@ -654,7 +655,7 @@ async function request(path, options = {}) {
       model_profile: favoriteProfile, section: favoriteSection,
       ...Object.fromEntries(["updatedItemIds", "deletedItemIds", "favoritesSync"].filter(key => payload[key] !== undefined).map(key => [key, payload[key]])),
     });
-    if (favoriteProfile !== currentProfile() || (typeof sharedFavoritesState !== "undefined" && favoriteEpoch !== sharedFavoritesState.epoch)) {
+    if (requestHost !== currentProfile() || favoriteProfile !== currentProfile(favoriteSection) || (typeof sharedFavoritesState !== "undefined" && favoriteEpoch !== sharedFavoritesState.epoch)) {
       throw new Error("已切换模型，收藏操作已在原模型完成");
     }
   }
@@ -664,6 +665,9 @@ async function request(path, options = {}) {
 async function requestFavorites(path, options = {}) {
   const section = path.match(/\/api\/favorites\/([^/?]+)/)?.[1];
   const profile = currentProfile();
+  if (typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(section) && !/[?&]model_profile=/.test(path)) {
+    path += `${path.includes("?") ? "&" : "?"}model_profile=anima`;
+  }
   const value = await request(path, options);
   return section === activeSection && profile === currentProfile() ? value : favoritesData;
 }
@@ -678,6 +682,7 @@ const STORAGE_CONTROLS = {
   prompt_rules: '#promptRuleForm button[type="submit"], #deletePromptRule, .prompt-rule-actions input',
   prompt_pools: '#kreaPromptItemForm button[type="submit"], #kreaPromptItemDelete, #kreaPoolDeleteSelection, #kreaPromptImportCommit, .krea-prompt-remove, [data-storage-write="prompt_pools"]',
   favorite_extensions: '[data-favorite-extension-write]',
+  krea_motifs: '#kreaMotifSave, #kreaMotifCommit, #kreaMotifGroupForm button[type="submit"], #kreaMotifGroupRemove, [data-storage-write="krea_motifs"]',
 };
 function protectStorageControls() {
   for (const [store, selector] of Object.entries(STORAGE_CONTROLS)) {
@@ -847,7 +852,7 @@ async function normalizePromptFields(fields, { apply = true, recordUndo = true, 
     ]) : draft.managedTriggers || [];
   const payload = await request("/api/prompts/normalize", {
     method: "POST",
-    body: JSON.stringify({ fields, managedTriggers: clone(managedTriggers), model_profile: currentProfile() }),
+    body: JSON.stringify({ fields, managedTriggers: clone(managedTriggers), model_profile: Object.hasOwn(fields, "custom_prompt") ? currentProfile(activeSection) : currentProfile() }),
   });
   const appliedFields = [];
   if (apply && context === promptNormalizationContext()) {
@@ -905,10 +910,10 @@ function characterPickerSession() {
   return typeof PoolBrowser !== "undefined" ? PoolBrowser.active : null;
 }
 function poolBrowserProfile() {
-  return characterPickerSession()?.profile || currentProfile();
+  return characterPickerSession()?.profile || currentProfile(activeSection);
 }
 function poolBrowserSelection(section = activeSection) {
-  return characterPickerSession()?.selection || draft.pools[section];
+  return characterPickerSession()?.selection || (typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(section) ? draft.krea_cast[`${section}_pool`] : draft.pools[section]);
 }
 function persistPoolView() {
   if (!characterPickerSession()) schedulePersist();
@@ -1034,7 +1039,8 @@ function profileStateFrom(settings) {
     managedTriggers: clone(settings.lora_managed_triggers || []),
   };
 }
-function currentProfile() {
+function currentProfile(catalogSection = null) {
+  if (catalogSection && typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(catalogSection)) return "anima";
   return normalizeProfileId(activeProfileId || ui.model_profile?.value || defaults?.model_profile || "anima");
 }
 function normalizeDrawPolicy(draw, defaultMode = "bag") {
@@ -1059,6 +1065,7 @@ function saveCurrentProfileDraft() {
   const draw = readKreaDraw();
   profileDrafts[currentProfile()] = {
     ...clone(profileDraftFromDraft()),
+    ...(currentProfile() === "krea2" && draft.krea_cast ? { krea_cast: clone(draft.krea_cast) } : {}),
     kreaPromptPoolEnabled: Boolean(currentProfile() === "krea2" && ui.krea_prompt_pool_enabled?.checked),
     kreaPromptPoolSelection: [...kreaPromptPoolSelection],
     kreaPromptPoolExcluded: [...kreaPromptPoolExcluded],
@@ -1099,6 +1106,9 @@ function restoreProfileDraft(profile, settings = {}, { preferStored = true } = {
     modes: clone(source.modes || {}), counts: clone(source.counts || {}), fixed: clone(source.fixed || {}),
     pools: normalizeAnimaPools(source.pools), loras: clone(source.loras || []), managedTriggers: clone(source.managedTriggers || []),
   };
+  if (targetProfile === "krea2" && typeof kreaCastSettings === "function") {
+    draft.krea_cast = kreaCastSettings((preferStored ? stored?.krea_cast : null) ?? settings.krea_cast);
+  }
   if (!stored && sourceProfile !== targetProfile && normalizeProfileId(profile) === "krea2" && !defaults?.profile_settings?.krea2 && !defaults?.profiles?.krea2?.settings) {
     draft.pools = defaultPools();
     draft.loras = [];
@@ -1110,6 +1120,7 @@ function restoreProfileDraft(profile, settings = {}, { preferStored = true } = {
     avoid_recent: (preferStored ? stored?.kreaPromptPoolAvoid : undefined) ?? settings.krea_prompt_pool?.draw?.avoid_recent,
   });
   profileDrafts[normalizeProfileId(profile)] = {
+    ...(draft.krea_cast ? { krea_cast: clone(draft.krea_cast) } : {}),
     kreaPromptPoolMode: poolPolicy.mode, kreaPromptPoolAvoid: poolPolicy.avoid_recent,
     pipeline_version: (preferStored ? stored?.pipeline_version : undefined) ?? settings.pipeline_version ?? 2,
     sourceSettings: clone((preferStored ? stored?.sourceSettings : null) || settings.sourceSettings || settings),
@@ -1349,7 +1360,7 @@ function invalidateResourceInventories() {
 }
 
 function applySettings(raw, { useProfileDraft = false, preservePromptProcessing = false, preservePoolDraft = false } = {}) {
-  const keptPools = preservePoolDraft ? clone({ modes: draft.modes, counts: draft.counts, fixed: draft.fixed, pools: draft.pools,
+  const keptPools = preservePoolDraft ? clone({ krea_cast: draft.krea_cast, modes: draft.modes, counts: draft.counts, fixed: draft.fixed, pools: draft.pools,
     kreaEnabled: ui.krea_prompt_pool_enabled.checked, kreaIds: kreaPromptPoolSelection, kreaExcluded: kreaPromptPoolExcluded, kreaDraw: readKreaDraw() }) : null;
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
   invalidatePromptNormalization();
@@ -1385,6 +1396,7 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   if (typeof sharedParametersApply === "function") sharedParametersApply(settings, raw);
   restoreProfileDraft(settings.model_profile, useProfileDraft ? (profileDrafts[settings.model_profile] || settings) : settings, { preferStored: useProfileDraft });
   if (keptPools) {
+    if (keptPools.krea_cast && settings.model_profile === "krea2") draft.krea_cast = profileDrafts.krea2.krea_cast = keptPools.krea_cast;
     for (const key of ["modes", "counts", "fixed", "pools"]) {
       draft[key] = clone(keptPools[key]);
       profileDrafts[settings.model_profile][key] = clone(keptPools[key]);
@@ -1462,6 +1474,12 @@ function readSettings() {
     settings[`random_${section}`] = draft.modes[section] === "pool";
     settings[`random_${section}_count`] = Number(draft.counts[section] || 1);
     settings[`fixed_${section}`] = draft.modes[section] === "fixed" ? draft.fixed[section] || "" : "";
+  }
+  if (currentProfile() === "krea2" && draft.krea_cast) {
+    settings.krea_cast = clone(draft.krea_cast);
+    if (settings.krea_cast.enabled) settings.krea_prompt_pool.enabled = false;
+  } else {
+    delete settings.krea_cast;
   }
   return typeof singleWorkbenchRead === "function" ? singleWorkbenchRead(settings) : settings;
 }
@@ -1553,6 +1571,7 @@ function isLegacyDefaultLoras(value) {
 }
 
 function selectedCount(section) {
+  if (typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(section)) return kreaCastCount(section) ?? 0;
   const selection = draft.pools[section] || { mode: "include", ids: [], excluded_ids: [] };
   const stats = typeof poolSelectionStats !== "undefined" ? poolSelectionStats.get(section) : null;
   if (stats?.selectionKey === JSON.stringify(selection)) return stats.selectedTotal;
@@ -1833,6 +1852,11 @@ function updatePeopleTotal() {
   ui.peopleTotal.textContent = total ? `共 ${total} 人` : "不限人数";
 }
 function updatePoolOverview() {
+  if (typeof kreaCastActive === "function" && kreaCastActive()) {
+    renderKreaCast();
+    ui.poolOverview.textContent = `${draft.krea_cast.people_count} 人 · ${draft.krea_cast.outfit_mode === "original" ? "原装" : "抽取服装"}`;
+    return;
+  }
   ui.poolOverview.textContent = currentProfile() === "krea2"
     ? `${kreaPromptPool.count || 0} 项词条 · ${typeof kreaSelectedCount === "function" ? kreaSelectedCount() : kreaPromptPoolSelection.length} 项已选`
     : `${SECTIONS.reduce((sum, section) => sum + selectedCount(section), 0)} 项已选`;
@@ -1990,6 +2014,7 @@ function updateGenerationAvailability() {
   if (!ui.startButton) return;
   if (typeof scheduleResourceResolution === "function") scheduleResourceResolution();
   const issues = generationClassificationIssues();
+  if (typeof kreaCastIssue === "function" && kreaCastActive()) { const issue = kreaCastIssue(); if (issue) issues.push(issue); }
   if (typeof currentBatch !== "undefined" && currentBatch?.memory_release === "pending") issues.push("正在清缓存与垃圾回收，请稍后再试");
   if (typeof singleWorkbenchInputBlocked === "function" && singleWorkbenchInputBlocked()) issues.push("参考图正在读取或不可用，请等待、重新添加或移除");
   const storage = config.storage_status?.history;
@@ -2844,24 +2869,30 @@ function renderDetail(record, sourceImage = null) {
   }
   if (typeof resetSingleDetail === "function") resetSingleDetail();
   const settings = normalizeSettings(record.settings || {});
+  const selected = record.resolved_selection || {};
+  const cast = selected.krea_cast?.[0];
   const stats = [
     ["尺寸", `${settings.width} × ${settings.height}`],
     ["采样", `${settings.sampler_name} / ${settings.scheduler} / ${settings.steps} steps / CFG ${settings.cfg}`],
     ["图像种子", record.sample_seed],
     ["提示词种子", record.prompt_seed],
-    ["人物", `${settings.female_count || 0} 女 / ${settings.male_count || 0} 男`],
+    ["人物", cast?.actors ? `${cast.actors.length} 人` : `${settings.female_count || 0} 女 / ${settings.male_count || 0} 男`],
     ["负向条件", settings.zero_negative ? "置零" : "使用负面提示词"],
   ];
   ui.detailNegative.closest("label").firstChild.textContent = settings.zero_negative ? "负面提示词 · 编码后条件置零" : "负面提示词";
   ui.detailStats.innerHTML = stats
     .map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`)
     .join("");
-  const selected = record.resolved_selection || {};
   const activeLoras = (settings.loras || []).filter((item) => item.enabled);
   const loraText = activeLoras.length
     ? activeLoras.map((item) => `${escapeHtml(item.filename)} × ${escapeHtml(item.strength)}`).join("、")
     : "未使用";
-  ui.detailSelection.innerHTML = `<span class="kicker">ACTUAL DRAW</span><div>${SECTIONS.map((section) => `<span><b>${SECTION_META[section].label}</b>${(selected[section] || []).map((item) => escapeHtml(item.title)).join("、") || "未使用"}</span>`).join("")}<span><b>LoRA</b>${loraText}</span></div>${loraRuntimeMarkup(record.lora_runtime)}${typeof resourceResolutionRecordMarkup === "function" ? resourceResolutionRecordMarkup(record) : ""}`;
+  const drawn = Array.isArray(cast?.actors)
+    ? [`<span><b>母题</b>${escapeHtml(cast.motif?.title || "")}</span>`,
+       ...cast.actors.map((actor, index) => `<span><b>第 ${index + 1} 位</b>${escapeHtml(actor.character?.title || "")} · ${escapeHtml(actor.outfit?.title || "人物原装")}</span>`),
+       ...(cast.warnings || []).map(warning => `<span><b>装配提示</b>${escapeHtml(warning)}</span>`)].join("")
+    : SECTIONS.map(section => `<span><b>${SECTION_META[section].label}</b>${(selected[section] || []).map(item => escapeHtml(item.title)).join("、") || "未使用"}</span>`).join("");
+  ui.detailSelection.innerHTML = `<span class="kicker">ACTUAL DRAW</span><div>${drawn}<span><b>LoRA</b>${loraText}</span></div>${loraRuntimeMarkup(record.lora_runtime)}${typeof resourceResolutionRecordMarkup === "function" ? resourceResolutionRecordMarkup(record) : ""}`;
 }
 
 function updateDetailRecord(record, sourceImage = null) {
@@ -3981,11 +4012,31 @@ function renderRegenerationOptions() {
   const singleRecord = (selectedRecord.settings?.workbench || selectedRecord.workbench) === "single";
   ui.replaySeedSummary.innerHTML = `<span><b>图像种子</b>${escapeHtml(selectedRecord.sample_seed)}</span>${singleRecord ? "" : `<span><b>提示词种子</b>${escapeHtml(selectedRecord.prompt_seed)}</span>`}`;
   ui.confirmReplay.disabled = !regenerationOptions.modes?.replay?.available;
+  for (const label of ui.redrawSections.querySelectorAll("[data-cast-redraw]")) label.remove();
+  const actors = selectedRecord.resolved_selection?.krea_cast?.[0]?.actors;
+  if (Array.isArray(actors)) {
+    const addOption = (token, title) => {
+      const option = regenerationOptions.sections?.[token];
+      const label = document.createElement("label");
+      label.dataset.castRedraw = "";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "castRedrawTarget";
+      input.value = token;
+      label.append(input, option?.redrawReason ? `${title}（${option.redrawReason}）` : title);
+      ui.redrawSections.append(label);
+    };
+    actors.forEach((actor, index) => {
+      addOption(`cast.character.${index}`, `换第 ${index + 1} 位人物 · ${actor.character?.title || ""}`);
+      addOption(`cast.outfit.${index}`, `换第 ${index + 1} 位服装 · ${actor.outfit?.title || "人物原装"}`);
+    });
+    addOption("cast.motif", "只换母题");
+  }
   for (const input of ui.redrawSections.querySelectorAll("input")) {
     const section = regenerationOptions.sections?.[input.value];
     input.disabled = !section?.canRedraw;
     input.checked = false;
-    input.closest("label").hidden = !section?.canRedraw;
+    input.closest("label").hidden = !section?.canRedraw && !input.value.startsWith("cast.");
   }
   updateVariantDrawer();
 }
@@ -4121,7 +4172,7 @@ async function submitRegeneration(mode, count = 1, sections = []) {
 function selectionHas(section, id) {
   const picker = characterPickerSession();
   if (picker) return picker.alreadyBound.has(id) || picker.selection.ids.includes(id);
-  const selection = draft.pools[section];
+  const selection = poolBrowserSelection(section);
   return selection.mode === "all" ? !selection.excluded_ids.includes(id) : selection.ids.includes(id);
 }
 function toggleSelection(section, id, checked) {
@@ -4131,7 +4182,7 @@ function toggleSelection(section, id, checked) {
     try { picker.toggle(id, checked); } catch (error) { toast(error.message); renderPoolItems(); return; }
     return poolSelectionChanged();
   }
-  const selection = draft.pools[section];
+  const selection = poolBrowserSelection(section);
   if (selection.mode === "all")
     selection.excluded_ids = checked
       ? selection.excluded_ids.filter((value) => value !== id)
@@ -4211,7 +4262,7 @@ async function selectFilteredPool() {
     if (!ids.size) { toast("没有匹配的词条，选择未改变"); return; }
     const picker = characterPickerSession();
     if (picker) { picker.append([...ids]); await poolSelectionChanged(); return; }
-    const selection = draft.pools[operation.section];
+    const selection = poolBrowserSelection(operation.section);
     if (selection.mode === "all") selection.excluded_ids = selection.excluded_ids.filter(id => !ids.has(id));
     else selection.ids = [...new Set([...selection.ids, ...ids])];
     await poolSelectionChanged();
@@ -4242,13 +4293,13 @@ function setPoolMoreSelection(open, { immediate = false, restoreFocus = false } 
 function useEntirePool() {
   if (characterPickerSession()) return;
   setPoolMoreSelection(false, { immediate: true, restoreFocus: true });
-  draft.pools[activeSection] = { ...draft.pools[activeSection], mode: "all", ids: [], excluded_ids: [] };
+  Object.assign(poolBrowserSelection(), { mode: "all", ids: [], excluded_ids: [] });
   return poolSelectionChanged();
 }
 function clearPoolSelection() {
   const picker = characterPickerSession();
   if (picker) { picker.clear(); return poolSelectionChanged(); }
-  draft.pools[activeSection] = { ...draft.pools[activeSection], mode: "include", ids: [], excluded_ids: [] };
+  Object.assign(poolBrowserSelection(), { mode: "include", ids: [], excluded_ids: [] });
   return poolSelectionChanged();
 }
 
@@ -4457,8 +4508,8 @@ async function openPool(section) {
   ui.poolSearch.focus({ preventScroll: true });
   updatePoolSelectionControls();
   if (typeof ensurePoolReconciled === "function") {
-    try { await ensurePoolReconciled(currentProfile(), section); }
-    catch (error) { toast(poolMutationError(error, { model_profile: currentProfile(), section })); return; }
+    try { await ensurePoolReconciled(poolBrowserProfile(), section); }
+    catch (error) { toast(poolMutationError(error, { model_profile: currentProfile(activeSection), section })); return; }
   }
   await Promise.all([loadFavorites(section), loadCustomGroups(section)]);
   if (revision !== poolContextRevision || section !== activeSection) return;
@@ -4536,6 +4587,7 @@ function poolQueryBody() {
   const view = currentView();
   return {
     model_profile: poolBrowserProfile(),
+    ...(typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(activeSection) && !characterPickerSession() ? { krea_cast: true } : {}),
     page: poolPage,
     limit: 48,
     q: view.query,
@@ -4579,10 +4631,12 @@ async function loadPool({ throwOnError = false } = {}) {
       picker.remember(poolItems);
       picker.poolTotal = Number(data.pool_total || 0);
       picker.selectedTotal = Number.isFinite(data.selected_total) ? data.selected_total : null;
+    } else if (typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(requestedSection)) {
+      if (Number.isFinite(data.selected_total)) kreaCastView.totals.set(kreaCastPoolKey(requestedSection, poolBrowserSelection()), {count: data.selected_total});
     } else {
       if (Number.isFinite(data.pool_total)) config.catalog.counts[requestedSection] = data.pool_total;
       if (Number.isFinite(data.selected_total)) poolSelectionStats.set(requestedSection, {
-        selectionKey: JSON.stringify(draft.pools[requestedSection]), selectedTotal: data.selected_total,
+        selectionKey: JSON.stringify(poolBrowserSelection(requestedSection)), selectedTotal: data.selected_total,
       });
     }
     if (activeSection === "pose") poolItems.forEach((item) => poseItemCache.set(item.id, item));
@@ -5315,7 +5369,7 @@ async function createFavoriteSelectionGroup() {
 }
 async function saveFavoriteSelection(event) {
   event.preventDefault();
-  const section = activeSection, profile = currentProfile();
+  const section = activeSection, profile = currentProfile(section), host = currentProfile();
   const groupIds = [...ui.favoriteSelectionGroups.querySelectorAll("input:checked")].map((input) => input.value);
   if (!groupIds.length) {
     ui.favoriteSelectionError.textContent = "至少选择一个收藏分组";
@@ -5325,11 +5379,18 @@ async function saveFavoriteSelection(event) {
   ui.confirmFavoriteSelection.disabled = true;
   ui.confirmFavoriteSelection.textContent = "收藏中…";
   try {
+    let selection = draft.pools[section];
+    if (typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(section)) {
+      const context = poolSelectionContext();
+      const result = await request(`/api/pools/${section}/ids`, { method: "POST",
+        body: JSON.stringify({model_profile: profile, krea_cast: true, selection: poolBrowserSelection(section)}) });
+      if (context !== poolSelectionContext() || !ui.favoriteSelectionDialog.open) return;
+      selection = {mode: "include", ids: result.ids};
+    }
     const payload = await request(`/api/favorites/${section}/selection?model_profile=${profile}`, {
-      method: "POST",
-      body: JSON.stringify({ selection: draft.pools[section], groupIds }),
+      method: "POST", body: JSON.stringify({ selection, groupIds }),
     });
-    if (section !== activeSection || profile !== currentProfile()) return;
+    if (section !== activeSection || profile !== currentProfile(section) || host !== currentProfile()) return;
     favoritesData = payload;
     motionDialog(ui.favoriteSelectionDialog, false);
     renderPoolItems();
@@ -5536,7 +5597,7 @@ async function confirmGroupDelete(event) {
   event.preventDefault();
   if (!pendingGroupDelete || ui.confirmDeleteGroup.disabled) return;
   const { kind, group } = pendingGroupDelete;
-  const context = { model_profile: currentProfile(), section: activeSection };
+  const context = { model_profile: currentProfile(activeSection), section: activeSection };
   const session = pendingGroupDelete;
   const deleteItems = !ui.deleteGroupItemsOption.hidden && ui.deleteGroupItems.checked;
   const deleteMode = ui.deleteGroupAll.checked ? "all" : deleteItems ? "exclusive" : "keep";
@@ -5567,10 +5628,10 @@ async function confirmGroupDelete(event) {
         { method: "DELETE" },
       );
       if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, ...payload });
-      if (context.model_profile !== currentProfile() || context.section !== activeSection || session !== pendingGroupDelete) return;
+      if (context.model_profile !== currentProfile(activeSection) || context.section !== activeSection || session !== pendingGroupDelete) return;
       customGroups = payload.groups || [];
       const deletedIds = new Set(payload.deletedItemIds || []);
-      const selection = draft.pools[activeSection];
+      const selection = poolBrowserSelection(activeSection);
       selection.ids = selection.ids.filter((id) => !deletedIds.has(id));
       selection.excluded_ids = selection.excluded_ids.filter((id) => !deletedIds.has(id));
       deletedIds.forEach((id) => poseItemCache.delete(id));
@@ -5620,7 +5681,7 @@ function selectCurrentPage(checked) {
     return poolSelectionChanged();
   }
   for (const item of poolItems) {
-    const selection = draft.pools[activeSection];
+    const selection = poolBrowserSelection(activeSection);
     if (selection.mode === "all")
       selection.excluded_ids = checked
         ? selection.excluded_ids.filter((value) => value !== item.id)
@@ -5663,9 +5724,9 @@ function customCharacterInputChanged() {
   customCharacterTimer = setTimeout(() => { if (controller === customCharacterController) void controller.refresh(false).catch(() => {}); }, 300);
 }
 async function openCharacterReview(characters = null) {
-  if (currentProfile() !== "anima") return;
+  if (currentProfile(activeSection) !== "anima") return;
   if (activeSection !== "character" || !ui.poolDrawer.classList.contains("open")) await openPool("character");
-  if (currentProfile() !== "anima" || activeSection !== "character") return;
+  if (currentProfile(activeSection) !== "anima" || activeSection !== "character") return;
   characterReviewIds = characters ? new Set(characters.map(item => item.id)) : null;
   const dialog = document.getElementById("characterReviewDialog");
   if (!dialog) return;
@@ -5792,18 +5853,18 @@ function openCustom(item = null) {
 async function saveCustom(event) {
   event.preventDefault();
   if (customWriteBusy) return;
-  const context = { model_profile: currentProfile(), section: activeSection }, session = customEditorSession, previousId = editingCustom?.id;
+  const context = { model_profile: currentProfile(activeSection), section: activeSection }, session = customEditorSession, previousId = editingCustom?.id;
   customWriteBusy = true;
   try {
     // Character classification refers to the exact original tag text. Keep it
     // unchanged; generation still applies the user's usual prompt rules later.
     if (context.section !== "character") await normalizePromptFields({ custom_prompt: ui.customPrompt.value });
-    if (session !== customEditorSession || context.model_profile !== currentProfile() || context.section !== activeSection) return;
+    if (session !== customEditorSession || context.model_profile !== currentProfile(activeSection) || context.section !== activeSection) return;
     let classified = null;
     if (context.section === "character" && typeof customCharacterController !== "undefined" && customCharacterController) {
       const controller = customCharacterController;
       classified = await controller.ensure();
-      if (session !== customEditorSession || controller !== customCharacterController || context.model_profile !== currentProfile() || context.section !== activeSection) return;
+      if (session !== customEditorSession || controller !== customCharacterController || context.model_profile !== currentProfile(activeSection) || context.section !== activeSection) return;
       if (classified.prompt !== ui.customPrompt.value) throw new Error("角色提示词已改变，请等待重新识别后保存");
     }
     const payload = {
@@ -5827,9 +5888,9 @@ async function saveCustom(event) {
     const item = previousId
       ? await request(`/api/custom-prompts/${previousId}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "PUT", body: JSON.stringify(payload) })
       : await request("/api/custom-prompts", { method: "POST", body: JSON.stringify(payload) });
-    if (session === customEditorSession && context.model_profile === currentProfile() && context.section === activeSection && !selectionHas(activeSection, item.id)) toggleSelection(activeSection, item.id, true);
+    if (session === customEditorSession && context.model_profile === currentProfile(activeSection) && context.section === activeSection && !selectionHas(activeSection, item.id)) toggleSelection(activeSection, item.id, true);
     if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, ...item, updatedItemIds: item.updatedItemIds || [item.id] });
-    if (session !== customEditorSession || context.model_profile !== currentProfile() || context.section !== activeSection) return;
+    if (session !== customEditorSession || context.model_profile !== currentProfile(activeSection) || context.section !== activeSection) return;
     motionDialog(ui.customDialog, false);
     if (typeof refreshCharacterReview === "function") void refreshCharacterReview();
     toast(previousId ? "自定义项及关联收藏已更新" : "自定义项已加入随机池");
@@ -5846,12 +5907,12 @@ async function saveCustom(event) {
 }
 async function deleteCustomItem() {
   if (customWriteBusy || !editingCustom || !confirm("删除这个自定义项，并同步移除关联收藏？收藏分组会保留。")) return;
-  const context = { model_profile: currentProfile(), section: activeSection }, id = editingCustom.id, session = customEditorSession;
+  const context = { model_profile: currentProfile(activeSection), section: activeSection }, id = editingCustom.id, session = customEditorSession;
   customWriteBusy = true;
   try {
     const result = await request(`/api/custom-prompts/${id}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "DELETE" });
     if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, ...result, deletedItemIds: result.deletedItemIds || [id] });
-    if (session !== customEditorSession || context.model_profile !== currentProfile() || context.section !== activeSection) return;
+    if (session !== customEditorSession || context.model_profile !== currentProfile(activeSection) || context.section !== activeSection) return;
     motionDialog(ui.customDialog, false);
     toast("自定义项及关联收藏已删除，收藏分组已保留");
   } catch (error) {
@@ -5883,8 +5944,8 @@ async function saveCustomGroup(event) {
   const id = ui.customGroupId.value;
   try {
     const payload = await request(
-      id ? `/api/custom-groups/${activeSection}/${encodeURIComponent(id)}?model_profile=${encodeURIComponent(currentProfile())}` : `/api/custom-groups/${activeSection}?model_profile=${encodeURIComponent(currentProfile())}`,
-      { method: id ? "PUT" : "POST", body: JSON.stringify({ name: ui.customGroupName.value, model_profile: currentProfile() }) },
+      id ? `/api/custom-groups/${activeSection}/${encodeURIComponent(id)}?model_profile=${encodeURIComponent(currentProfile(activeSection))}` : `/api/custom-groups/${activeSection}?model_profile=${encodeURIComponent(currentProfile(activeSection))}`,
+      { method: id ? "PUT" : "POST", body: JSON.stringify({ name: ui.customGroupName.value, model_profile: currentProfile(activeSection) }) },
     );
     customGroups = payload.groups || [];
     motionDialog(ui.customGroupDialog, false);
@@ -5934,19 +5995,19 @@ function invalidateCustomImport() {
   ui.importRows.replaceChildren();
 }
 function customImportContext() {
-  return { model_profile: currentProfile(), section: activeSection, file: ui.importFile.files?.[0], owner: importViewEpoch.capture() };
+  return { model_profile: currentProfile(activeSection), section: activeSection, file: ui.importFile.files?.[0], owner: importViewEpoch.capture() };
 }
 function customImportCurrent(context) {
-  return context.owner.current() && context.model_profile === currentProfile() && context.section === activeSection
+  return context.owner.current() && context.model_profile === currentProfile(activeSection) && context.section === activeSection
     && context.file === ui.importFile.files?.[0] && ui.importDialog.open;
 }
 function openImportDialog() {
   invalidateCustomImport();
   const label = SECTION_META[activeSection].label;
   ui.importDialogTitle.textContent = `${label}池批量导入`;
-  ui.importJsonTemplate.href = `/api/custom-prompts/templates/${activeSection}/json?model_profile=${encodeURIComponent(currentProfile())}`;
+  ui.importJsonTemplate.href = `/api/custom-prompts/templates/${activeSection}/json?model_profile=${encodeURIComponent(currentProfile(activeSection))}`;
   ui.importJsonTemplate.textContent = `${label} JSON 模板`;
-  ui.importCsvTemplate.href = `/api/custom-prompts/templates/${activeSection}/csv?model_profile=${encodeURIComponent(currentProfile())}`;
+  ui.importCsvTemplate.href = `/api/custom-prompts/templates/${activeSection}/csv?model_profile=${encodeURIComponent(currentProfile(activeSection))}`;
   ui.importCsvTemplate.textContent = `${label} CSV 模板`;
   ui.importFile.value = "";
   ui.importBundleName.value = "";
@@ -7061,6 +7122,10 @@ ui.settingsForm.addEventListener("submit", async (event) => {
   try {
     const single = typeof singleWorkbenchActive === "function" && singleWorkbenchActive();
     if (single && singleWorkbenchInputBlocked()) throw new Error("参考图正在读取或不可用，请等待、重新添加或移除");
+    if (!single && typeof kreaCastIssue === "function") {
+      const issue = kreaCastIssue();
+      if (issue) throw new Error(issue);
+    }
     // Capture the workbench, profile and seeds before the first await. The
     // The backend owns normalization; the submit lock covers the whole request.
     const settings = readSettings();
@@ -7426,6 +7491,7 @@ ui.ownershipKind.addEventListener("change", loadResourceOwnership);
 ui.ownershipSearch.addEventListener("input", renderResourceOwnership);
 ui.refreshResourceClassification.addEventListener("click", refreshResourceClassification);
 initializeKreaPromptPool();
+if (typeof initializeKreaCast === "function") initializeKreaCast();
 for (const control of [
   ui.pixel_hires_enabled, ui.pixel_hires_model_name, ui.pixel_hires_percent, ui.pixel_hires_upscale_method, ui.dlss_enabled,
   ui.latent_second_sampler_enabled,
@@ -7544,7 +7610,7 @@ document.querySelectorAll(".mobile-tabs button[data-mobile-view]").forEach((butt
   }),
 );
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || document.querySelector("dialog:modal")) return;
   if (ui.kreaPoolDrawer.classList.contains("open")) closeKreaPromptPool();
   else if (ui.poolDrawer.classList.contains("open")) closePool();
 });

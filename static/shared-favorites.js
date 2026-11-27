@@ -409,6 +409,7 @@ function sharedFavoritesChanged(change = {}, broadcast = true) {
   const { model_profile = currentProfile(), section = sharedFavoritesView(model_profile).section, deletedItemIds = [], updatedItemIds = [], refresh = true } = change;
   const state = sharedFavoritesState;
   prunePoolSourceSelections(model_profile, section, deletedItemIds);
+  if (typeof kreaCastCatalogChanged === "function" && model_profile === "anima" && ["character", "clothing"].includes(section)) kreaCastCatalogChanged(section, deletedItemIds, refresh);
   if (broadcast) {
     try { localStorage.setItem(SHARED_FAVORITES_KEY, JSON.stringify({ model_profile, section, deletedItemIds, updatedItemIds, sourceChange: Boolean(change.sourceChange), nonce: `${Date.now()}-${Math.random()}` })); } catch { /* Same-page refresh remains available. */ }
   }

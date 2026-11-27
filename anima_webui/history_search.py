@@ -54,7 +54,17 @@ def write_document(
     """Write within the caller's transaction, without committing it."""
     document = [positive_prompt or "", resolved_prompt or ""]
     rows: dict[tuple[str, str], tuple[Any, ...]] = {}
-    for pool, entries in _selection(selection).items():
+    saved = _selection(selection)
+    casts = saved.get("krea_cast")
+    if isinstance(casts, list) and casts and isinstance(casts[0], dict):
+        recipe = casts[0]
+        actors = [item for item in recipe.get("actors", []) if isinstance(item, dict)]
+        saved = {**saved, "character": [item.get("character") for item in actors],
+                 "clothing": [item.get("outfit") for item in actors]}
+        motif = recipe.get("motif") or {}
+        if isinstance(motif, dict):
+            document.append(_text(motif.get("title")))
+    for pool, entries in saved.items():
         if pool not in POOLS or not isinstance(entries, list):
             continue
         for entry in entries:

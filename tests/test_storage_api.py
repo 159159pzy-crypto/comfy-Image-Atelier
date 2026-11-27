@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from anima_webui.persistence import StorageReadOnlyError
 from anima_webui.server import (
-    CUSTOM_PROMPTS_KEY, HISTORY_KEY, LORA_LIBRARY_KEY, LORA_TRIGGER_OVERRIDES_KEY, MANAGER_KEY,
+    CUSTOM_PROMPTS_KEY, HISTORY_KEY, KREA_MOTIFS_KEY, LORA_LIBRARY_KEY, LORA_TRIGGER_OVERRIDES_KEY, MANAGER_KEY,
     PROMPT_POOLS_KEY, PROMPT_RULES_KEY, RESOURCE_USAGE_KEY, STYLE_PRESETS_KEY,
     create_app,
 )
@@ -66,6 +66,7 @@ STORE_FILES = {
     "lora_triggers": "lora_trigger_overrides.json",
     "prompt_rules": "prompt_replacements.json",
     "prompt_pools": "prompt_pools.json",
+    "krea_motifs": "krea_motifs.json",
     "favorite_extensions": "favorite_extensions.json",
     "lora_library": "lora_library.json",
     "resource_usage": "resource_usages.json",
@@ -77,6 +78,7 @@ STORE_KEYS = {
     "lora_triggers": LORA_TRIGGER_OVERRIDES_KEY,
     "prompt_rules": PROMPT_RULES_KEY,
     "prompt_pools": PROMPT_POOLS_KEY,
+    "krea_motifs": KREA_MOTIFS_KEY,
     "lora_library": LORA_LIBRARY_KEY,
     "resource_usage": RESOURCE_USAGE_KEY,
 }
@@ -87,7 +89,7 @@ def state(store):
     return copy.deepcopy({
         key: getattr(store, key)
         for key in ("items", "groups", "profile_overrides", "overrides", "custom_rules",
-                    "disabled_builtins", "assignments", "initialized", "data", "entries")
+                    "disabled_builtins", "assignments", "initialized", "data", "entries", "_state")
         if hasattr(store, key)
     })
 
@@ -147,7 +149,7 @@ class StorageApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("resource_profiles" in warning for warning in payload["warnings"]))
         for endpoint in (
             "/api/history", "/api/custom-prompts", "/api/style-presets", "/api/prompt-rules",
-            "/api/prompt-pools?model_profile=krea2", "/api/resources", "/api/loras",
+            "/api/prompt-pools?model_profile=krea2", "/api/krea-motifs", "/api/resources", "/api/loras",
             "/api/resource-ownership?kind=models",
             "/api/resource-usages",
             "/api/lora-library", "/api/lora-collections", "/api/character-lora-bindings",
@@ -183,6 +185,12 @@ class StorageApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_json_mutation_routes_return_503_before_state_or_file_changes(self):
         requests = {
+            "krea_motifs": [
+                ("post", "/api/krea-motifs/items", {"title": "Forest", "text": "{{cast}} in a forest."}),
+                ("patch", "/api/krea-motifs/items/missing", {"favorite": True}),
+                ("delete", "/api/krea-motifs/groups/missing", None),
+                ("post", "/api/krea-motifs/import", {"format": "json", "content": "[]"}),
+            ],
             "custom_prompts": [
                 ("post", "/api/custom-prompts", {"section": "pose", "title": "Test", "prompt": "standing"}),
                 ("put", "/api/custom-prompts/missing", {}),

@@ -1501,3 +1501,20 @@ html[data-motion-paused] .progress-track div::after { animation-play-state: paus
   .drawer-backdrop, dialog::backdrop, .image-preview-dialog::backdrop,
   .resource-ownership-dialog::backdrop { backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
+
+#kreaCastControls, #kreaCastFields, .krea-cast-axes { display: grid; gap: .75rem; }
+#kreaCastControls[hidden], #kreaCastFields[hidden], .krea-cast-axis[hidden], .people-section[hidden] { display: none; }
+.krea-cast-axis { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .55rem .8rem; border-top: 1px solid var(--line, #8884); padding: .7rem 0 .15rem; }
+.krea-cast-axis small, .krea-motif-row small { display: block; color: var(--muted); }
+.krea-cast-axis .field { min-width: 0; font-size: .78rem; }
+.krea-cast-axis input { max-width: 7.5rem; }
+.krea-motifs-dialog { width: min(48rem, calc(100vw - 2rem)); }
+.krea-motifs-layout { padding: 1.2rem; display: grid; gap: .7rem; max-height: min(80vh, 54rem); overflow: auto; }
+.krea-motifs-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem .65rem; }
+.krea-motifs-list { min-height: 3rem; }
+.krea-motif-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: .7rem; padding: .65rem 0; border-top: 1px solid var(--line, #8884); }
+.krea-motif-row label { min-width: 0; display: flex; gap: .6rem; align-items: center; }
+.krea-motif-row label > span { min-width: 0; }
+.krea-motif-row small { white-space: pre-wrap; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+#kreaMotifImportStatus { white-space: pre-line; max-height: 9rem; overflow: auto; }
+@media (max-width: 620px) { .krea-motif-row { grid-template-columns: 1fr; } .krea-motif-row .krea-motifs-toolbar { padding-left: 1.6rem; } }

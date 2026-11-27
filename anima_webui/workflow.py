@@ -108,6 +108,11 @@ DEFAULT_SETTINGS = {
     # taxonomy pools.  Entries are persisted by profile and selected with the
     # prompt seed by the batch runner.
     "krea_prompt_pool": {"enabled": False, "ids": [], "excluded_ids": [], "draw": {"mode": "bag", "avoid_recent": 0}},
+    "krea_cast": {
+        "enabled": False, "people_count": 1, "outfit_mode": "pool",
+        **{key: {"mode": "all", "ids": [], "excluded_ids": [], "draw": {"mode": "bag", "avoid_recent": 0}}
+           for key in ("character_pool", "clothing_pool", "motif_pool")},
+    },
     "character_detail": "trigger_tags",
     "manual_artist": "",
     "quality_prompt": DEFAULT_QUALITY,
@@ -883,6 +888,32 @@ def validate_krea_prompt_pool(value: Any) -> dict[str, Any]:
     }
 
 
+def validate_krea_cast(value: Any) -> dict[str, Any]:
+    defaults = DEFAULT_SETTINGS["krea_cast"]
+    if not isinstance(value, dict) or value.keys() - defaults.keys():
+        raise WorkflowError("krea_cast 必须是有效对象，且不能包含未知字段")
+    result = {**defaults, **value}
+    result["enabled"] = _boolean("krea_cast.enabled", result["enabled"])
+    if type(result["people_count"]) is not int or result["people_count"] < 1:
+        raise WorkflowError("画面人数必须是正整数")
+    if result["outfit_mode"] not in ("pool", "original"):
+        raise WorkflowError("服装模式必须是服装池或角色原装")
+    for key in ("character_pool", "clothing_pool", "motif_pool"):
+        pool = result[key]
+        if not isinstance(pool, dict) or pool.keys() - defaults[key].keys():
+            raise WorkflowError(f"krea_cast.{key} 必须是有效候选池")
+        mode = pool.get("mode", "all")
+        if mode not in ("all", "include"):
+            raise WorkflowError(f"krea_cast.{key}.mode 必须是 all 或 include")
+        result[key] = {
+            "mode": mode,
+            "ids": _krea_ids(pool.get("ids", []), path=f"krea_cast.{key}.ids"),
+            "excluded_ids": _krea_ids(pool.get("excluded_ids", []), path=f"krea_cast.{key}.excluded_ids"),
+            "draw": _validate_draw(pool.get("draw"), path=f"krea_cast.{key}.draw", default_mode="bag"),
+        }
+    return result
+
+
 _LEGACY_SETTING_KEYS = {"hires", "detailers", "cfg_zero_star", "second_sampler"}
 
 
@@ -1221,6 +1252,9 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
     settings["krea_prompt_pool"] = validate_krea_prompt_pool(
         settings.get("krea_prompt_pool", DEFAULT_SETTINGS["krea_prompt_pool"])
     )
+    settings["krea_cast"] = validate_krea_cast(settings["krea_cast"])
+    if settings["krea_cast"]["enabled"] and (settings["workbench"] != "random" or profile_id != "krea2"):
+        raise WorkflowError("人物、服装与母题抽选仅适用于 Krea 2 随机台")
     settings["model_name"] = _text("model_name", settings["model_name"])
     if not settings["model_name"]:
         raise WorkflowError("model_name 不能为空")

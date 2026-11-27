@@ -47,7 +47,9 @@ from .lora_library import LoraLibraryService, LoraLibraryStore, register_lora_ro
 from .lora_binding import validate_frozen_resources
 from .prompt_rules import PromptRuleStore
 from .prompt_assistant import generation_settings
-from . import krea_draw
+from . import krea_cast, krea_draw
+from .krea_motifs import KreaMotifStore
+from .krea_motif_api import register_krea_motif_routes
 from .draw import DrawSession
 from .draw_state import DrawStateStore
 from .prompt_pools import PromptPoolStore, parse_prompt_import_details, parse_prompt_records
@@ -87,6 +89,7 @@ LORA_TRIGGER_OVERRIDES_KEY: web.AppKey[Any] = web.AppKey("lora_trigger_overrides
 LORA_LIBRARY_KEY: web.AppKey[Any] = web.AppKey("lora_library", object)
 PROMPT_RULES_KEY: web.AppKey[Any] = web.AppKey("prompt_rules", object)
 PROMPT_POOLS_KEY: web.AppKey[Any] = web.AppKey("prompt_pools", object)
+KREA_MOTIFS_KEY = web.AppKey("krea_motifs", KreaMotifStore)
 INPUT_IMAGES_KEY: web.AppKey[Any] = web.AppKey("input_images", object)
 PROMPT_IMAGES_KEY: web.AppKey[Any] = web.AppKey("prompt_images", object)
 THUMBNAILS_KEY: web.AppKey[Any] = web.AppKey("thumbnails", object)
@@ -372,6 +375,7 @@ def create_app(
     )
     style_preset_covers = StylePresetCoverStore(storage / "style-preset-covers", style_presets)
     prompt_pools = PromptPoolStore(storage / "prompt_pools.json")
+    krea_motifs = KreaMotifStore(storage / "krea_motifs.json")
     pool_lifecycle = PoolLifecycleService(storage, custom_prompts, prompt_pools, profile_favorites)
     history_filters = HistoryFilterService(history, catalog, pool_lifecycle)
     # Deprecated argument retained for embedded callers. The legacy ownership
@@ -383,6 +387,7 @@ def create_app(
     )
     draw_store = DrawStateStore(storage / "pool_draw_state.json")
     manager.draw_store = draw_store
+    manager.krea_motifs = krea_motifs
     manager.lora_library = lora_library
     imported_images = ImportedImageService(history, input_images, prompt_images, client)
     manager.imported_images = imported_images
@@ -398,10 +403,12 @@ def create_app(
         *resource_usages.load_warnings,
         *prompt_rules.load_warnings,
         *prompt_pools.load_warnings,
+        *krea_motifs.load_warnings,
         *favorite_extensions.load_warnings,
     ]
 
     app = web.Application(middlewares=[error_middleware, local_only_middleware], client_max_size=MAX_IMAGE_BYTES + 1024 * 1024)
+    register_krea_motif_routes(app, krea_motifs, _json_body)
     normalized_trusted_hostnames = {
         hostname
         for value in trusted_hostnames or set()
@@ -421,6 +428,7 @@ def create_app(
     app[LORA_LIBRARY_KEY] = lora_library
     app[PROMPT_RULES_KEY] = prompt_rules
     app[PROMPT_POOLS_KEY] = prompt_pools
+    app[KREA_MOTIFS_KEY] = krea_motifs
     app[INPUT_IMAGES_KEY] = input_images
     app[PROMPT_IMAGES_KEY] = prompt_images
     app[THUMBNAILS_KEY] = thumbnails
@@ -468,7 +476,7 @@ def create_app(
                 },
                 "storage_status": {
                     store.store_name: {**store.storage_status(), "path": str(store.path)}
-                    for store in (history, custom_prompts, style_presets, lora_trigger_overrides, lora_library_store, prompt_rules, prompt_pools, favorite_extensions, resource_usages)
+                    for store in (history, custom_prompts, style_presets, lora_trigger_overrides, lora_library_store, prompt_rules, prompt_pools, krea_motifs, favorite_extensions, resource_usages)
                 },
                 "warnings": startup_warnings,
             }
@@ -508,6 +516,9 @@ def create_app(
         sort = str(params.get("sort") or "")
         custom_group = str(params.get("custom_group") or "")
         keys = await favorite_keys(section, collection or ("__all__" if sort == "favorite-first" else ""))
+        cast_pool = params.get("krea_cast") is True
+        if cast_pool and section not in {"character", "clothing"}:
+            raise WorkflowError("Krea 人物搭配仅使用人物和服装目录")
         result = catalog.search(
             section,
             query=str(params.get("q") or ""),
@@ -528,6 +539,7 @@ def create_app(
             selection=selection,
             selection_state=selection_state,
             ids_only=ids_only,
+            **({"predicate": lambda item: krea_cast.eligible_item(section, item)} if cast_pool else {}),
         )
         return web.json_response(result)
 
@@ -1756,7 +1768,8 @@ def create_app(
         selected = record.get("resolved_selection") or {}
         if not isinstance(selected, dict):
             selected = {}
-        restored, preserve_issues = resolve_history_selection(selected, settings, catalog, positive)
+        cast_enabled = bool((settings.get("krea_cast") or {}).get("enabled"))
+        restored, preserve_issues = ({}, {}) if cast_enabled else resolve_history_selection(selected, settings, catalog, positive)
         for section, items in restored.items():
             for item in items:
                 saved_prompt = str(item.get("prompt") or "")
@@ -1789,9 +1802,30 @@ def create_app(
             resource_issues = historical_issues(resource_resolution)
             if frozen_resource_issues and not resource_issues:
                 preserve_issues["character"] = "历史人物 LoRA 已失效，请同时重抽人物以使用当前绑定"
-        resource_issues = [*resource_issues, *prompt_source_issues(settings, manager.prompt_pools)]
         sections: dict[str, Any] = {}
-        for section in SECTIONS:
+        if cast_enabled:
+            # An individual redraw needs only the replacement's live source.
+            # Other actors, clothes and the motif come from the saved recipe.
+            redraw_issues = list(resource_issues)
+            records = selected.get("krea_cast")
+            recipe = records[0] if isinstance(records, list) and records and isinstance(records[0], dict) else None
+            if recipe:
+                try:
+                    reasons = krea_cast.redraw_reasons(settings, catalog, krea_motifs, recipe)
+                except WorkflowError as error:
+                    redraw_issues.append({"type": "krea_cast", "label": "搭配快照", "name": str(error)})
+                else:
+                    sections = {key: {"random": True, "hasSnapshot": True, "canPreserve": True,
+                                      "canRedraw": not reason, "redrawReason": reason}
+                                for key, reason in reasons.items()}
+            try:
+                krea_cast.validate_sources(settings, catalog, krea_motifs)
+            except WorkflowError as error:
+                resource_issues = [*resource_issues, {"type": "krea_cast", "label": "三轴候选", "name": str(error)}]
+        else:
+            resource_issues = [*resource_issues, *prompt_source_issues(settings, manager.prompt_pools)]
+            redraw_issues = resource_issues
+        for section in (() if cast_enabled else SECTIONS):
             random_enabled = bool(settings.get(f"random_{section}"))
             actual = selected.get(section) if isinstance(selected.get(section), list) else []
             sections[section] = {
@@ -1812,6 +1846,8 @@ def create_app(
             "selected": selected,
             "restored": restored,
             "resourceIssues": resource_issues,
+            "redrawResourceIssues": redraw_issues,
+            "castEnabled": cast_enabled,
             "frozenResourceIssues": frozen_resource_issues,
             "resourceResolution": resource_resolution,
             "frozenResourceResolution": frozen_resolution,
@@ -1828,9 +1864,11 @@ def create_app(
         frozen_context = {**context, "resourceIssues": context["frozenResourceIssues"]}
         frozen_resources_ok = not context["frozenResourceIssues"] and not history.read_only_reason
         positive_ok = bool(context["positive"])
-        random_sections = [
-            section for section, value in context["sections"].items() if value["random"]
-        ]
+        redraw_context = {**context, "resourceIssues": context["redrawResourceIssues"]}
+        can_redraw = any(value["canRedraw"] for value in context["sections"].values())
+        redraw_reasons = _regeneration_reasons(redraw_context, require_random=can_redraw or context["castEnabled"])
+        if context["castEnabled"] and not can_redraw:
+            redraw_reasons.append("当前候选没有可替换的搭配项" if context["sections"] else "缺少可重抽的搭配快照")
         return web.json_response(
             {
                 "modes": {
@@ -1849,13 +1887,11 @@ def create_app(
                         "resourceChanged": resources_changed(context["frozenResourceResolution"]["replacements"]),
                     },
                     "content_redraw": {
-                        "available": resources_ok and bool(random_sections),
-                        "resourceIssues": context["resourceIssues"],
+                        "available": can_redraw and not redraw_reasons,
+                        "resourceIssues": context["redrawResourceIssues"],
                         "replacements": context["resourceResolution"]["replacements"],
                         "resourceChanged": resources_changed(context["resourceResolution"]["replacements"]),
-                        "reasons": _regeneration_reasons(
-                            context, require_random=bool(random_sections)
-                        ),
+                        "reasons": redraw_reasons,
                     },
                     "settings_reroll": {
                         "available": resources_ok,
@@ -1906,6 +1942,8 @@ def create_app(
         if not isinstance(mode, str) or mode not in {"replay", "prompt_variant", "content_redraw", "settings_reroll"}:
             raise WorkflowError("mode 无效")
         relevant_issues = context["frozenResourceIssues"] if mode in {"replay", "prompt_variant"} else context["resourceIssues"]
+        if mode == "content_redraw":
+            relevant_issues = context["redrawResourceIssues"]
         if relevant_issues:
             missing = "；".join(
                 f"{item['label']}: {item['name']}" for item in relevant_issues
@@ -1951,6 +1989,16 @@ def create_app(
                 if "sections" in body:
                     raise WorkflowError("settings_reroll 不接受 sections")
                 regeneration = {"mode": mode, "original_selection": context["selected"]}
+            elif context["castEnabled"]:
+                slots = body.get("sections")
+                if not isinstance(slots, list) or len(slots) != 1 or not isinstance(slots[0], str):
+                    raise WorkflowError("请选择一个人物、服装或母题进行重抽")
+                option = context["sections"].get(slots[0])
+                if not option:
+                    raise WorkflowError("历史快照中没有这项搭配")
+                if not option["canRedraw"]:
+                    raise WorkflowError(option["redrawReason"])
+                regeneration = {"mode": mode, "redraw_sections": slots, "original_selection": context["selected"]}
             else:
                 sections = body.get("sections")
                 if not isinstance(sections, list) or not sections:

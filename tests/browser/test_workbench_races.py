@@ -211,6 +211,99 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.wait_for_function("resourceResolutionState.result !== null")
         return catalog
 
+    async def test_krea_cast_create_import_select_and_submit(self):
+        await self.resource_fixture([])
+        await self.switch_profile("krea2")
+        await self.expect(self.page.locator("#kreaCastMode")).to_have_value("cast")
+        await self.expect(self.page.locator("#kreaCastStatus")).to_contain_text("母题库为空")
+        await self.expect(self.page.locator("#startButton")).to_be_disabled()
+        await self.page.locator("#openKreaMotifs").click()
+        await self.page.locator("#kreaMotifCreate").click()
+        await self.page.locator("#kreaMotifTitle").fill("车站")
+        await self.page.locator("#kreaMotifText").fill("Morning light fills a railway station. {{cast}}")
+        await self.page.locator("#kreaMotifSave").click()
+        await self.expect(self.page.locator("#kreaMotifList")).to_contain_text("车站")
+        await self.page.get_by_role("button", name="收藏 车站").click()
+        await self.expect(self.page.get_by_role("button", name="取消收藏 车站")).to_be_visible()
+        await self.page.locator("#kreaMotifImport").click()
+        await self.page.locator("#kreaMotifFormat").select_option("csv")
+        await self.page.locator("#kreaMotifImportText").fill('title,text,weight\n画廊,"A gallery.\n{{cast}}",2')
+        await self.page.locator("#kreaMotifValidate").click()
+        await self.expect(self.page.locator("#kreaMotifCommit")).to_be_enabled()
+        await self.page.locator("#kreaMotifCommit").click()
+        await self.expect(self.page.locator("#kreaMotifList")).to_contain_text("画廊")
+        await self.page.locator('#kreaMotifsDialog [data-motif-close]').click()
+        await self.page.locator("#kreaCastPeopleCount").fill("6")
+        await self.expect(self.page.locator("#kreaCastStatus")).to_contain_text("需要 6 位")
+        await self.page.locator("#kreaCastPeopleCount").fill("1")
+        await self.page.locator("#kreaCastCharacters").click()
+        await self.expect(self.page.locator("#poolGrid")).to_contain_text("alpha", ignore_case=True)
+        await self.page.locator("#confirmPool").click()
+        await self.page.locator("#kreaCastOutfitMode").select_option("original")
+        await self.expect(self.page.locator("#kreaCastClothing")).to_be_hidden()
+        await self.page.reload()
+        await self.expect(self.page.locator("#kreaCastMode")).to_have_value("cast")
+        await self.expect(self.page.locator("#kreaCastOutfitMode")).to_have_value("original")
+        await self.page.route("**/api/batches", lambda route: route.fulfill(status=400, json={"error": "captured"}))
+        await self.expect(self.page.locator("#startButton")).to_be_enabled()
+        async with self.page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/batches")) as submission:
+            await self.page.locator("#startButton").click()
+        payload = (await submission.value).post_data_json
+        self.assertEqual(payload["krea_cast"]["people_count"], 1)
+        self.assertEqual(payload["krea_cast"]["outfit_mode"], "original")
+        self.assertFalse(payload["krea_prompt_pool"]["enabled"])
+        self.assertEqual(self.comfy.submissions, [])
+
+    async def test_krea_cast_shared_catalog_and_legacy_draft(self):
+        await self.switch_profile("krea2")
+        await self.page.locator("#kreaCastClothing").click()
+        button = self.page.locator("#poolGrid .favorite-toggle").first
+        await self.expect(button).to_be_enabled()
+        async with self.page.expect_request(lambda req: req.method == "PUT" and "/favorites/clothing/item" in req.url) as favorite:
+            await button.click()
+        self.assertIn("model_profile=anima", (await favorite.value).url)
+        await self.expect(self.page.locator("#poolGrid .favorite-toggle.active")).to_have_count(1)
+        await self.page.get_by_role("button", name="新建自定义分组").click()
+        await self.page.locator("#customGroupName").fill("衣橱")
+        await self.page.locator('#customGroupForm [type="submit"]').click()
+        await self.expect(self.page.locator("#poolSidebar")).to_contain_text("衣橱")
+        await self.page.locator("#addCustom").click()
+        await self.page.locator("#customTitle").fill("雨衣")
+        await self.page.locator("#customPrompt").fill("blue raincoat")
+        await self.page.locator('#customForm [type="submit"]').click()
+        await self.expect(self.page.locator("#poolGrid")).to_contain_text("雨衣")
+        await self.page.locator("#importCustom").click()
+        await self.expect(self.page.locator("#importCsvTemplate")).to_have_attribute(
+            "href", "/api/custom-prompts/templates/clothing/csv?model_profile=anima")
+        await self.page.locator("#importDialog").press("Escape")
+        await self.page.locator("#clearPool").click()
+        await self.expect(self.page.locator("#poolGrid input:checked")).to_have_count(0)
+        await self.page.locator("#confirmPool").click()
+        await self.switch_profile("anima")
+        await self.switch_profile("krea2")
+        pool = await self.page.evaluate("readSettings().krea_cast.clothing_pool")
+        self.assertEqual(pool["mode"], "include")
+        self.assertEqual(pool["ids"], [])
+        await self.page.set_viewport_size({"width": 390, "height": 844})
+        await self.page.locator("#openKreaMotifs").click()
+        await self.expect(self.page.locator("#kreaMotifsDialog")).to_be_visible()
+        self.assertTrue(await self.page.locator("#kreaMotifsDialog").evaluate(
+            "d => d.scrollWidth <= d.clientWidth + 1 && d.getBoundingClientRect().width <= innerWidth"))
+        await self.page.locator('#kreaMotifsDialog [data-motif-close]').click()
+        # Emulate storage written by the previous release after the current
+        # document's pagehide autosave and before the new app initializes.
+        await self.page.add_init_script("""(() => {
+          for (const key of ["anima-random-studio:draft:v4", "anima-studio:workbenches:v1"]) {
+            const value = localStorage.getItem(key);
+            if (value) localStorage.setItem(key, JSON.stringify(JSON.parse(value), (k, v) => k === "krea_cast" ? undefined : v));
+          }
+        })()""")
+        await self.page.reload()
+        await self.page.wait_for_function("typeof initialized !== 'undefined' && initialized && currentProfile() === 'krea2'")
+        await self.expect(self.page.locator("#kreaCastMode")).to_have_value("classic")
+        await self.expect(self.page.locator("#openKreaPromptPool")).to_be_visible()
+        await self.expect(self.page.locator("#kreaCastFields")).to_be_hidden()
+
     async def test_resource_modules_warn_only_when_enabled_and_clear_on_disable(self):
         await self.resource_fixture([])
         await self.expect(self.page.locator("#resourceWarning")).to_be_hidden()
