@@ -1,9 +1,11 @@
+import hashlib
 import json
 import random
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -11,7 +13,11 @@ sys.path.insert(0, str(APP_DIR))
 
 from anima_webui.catalog import CatalogError, PromptCatalog, compose_people_tags, resolve_history_selection  # noqa: E402
 from anima_webui.custom_prompts import CUSTOM_DATA_VERSION, MAX_GROUPS_PER_SECTION, CustomPromptStore  # noqa: E402
-from anima_webui.workflow import DEFAULT_SETTINGS, validate_settings  # noqa: E402
+from anima_webui.draw import DrawSession  # noqa: E402
+from anima_webui.history import HistoryStore  # noqa: E402
+from anima_webui.runner import BatchManager  # noqa: E402
+from anima_webui.workflow import DEFAULT_SETTINGS, WorkflowError, validate_settings  # noqa: E402
+from test_runner import FakeComfy, FakeTemplates  # noqa: E402
 
 
 class CatalogTests(unittest.IsolatedAsyncioTestCase):
@@ -219,6 +225,99 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["title"], "hatsune miku")
         self.assertEqual(entry["title_zh"], "初音未来")
         self.assertEqual(entry["subtitle_zh"], "VOCALOID")
+
+    def clothing_bag_settings(self, **overrides):
+        clothes = [{"id": f"custom:c{i}", "section": "clothing", "title": f"C{i}", "prompt": f"color {i}"}
+                   for i in range(3)]
+        self.catalog.set_custom_items(clothes)
+        return validate_settings({"random_clothing": True, "pools": {"clothing": {"mode": "all", "draw": {"mode": "bag"}}},
+                                  **overrides})
+
+    def test_anima_bag_avoids_cross_image_repeats(self):
+        settings = self.clothing_bag_settings()
+        session = DrawSession(session_seed=25)
+        ids = [self.catalog.resolve_prompt(settings, seed, draw_session=session)["selected"]["clothing"][0]["id"]
+               for seed in range(10)]
+        self.assertEqual(len(set(ids[:5])), 5)
+        self.assertEqual(set(ids[:5]), set(ids[5:]))
+        self.assertNotEqual(ids[4], ids[5])
+        self.assertEqual(settings["pools"]["expression"]["draw"], {"mode": "uniform", "avoid_recent": 0})
+        with self.assertRaisesRegex(WorkflowError, "pools.clothing.draw"):
+            validate_settings({"pools": {"clothing": {"draw": {"avoid_recent": True}}}})
+
+    def test_anima_uniform_matches_legacy_exactly(self):
+        settings = validate_settings({"random_pose": True, "random_character": True, "random_background": True,
+                                      "random_pose_count": 2, "pools": {s: {"mode": "all"} for s in ("pose", "character", "background")}})
+        snapshots = [self.catalog.resolve_prompt(settings, seed) for seed in (2, 42, 260)]
+        # Hash of the complete prompts and selection snapshots from the 1.8.0 fixture.
+        payload = json.dumps(snapshots, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        self.assertEqual(hashlib.sha256(payload.encode()).hexdigest(), "c676b658d7ae382adb4335746ee41d349f0578d40d22bc74122b4fc6ad7d5cb7")
+        for pool in settings["pools"].values():
+            pool.pop("draw")
+        self.assertEqual([self.catalog.resolve_prompt(settings, seed) for seed in (2, 42, 260)], snapshots)
+
+    def test_anima_pose_bag_respects_conflict_slots(self):
+        settings = validate_settings({"random_pose": True, "random_pose_count": 2,
+                                      "pools": {"pose": {"mode": "all", "draw": {"mode": "bag", "avoid_recent": 2}}}})
+        session = DrawSession(session_seed=3)
+        for seed in range(15):
+            first, second = self.catalog.resolve_prompt(settings, seed, draw_session=session)["selected"]["pose"]
+            self.assertNotEqual(first["id"], second["id"])
+            self.assertTrue(set(first["conflict_slots"]).isdisjoint(second["conflict_slots"]))
+        settings["pools"]["pose"].update({"mode": "include", "ids": ["pose:point", "pose:fist"]})
+        with self.assertRaisesRegex(CatalogError, "姿势池无法抽取 2 个互不冲突的姿势.*手部动作"):
+            self.catalog.resolve_prompt(settings, 42, draw_session=session)
+
+    def test_anima_fixed_prompt_seed_still_returns_same_selection(self):
+        settings = self.clothing_bag_settings(random_clothing_count=3)
+        settings["random_pose"] = True
+        settings["random_pose_count"] = 2
+        settings["pools"]["pose"] = {"mode": "all", "draw": {"mode": "bag"}}
+        session = DrawSession(session_seed=12)
+        first = self.catalog.resolve_prompt(settings, 12, draw_session=session)
+        for _ in range(9):
+            self.assertEqual(self.catalog.resolve_prompt(settings, 12, draw_session=session), first)
+
+    def test_fixed_seed_revalidates_pose_slots_after_a_pool_edit(self):
+        poses = [{"id": f"custom:p{i}", "section": "pose", "title": f"P{i}", "prompt": f"pose {i}"}
+                 for i in range(3)]
+        self.catalog.set_custom_items(poses)
+        settings = validate_settings({"random_pose": True, "random_pose_count": 2, "pools": {
+            "pose": {"mode": "include", "ids": [pose["id"] for pose in poses], "draw": {"mode": "bag"}},
+        }})
+        session = DrawSession(session_seed=4)
+        before = self.catalog.resolve_prompt(settings, 4, draw_session=session)["selected"]["pose"]
+        chosen_ids = {entry["id"] for entry in before}
+        for pose in poses:
+            if pose["id"] in chosen_ids:
+                pose["categories"] = ["Gestures & Arms"]
+        self.catalog.set_custom_items(poses)
+        after = self.catalog.resolve_prompt(settings, 4, draw_session=session)["selected"]["pose"]
+        self.assertNotEqual({entry["id"] for entry in after}, chosen_ids)
+        self.assertTrue(set(after[0]["conflict_slots"]).isdisjoint(after[1]["conflict_slots"]))
+
+    async def test_content_redraw_draws_one_bag_entry_per_image_and_preserves_fixed_sections(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        comfy = FakeComfy()
+        history = HistoryStore(Path(directory.name) / "history.sqlite3")
+        self.addAsyncCleanup(history.close)
+        manager = BatchManager(FakeTemplates(), history, comfy, catalog=self.catalog)
+        settings = self.clothing_bag_settings(count=5)
+        comfy.available_samplers.append(settings["sampler_name"])
+        comfy.available_schedulers.append(settings["scheduler"])
+        settings["random_background"] = True
+        settings["pools"]["background"]["mode"] = "all"
+        fixed = {"background": self.catalog.resolve_prompt(settings, 2)["selected"]["background"]}
+        with patch.object(self.catalog, "resolve_prompt", wraps=self.catalog.resolve_prompt) as resolve:
+            await manager.start(settings, regeneration={"mode": "content_redraw", "redraw_sections": ["clothing"],
+                                                        "original_selection": {"clothing": [{"id": "deleted"}]}, "fixed_selection": fixed})
+            result = await manager.wait()
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(resolve.call_count, 5)
+        selected = [item["resolved_selection"] for item in comfy.submissions]
+        self.assertEqual(len({item["clothing"][0]["id"] for item in selected}), 5)
+        self.assertTrue(all(item["background"] == fixed["background"] for item in selected))
         unmapped = self.catalog.search("character", "alpha")["items"][0]
         self.assertEqual(unmapped["title_zh"], "")
         series = {item["value"]: item["label_zh"] for item in self.catalog.facets("character")["series"]}

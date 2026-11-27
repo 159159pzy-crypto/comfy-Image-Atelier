@@ -479,8 +479,11 @@ input:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
 .dimension-mode-thumb { position: absolute; top: 3px; bottom: 3px; left: 0; pointer-events: none; border-radius: 9px; background: var(--chrome-solid); box-shadow: inset 0 1px 0 var(--edge), 0 2px 8px -3px rgba(0, 0, 0, .22); }
 .dimension-mode button { position: relative; z-index: 1; height: 29px; color: var(--text-secondary); background: transparent; border: 0; border-radius: 9px; font-size: 10.5px; transition: color .3s ease, transform var(--motion-fast) var(--spring); }
 .dimension-mode button.active { color: var(--text); font-weight: 600; }
-.dimension-body { min-height: 36px; display: flex; align-items: end; justify-content: space-between; gap: 12px; margin-top: 9px; }
+.dimension-body { min-height: 36px; display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; margin-top: 9px; }
 .draw-count { display: grid; grid-template-columns: auto 52px; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 10px; }
+.dimension-draw { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; color: var(--text-secondary); }
+.dimension-draw select { width: auto; height: 33px; }
+.dimension-row:not(.mode-pool) .dimension-draw { display: none; }
 .draw-count input { height: 33px; text-align: center; }
 .mode-note { color: var(--text-tertiary); font-size: 9.5px; }
 .dimension-fixed { margin-top: 8px; }

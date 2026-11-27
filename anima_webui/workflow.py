@@ -101,11 +101,8 @@ DEFAULT_SETTINGS = {
     "loras": DEFAULT_LORAS,
     "lora_managed_triggers": [],
     "pools": {
-        "character": {"mode": "include", "ids": [], "excluded_ids": []},
-        "clothing": {"mode": "include", "ids": [], "excluded_ids": []},
-        "pose": {"mode": "include", "ids": [], "excluded_ids": []},
-        "background": {"mode": "include", "ids": [], "excluded_ids": []},
-        "expression": {"mode": "include", "ids": [], "excluded_ids": []},
+        section: {"mode": "include", "ids": [], "excluded_ids": [], "draw": {"mode": "uniform", "avoid_recent": 0}}
+        for section in PROMPT_SECTIONS
     },
     # Krea 2 uses natural-language entries instead of the five Anima
     # taxonomy pools.  Entries are persisted by profile and selected with the
@@ -1209,6 +1206,7 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
             raise WorkflowError(f"{section} 随机池条目过多")
         normalized_pools[section] = {
             "mode": mode,
+            "draw": _validate_draw(selection.get("draw"), path=f"pools.{section}.draw", default_mode="uniform"),
             "ids": list(dict.fromkeys(_text(f"{section} 条目", value) for value in ids)),
             "excluded_ids": list(dict.fromkeys(_text(f"{section} 排除条目", value) for value in excluded_ids)),
         }

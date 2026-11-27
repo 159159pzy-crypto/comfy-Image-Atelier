@@ -1059,3 +1059,20 @@ test('Krea draw normalization preserves valid saved settings and migrates old or
   assert.equal(pool({ avoid_recent: -1 }).draw.avoid_recent, 0);
   assert.equal(pool({ avoid_recent: '2' }).draw.avoid_recent, 0);
 });
+
+test('each Anima pool starts uniform, keeps its own draw mode and recent window, and migrates partial drafts', () => {
+  const ctx = context();
+  ctx.canonicalArtists = value => value;
+  ctx.defaultLorasForProfile = () => [];
+  vm.runInContext(functionSource('normalizeSettings'), ctx);
+  const partial = { character: { mode: 'all', ids: [], excluded_ids: [], draw: { mode: 'bag', avoid_recent: 4 } },
+    pose: { mode: 'all', ids: [], excluded_ids: [] } };
+  const settings = ctx.normalizeSettings({ pools: partial });
+  ctx.restoreProfileDraft('anima', settings, { preferStored: false });
+  assert.equal(ctx.draft.pools.character.draw.mode, 'bag');
+  assert.equal(ctx.draft.pools.character.draw.avoid_recent, 4);
+  for (const section of ['pose', 'background', 'expression', 'clothing']) {
+    assert.deepEqual(plain(ctx.draft.pools[section].draw), { mode: 'uniform', avoid_recent: 0 });
+  }
+  assert.equal(partial.pose.draw, undefined);
+});

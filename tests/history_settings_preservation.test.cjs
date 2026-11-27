@@ -9,7 +9,7 @@ const appSource = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf
 const workbenchSource = fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
 const sections = ['character', 'clothing', 'pose', 'background', 'expression'];
-const emptyPools = () => Object.fromEntries(sections.map(section => [section, { mode: 'include', ids: [], excluded_ids: [] }]));
+const emptyPools = () => Object.fromEntries(sections.map(section => [section, { mode: 'include', ids: [], excluded_ids: [], draw: { mode: 'uniform', avoid_recent: 0 } }]));
 function defaults(profile = 'anima', workbench = 'random') {
   return { pipeline_version: 5, model_profile: profile, workbench, count: workbench === 'single' ? 1 : 4,
     model_name: `${profile}-default`, steps: 20, cfg: 8, base_mode: 'normal', character_detail: 'trigger_tags',
@@ -80,15 +80,15 @@ function record(profile = 'anima', workbench = 'random') {
     steps: 31, cfg: 4.5, extra_prompt: 'historical prompt',
     loras: [{ filename: 'history.safetensors', enabled: true, strength: .7 }], lora_managed_triggers: ['history trigger'],
     random_character: true, fixed_pose: 'historical fixed', random_character_count: 1,
-    pools: { ...emptyPools(), character: { mode: 'include', ids: ['history-only'], excluded_ids: [] } },
+    pools: { ...emptyPools(), character: { mode: 'include', ids: ['history-only'], excluded_ids: [], draw: { mode: 'uniform', avoid_recent: 0 } } },
     krea_prompt_pool: { enabled: true, ids: ['history-krea'] } } };
 }
 function composition() {
   return { modes: { character: 'pool', clothing: 'fixed', pose: 'off', background: 'pool', expression: 'off' },
     counts: { character: 3, clothing: 2, pose: 4, background: 2, expression: 1 },
     fixed: { character: 'hidden identity', clothing: 'current clothing', pose: 'hidden pose', background: '', expression: 'hidden smile' },
-    pools: { ...emptyPools(), character: { mode: 'include', ids: ['current-character'], excluded_ids: [] },
-      background: { mode: 'all', ids: [], excluded_ids: ['excluded-background'] } } };
+    pools: { ...emptyPools(), character: { mode: 'include', ids: ['current-character'], excluded_ids: [], draw: { mode: 'uniform', avoid_recent: 0 } },
+      background: { mode: 'all', ids: [], excluded_ids: ['excluded-background'], draw: { mode: 'bag', avoid_recent: 1 } } } };
 }
 
 test('loading history retains live count and full pool editor state while importing image parameters', () => {

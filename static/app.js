@@ -887,7 +887,13 @@ async function normalizeSettingsPayload(settings) {
   return { ...settings, ...(payload.fields || {}) };
 }
 function defaultPools() {
-  return Object.fromEntries(SECTIONS.map((section) => [section, { mode: "include", ids: [], excluded_ids: [] }]));
+  return normalizeAnimaPools({});
+}
+function normalizeAnimaPools(pools) {
+  return Object.fromEntries(SECTIONS.map(section => {
+    const selection = clone(pools?.[section] || {});
+    return [section, { mode: "include", ids: [], excluded_ids: [], ...selection, draw: normalizeDrawPolicy(selection.draw, "uniform") }];
+  }));
 }
 function currentView() {
   const picker = characterPickerSession();
@@ -1089,7 +1095,7 @@ function restoreProfileDraft(profile, settings = {}, { preferStored = true } = {
   const source = (preferStored ? stored : null) || (settings && settings.modes ? settings : profileStateFrom({ ...profileDefault, ...settings }));
   draft = {
     modes: clone(source.modes || {}), counts: clone(source.counts || {}), fixed: clone(source.fixed || {}),
-    pools: clone(source.pools || defaultPools()), loras: clone(source.loras || []), managedTriggers: clone(source.managedTriggers || []),
+    pools: normalizeAnimaPools(source.pools), loras: clone(source.loras || []), managedTriggers: clone(source.managedTriggers || []),
   };
   if (!stored && sourceProfile !== targetProfile && normalizeProfileId(profile) === "krea2" && !defaults?.profile_settings?.krea2 && !defaults?.profiles?.krea2?.settings) {
     draft.pools = defaultPools();
@@ -1199,9 +1205,8 @@ function normalizeSettings(raw) {
   merged.sampler_name = raw?.sampler_name ?? "euler";
   merged.scheduler = raw?.scheduler ?? "simple";
   const hasPools = raw && raw.pools && typeof raw.pools === "object";
-  merged.pools = hasPools ? clone(raw.pools) : defaultPools();
+  merged.pools = normalizeAnimaPools(raw?.pools);
   for (const section of SECTIONS) {
-    if (!merged.pools[section]) merged.pools[section] = { mode: "include", ids: [], excluded_ids: [] };
     if (!hasPools && raw?.[`random_${section}`]) merged.pools[section].mode = "all";
   }
   const hasLoras = raw && Object.prototype.hasOwnProperty.call(raw, "loras");
@@ -1440,7 +1445,7 @@ function readSettings() {
     },
     base_mode: ui.base_mode.value === "dual_sampler" ? "dual_sampler" : "normal",
     dual: typeof readRandomDualSettings === "function" ? readRandomDualSettings() : null,
-    pools: clone(draft.pools), loras: clone(draft.loras), lora_managed_triggers: clone(draft.managedTriggers || []),
+    pools: normalizeAnimaPools(draft.pools), loras: clone(draft.loras), lora_managed_triggers: clone(draft.managedTriggers || []),
     upscalers: readUpscalerControls(),
   };
   for (const section of SECTIONS) {
@@ -1748,9 +1753,14 @@ function createDimensionCard(section) {
   article.className = "dimension-row"; article.dataset.section = section;
   article.innerHTML = `<div class="dimension-heading"><div><span class="dimension-icon">${meta.label.slice(0, 1)}</span><strong>${meta.label}</strong><small></small></div><button class="manage-pool" type="button" data-manage="${section}">管理池 <span aria-hidden="true">→</span></button></div>
     <div class="dimension-mode" role="group" aria-label="${meta.label}模式"><span class="dimension-mode-thumb" aria-hidden="true"></span><button type="button" data-mode="off">关闭</button><button type="button" data-mode="pool">随机池</button><button type="button" data-mode="fixed">固定</button></div>
-    <div class="dimension-body"><label class="draw-count"><span>抽取数量</span><input type="number" min="1" max="${section === "expression" ? 1 : 5}" step="1" data-count="${section}"></label><span class="mode-note"></span></div>
+    <div class="dimension-body"><label class="draw-count"><span>抽取数量</span><input type="number" min="1" max="${section === "expression" ? 1 : 5}" step="1" data-count="${section}"></label><label class="dimension-draw"><span>抽选方式</span><select data-draw-mode="${section}"><option value="uniform">均衡（默认）</option><option value="bag">洗牌袋</option></select></label><span class="mode-note"></span></div>
     <label class="field dimension-fixed"><span>固定提示词</span><textarea rows="1" data-fixed="${section}" placeholder="留空则不加入"></textarea></label>`;
   article.querySelectorAll("[data-mode]").forEach(button => button.addEventListener("click", () => setDimensionMode(section, button.dataset.mode)));
+  article.querySelector("[data-draw-mode]").addEventListener("change", event => {
+    const selection = draft.pools[section];
+    selection.draw = normalizeDrawPolicy({ ...selection.draw, mode: event.target.value }, "uniform");
+    schedulePersist();
+  });
   article.querySelector("[data-count]").addEventListener("input", event => {
     draft.counts[section] = Math.max(1, Math.min(5, Number(event.target.value || 1)));
     schedulePersist(); updatePoseConflict();
@@ -1790,6 +1800,9 @@ function renderDimensions({ immediate = false } = {}) {
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
     const note = article.querySelector(".mode-note"), noteText = mode === "pool" ? `${selected} 项候选` : mode === "fixed" ? "使用固定提示词" : "不加入提示词";
     if (note.textContent !== noteText) note.textContent = noteText;
+    const drawMode = article.querySelector("[data-draw-mode]");
+    drawMode.value = draft.pools[section]?.draw?.mode || "uniform";
+    drawMode.disabled = mode !== "pool";
     const countInput = article.querySelector("[data-count]");
     if (countInput.value !== String(count) && (immediate || document.activeElement !== countInput)) countInput.value = count;
     countInput.disabled = mode !== "pool" || section === "expression";
@@ -4219,13 +4232,13 @@ function setPoolMoreSelection(open, { immediate = false, restoreFocus = false } 
 function useEntirePool() {
   if (characterPickerSession()) return;
   setPoolMoreSelection(false, { immediate: true, restoreFocus: true });
-  draft.pools[activeSection] = { mode: "all", ids: [], excluded_ids: [] };
+  draft.pools[activeSection] = { ...draft.pools[activeSection], mode: "all", ids: [], excluded_ids: [] };
   return poolSelectionChanged();
 }
 function clearPoolSelection() {
   const picker = characterPickerSession();
   if (picker) { picker.clear(); return poolSelectionChanged(); }
-  draft.pools[activeSection] = { mode: "include", ids: [], excluded_ids: [] };
+  draft.pools[activeSection] = { ...draft.pools[activeSection], mode: "include", ids: [], excluded_ids: [] };
   return poolSelectionChanged();
 }
 

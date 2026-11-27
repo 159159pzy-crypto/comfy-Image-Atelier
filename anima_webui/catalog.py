@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .character_clothing_tags import is_character_clothing_tag
+from .draw import DrawPolicy, DrawSession
 from .character_classification import CHARACTER_FIELDS, CharacterClassifier, CharacterClassificationError
 
 
@@ -664,7 +665,10 @@ class PromptCatalog:
         categories.sort(key=lambda item: (order.get(item["value"], len(order)), item["value"].lower()))
         return {"categories": categories, "traits": counted("traits", limit=len(values) * 128)}
 
-    def resolve_selection(self, section: str, selection: dict[str, Any], count: int, rng: random.Random) -> list[dict[str, Any]]:
+    def resolve_selection(
+        self, section: str, selection: dict[str, Any], count: int, rng: random.Random, *,
+        draw_session: DrawSession | None = None, policy: DrawPolicy | None = None, repeat_seed: int | None = None,
+    ) -> list[dict[str, Any]]:
         self._check_section(section)
         candidates = self._selection_candidates(section, selection)
         if count < 1:
@@ -673,6 +677,21 @@ class PromptCatalog:
             raise CatalogError(f"{section} 随机池为空")
         if count > len(candidates):
             raise CatalogError(f"{section} 可用条目只有 {len(candidates)} 项，无法抽取 {count} 项")
+        policy = policy or DrawPolicy.parse(selection.get("draw"), path=f"pools.{section}.draw")
+        if policy.mode == "bag":
+            session = draw_session or DrawSession(session_seed=repeat_seed if repeat_seed is not None else rng.getrandbits(64))
+
+            def choose() -> list[dict[str, Any]]:
+                if section == "pose":
+                    return self._pose_bag_sample(candidates, count, session=session, policy=policy)
+                return session.take(candidates, count, key=lambda item: item["id"], policy=policy, scope=section)
+
+            def compatible(cached: list[dict[str, Any]]) -> bool:
+                return len(cached) == count and (section != "pose" or self._compatible_pose_sample(cached, count, None) is not None)
+
+            resolved = session.repeat_selection(candidates, key=lambda item: item["id"], scope=section,
+                                                repeat_seed=repeat_seed, choose=choose, accept_cached=compatible)
+            return [copy.deepcopy(item) for item in resolved]
         if section == "pose":
             resolved = self._compatible_pose_sample(candidates, count, rng)
             if resolved is None:
@@ -729,7 +748,9 @@ class PromptCatalog:
             if section == "pose" and self._compatible_pose_sample(available, count, random.Random(0)) is None:
                 raise CatalogError(self._pose_conflict_error(available, count))
 
-    def resolve_prompt(self, settings: dict[str, Any], prompt_seed: int) -> dict[str, Any]:
+    def resolve_prompt(
+        self, settings: dict[str, Any], prompt_seed: int, *, draw_session: DrawSession | None = None,
+    ) -> dict[str, Any]:
         rng = random.Random(prompt_seed)
         selected: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
         composer_parts = compose_people_tags(settings.get("female_count", 0), settings.get("male_count", 0))
@@ -749,6 +770,8 @@ class PromptCatalog:
                 settings.get("pools", {}).get(section, {}),
                 settings.get(f"random_{section}_count", 1),
                 rng,
+                draw_session=draw_session,
+                repeat_seed=prompt_seed,
             )
             selected[section] = entries
             for entry in entries:
@@ -838,10 +861,24 @@ class PromptCatalog:
             return [item for item in self._items[section] if item["id"] not in excluded]
         return [self._by_id[item_id] for item_id in ids if item_id in self._by_id and self._by_id[item_id]["section"] == section]
 
+    def _pose_bag_sample(
+        self, candidates: list[dict[str, Any]], count: int, *, session: DrawSession, policy: DrawPolicy,
+    ) -> list[dict[str, Any]]:
+        for _ in range(8):
+            order = session.permutation(candidates, key=lambda item: item["id"], policy=policy,
+                                        scope="pose", minimum_eligible=count)
+            chosen = self._compatible_pose_sample(order, count, None)
+            if chosen is not None:
+                session.advance("pose", order.index(chosen[-1]) + 1, selected_ids=[item["id"] for item in chosen])
+                return chosen
+            session.advance("pose", len(order), selected_ids=[])
+        raise CatalogError(self._pose_conflict_error(candidates, count))
+
     @staticmethod
-    def _compatible_pose_sample(candidates: list[dict[str, Any]], count: int, rng: random.Random) -> list[dict[str, Any]] | None:
+    def _compatible_pose_sample(candidates: list[dict[str, Any]], count: int, rng: random.Random | None) -> list[dict[str, Any]] | None:
         shuffled = list(candidates)
-        rng.shuffle(shuffled)
+        if rng is not None:
+            rng.shuffle(shuffled)
 
         def choose(start: int, picked: list[dict[str, Any]], used: set[str]) -> list[dict[str, Any]] | None:
             if len(picked) == count:

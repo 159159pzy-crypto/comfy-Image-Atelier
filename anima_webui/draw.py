@@ -130,6 +130,7 @@ class DrawSession:
     def repeat_selection(
         self, candidates: Sequence[T], *, key: Callable[[T], str], scope: str,
         repeat_seed: int | None, choose: Callable[[], list[T]],
+        accept_cached: Callable[[list[T]], bool] | None = None,
     ) -> list[T]:
         """Reuse a fixed seed's group while returning current candidate objects."""
         if repeat_seed is None or not self._remember_repeat_seeds:
@@ -140,9 +141,11 @@ class DrawSession:
             ids, metadata = previous
             current = {key(item): item for item in candidates}
             if all(item in current for item in ids):
-                if metadata is not None:
-                    self._last_draw[scope] = metadata
-                return [current[item] for item in ids]
+                cached = [current[item] for item in ids]
+                if accept_cached is None or accept_cached(cached):
+                    if metadata is not None:
+                        self._last_draw[scope] = metadata
+                    return cached
         chosen = choose()
         self._repeat[repeat_key] = ([key(item) for item in chosen], self._last_draw.get(scope))
         return chosen

@@ -1100,6 +1100,8 @@ class BatchManager:
                 resolved["full_prompt"] = extra
             return resolved
         if self.catalog:
+            if draw_session is not None:
+                return self.catalog.resolve_prompt(settings, prompt_seed, draw_session=draw_session)
             return self.catalog.resolve_prompt(settings, prompt_seed)
         return {"composer_prompt": "", "full_prompt": "", "selected": {}}
 
@@ -1178,6 +1180,24 @@ class BatchManager:
         effective, runtime = resolve_character_loras(settings, resolved.get("selected", {}), snapshot, inventory)
         return effective, append_trigger_words(resolved, runtime["automatic_trigger_words"]), runtime
 
+    def _new_draw_session(
+        self, settings: dict[str, Any], *, seeds: dict[str, int] | None, regeneration: dict[str, Any] | None,
+    ) -> DrawSession | None:
+        if settings["workbench"] != "random" or (regeneration and regeneration["mode"] != "content_redraw"):
+            return None
+        if settings["model_profile"] == "krea2":
+            pool = settings["krea_prompt_pool"]
+            uses_bag = pool["enabled"] and pool["draw"]["mode"] == "bag"
+        else:
+            sections = regeneration["redraw_sections"] if regeneration else PROMPT_SECTIONS
+            uses_bag = any(settings[f"random_{section}"] and settings["pools"][section]["draw"]["mode"] == "bag"
+                           for section in sections)
+        if not uses_bag:
+            return None
+        fixed_seed = (seeds or {}).get("prompt_seed")
+        return DrawSession(session_seed=fixed_seed if fixed_seed is not None else secrets.randbits(31),
+                           remember_repeat_seeds=fixed_seed is not None)
+
     async def _run(
         self,
         batch_id: str,
@@ -1189,13 +1209,7 @@ class BatchManager:
     ) -> None:
         try:
             single_runtime = await self._prepare_single_runtime(settings, regeneration) if settings.get("workbench") == "single" else None
-            draw_session = None
-            pool = settings["krea_prompt_pool"]
-            if (not regeneration and settings["workbench"] == "random" and settings["model_profile"] == "krea2"
-                    and pool["enabled"] and pool["draw"]["mode"] == "bag"):
-                fixed_seed = (seeds or {}).get("prompt_seed")
-                draw_session = DrawSession(session_seed=fixed_seed if fixed_seed is not None else secrets.randbits(31),
-                                           remember_repeat_seeds=fixed_seed is not None)
+            draw_session = self._new_draw_session(settings, seeds=seeds, regeneration=regeneration)
             for sequence in range(1, settings["count"] + 1):
                 if self.stop_requested:
                     break
@@ -1219,10 +1233,6 @@ class BatchManager:
                 )
                 date_folder = datetime.now().strftime("%Y-%m-%d")
                 prefix = f"{'AnimaSingle' if settings.get('workbench') == 'single' else 'AnimaRandom'}/{date_folder}/{batch_id}/image"
-                if regeneration:
-                    resolved = self._resolve_regeneration(settings, prompt_seed, regeneration, draw_session=draw_session)
-                else:
-                    resolved = self._resolve_prompt(settings, prompt_seed, draw_session=draw_session)
                 if regeneration and regeneration.get("mode") == "content_redraw":
                     for attempt in range(512):
                         candidate_seed = (prompt_seed + attempt) % (2**31)
@@ -1234,6 +1244,10 @@ class BatchManager:
                             break
                     else:
                         raise WorkflowError("所选维度无可用替代组合")
+                elif regeneration:
+                    resolved = self._resolve_regeneration(settings, prompt_seed, regeneration, draw_session=draw_session)
+                else:
+                    resolved = self._resolve_prompt(settings, prompt_seed, draw_session=draw_session)
                 effective_settings, resolved, lora_runtime = await self._prepare_character_loras(
                     settings, resolved, binding_snapshot, regeneration,
                 )
@@ -1733,7 +1747,7 @@ class BatchManager:
         for section, entries in fixed_selection.items():
             redraw_settings[f"random_{section}"] = False
             redraw_settings[f"fixed_{section}"] = ", ".join(item["prompt"] for item in entries)
-        resolved = self.catalog.resolve_prompt(redraw_settings, prompt_seed)
+        resolved = self._resolve_prompt(redraw_settings, prompt_seed, draw_session=draw_session)
         merged = copy.deepcopy(resolved["selected"])
         for section, entries in fixed_selection.items():
             merged[section] = copy.deepcopy(entries)
