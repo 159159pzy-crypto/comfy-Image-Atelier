@@ -121,6 +121,14 @@ def test_recent_state_only_exports_new_draws_for_merge():
     assert session.recent_updates() == {store_key: result}
 
 
+def test_larger_window_in_next_batch_uses_actual_last_draws():
+    pool = POOL[:5]
+    session = DrawSession(session_seed=1)
+    first = picks(session, pool, count=4, policy=DrawPolicy("bag", 1))
+    next_batch = DrawSession(session_seed=1, recent=session.recent_updates())
+    assert picks(next_batch, pool, count=1, policy=DrawPolicy("bag", 4))[0] not in first
+
+
 def test_repeat_selection_returns_current_objects_and_preserves_cursor():
     session = DrawSession(session_seed=2)
     pool = [{"id": n} for n in POOL]

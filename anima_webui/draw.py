@@ -214,7 +214,8 @@ class DrawSession:
             if state.recent.maxlen:
                 state.recent.extend(selected)
                 store_key = f"{scope}|{state.signature}"
-                self._updates.setdefault(store_key, deque(maxlen=state.recent.maxlen)).extend(selected)
+                # A later batch may choose a larger window. Keep the actual most recent draws.
+                self._updates.setdefault(store_key, deque(maxlen=MAX_AVOID_RECENT)).extend(selected)
         state.cursor = end
         if end == len(state.order):
             state.round += 1
