@@ -1001,12 +1001,12 @@ def create_app(
             raise WorkflowError("提示词池查询包含未知字段")
         return await _prompt_pool_response(body)
 
-    async def draw_candidates(request: web.Request) -> tuple[dict, list[dict]]:
+    async def draw_candidates(request: web.Request, *, allow_empty: bool = False) -> tuple[dict, list[dict]]:
         body = await _json_body(request)
         if set(body) != {"krea_prompt_pool"}:
             raise WorkflowError("抽选查询需要 krea_prompt_pool，且不能包含未知参数")
         pool = validate_krea_prompt_pool(body["krea_prompt_pool"])
-        return pool, krea_draw.eligible_records(prompt_pools, pool)
+        return pool, krea_draw.eligible_records(prompt_pools, pool, allow_empty=allow_empty)
 
     async def preview_pool_draw(request: web.Request) -> web.Response:
         pool, candidates = await draw_candidates(request)
@@ -1014,7 +1014,7 @@ def create_app(
         return web.json_response(krea_draw.preview(candidates, pool=pool, session=session))
 
     async def pool_coverage(request: web.Request) -> web.Response:
-        _, candidates = await draw_candidates(request)
+        _, candidates = await draw_candidates(request, allow_empty=True)
         result = await history._call(krea_draw.coverage, history.connection, [item["id"] for item in candidates])
         return web.json_response(result)
 

@@ -16,17 +16,18 @@ EMPTY_POOL = "Krea 2 自然语言提示词池为空，请先导入提示词"
 EXCLUDED_POOL = "可用的 Krea 2 提示词已全部排除，请调整抽选范围"
 
 
-def eligible_records(store: PromptPoolStore, pool: dict) -> list[dict]:
+def eligible_records(store: PromptPoolStore, pool: dict, *, allow_empty: bool = False) -> list[dict]:
     records = store.resolve_records("krea2", pool.get("ids"))
     excluded = set(pool.get("excluded_ids") or ())
-    return [item for item in records if item["id"] not in excluded] if excluded else records
+    eligible = [item for item in records if item["id"] not in excluded] if excluded else records
+    if not eligible and not allow_empty:
+        raise WorkflowError(EXCLUDED_POOL if records else EMPTY_POOL)
+    return eligible
 
 
 def choose_record(
     candidates: list[dict], *, pool: dict, prompt_seed: int, session: DrawSession | None,
 ) -> tuple[dict, dict]:
-    if not candidates:
-        raise WorkflowError(EXCLUDED_POOL if pool.get("excluded_ids") else EMPTY_POOL)
     policy = DrawPolicy.parse(pool.get("draw"), path="krea_prompt_pool.draw", default_mode="bag")
     if policy.mode == "uniform":
         chosen = random.Random(prompt_seed).choice(candidates)

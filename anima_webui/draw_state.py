@@ -23,7 +23,8 @@ class DrawStateStore:
         self._pools = {}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("pools"), dict):
+            if (not isinstance(data, dict) or type(data.get("version")) is not int
+                    or data["version"] != 1 or not isinstance(data.get("pools"), dict)):
                 raise ValueError("抽选记录格式无效")
             for entry in data["pools"].values():
                 if (not isinstance(entry, dict) or not isinstance(entry.get("updated_at"), str)
@@ -31,10 +32,14 @@ class DrawStateStore:
                         or not all(isinstance(item, str) for item in entry["recent"])):
                     raise ValueError("抽选记录格式无效")
                 entry["recent"] = entry["recent"][-MAX_AVOID_RECENT:]
+                updated = datetime.fromisoformat(entry["updated_at"])
+                if updated.tzinfo is None:
+                    raise ValueError("抽选记录时间缺少时区")
+                entry["updated_at"] = updated.astimezone(timezone.utc).isoformat()
             self._pools = self._bounded(data["pools"])
         except FileNotFoundError:
             pass
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, OverflowError, RecursionError) as error:
             logger.warning("无法读取最近抽选记录，将从空记录开始：%s", error)
 
     @staticmethod
@@ -66,7 +71,7 @@ class DrawStateStore:
         fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix="pool-draw-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"version": 1, "pools": pools}, handle, ensure_ascii=False)
+                json.dump({"version": 1, "pools": pools}, handle)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, self.path)
