@@ -242,6 +242,35 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(status["online"])
         self.assertEqual(status["device"], "GPU")
 
+    async def test_krea_draw_preview_and_coverage_use_current_scope_without_writes(self):
+        manager = self.client.server.app[MANAGER_KEY]
+        records = [await manager.prompt_pools.create_item("krea2", f"Still life {n}") for n in range(5)]
+        ids = [item["id"] for item in records]
+        pool = {"enabled": True, "ids": ids, "excluded_ids": [ids[-1]], "draw": {"mode": "bag", "avoid_recent": 2}}
+        body = {"krea_prompt_pool": pool}
+        preview = await self.client.post("/api/prompt-pools/preview-draw", json=body)
+        self.assertEqual(preview.status, 200, await preview.text())
+        items = (await preview.json())["items"]
+        self.assertEqual({item["id"] for item in items[:4]}, set(ids[:4]))
+        self.assertNotIn(ids[-1], [item["id"] for item in items])
+        self.assertEqual([item["draw"]["round"] for item in items], [0, 0, 0, 0, 1])
+        self.assertEqual(manager.draw_store.snapshot(), {})
+        self.assertFalse(manager.draw_store.path.exists())
+        self.assertFalse(self.comfy.submissions)
+
+        history = manager.history
+        await history.create_batch("coverage", 4, {"model_profile": "krea2"})
+        for sequence, item in enumerate([records[1], records[1], records[3], records[-1]], 1):
+            await history.add_image(batch_id="coverage", sequence=sequence, prompt_id=str(sequence),
+                                    image={"filename": "sample.png"}, positive_prompt=item["text"], negative_prompt="",
+                                    prompt_seed=1, sample_seed=1, settings={"model_profile": "krea2"},
+                                    resolved_selection={"krea_prompt_pool": [{"id": item["id"], "text": item["text"]}]})
+        stats = await self.client.post("/api/prompt-pools/coverage", json=body)
+        self.assertEqual(await stats.json(), {"eligible": 4, "drawn": 2, "remaining": 2, "images": 3})
+        for invalid in ({**pool, "excluded_ids": "x"}, {**pool, "excluded_ids": ids}, {**pool, "unknown": 0}):
+            response = await self.client.post("/api/prompt-pools/preview-draw", json={"krea_prompt_pool": invalid})
+            self.assertEqual(response.status, 400, await response.text())
+
     async def test_lora_inventory(self):
         response = await self.client.get("/api/loras")
         self.assertEqual(response.status, 200)

@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-import random
 import secrets
 import uuid
 import hashlib
@@ -13,7 +12,9 @@ from typing import Any
 
 from .comfy import ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyResultUnavailable, extract_images, extract_positive_prompt
 from .catalog import PromptCatalog, resolve_history_selection, split_prompt
-from .draw import DrawPolicy, DrawSession
+from .draw import DrawSession
+from .draw_state import DrawStateStore
+from .krea_draw import choose_record, eligible_records
 from .history import HistoryStore
 from .prompt_rules import PromptRuleStore
 from .prompt_pools import PromptPoolStore
@@ -107,6 +108,7 @@ class BatchManager:
         self.catalog = catalog
         self.prompt_rules = prompt_rules
         self.prompt_pools = prompt_pools
+        self.draw_store: DrawStateStore | None = None
         self.input_images = input_images
         self.prompt_images = prompt_images
         # Optional service attached by the HTTP application after construction.
@@ -1072,16 +1074,8 @@ class BatchManager:
             if pool.get("enabled"):
                 if self.prompt_pools is None:
                     raise WorkflowError("Krea 2 自然语言提示词池服务不可用")
-                candidates = self.prompt_pools.resolve_records("krea2", pool.get("ids"))
-                if not candidates:
-                    raise WorkflowError("Krea 2 自然语言提示词池为空，请先导入提示词")
-                policy = DrawPolicy.parse(pool.get("draw"), path="krea_prompt_pool.draw", default_mode="bag")
-                if policy.mode == "uniform":
-                    chosen = random.Random(prompt_seed).choice(candidates)
-                else:
-                    session = draw_session or DrawSession(session_seed=prompt_seed)
-                    chosen = session.pick(candidates, key=lambda item: item["id"], policy=policy,
-                                          scope="krea_prompt_pool", repeat_seed=prompt_seed)
+                chosen, metadata = choose_record(eligible_records(self.prompt_pools, pool), pool=pool,
+                                                 prompt_seed=prompt_seed, session=draw_session)
                 effective = chosen["text"]
                 if self.prompt_rules is not None:
                     effective, _ = self.prompt_rules.normalize_text(
@@ -1094,7 +1088,7 @@ class BatchManager:
                 resolved["full_prompt"] = text
                 resolved["selected"] = {
                     "krea_prompt_pool": [
-                        {"id": chosen["id"], "text": chosen["text"]}
+                        {"id": chosen["id"], "text": chosen["text"], "draw": metadata}
                     ]
                 }
             else:
@@ -1198,6 +1192,7 @@ class BatchManager:
             return None
         fixed_seed = (seeds or {}).get("prompt_seed")
         return DrawSession(session_seed=fixed_seed if fixed_seed is not None else secrets.randbits(31),
+                           recent=self.draw_store.snapshot() if self.draw_store and fixed_seed is None else None,
                            remember_repeat_seeds=fixed_seed is not None)
 
     async def _run(
@@ -1209,6 +1204,7 @@ class BatchManager:
         binding_snapshot: dict[str, Any] | None = None,
         resource_resolution: dict[str, Any] | None = None,
     ) -> None:
+        draw_session = None
         try:
             single_runtime = await self._prepare_single_runtime(settings, regeneration) if settings.get("workbench") == "single" else None
             draw_session = self._new_draw_session(settings, seeds=seeds, regeneration=regeneration)
@@ -1408,7 +1404,11 @@ class BatchManager:
                 error=error_text,
             )
         finally:
-            await self._advance_queue()
+            try:
+                if self.draw_store and draw_session and (updates := draw_session.recent_updates()):
+                    await self.draw_store.merge(updates)
+            finally:
+                await self._advance_queue()
 
     async def _advance_queue(self) -> None:
         """当前批次收尾后自动接续队列中的下一个;关闭时不再接续。

@@ -7,6 +7,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import secrets
 import os
 import sys
 import threading
@@ -46,13 +47,16 @@ from .lora_library import LoraLibraryService, LoraLibraryStore, register_lora_ro
 from .lora_binding import validate_frozen_resources
 from .prompt_rules import PromptRuleStore
 from .prompt_assistant import generation_settings
+from . import krea_draw
+from .draw import DrawSession
+from .draw_state import DrawStateStore
 from .prompt_pools import PromptPoolStore, parse_prompt_import_details, parse_prompt_records
 from .runner import BatchConflict, BatchManager
 from .regeneration import prompt_source_issues
 from .style_presets import StylePresetStore
 from .style_preset_covers import StylePresetCoverStore
 from .thumbnails import ThumbnailStore
-from .workflow import WorkflowError, WorkflowTemplates, normalize_lora_path, validate_settings
+from .workflow import WorkflowError, WorkflowTemplates, normalize_lora_path, validate_krea_prompt_pool, validate_settings
 from .model_profiles import (
     MODEL_PROFILE_IDS,
     model_profile_defaults,
@@ -377,6 +381,8 @@ def create_app(
     manager = BatchManager(
         templates, history, client, catalog, prompt_rules, prompt_pools, input_images, prompt_images
     )
+    draw_store = DrawStateStore(storage / "pool_draw_state.json")
+    manager.draw_store = draw_store
     manager.lora_library = lora_library
     imported_images = ImportedImageService(history, input_images, prompt_images, client)
     manager.imported_images = imported_images
@@ -994,6 +1000,23 @@ def create_app(
         if set(body) - {"model_profile", "q", "page", "limit", "selected_ids", "selected_only", "collection", "custom_group", "sort"}:
             raise WorkflowError("提示词池查询包含未知字段")
         return await _prompt_pool_response(body)
+
+    async def draw_candidates(request: web.Request) -> tuple[dict, list[dict]]:
+        body = await _json_body(request)
+        if set(body) != {"krea_prompt_pool"}:
+            raise WorkflowError("抽选查询需要 krea_prompt_pool，且不能包含未知参数")
+        pool = validate_krea_prompt_pool(body["krea_prompt_pool"])
+        return pool, krea_draw.eligible_records(prompt_pools, pool)
+
+    async def preview_pool_draw(request: web.Request) -> web.Response:
+        pool, candidates = await draw_candidates(request)
+        session = DrawSession(session_seed=secrets.randbits(31), recent=draw_store.snapshot(), remember_repeat_seeds=False)
+        return web.json_response(krea_draw.preview(candidates, pool=pool, session=session))
+
+    async def pool_coverage(request: web.Request) -> web.Response:
+        _, candidates = await draw_candidates(request)
+        result = await history._call(krea_draw.coverage, history.connection, [item["id"] for item in candidates])
+        return web.json_response(result)
 
     async def preview_prompt_pool_import(request: web.Request) -> web.Response:
         body = await _json_body(request)
@@ -2132,6 +2155,8 @@ def create_app(
     app.router.add_put("/api/resource-ownership", update_resource_ownership)
     app.router.add_get("/api/prompt-pools", list_prompt_pool)
     app.router.add_post("/api/prompt-pools/query", query_prompt_pool)
+    app.router.add_post("/api/prompt-pools/preview-draw", preview_pool_draw)
+    app.router.add_post("/api/prompt-pools/coverage", pool_coverage)
     app.router.add_get("/api/prompt-pools/groups", list_prompt_pool_groups)
     app.router.add_post("/api/prompt-pools/groups", create_prompt_pool_group)
     app.router.add_put("/api/prompt-pools/groups/{group_id}", update_prompt_pool_group)

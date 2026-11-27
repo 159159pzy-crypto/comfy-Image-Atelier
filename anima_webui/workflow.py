@@ -107,7 +107,7 @@ DEFAULT_SETTINGS = {
     # Krea 2 uses natural-language entries instead of the five Anima
     # taxonomy pools.  Entries are persisted by profile and selected with the
     # prompt seed by the batch runner.
-    "krea_prompt_pool": {"enabled": False, "ids": [], "draw": {"mode": "bag", "avoid_recent": 0}},
+    "krea_prompt_pool": {"enabled": False, "ids": [], "excluded_ids": [], "draw": {"mode": "bag", "avoid_recent": 0}},
     "character_detail": "trigger_tags",
     "manual_artist": "",
     "quality_prompt": DEFAULT_QUALITY,
@@ -852,28 +852,35 @@ def _validate_draw(value: Any, *, path: str, default_mode: str) -> dict[str, Any
     return {"mode": policy.mode, "avoid_recent": policy.avoid_recent}
 
 
-def _validate_krea_prompt_pool(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise WorkflowError("krea_prompt_pool 必须是对象")
-    unknown = set(value) - {"enabled", "ids", "draw"}
-    if unknown:
-        raise WorkflowError(f"未知 krea_prompt_pool 参数: {', '.join(sorted(unknown))}")
-    enabled = _boolean("krea_prompt_pool.enabled", value.get("enabled", False))
-    ids = value.get("ids", [])
+def _krea_ids(ids: Any, *, path: str) -> list[str]:
     if not isinstance(ids, list):
-        raise WorkflowError("krea_prompt_pool.ids 必须是数组")
+        raise WorkflowError(f"{path} 必须是数组")
     if len(ids) > 50000:
         raise WorkflowError("krea_prompt_pool 条目过多")
     normalized: list[str] = []
     seen: set[str] = set()
     for index, item in enumerate(ids):
-        text = _text(f"krea_prompt_pool.ids[{index}]", item)
+        text = _text(f"{path}[{index}]", item)
         identity = text.casefold()
         if text and identity not in seen:
             normalized.append(text)
             seen.add(identity)
-    draw = _validate_draw(value.get("draw"), path="krea_prompt_pool.draw", default_mode="bag")
-    return {"enabled": enabled, "ids": normalized, "draw": draw}
+    return normalized
+
+
+def validate_krea_prompt_pool(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise WorkflowError("krea_prompt_pool 必须是对象")
+    unknown = set(value) - {"enabled", "ids", "excluded_ids", "draw"}
+    if unknown:
+        raise WorkflowError(f"未知 krea_prompt_pool 参数: {', '.join(sorted(unknown))}")
+    enabled = _boolean("krea_prompt_pool.enabled", value.get("enabled", False))
+    return {
+        "enabled": enabled,
+        "ids": _krea_ids(value.get("ids", []), path="krea_prompt_pool.ids"),
+        "excluded_ids": _krea_ids(value.get("excluded_ids", []), path="krea_prompt_pool.excluded_ids"),
+        "draw": _validate_draw(value.get("draw"), path="krea_prompt_pool.draw", default_mode="bag"),
+    }
 
 
 _LEGACY_SETTING_KEYS = {"hires", "detailers", "cfg_zero_star", "second_sampler"}
@@ -1211,7 +1218,7 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
             "excluded_ids": list(dict.fromkeys(_text(f"{section} 排除条目", value) for value in excluded_ids)),
         }
     settings["pools"] = normalized_pools
-    settings["krea_prompt_pool"] = _validate_krea_prompt_pool(
+    settings["krea_prompt_pool"] = validate_krea_prompt_pool(
         settings.get("krea_prompt_pool", DEFAULT_SETTINGS["krea_prompt_pool"])
     )
     settings["model_name"] = _text("model_name", settings["model_name"])

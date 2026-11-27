@@ -23,6 +23,7 @@ from anima_webui.model_profiles import (  # noqa: E402
 )
 from anima_webui.lora_triggers import LoraTriggerOverrideStore  # noqa: E402
 from anima_webui.draw import DrawSession  # noqa: E402
+from anima_webui.draw_state import DrawStateStore  # noqa: E402
 from anima_webui.history import HistoryStore  # noqa: E402
 from anima_webui.prompt_pools import PromptPoolStore  # noqa: E402
 from anima_webui.runner import BatchManager  # noqa: E402
@@ -433,6 +434,24 @@ class KreaDrawTests(unittest.IsolatedAsyncioTestCase):
         removed = self.pick(1, session)
         await self.store.delete_item("krea2", removed)
         self.assertNotEqual(self.pick(1, session), removed)
+
+    async def test_batches_persist_recent_once_and_skip_excluded_sources(self):
+        path = self.store.path.parent / "recent.json"
+        self.manager.draw_store = DrawStateStore(path)
+        pool = self.settings["krea_prompt_pool"]
+        pool.update({"excluded_ids": [self.records[-1]["id"]], "draw": {"mode": "bag", "avoid_recent": 2}})
+        settings = {**self.settings, "count": 2}
+        with patch("anima_webui.runner.secrets.randbits", return_value=17):
+            for _ in range(2):
+                await self.manager.start(settings)
+                result = await self.manager.wait()
+                self.assertEqual(result["status"], "completed", result)
+                self.manager.draw_store = DrawStateStore(path)
+        ids = [s["resolved_selection"]["krea_prompt_pool"][0]["id"] for s in self.comfy.submissions]
+        self.assertEqual(set(ids), {item["id"] for item in self.records[:-1]})
+        pool["excluded_ids"] = [item["id"] for item in self.records]
+        with self.assertRaisesRegex(WorkflowError, "全部排除"):
+            await self.manager.start(settings)
 
     def test_krea_draw_settings_validation(self):
         self.assertEqual(self.settings["krea_prompt_pool"]["draw"], {"mode": "bag", "avoid_recent": 0})

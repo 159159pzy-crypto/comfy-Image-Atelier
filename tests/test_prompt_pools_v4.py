@@ -93,8 +93,8 @@ class StablePromptIdentityTests(unittest.IsolatedAsyncioTestCase):
         first = manager._resolve_prompt(settings, 7)
         await self.store.update_item("krea2", source["id"], "Updated text")
         second = manager._resolve_prompt(settings, 7)
-        self.assertEqual(first["selected"]["krea_prompt_pool"], [{"id": source["id"], "text": "First text"}])
-        self.assertEqual(second["selected"]["krea_prompt_pool"], [{"id": source["id"], "text": "Updated text"}])
+        self.assertEqual(first["selected"]["krea_prompt_pool"], [{"id": source["id"], "text": "First text", "draw": {"mode": "bag", "round": 0, "index": 0}}])
+        self.assertEqual(second["selected"]["krea_prompt_pool"], [{"id": source["id"], "text": "Updated text", "draw": {"mode": "bag", "round": 0, "index": 0}}])
         self.assertEqual(first["full_prompt"], "First text")
         self.assertEqual(second["full_prompt"], "Updated text")
 
