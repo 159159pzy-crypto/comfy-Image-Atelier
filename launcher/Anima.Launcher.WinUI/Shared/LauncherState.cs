@@ -121,6 +121,18 @@ internal sealed partial class LauncherState : IDisposable
     /// <summary>In-memory copy of the session log for the log page.</summary>
     public BoundedLogBuffer LogLines { get; } = new();
 
+    public void OpenLogDirectories()
+    {
+        var directories = Services.GetLogDirectories();
+        if (directories.Count == 0) { SetStatus("尚未找到可打开的启动器或服务日志目录。"); return; }
+        foreach (var directory in directories)
+        {
+            try { Program.Open(directory); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            { SetStatus("无法打开日志目录：" + directory + "。" + ex.Message); }
+        }
+    }
+
     public void SetStatus(string text)
     {
         dependencyOwnsGlobalStatus = false;
@@ -156,16 +168,10 @@ internal sealed partial class LauncherState : IDisposable
     {
         var next = Config.Clone();
         var chosen = e.ComfyRoot.Trim().Trim('"');
-        var newRoot = e.Fresh && chosen.Length > 0 ? Path.Combine(chosen, "ComfyUI") : chosen;
-        if (!e.Fresh && chosen.Length > 0 && (File.Exists(Path.Combine(chosen, "main.py")) || File.Exists(Path.Combine(chosen, "ComfyUI", "main.py"))))
-            newRoot = Inventory.NormalizeRoot(chosen);
+        var (newRoot, python) = e.ResolveTarget(next.ComfyRoot);
         var environmentChanged = !SamePath(next.ComfyRoot, newRoot);
         if (!e.Fresh && !environmentChanged && Config.InstallPending)
             throw new InvalidOperationException("此目录的安装尚未完成。请选择“新建环境”继续安装，或导入另一个完整环境。");
-        // An unchanged interpreter in a different environment was auto-discovered,
-        // not an explicit request to reuse the old environment's interpreter.
-        var python = e.Python.Trim();
-        if (environmentChanged && !e.PythonExplicit) python = "";
         if (environmentChanged)
         {
             // Ownership and setup belong to an environment, not the launcher session.
@@ -430,6 +436,7 @@ internal sealed partial class LauncherState : IDisposable
     public async Task PreviewInstallAsync(CancellationToken ct)
     {
         InstallPreviewReady = false;
+        reviewedEnvironmentPlan = null;
         RequireRoot();
         if (!FreshInstallRequested)
         {
@@ -437,9 +444,11 @@ internal sealed partial class LauncherState : IDisposable
             Config.Python = Inventory.FindPython(Config.ComfyRoot, Config.Python, Config.PythonExplicit);
         }
         var plan = await PlanInstallationAsync(FreshInstallRequested, ct);
-        reviewedEnvironmentPlan = plan;
         SetStatus("正在检查系统、安装目录和磁盘空间…");
         var preflight = await InstallationPlanner.PreflightAsync(plan, ct);
+        if (preflight.CanInstall)
+            preflight = await ExternalRepairBackup.ReviewSpaceAsync(plan, preflight, ct);
+        reviewedEnvironmentPlan = preflight.CanInstall ? preflight.VerifiedPlan ?? plan : null;
         InstallPreviewReady = preflight.CanInstall;
         InstallSummaryText = plan.Describe() + "\n\n" + string.Join("\n", preflight.Issues.Select(i => i.Message));
         if (preflight.CanInstall) InstallSummaryText += "\n检查通过，可以开始安装。";
@@ -459,7 +468,7 @@ internal sealed partial class LauncherState : IDisposable
         // Counting an existing environment can touch thousands of package files.
         // Keep it off the UI thread, then resolve ComfyUI's configured model roots.
         var plan = await Task.Run(() => InstallationPlanner.Create(snapshot, Program.Runtime, Program.StateDir, fresh, Program.Models, Program.ModelProfiles, []), ct);
-        plan = await InstallationPlanner.ResolveStableAsync(plan, Program.Runtime, Program.StateDir, ct);
+        plan = await InstallationPlanner.ResolveStableAsync(plan, Program.Runtime, Program.StateDir, ct, newReview: true);
         return await InstallationPlanner.PreparePlanAsync(plan, Program.Models, Program.ModelProfiles,
             Path.Combine(Program.Assets, "probe_comfy.py"), ct);
     }
@@ -1148,13 +1157,25 @@ internal sealed partial class LauncherState : IDisposable
 
     private void RequireRoot()
     {
-        if (string.IsNullOrWhiteSpace(Config.ComfyRoot)) throw new InvalidDataException("请先选择 ComfyUI 目录：新建选空目录，导入选含 main.py 的目录。");
+        if (string.IsNullOrWhiteSpace(Config.ComfyRoot)) throw new InvalidDataException("请先选择文件夹。新建环境请选择安装位置，导入请选择整合包或 ComfyUI 目录。");
     }
 
     public void Dispose() { DisposeCacheMaintenance(); DisposePresentation(); DisposeSoftwareUpdates(); modelInspectionLifetime.Dispose(); Downloads.Dispose(); }
 }
 
-public sealed record EnvironmentFields(string ComfyRoot, string Python, string SourceId, string GitMirror, string HfMirror, string PipIndex, string CustomRepository, bool Fresh = false, bool PythonExplicit = false);
+public sealed record EnvironmentFields(string ComfyRoot, string Python, string SourceId, string GitMirror, string HfMirror, string PipIndex, string CustomRepository, bool Fresh = false, bool PythonExplicit = false)
+{
+    public (string Root, string Python) ResolveTarget(string previousRoot)
+    {
+        var chosen = ComfyRoot.Trim().Trim('"');
+        var root = Fresh && chosen.Length > 0 ? Path.Combine(chosen, "ComfyUI") : chosen;
+        var existing = Fresh ? null : Inventory.FindExistingRoot(chosen);
+        root = existing ?? root;
+        if (PythonExplicit) return (root, Python.Trim());
+        var cached = Inventory.SameImportSelection(previousRoot, root) ? Python.Trim() : "";
+        return (root, existing is null ? cached : Inventory.FindAutomaticPython(existing, cached) ?? "");
+    }
+}
 public sealed record SettingsFields(int ComfyPort, int WebPort, string Theme, bool StartOnLaunch = false, string ComfyArgumentsText = "")
 {
     public static SettingsFields From(LauncherConfig config) => new(config.ComfyPort, config.WebPort, config.Theme,

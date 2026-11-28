@@ -67,9 +67,68 @@ internal static class ReleaseRecoveryTests
             return (target, stage);
         }
         var valid = await Finalized("valid-finalized");
-        await Clone(installer, fixtureRepo, valid.Target);
+        await Clone(installer, fixtureRepo, valid.Target, externalRepair: true);
         Check(!Directory.Exists(valid.Stage) && await Git(valid.Target, "rev-parse", "HEAD") == firstCommit,
             "validated finalized clone is promoted without fetching or losing its pinned commit");
+        Check(!File.Exists(Path.Combine(valid.Target, "settings.json")), "other newly installed external nodes keep their own settings defaults");
+        var loraRepo = fixtureRepo with { Id = "ComfyUI-Lora-Manager", Url = "https://github.com/willmiao/ComfyUI-Lora-Manager.git" };
+        var interruptedLora = Path.Combine(recovery, "lora-interrupted");
+        var missingGit = new Installer(recovery, manifest, offline, _ => { }, null);
+        typeof(Installer).GetField("git", PrivateInstance)!.SetValue(missingGit, Path.Combine(recovery, "missing-git.exe"));
+        try { await Clone(missingGit, loraRepo, interruptedLora, externalRepair: true); }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) { }
+        Check(File.Exists(Path.Combine(interruptedLora + ".anima-installing.disabled", ".anima-install.json"))
+            && !Directory.Exists(interruptedLora + ".anima-installing") && !Directory.Exists(interruptedLora),
+            "even the first interrupted Git operation leaves only a ComfyUI-disabled external LoRA Manager");
+        var faceRepo = manifest.Nodes.Single(item => item.Id == ForbiddenVisionCompatibility.NodeId);
+        foreach (var externalRepair in new[] { false, true })
+        {
+            var interruptedFace = Path.Combine(recovery, "interrupted-face-" + externalRepair);
+            try { await Clone(missingGit, faceRepo, interruptedFace, externalRepair: externalRepair); }
+            catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            Check(File.Exists(Path.Combine(interruptedFace + ".anima-installing.disabled", ".anima-install.json"))
+                && !Directory.Exists(interruptedFace + ".anima-installing") && !Directory.Exists(interruptedFace),
+                $"Forbidden Vision stays disabled from the first Git operation (external repair: {externalRepair})");
+        }
+        var faceConfig = new LauncherConfig { ComfyRoot = recovery, Python = Commands.Find("python.exe") ?? Commands.Find("python") ?? throw new Exception("Python required") };
+        var oldFace = faceRepo with { Commit = firstCommit };
+        var incompatibleFace = await Finalized("face-incompatible", oldFace);
+        await Reject(() => Clone(installer, oldFace, incompatibleFace.Target, config: faceConfig), "a resumed incompatible face source is refused before activation");
+        Check(!Directory.Exists(incompatibleFace.Target) && !Directory.Exists(incompatibleFace.Stage)
+            && File.Exists(Path.Combine(incompatibleFace.Stage + ".disabled", "tracked.txt")),
+            "an owned legacy checkout remains disabled with its source intact after the real compatibility patch fails");
+        ForbiddenVisionCompatibilityTests.WriteSource(seed);
+        await Git(seed, "add", "__init__.py", "src/model_manager.py");
+        await Commit(seed);
+        var supportedFace = faceRepo with { Commit = await Git(seed, "rev-parse", "HEAD") };
+        var readyFace = await Finalized("face-compatible", supportedFace);
+        Directory.Move(readyFace.Stage, readyFace.Stage + ".disabled");
+        await Clone(installer, supportedFace, readyFace.Target, config: faceConfig);
+        Check(await ForbiddenVisionCompatibility.IsPatchedAsync(faceConfig, readyFace.Target, default)
+            && !Directory.Exists(readyFace.Stage + ".disabled"), "the disabled face checkout activates with a verified compatibility receipt");
+        var unknownLora = Path.Combine(recovery, "lora-unknown-stage");
+        Directory.CreateDirectory(unknownLora + ".anima-installing");
+        var unknownNote = Path.Combine(unknownLora + ".anima-installing", "personal.txt");
+        File.WriteAllText(unknownNote, "keep");
+        await Reject(() => Clone(installer, loraRepo, unknownLora, externalRepair: true), "unowned old LoRA staging is refused before migration");
+        Check(File.ReadAllText(unknownNote) == "keep" && !Directory.Exists(unknownLora + ".anima-installing.disabled"), "unknown legacy staging is preserved in place");
+        var portable = await Finalized("lora-external-portable", loraRepo);
+        await Clone(installer, loraRepo, portable.Target, externalRepair: true);
+        var localSettings = Path.Combine(portable.Target, "settings.json");
+        Check(JsonFile.Read<Dictionary<string, bool>>(localSettings) is { Count: 1 } flags && flags["use_portable_settings"]
+            && !Directory.Exists(portable.Stage), "a new external LoRA Manager activates with its native portable storage flag");
+        var explicitSettings = await Finalized("lora-explicit-settings", loraRepo);
+        var suppliedSettings = System.Text.Encoding.UTF8.GetBytes("{\"use_portable_settings\":false,\"custom\":\"keep\"}\r\n");
+        File.WriteAllBytes(Path.Combine(explicitSettings.Stage, "settings.json"), suppliedSettings);
+        Directory.Move(explicitSettings.Stage, explicitSettings.Stage + ".disabled");
+        await Clone(installer, loraRepo, explicitSettings.Target, externalRepair: true);
+        Check(File.ReadAllBytes(Path.Combine(explicitSettings.Target, "settings.json")).SequenceEqual(suppliedSettings),
+            "promotion preserves explicitly supplied local settings byte-for-byte");
+        var prior = await Finalized("lora-existing-install", loraRepo);
+        await Clone(installer, loraRepo, prior.Target);
+        Check(!File.Exists(Path.Combine(prior.Target, "settings.json")), "other install modes retain the upstream storage default");
+        await Clone(installer, loraRepo, prior.Target, externalRepair: true);
+        Check(!File.Exists(Path.Combine(prior.Target, "settings.json")), "repairing an existing managed LoRA Manager never seeds its settings");
         var wrongHead = await Finalized("wrong-head");
         await Git(wrongHead.Stage, "checkout", "--detach", secondCommit);
         await Reject(() => Clone(installer, fixtureRepo, wrongHead.Target), "a finalized clone with a mismatched Git HEAD is refused");
@@ -327,9 +386,9 @@ internal static class ReleaseRecoveryTests
         return passed;
     }
 
-    private static Task Clone(Installer installer, Repository repository, string target, CancellationToken ct = default) =>
+    private static Task Clone(Installer installer, Repository repository, string target, CancellationToken ct = default, bool externalRepair = false, LauncherConfig? config = null) =>
         (Task)typeof(Installer).GetMethod("Clone", PrivateInstance)!.Invoke(installer,
-            [repository, target, new LauncherConfig { ComfyRoot = target }, ct])!;
+            [repository, target, config ?? new LauncherConfig { ComfyRoot = target }, ct, externalRepair])!;
     private static Task<string> Tool(Installer installer, string id, LauncherConfig config) =>
         (Task<string>)typeof(Installer).GetMethod("Tool", PrivateInstance)!.Invoke(installer, [id, config, CancellationToken.None])!;
     private static OwnedProcess Record(Process process) => new(process.Id, process.StartTime.ToUniversalTime().Ticks, process.MainModule!.FileName!, "WebUI");

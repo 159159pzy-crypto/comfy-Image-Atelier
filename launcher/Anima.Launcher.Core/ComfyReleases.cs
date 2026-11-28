@@ -23,6 +23,10 @@ public sealed record ComfyDependencySnapshot(string ComfyCommit, string Requirem
     public string PackageIndex { get; init; } = "";
     public string GitSource { get; init; } = "";
     public string[] EnvironmentPackages { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ImportedPipBaseline { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ImportedPipRoots { get; init; }
     public DependencyPackage[] Packages { get; init; } = [];
     public string TransportIdentity { get; init; } = "";
 }

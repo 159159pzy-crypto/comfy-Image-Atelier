@@ -1,5 +1,8 @@
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -67,6 +70,40 @@ class ManagedDownloadsTests(unittest.TestCase):
             patcher.patch(self.root, True)
         self.assertFalse((self.root / patcher.BACKUP).exists())
         self.assertEqual(INITIALIZER, (self.root / "__init__.py").read_text(encoding="utf-8"))
+
+    def test_inspection_distinguishes_pending_ready_and_invalid_receipt(self):
+        def inspect():
+            return subprocess.run([sys.executable, "-B", patcher.__file__, "--root", str(self.root), "--inspect"],
+                                  capture_output=True, text=True)
+        pending = inspect()
+        self.assertEqual(pending.returncode, 0)
+        self.assertFalse(json.loads(pending.stdout)["patched"])
+        self.assertFalse((self.root / patcher.BACKUP).exists())
+        patcher.patch(self.root, True)
+        self.assertTrue(json.loads(inspect().stdout)["patched"])
+        receipt = self.root / patcher.BACKUP / "receipt.json"
+        receipt.write_text("null", encoding="utf-8")
+        invalid = inspect()
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("Invalid managed model patch receipt", invalid.stderr)
+        self.assertEqual(receipt.read_text(encoding="utf-8"), "null")
+
+    def test_windows_backup_preserves_original_bytes_and_user_files(self):
+        originals = {}
+        for name in patcher.FILES:
+            path = self.root / name
+            raw = b"\xef\xbb\xbf" + path.read_text(encoding="utf-8").replace("\n", "\r\n").encode()
+            path.write_bytes(raw)
+            originals[name] = raw
+        user_file = self.root / "__init__.py.anima-tmp"
+        user_file.write_bytes(b"keep this file")
+        self.assertTrue(patcher.patch(self.root, True)["changed"])
+        for name in patcher.FILES:
+            self.assertEqual((self.root / patcher.BACKUP / name).read_bytes(), originals[name])
+            patched = (self.root / name).read_bytes()
+            self.assertTrue(patched.startswith(b"\xef\xbb\xbf"))
+            self.assertNotIn(b"\n", patched.replace(b"\r\n", b""))
+        self.assertEqual(user_file.read_bytes(), b"keep this file")
 
     def test_missing_optional_model_never_downloads_but_existing_file_loads(self):
         patcher.patch(self.root, True)

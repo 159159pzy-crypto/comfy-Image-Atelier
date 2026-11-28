@@ -109,6 +109,74 @@ internal static class NodeReleaseTests
         var nextMissing = await InstallationPlanner.ResolveStableAsync(importPlan, nodeRuntime, importState, default, new ComfyReleases(offline), new NodeReleases(newerNodesHttp));
         Check(nextMissing.NodeVersions.Single().Commit == newerSha && nextMissing.ResolvedRuntime!.Nodes.Single(node => node.Id == existing.Id).Commit == installed.Commit,
             "a later missing-node operation can resolve a newer commit after completion while still retaining existing source");
+        var pinned = runtime with { Nodes = runtime.Nodes.Where(node => node.Id is ForbiddenVisionCompatibility.NodeId or PromptAssistantCompatibility.NodeId).ToArray() };
+        var pinnedState = Path.Combine(directory, "pinned-state");
+        var importPinned = importPlan with { ResolvedRuntime = pinned };
+        var previousRequests = nodeRequests.Count;
+        var frozenPins = await InstallationPlanner.ResolveStableAsync(importPinned, pinned, pinnedState, default, nodeReleases: new NodeReleases(nodesHttp));
+        Check(nodeRequests.Count == previousRequests && frozenPins.NodeVersions.Length == 2
+            && frozenPins.NodeVersions.All(version => pinned.Nodes.Any(node => node.Id == version.Id && node.Commit == version.Commit)),
+            "patch-dependent nodes install from the verified manifest even when remote branches move");
+        var snapshotFile = Directory.EnumerateFiles(Path.Combine(pinnedState, "install-plans"), "*.nodes.json").Single();
+        var obsolete = new string('d', 40);
+        var originalJson = File.ReadAllText(snapshotFile).Replace(ForbiddenVisionCompatibility.SupportedCommit, obsolete);
+        File.WriteAllText(snapshotFile, originalJson);
+        var face = Installer.PlanNodes(root, pinned).Single(item => item.Repository.Id == ForbiddenVisionCompatibility.NodeId);
+        var oldFace = face.Repository with { Commit = obsolete };
+        var stage = face.Directory + ".anima-installing";
+        var marker = Path.Combine(stage, ".anima-install.json");
+        JsonFile.Write(marker, oldFace);
+        File.WriteAllText(Path.Combine(stage, "user-note.txt"), "keep my note");
+        await Reject(() => InstallationPlanner.ResolveStableAsync(importPinned, pinned, pinnedState, default),
+            "continuing an obsolete frozen install asks for a new review before installing");
+        var reviewedPins = await InstallationPlanner.ResolveStableAsync(importPinned, pinned, pinnedState, default, newReview: true);
+        Check(reviewedPins.NodeVersions.Single(v => v.Id == ForbiddenVisionCompatibility.NodeId).Commit == ForbiddenVisionCompatibility.SupportedCommit
+            && File.ReadAllText(snapshotFile) == originalJson, "new review recovers the bundled revision without rewriting the older owner's snapshot");
+        Check((await InstallationPlanner.ResolveStableAsync(reviewedPins, pinned, pinnedState, default)).NodeVersions.SequenceEqual(reviewedPins.NodeVersions),
+            "installing the new approved plan keeps the exact reviewed commits");
+        Check(reviewedPins.SupersededNodeVersions.Single().Commit == obsolete && reviewedPins.Describe().Contains(obsolete[..12])
+            && Directory.Exists(stage) && Installer.PreserveSupersededNodeStage(frozenPins, face) is null,
+            "a fresh review reports the superseded SHA without moving staging, and an ordinary plan cannot move it");
+        JsonFile.Write(onboarding, new SetupRecord { Draft = config, ReviewedPlan = reviewedPins, InstallStarted = true });
+        var confirmed = JsonFile.Read<SetupRecord>(onboarding).ReviewedPlan!;
+        var archive = Installer.PreserveSupersededNodeStage(confirmed, face);
+        Check(archive is not null && archive.EndsWith(".disabled") && !Directory.Exists(stage)
+            && File.ReadAllText(Path.Combine(archive, "user-note.txt")) == "keep my note"
+            && JsonFile.Read<Repository>(Path.Combine(archive, ".anima-install.json")).Commit == obsolete
+            && Installer.PreserveSupersededNodeStage(confirmed, face) is null,
+            "confirmed replacement retires only the matching stale stage with all contents, then retries idempotently");
+        Directory.CreateDirectory(stage);
+        File.WriteAllText(Path.Combine(stage, "unmanaged.txt"), "untouched");
+        Check(Installer.PreserveSupersededNodeStage(confirmed, face) is null && Directory.Exists(stage),
+            "a user-owned staging path without a launcher receipt remains untouched");
+        JsonFile.Write(marker, oldFace with { Url = "https://github.com/example/another.git" });
+        await Reject(() => Task.FromResult(Installer.PreserveSupersededNodeStage(confirmed, face)),
+            "a stage from a different repository is never renamed");
+        JsonFile.Write(marker, face.Repository);
+        var revision = Path.Combine(stage, ".anima-revision.json");
+        JsonFile.Write(revision, oldFace);
+        await Reject(() => Task.FromResult(Installer.PreserveSupersededNodeStage(confirmed, face)),
+            "conflicting installation and revision receipts remain available for inspection");
+        File.Delete(marker);
+        var finalizedArchive = Installer.PreserveSupersededNodeStage(confirmed, face);
+        Check(finalizedArchive != archive && File.Exists(Path.Combine(finalizedArchive!, ".anima-revision.json"))
+            && File.ReadAllText(Path.Combine(finalizedArchive!, "unmanaged.txt")) == "untouched",
+            "a finalized obsolete stage without its temporary marker is preserved separately before a reviewed replacement");
+        var disabledStage = stage + ".disabled";
+        foreach (var receipt in new[] { ".anima-install.json", ".anima-revision.json" })
+        {
+            JsonFile.Write(Path.Combine(disabledStage, receipt), oldFace);
+            var disabledReview = await InstallationPlanner.ResolveStableAsync(importPinned, pinned, pinnedState, default, newReview: true);
+            Check(Directory.Exists(disabledStage) && disabledReview.SupersededNodeVersions.Single().Commit == obsolete,
+                "rechecking preserves the disabled old checkout and reports its old pin: " + receipt);
+            var disabledArchive = Installer.PreserveSupersededNodeStage(confirmed, face);
+            Check(disabledArchive is not null && disabledArchive.EndsWith(".disabled") && !Directory.Exists(disabledStage)
+                && JsonFile.Read<Repository>(Path.Combine(disabledArchive, receipt)).Commit == obsolete,
+                "the confirmed install archives the old disabled face checkout with its original receipt: " + receipt);
+        }
+        var legacy = frozenPins with { Fresh = true, NodeVersions = [], ResolvedRuntime = pinned with {
+            Nodes = pinned.Nodes.Select(node => node.Id == ForbiddenVisionCompatibility.NodeId ? node with { Commit = obsolete } : node).ToArray() } };
+        await Reject(() => InstallationPlanner.ResolveStableAsync(legacy, pinned, pinnedState, default), "historical fresh owner without version list still validates its runtime manifest");
         return count;
     }
 

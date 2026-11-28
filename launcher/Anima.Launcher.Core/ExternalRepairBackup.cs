@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -21,8 +22,7 @@ public static class ExternalRepairBackup
     public static string Preview(InstallationPlan plan) => !plan.Fresh && plan.CreateConfig().ExternalEnvironmentMode == "repair"
         ? "修复前会备份完整的独立 Python、所选节点和配置。手动恢复说明与备份保存在：" + Destination(plan) : "";
 
-    internal static async Task<string> EnsureAsync(InstallationPlan plan, IReadOnlyList<NodeInstallPlan> nodes,
-        IEnumerable<VolumeEstimate> installSpace, Action<string> log, CancellationToken ct)
+    private static List<(string Original, string Copy)> Sources(InstallationPlan plan, IReadOnlyList<NodeInstallPlan> nodes)
     {
         var config = plan.CreateConfig();
         if (plan.Fresh || config.ExternalEnvironmentMode != "repair") throw new InvalidOperationException("备份必须来自已确认的外部修复计划。");
@@ -40,6 +40,42 @@ public static class ExternalRepairBackup
         foreach (var relative in ComfyUpdateCoordinator.ConfigurationPaths.Concat([".anima-constraints.txt", ".anima-revision.json",
             "custom_nodes/skip_download_model", "custom_nodes/" + ResourceInspectionExtension.DirectoryName]))
             sources.Add((Safety.Under(comfy, relative), "configuration/" + relative));
+        return sources;
+    }
+
+    public static async Task<PreflightResult> ReviewSpaceAsync(InstallationPlan plan, PreflightResult preflight, CancellationToken ct)
+    {
+        if (plan.Fresh || plan.CreateConfig().ExternalEnvironmentMode != "repair") return preflight;
+        await ImportedPython.ValidateForWriteAsync(plan.CreateConfig(), ct);
+        var destination = Destination(plan);
+        if (Directory.Exists(destination))
+            return preflight with { Issues = preflight.Issues.Add(new("repair_backup", "继续时将校验并复用已有修复备份：" + destination, false)) };
+        var bytes = await Task.Run(() => Sources(plan, Installer.PlanNodes(plan.ComfyRoot, plan.ResolvedRuntime
+            ?? throw new InvalidDataException("修复计划尚未固定节点版本。"))).Sum(item =>
+        {
+            ct.ThrowIfCancellationRequested();
+            RejectLinkedParents(item.Original);
+            return Directory.Exists(item.Original) ? Measure(item.Original, true, ct) : File.Exists(item.Original) ? Measure(item.Original, false, ct) : 0;
+        }), ct);
+        var volume = DownloadDiskSpace.VolumeRoot(destination);
+        var volumes = preflight.Volumes.ToList();
+        var index = volumes.FindIndex(v => string.Equals(v.Volume, volume, StringComparison.OrdinalIgnoreCase));
+        var available = await DownloadDiskSpace.AvailableForPlanningAsync(destination, ct);
+        var needed = checked(bytes + (index < 0 ? 256L * 1024 * 1024 : volumes[index].RequiredBytes));
+        var estimate = new VolumeEstimate(volume, needed, available);
+        if (index < 0) volumes.Add(estimate); else volumes[index] = estimate;
+        var detail = $"修复备份需 {bytes / 1073741824d:N2} GiB，加上安装空间共需 {needed / 1073741824d:N2} GiB，{volume} 可用 {available / 1073741824d:N2} GiB。备份目录：" + destination;
+        return preflight with { Volumes = volumes.ToImmutableArray(), Issues = preflight.Issues.Add(new("repair_backup", detail, available < needed)) };
+    }
+
+    internal static async Task<string> EnsureAsync(InstallationPlan plan, IReadOnlyList<NodeInstallPlan> nodes,
+        IEnumerable<VolumeEstimate> installSpace, Action<string> log, CancellationToken ct)
+    {
+        var config = plan.CreateConfig();
+        var comfy = Path.GetFullPath(config.ComfyRoot);
+        await ImportedPython.ValidateForWriteAsync(config, ct);
+        var sources = Sources(plan, nodes);
+        var destination = Path.GetFullPath(Destination(plan));
         var binding = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             plan.ExternalRepairBackupId, Root = comfy, Python = config.Python, plan.Purpose,

@@ -131,12 +131,7 @@ public sealed partial class SettingsPage : LauncherPage
         var preview = State.Config.Clone();
         if (State.PendingEnvironmentFields is { } draft)
         {
-            var chosen = draft.ComfyRoot.Trim().Trim('"');
-            var nextRoot = draft.Fresh && chosen.Length > 0 ? Path.Combine(chosen, "ComfyUI") : chosen;
-            if (!draft.Fresh && chosen.Length > 0 && (File.Exists(Path.Combine(chosen, "main.py")) || File.Exists(Path.Combine(chosen, "ComfyUI", "main.py")))) nextRoot = Inventory.NormalizeRoot(chosen);
-            if (draft.PythonExplicit) preview.Python = draft.Python;
-            else if (!string.Equals(nextRoot, preview.ComfyRoot, StringComparison.OrdinalIgnoreCase)) preview.Python = "";
-            preview.ComfyRoot = nextRoot;
+            (preview.ComfyRoot, preview.Python) = draft.ResolveTarget(preview.ComfyRoot);
         }
         return preview;
     }
@@ -197,7 +192,7 @@ public sealed partial class SettingsPage : LauncherPage
         catch (Exception ex) { State.AppendLog(ex.Message); State.SetStatus(ex.Message); }
     }
 
-    private void OpenLogs_Click(object sender, RoutedEventArgs e) => Program.Open(Path.Combine(Program.StateDir, "logs"));
+    private void OpenLogs_Click(object sender, RoutedEventArgs e) => State.OpenLogDirectories();
 
     private void Shortcut_Click(object sender, RoutedEventArgs e)
     {

@@ -92,7 +92,7 @@ public sealed partial class LogsPage : LauncherPage
         return null;
     }
 
-    private void OpenDir_Click(object sender, RoutedEventArgs e) => Program.Open(Path.Combine(Program.StateDir, "logs"));
+    private void OpenDir_Click(object sender, RoutedEventArgs e) => State.OpenLogDirectories();
 
     private void Toolbar_SizeChanged(object sender, SizeChangedEventArgs e)
     {

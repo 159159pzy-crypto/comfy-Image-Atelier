@@ -40,6 +40,7 @@ internal static class NodeUpdateTests
         var fixture = Path.Combine(work, "node-update-" + Guid.NewGuid().ToString("N"));
         var source = Path.Combine(fixture, "node-source");
         await Init(source);
+        File.WriteAllText(Path.Combine(source, ".gitignore"), "settings.json\ncache/\n");
         File.WriteAllText(Path.Combine(source, "__init__.py"), "old node\n");
         File.WriteAllText(Path.Combine(source, "requirements.txt"), "fixture-package==1\n");
         var deepRelative = Path.Combine("nested-source-" + new string('n', 32), "nested-module-" + new string('m', 32), "deep.py");
@@ -68,6 +69,12 @@ internal static class NodeUpdateTests
         await Git(node, "remote", "set-url", "origin", "https://github.com/fixture/known-node.git");
         var nodeConfig = Path.Combine(node, "user-settings.json");
         File.WriteAllText(nodeConfig, "user node configuration");
+        const string portableSettings = "{\"use_portable_settings\":true,\"local\":\"preserve\"}\n";
+        var portableConfig = Path.Combine(node, "settings.json");
+        var portableIndex = Path.Combine(node, "cache", "model", "default.sqlite");
+        File.WriteAllText(portableConfig, portableSettings);
+        Directory.CreateDirectory(Path.GetDirectoryName(portableIndex)!);
+        File.WriteAllBytes(portableIndex, [7, 0, 9]);
         var dirty = Path.Combine(custom, "dirty-node");
         await Git(custom, "clone", "--no-hardlinks", source, dirty);
         await Git(dirty, "remote", "set-url", "origin", "https://github.com/fixture/dirty-node.git");
@@ -205,6 +212,7 @@ internal static class NodeUpdateTests
                 && RuntimeDependencies.InstalledPackages(config.Python).GetValueOrDefault("torch") == "2.11.0+cu128",
                 cause + " restores the complete old node and Python while retaining the exact ComfyUI commit");
             Check(File.ReadAllText(nodeConfig) == "user node configuration" && File.ReadAllText(settings) == "original user settings"
+                && File.ReadAllText(portableConfig) == portableSettings && File.ReadAllBytes(portableIndex).SequenceEqual(new byte[] { 7, 0, 9 })
                 && File.ReadAllBytes(database).SequenceEqual(new byte[] { 0, 1, 2, 3 }) && File.ReadAllText(modelPaths) == "original model paths"
                 && File.ReadAllText(constraints) == "torch==fixture\n" && !File.Exists(Path.Combine(environment, "config.json"))
                 && !File.Exists(Path.Combine(environment, "user", "created.json")) && JsonFile.Read<LauncherConfig>(Path.Combine(state, "launcher.json")).Theme == "dark",
@@ -253,6 +261,8 @@ internal static class NodeUpdateTests
             && await Git(environment, "rev-parse", "HEAD") == core && File.ReadAllText(nodeConfig) == "user node configuration"
             && File.ReadAllBytes(model).SequenceEqual(new byte[] { 2, 4, 6, 8 }) && File.ReadAllBytes(torch).SequenceEqual(new byte[] { 8, 6, 7, 5, 3, 0, 9 }),
             "successful update health-checks the frozen target, preserves user files and core/GPU/models, and clears its saved plan");
+        Check(File.ReadAllText(portableConfig) == portableSettings && File.ReadAllBytes(portableIndex).SequenceEqual(new byte[] { 7, 0, 9 }),
+            "node updates preserve Git-ignored portable LoRA settings and the environment-local model index");
         Check(Directory.EnumerateDirectories(custom).All(path => !Path.GetFileName(path).Contains("anima-node")),
             "retired nodes are kept outside custom_nodes so ComfyUI cannot load duplicate old plugins");
         await coordinator.RollbackAsync(config, default); await Restored("Manual rollback");

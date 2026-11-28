@@ -81,6 +81,13 @@ public static class WorkbenchDependencies
         Probe<DeclaredDependencyReport>(config, "inspect", new { appRoot = config.AppRoot, files = RequirementFiles(config, runtime),
             knownDirectRequirements = new[] { KnownDependencyRequirements.Sam2(runtime.Sam2Commit) } }, ct);
 
+    internal static Task<string[]> PipRootsAsync(LauncherConfig config, IEnumerable<string> files, string sam2Commit, CancellationToken ct) =>
+        Probe<string[]>(config, "inspect", new { rootsOnly = true, appRoot = "", files = files.ToArray(),
+            knownDirectRequirements = new[] { KnownDependencyRequirements.Sam2(sam2Commit) } }, ct);
+
+    internal static Task<string[]> PipScopeAsync(LauncherConfig config, IEnumerable<string> roots, CancellationToken ct) =>
+        Probe<string[]>(config, "dependency-scope", new { roots = roots.Distinct().ToArray() }, ct);
+
     public static Task<DeclaredDependencyReport> InspectFilesAsync(LauncherConfig config, IEnumerable<string> files, CancellationToken ct) =>
         Probe<DeclaredDependencyReport>(config, "inspect", new { appRoot = config.AppRoot, files = files.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() }, ct);
 

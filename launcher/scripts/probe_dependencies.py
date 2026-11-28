@@ -207,6 +207,12 @@ def inspect(request: dict) -> dict:
         read_file(Path(file))
     contract = workbench_contract(request.get("appRoot", ""))
     parse(contract["requirementsText"], str(Path(request.get("appRoot", "")) / "pyproject.toml"))
+    if request.get("rootsOnly"):
+        if issues:
+            raise ValueError("无法确认本次依赖范围：" + "；".join(value["message"] for value in issues))
+        def root_name(req):
+            return req.name + ("[" + ",".join(sorted(req.extras)) + "]" if req.extras else "")
+        return sorted({root_name(req) for req, _ in requirements})
     for requirement, source in requirements:
         check(requirement, source)
     for requirement, source in constraints:
@@ -214,11 +220,38 @@ def inspect(request: dict) -> dict:
     return {"issues": issues, "workbench": contract}
 
 
+def dependency_scope(roots):
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    pending = [(Requirement(value), {""}) for value in roots]
+    visited = set()
+    scope = set()
+    while pending:
+        req, parent_extras = pending.pop()
+        if req.marker and not any(req.marker.evaluate({"extra": extra}) for extra in parent_extras):
+            continue
+        name = canonicalize_name(req.name)
+        key = (name, frozenset(req.extras))
+        if key in visited:
+            continue
+        visited.add(key)
+        scope.add(name)
+        try:
+            children = metadata.requires(name) or []
+        except metadata.PackageNotFoundError:
+            continue
+        pending.extend((Requirement(child), {""} | req.extras) for child in children)
+    return sorted(scope)
+
+
 def main():
     # The archive path is supplied by the launcher after verifying its embedded bytes.
     sys.path.insert(0, sys.argv[1])
     request = json.loads(sys.argv[3])
-    if sys.argv[2] == "interpreter":
+    if sys.argv[2] == "dependency-scope":
+        result = dependency_scope(request["roots"])
+    elif sys.argv[2] == "interpreter":
         result = interpreter_compatibility(request.get("appRoot", ""))
     else:
         compatibility = interpreter_compatibility(request.get("appRoot", ""))

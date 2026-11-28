@@ -99,7 +99,7 @@
                             <TextBlock x:Name="DetectedPython" Style="{StaticResource StudioBodyStyle}" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="SetupDetectedPython" />
                             <Expander x:Name="PythonSettings" AutomationProperties.AutomationId="SetupPythonSettings" Header="手动指定 Python" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                 <StackPanel Spacing="8">
-                                    <TextBlock Text="自动识别 .venv、venv 和便携版 Python。留空使用自动识别。" Style="{StaticResource StudioBodyStyle}" />
+                                    <TextBlock Text="留空可自动识别秋叶整合包、便携版和虚拟环境的 Python。" Style="{StaticResource StudioBodyStyle}" />
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                         <TextBox x:Name="PythonBox" PlaceholderText="python.exe" TextChanged="Python_Changed"

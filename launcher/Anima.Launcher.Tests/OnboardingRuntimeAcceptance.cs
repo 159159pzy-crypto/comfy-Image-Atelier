@@ -396,8 +396,10 @@ public static class OnboardingRuntimeAcceptance
         }
         JsonFile.Write(Safety.Under(evidence, name + "-request.json"), settings);
         var eventOffset = events().Length;
-        var serviceLogOffsets = new[] { "ComfyUI", "WebUI" }.ToDictionary(role =>
-            Safety.Under(Root, Path.Combine("state", "logs", role + ".log")), path => File.Exists(path) ? new FileInfo(path).Length : 0L);
+        var serviceLogOffsets = new[] { "ComfyUI", "WebUI" }.Select(role =>
+            ServiceManager.ReadLastServiceLog(Safety.Under(Root, "state"), role)
+            ?? throw new IOException($"Missing service log for {role} during acceptance."))
+            .ToDictionary(session => session.Path, session => new FileInfo(session.Path).Length);
         var submittedAt = DateTimeOffset.UtcNow;
         using var submitted = await http.PostAsJsonAsync(config.WebUrl + "/api/batches", settings, JsonFile.Options, ct);
         var submittedText = await submitted.Content.ReadAsStringAsync(ct);

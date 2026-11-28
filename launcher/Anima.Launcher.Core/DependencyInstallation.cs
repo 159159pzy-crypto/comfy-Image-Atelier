@@ -398,7 +398,7 @@ public static class DependencyInstallation
             await RestoreOriginsAsync(config, plan with { Packages = pending.Where(wheel => wheel.Package.Kind != WorkbenchDistribution.PackageKind).Select(wheel => wheel.Package).ToArray() }, root, env, reporter, ct);
             if (plan.WorkbenchDistributionScopeVersion > 0) await WorkbenchDistribution.ValidateAsync(config, plan, ct, Path.Combine(runtimeRoot, "cache"), installed: true);
             DependencyPlans.ValidateEnvironment(plan, await DependencyPlans.InventoryAsync(config, ct), installed: true);
-            await Commands.Run(config.Python, ["-m", "pip", "check"], config.ComfyRoot, reporter.Log, ct, env);
+            await ImportedPipHealth.ValidateAsync(config, plan, ct, reporter.Log, env);
             if (pending.Length > 0) await InstalledPackagesAsync(config, plan, wheels, root, env, reporter, recordCompleted: true, ct);
             reporter.Complete("依赖包已安装并通过校验");
             reporter.Log($"固定依赖计划完成：{watch.Elapsed.TotalSeconds:F2} 秒。");
@@ -550,7 +550,8 @@ if save:
  temporary.write_text(json.dumps(binding,sort_keys=True),encoding='utf-8'); os.replace(temporary,receipt)
 result.write_text(json.dumps(valid),encoding='utf-8')
 """;
-        await Commands.Run(config.Python, ["-B", "-c", script, request, receipt, result, recordCompleted ? "record" : "check"],
+        await Commands.Run(config.Python, ["-B", "-c", script, Safety.NativeFilePath(request), Safety.NativeFilePath(receipt),
+            Safety.NativeFilePath(result), recordCompleted ? "record" : "check"],
             config.ComfyRoot, reporter.Log, ct, environment);
         return JsonFile.Read<string[]>(result).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
@@ -592,7 +593,7 @@ for p in json.load(open(sys.argv[1],encoding='utf-8-sig')):
  os.replace(temp,record)
 print('Dependency origins verified')
 """;
-        if (plan.Packages.Length > 0) await Commands.Run(config.Python, ["-B", "-c", script, origins], config.ComfyRoot, reporter.Log, ct, environment);
+        if (plan.Packages.Length > 0) await Commands.Run(config.Python, ["-B", "-c", script, Safety.NativeFilePath(origins)], config.ComfyRoot, reporter.Log, ct, environment);
     }
 
     private static async Task<string> AcquireFileAsync(DependencyPackage package, string runtime, LauncherConfig config, Downloads downloads,

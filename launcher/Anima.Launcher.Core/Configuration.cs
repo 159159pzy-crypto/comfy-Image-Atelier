@@ -137,6 +137,15 @@ public sealed class InsufficientSpaceException(string volume, long required) : I
 
 public static class Safety
 {
+    // Native tools and external CPython builds may still enforce MAX_PATH even
+    // though .NET can create the same file. Use this only for absolute file I/O.
+    internal static string NativeFilePath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (!OperatingSystem.IsWindows() || full.StartsWith(@"\\?\", StringComparison.Ordinal)) return full;
+        return full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+    }
+
     public static Uri Https(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.UserInfo.Length > 0 || uri.Fragment.Length > 0) throw new InvalidDataException("来源必须是无内嵌凭据的 HTTPS 地址。");

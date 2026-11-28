@@ -283,7 +283,7 @@ public sealed partial class EnvironmentPage : LauncherPage
         RootBox.PlaceholderText = fresh ? @"例如 D:\AnimaStudio" : @"例如 D:\ComfyUI";
         RootHelp.Text = fresh
             ? "在所选文件夹内分别创建 ComfyUI 和 runtime。建议选择空间充足的位置。"
-            : "选择包含 main.py 的 ComfyUI 目录，或便携版的上级目录。";
+            : "可选择秋叶整合包的解压目录、含绘世启动器的目录、便携版目录或 ComfyUI 源码目录。";
         PythonSection.Visibility = fresh ? Visibility.Collapsed : Visibility.Visible;
         ImportCheckButton.Visibility = fresh ? Visibility.Collapsed : Visibility.Visible;
         InstallButton.Content = fresh ? "一键安装并准备模型" : "补齐环境与缺失节点";
@@ -305,9 +305,11 @@ public sealed partial class EnvironmentPage : LauncherPage
     private void Root_Changed(object sender, TextChangedEventArgs e)
     {
         if (loading) return;
-        if (!pythonExplicit)
+        var previous = State.PendingEnvironmentFields?.ComfyRoot ?? State.Config.ComfyRoot;
+        if (PythonBox.Text.Length > 0 && !Inventory.SameImportSelection(previous, RootBox.Text))
         {
             loading = true;
+            pythonExplicit = false;
             PythonBox.Text = "";
             loading = false;
         }

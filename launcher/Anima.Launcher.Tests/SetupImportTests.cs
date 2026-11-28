@@ -123,7 +123,7 @@ folder_names_and_paths = {key: ([str(Path(models_dir) / key)], set()) for key in
             "a complete external interpreter remains eligible for import without dependency mutations");
 
         var faceManifest = noNodes with { Nodes = [runtime.Nodes.Single(item => item.Id == ForbiddenVisionCompatibility.NodeId)] };
-        var face = Path.Combine(comfy, "custom_nodes", ForbiddenVisionCompatibility.NodeId);
+        var face = Path.Combine(comfy, "custom_nodes", "ComfyUI-Forbidden-Vision-main");
         ForbiddenVisionCompatibilityTests.WriteSource(face);
         var originalFace = File.ReadAllText(Path.Combine(face, "__init__.py"));
         var facePending = await SetupImportReview.InspectAsync(config, faceManifest, default);
@@ -141,8 +141,8 @@ folder_names_and_paths = {key: ([str(Path(models_dir) / key)], set()) for key in
             "a fully prepared face node can be connected using an external interpreter without mutations");
         var patchedFace = File.ReadAllText(Path.Combine(face, "__init__.py"));
         File.AppendAllText(Path.Combine(face, "__init__.py"), "\n# user changed source\n");
-        Check((await SetupImportReview.InspectAsync(config, faceManifest, default)).NeedsRepair,
-            "changed compatibility source cannot reuse an old preparation receipt");
+        await Reject<InvalidOperationException>(() => SetupImportReview.InspectAsync(config, faceManifest, default),
+            "changed compatibility source blocks repair before mutation even when other dependencies would be installable");
         File.WriteAllText(Path.Combine(face, "__init__.py"), patchedFace);
 
         var nvidiaNode = runtime.Nodes.Single(item => item.Id == "nvidia-rtx-vsr-pro");

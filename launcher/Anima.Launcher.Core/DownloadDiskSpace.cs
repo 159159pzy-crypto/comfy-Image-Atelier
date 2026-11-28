@@ -39,9 +39,7 @@ public static class DownloadDiskSpace
         try
         {
             if (!OperatingSystem.IsWindows() || !File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return 0;
-            var full = Path.GetFullPath(path);
-            if (!full.StartsWith(@"\\?\", StringComparison.Ordinal))
-                full = full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+            var full = Safety.NativeFilePath(path);
             Marshal.SetLastPInvokeError(0);
             var low = GetCompressedFileSizeW(full, out var high);
             if (low == uint.MaxValue && Marshal.GetLastPInvokeError() != 0) return 0;

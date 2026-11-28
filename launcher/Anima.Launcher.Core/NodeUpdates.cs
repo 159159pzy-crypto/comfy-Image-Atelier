@@ -103,6 +103,9 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         var custom = Path.Combine(config.ComfyRoot, "custom_nodes");
         if (!Same(Path.GetDirectoryName(entry.Directory)!, custom)) throw new InvalidDataException("节点不属于当前环境。");
         CheckParents(config.ComfyRoot, entry.Directory); RejectLink(entry.Directory);
+        if (entry.Name == ForbiddenVisionCompatibility.NodeId &&
+            (ForbiddenVisionCompatibility.ResolveDirectory(config.ComfyRoot) is not { } face || !Same(face, entry.Directory)))
+            throw new InvalidDataException("Forbidden Vision 目录与节点更新计划不匹配，请重新检查：" + entry.Directory);
         if (!Directory.Exists(Path.Combine(entry.Directory, ".git"))) throw new InvalidOperationException("不是独立 Git 节点，已保留原目录。");
         RejectLink(Path.Combine(entry.Directory, ".git"));
         if (File.Exists(Path.Combine(entry.Directory, ".git", "objects", "info", "alternates"))) throw new InvalidOperationException("节点 Git 对象与外部仓库共享，无法完整备份。");
@@ -112,13 +115,16 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         var changes = await Git(entry.Directory, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"], ct);
         if (!string.IsNullOrWhiteSpace(changes))
         {
-            if (entry.Name == ForbiddenVisionCompatibility.NodeId && ForbiddenVisionCompatibility.IsOnlyCompatibilityChange(changes))
-                await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, entry.Directory, false, ct);
+            if (entry.Name == ForbiddenVisionCompatibility.NodeId && ForbiddenVisionCompatibility.IsOnlyCompatibilityChange(changes)
+                && ForbiddenVisionCompatibility.HasReceipt(entry.Directory))
+                await ForbiddenVisionCompatibility.ValidateTrackedChangesAsync(config, git, entry.Directory, ct);
             else if (entry.Name == PromptAssistantCompatibility.NodeId && PromptAssistantCompatibility.IsOnlyCompatibilityChange(changes))
                 await PromptAssistantCompatibility.CheckOrApply(config, stateDir, entry.Directory, false, ct);
             else
                 throw new InvalidOperationException("节点有本地源码修改，已跳过，未覆盖。");
         }
+        else if (entry.Name == ForbiddenVisionCompatibility.NodeId)
+            await ForbiddenVisionCompatibility.IsPatchedAsync(config, entry.Directory, ct);
     }
 
     public async Task<NodeUpdatePlan> CheckAsync(LauncherConfig config, RuntimeManifest runtime, CancellationToken ct)
@@ -132,7 +138,8 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         {
             ct.ThrowIfCancellationRequested();
             var name = Path.GetFileName(directory);
-            if (name.StartsWith('.') || name.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase) || (File.GetAttributes(directory) & FileAttributes.Hidden) != 0) continue;
+            if (name.StartsWith('.') || new[] { ".disabled", ".anima-installing", ".extracting" }.Any(s => name.EndsWith(s, StringComparison.OrdinalIgnoreCase))
+                || (File.GetAttributes(directory) & FileAttributes.Hidden) != 0) continue;
             var entry = new NodeUpdateEntry(name, directory, "", "", "", "", false, "");
             try
             {
@@ -141,7 +148,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
                 entry = entry with { Name = managed?.Id ?? name, Managed = managed is not null };
                 if (PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant && Same(assistant, directory))
                     entry = entry with { Name = PromptAssistantCompatibility.NodeId };
-                if (ForbiddenVisionCompatibility.ResolveDirectory(config.ComfyRoot) is { } face && Same(face, directory))
+                if (ForbiddenVisionCompatibility.IsCandidate(directory))
                     entry = entry with { Name = ForbiddenVisionCompatibility.NodeId };
                 await ValidateNode(config, entry, "", ct);
                 var before = (await Git(directory, ["rev-parse", "HEAD"], ct)).Trim();
@@ -287,6 +294,31 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
     private static void ValidateIdentity(LauncherConfig config, NodeUpdatePlan plan)
     { if (!Same(config.ComfyRoot, plan.Root) || !Same(config.Python, plan.Python)) throw new InvalidDataException("节点计划属于其他环境。"); }
 
+    public static async Task VerifyStartupLogAsync(ServiceLogSession session, IEnumerable<NodeUpdateEntry> entries, CancellationToken ct)
+    {
+        using var stream = new FileStream(session.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (session.StartOffset < 0 || session.StartOffset >= stream.Length)
+            throw new IOException("无法读取本次 ComfyUI 启动的节点日志：" + session.Path);
+        stream.Position = session.StartOffset;
+        using var reader = new StreamReader(stream);
+        var selected = entries.Where(entry => entry.CanUpdate)
+            .ToDictionary(entry => Path.TrimEndingDirectorySeparator(entry.Directory.Replace('/', Path.DirectorySeparatorChar)),
+                entry => entry.Name, StringComparer.OrdinalIgnoreCase);
+        var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        const string marker = "IMPORT FAILED";
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            var index = line.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (index < 0) continue;
+            var colon = line.IndexOf(':', index + marker.Length);
+            if (colon < 0) continue;
+            var directory = Path.TrimEndingDirectorySeparator(line[(colon + 1)..].Trim().Replace('/', Path.DirectorySeparatorChar));
+            if (selected.TryGetValue(directory, out var name)) failed.Add(name);
+        }
+        if (failed.Count > 0)
+            throw new InvalidOperationException("更新后节点加载失败：" + string.Join("、", failed) + "。日志：" + session.Path);
+    }
+
     public async Task<NodeUpdateBackup> ApplyAsync(LauncherConfig config, NodeUpdatePlan plan,
         Func<LauncherConfig, ComfyDependencySnapshot, CancellationToken, Task> installDependencies,
         Func<LauncherConfig, CancellationToken, Task> validate, CancellationToken ct)
@@ -394,9 +426,9 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         Func<string, bool> managed = _ => false;
         if (nodeId == ForbiddenVisionCompatibility.NodeId)
         {
-            await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, original, false, ct);
+            await ForbiddenVisionCompatibility.IsPatchedAsync(config, original, ct);
             await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, replacement, false, ct);
-            managed = ForbiddenVisionCompatibility.IsManagedArtifact;
+            if (ForbiddenVisionCompatibility.HasReceipt(original)) managed = ForbiddenVisionCompatibility.IsManagedArtifact;
         }
         else if (nodeId == PromptAssistantCompatibility.NodeId)
         {
@@ -459,10 +491,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         if (!Full(backup.Directory).StartsWith(Full(expectedBackupRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("节点备份位置不合法。");
         CheckParents(expectedBackupRoot, backup.Directory); RejectLink(backup.Directory);
-        var allowedPython = new[] { Path.Combine(config.ComfyRoot, ".venv"), Path.Combine(config.ComfyRoot, "venv") }
-            .Concat(new[] { config.ComfyRoot, Path.GetDirectoryName(config.ComfyRoot)! }.SelectMany(root => new[] { Path.Combine(root, "python_embeded"), Path.Combine(root, "python_embedded") }));
-        if (!allowedPython.Any(path => Same(path, backup.PythonDirectory)
-            && Same(config.Python, Path.Combine(path, Path.GetFileName(path) is ".venv" or "venv" ? Path.Combine("Scripts", "python.exe") : "python.exe"))))
+        if (!ImportedPython.IsRecoveryDirectory(config, backup.PythonDirectory))
             throw new InvalidDataException("Python 备份位置不合法。");
         foreach (var entry in backup.Entries)
         { if (!Same(Path.GetDirectoryName(entry.Directory)!, Path.Combine(config.ComfyRoot, "custom_nodes"))) throw new InvalidDataException("节点备份路径不合法。"); CheckParents(config.ComfyRoot, entry.Directory); if (Directory.Exists(entry.Directory)) RejectLink(entry.Directory); }

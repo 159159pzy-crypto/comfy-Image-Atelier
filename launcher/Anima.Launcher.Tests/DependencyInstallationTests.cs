@@ -197,7 +197,7 @@ internal static class DependencyInstallationTests
         void Log(string line) { lock (allLogs) allLogs.Add(line); }
         void Progress(DependencyProgress value) { lock (allProgress) allProgress.Add(value); }
 
-        async Task<(LauncherConfig Config, ComfyDependencySnapshot Plan, Dictionary<string, string> Env, string Runtime)> Prepare(string id)
+        async Task<(LauncherConfig Config, ComfyDependencySnapshot Plan, Dictionary<string, string> Env, string Runtime)> Prepare(string id, bool longReceiptPath = false)
         {
             var environment = Path.Combine(root, id);
             Directory.CreateDirectory(environment);
@@ -206,6 +206,9 @@ internal static class DependencyInstallationTests
             Check(File.Exists(python) && !Path.GetFullPath(python).Equals(Path.GetFullPath(hostPython), StringComparison.OrdinalIgnoreCase),
                 id + " creates an independent interpreter without modifying the repository environment");
             var runtime = Path.Combine(root, id + "-runtime");
+            // Exercise receipt I/O past MAX_PATH with standard Windows Python settings.
+            if (longReceiptPath && OperatingSystem.IsWindows() && runtime.Length < 152)
+                runtime += new string('r', 152 - runtime.Length);
             var config = new LauncherConfig { ComfyRoot = environment, RuntimeRoot = runtime, Python = python, SourceId = "official", NetworkMode = "custom", ProxyAddress = "http://127.0.0.1:9" };
             var env = new Dictionary<string, string>
             {
@@ -422,7 +425,7 @@ internal static class DependencyInstallationTests
         Check(File.Exists(directModule) && File.ReadAllText(receiptPath).StartsWith('{'),
             "a malformed completion receipt cannot authorize a skip or prevent repairing an incomplete package");
 
-        var fallback = await Prepare("pip environment with spaces");
+        var fallback = await Prepare("pip environment with spaces", longReceiptPath: true);
         await DependencyInstallation.InstallAsync(fallback.Config, fallback.Plan, fallback.Runtime, downloads, fallback.Env,
             _ => Task.FromResult<string?>(null), ct, Log, Progress);
         var fallbackInventory = await DependencyPlans.InventoryAsync(fallback.Config, ct);

@@ -34,7 +34,14 @@ internal static class SoftwareUpdateServiceTests
         var services = new ServiceManager(root, _ => { });
         try
         {
-            await services.StartWebUIForSoftwareUpdateAsync(previous, runtime, default);
+            var webLog = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "logs")).FullName, "WebUI.log");
+            File.WriteAllText(webLog, "earlier diagnostics");
+            using (File.Open(webLog, FileMode.Open, FileAccess.Read, FileShare.None))
+                await services.StartWebUIForSoftwareUpdateAsync(previous, runtime, default);
+            var actualLog = ServiceManager.ReadLastServiceLog(root, "WebUI");
+            Check(actualLog is not null && actualLog.Path != webLog && File.Exists(actualLog.Path)
+                && File.ReadAllText(webLog) == "earlier diagnostics",
+                "a locked WebUI log preserves earlier diagnostics and still starts the verified workbench");
             var original = JsonFile.Read<OwnedProcess[]>(Path.Combine(root, "processes.json")).Single();
             Check(!File.Exists(startedMarker) && !await ServiceManager.PortOpen(previous.ComfyPort)
                 && services.IsOwnedRunning("WebUI") && !services.IsOwnedRunning("ComfyUI"),

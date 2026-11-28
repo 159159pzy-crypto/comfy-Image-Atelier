@@ -101,7 +101,14 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
                 throw new InvalidOperationException("便携 Python 旁存在多个 ComfyUI 目录，可能共享依赖，未更新。");
             return directory;
         }
-        throw new InvalidOperationException("更新需要本环境内的 .venv、venv 或独立便携 Python；无法确认专用的共享或外部解释器不会被修改。");
+        var akiPython = Path.GetDirectoryName(config.Python);
+        if (akiPython is not null && ImportedPython.IsAkiLayout(config, akiPython))
+        {
+            if (!File.Exists(config.Python)) throw new InvalidOperationException("秋叶整合包的 Python 不存在：" + config.Python);
+            RejectLink(config.Python);
+            return akiPython;
+        }
+        throw new InvalidOperationException("更新需要本环境的 .venv、venv、独立便携 Python 或秋叶整合包的专用 Python。请选择属于此环境的解释器，或使用只读接入。");
     }
 
     public async Task ValidateEnvironmentAsync(LauncherConfig config, CancellationToken ct, bool clean = true)
@@ -111,7 +118,7 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
         var root = Full(config.ComfyRoot);
         if (!Directory.Exists(Path.Combine(root, ".git")) || !File.Exists(Path.Combine(root, "main.py")) || !File.Exists(config.Python))
             throw new InvalidOperationException("更新需要独立 Git 仓库与有效的专用 Python；工作树或源码压缩包请使用原有方式更新。");
-        _ = IndependentPythonDirectory(config);
+        await ImportedPython.ValidateForWriteAsync(config, ct);
         RejectLink(root);
         RejectLink(Path.Combine(root, ".git"));
         if (File.Exists(Path.Combine(root, ".git", "objects", "info", "alternates")))
@@ -252,11 +259,7 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
         var pythonDirectory = backup.PythonDirectory.Length > 0 ? backup.PythonDirectory : Path.Combine(root, ".venv");
         // A crash between directory renames can leave the live Python directory
         // absent. Validate its recorded layout without requiring its files to exist.
-        var recognizedPython = new[] { Path.Combine(root, ".venv"), Path.Combine(root, "venv") }
-            .Any(directory => Same(directory, pythonDirectory) && Same(config.Python, Path.Combine(directory, "Scripts", "python.exe")))
-            || new[] { root, Path.GetDirectoryName(root)! }.SelectMany(parent => new[] { "python_embeded", "python_embedded" }.Select(name => Path.Combine(parent, name)))
-                .Any(directory => Same(directory, pythonDirectory) && Same(config.Python, Path.Combine(directory, "python.exe")));
-        if (!recognizedPython) throw new InvalidDataException("Python 目录与备份不一致，未回退。");
+        if (!ImportedPython.IsRecoveryDirectory(config, pythonDirectory)) throw new InvalidDataException("Python 目录与备份不一致，未回退。");
         CheckParents(Path.GetDirectoryName(root)!, pythonDirectory);
         if (Directory.Exists(pythonDirectory)) RejectLink(pythonDirectory);
         if (Directory.Exists(Path.Combine(root, ".git"))) RejectLink(Path.Combine(root, ".git"));

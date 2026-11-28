@@ -470,7 +470,7 @@ public sealed partial class MainWindow : Window
             Item("重新检查模型和节点", () => { if (!State.Busy) { ShowWindow(); ReadPagesIntoConfig(); GoToPage(2); _ = State.Run(ct => State.Scan(ct)); } });
             Item("打开环境 / 安装页面", () => { ShowWindow(); GoToPage(1); });
             Item("设置", () => { ShowWindow(); GoToPage(4); });
-            Item("打开日志目录", () => Program.Open(Path.Combine(Program.StateDir, "logs")));
+            Item("打开日志目录", State.OpenLogDirectories);
             menu.Items.Add(new MenuFlyoutSeparator());
             Item("退出（保留服务）", () => Exit(false));
             Item("停止服务并退出", () => Exit(true));
@@ -545,7 +545,7 @@ public sealed partial class MainWindow : Window
 
     private void GoEnvironment_Click(object sender, RoutedEventArgs e) => GoToPage(1);
     private void GoSettings_Click(object sender, RoutedEventArgs e) => GoToPage(4);
-    private void OpenLogs_Click(object sender, RoutedEventArgs e) => Program.Open(Path.Combine(Program.StateDir, "logs"));
+    private void OpenLogs_Click(object sender, RoutedEventArgs e) => State.OpenLogDirectories();
     private void ExitKeep_Click(object sender, RoutedEventArgs e) => Exit(false);
     private void ExitStop_Click(object sender, RoutedEventArgs e) => Exit(true);
 

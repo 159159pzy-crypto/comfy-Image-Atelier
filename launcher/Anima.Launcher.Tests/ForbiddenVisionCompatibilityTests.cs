@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Anima.Launcher.Core;
 
 internal static class ForbiddenVisionCompatibilityTests
@@ -38,6 +39,7 @@ class ForbiddenVisionModelManager:
         {
             try { await action(); }
             catch (InvalidOperationException) { Check(true, label); return; }
+            catch (InvalidDataException) { Check(true, label); return; }
             catch (IOException) { Check(true, label); return; }
             throw new Exception("Expected rejection: " + label);
         }
@@ -76,8 +78,9 @@ class ForbiddenVisionModelManager:
         await Commands.Run(python, ["-m", "venv", "--without-pip", Path.Combine(comfy, ".venv")], directory, null, default);
         var custom = Path.Combine(comfy, "custom_nodes");
         Directory.CreateDirectory(custom);
-        var node = Path.Combine(custom, ForbiddenVisionCompatibility.NodeId);
+        var node = Path.Combine(custom, "自定义脸部插件");
         var declared = runtime.Nodes.Single(item => item.Id == ForbiddenVisionCompatibility.NodeId);
+        var manifest = runtime with { Nodes = [declared] };
         await Git(custom, "clone", "--no-hardlinks", source, node);
         await Git(node, "checkout", "--detach", before);
         await Git(node, "remote", "set-url", "origin", declared.Url);
@@ -91,6 +94,48 @@ class ForbiddenVisionModelManager:
         };
         first.Stop(); second.Stop();
         var state = Path.Combine(directory, "state");
+        var canonical = Path.Combine(custom, declared.Id);
+        var discovered = Installer.PlanNodes(comfy, manifest).Single();
+        Check(discovered.Directory == node && discovered.PreserveExisting && !Directory.Exists(canonical)
+            && (await Inventory.Nodes(comfy, manifest, null, default)).Single().Path == node,
+            "inventory, install plan, dependency and backup targets reuse the same renamed existing face node");
+        Check(!await ForbiddenVisionCompatibility.IsPatchedAsync(config, node, default)
+            && !Directory.Exists(Path.Combine(node, ".anima-managed-models-v1")),
+            "preview distinguishes patchable source without creating receipts or changing source");
+        var external = config.Clone();
+        external.ExternalEnvironmentMode = "repair";
+        var repair = new InstallationPlan(JsonSerializer.Serialize(external, JsonFile.Options), comfy, config.RuntimeRoot,
+            config.SelectedProfile, false, 0, 0, 0, [])
+        {
+            ResolvedRuntime = manifest, NodeVersionsResolved = true, ExternalRepairBackupId = Guid.NewGuid().ToString("N")
+        };
+        var manager = Path.Combine(node, "src", "model_manager.py");
+        var originalManager = File.ReadAllText(manager);
+        File.WriteAllText(manager, originalManager.Replace("self, model_key", "self, model_key, token"));
+        using var downloader = new Downloads();
+        try
+        {
+            await new Installer(state, manifest, downloader, _ => { }, null).Install(repair, default);
+            throw new Exception("expected unsupported imported source to block installation");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains(node) && error.Message.Contains("signature"))
+        {
+            Check(!File.Exists(Path.Combine(custom, "skip_download_model")) && !File.Exists(Path.Combine(comfy, ".anima-constraints.txt"))
+                && !Directory.Exists(Path.Combine(config.RuntimeRoot, "external-repair-backups")),
+                "execution rechecks incompatible imported source before changing Python, creating guards, or backing up");
+        }
+        File.WriteAllText(manager, originalManager);
+        var externalBackup = await ExternalRepairBackup.EnsureAsync(repair, [discovered], [], _ => { }, default);
+        Check(File.ReadAllText(Path.Combine(externalBackup, "nodes", declared.Id, "src", "model_manager.py")) == originalManager
+            && File.ReadAllText(Path.Combine(externalBackup, "恢复说明.txt")).Contains(node),
+            "repair backs up the real renamed plugin and records its original path for restoration");
+        var hidden = Path.Combine(custom, "ComfyUI-Forbidden-Vision.disabled");
+        WriteSource(hidden);
+        Check(ForbiddenVisionCompatibility.ResolveDirectory(comfy) == node, "a disabled plugin does not cause a duplicate");
+        var otherFace = Path.Combine(custom, "ComfyUI-Forbidden-Vision-main");
+        WriteSource(otherFace);
+        await Reject(() => Task.FromResult(Installer.PlanNodes(comfy, manifest)), "two face copies block before creating a third one");
+        Directory.Move(otherFace, otherFace + ".disabled");
         await ForbiddenVisionCompatibility.CheckOrApply(config, state, node, true, default);
         File.WriteAllText(Path.Combine(node, "user-settings.json"), "preserved user settings");
         var oldReceipt = File.ReadAllText(Path.Combine(node, ".anima-managed-models-v1", "receipt.json"));
@@ -101,7 +146,6 @@ class ForbiddenVisionModelManager:
             async (entry, token) => { await Commands.Run(git, ["fetch", source, entry.TargetSha], entry.Directory, null, token); },
             (_, snapshot, files, map, _) => Task.FromResult(snapshot with { Resolved = true, PythonIdentity = "fixture", Constraints = [],
                 NodeRequirementsIdentity = ComfyDependencyResolver.NodeRequirementsIdentity(files, runtime.Sam2Commit, map) }));
-        var manifest = runtime with { Nodes = [declared] };
         var plan = await coordinator.CheckAsync(config, manifest, default);
         Check(plan.Entries.Single().CanUpdate, "managed Forbidden Vision changes remain eligible for upstream updates");
         plan = await coordinator.PrepareAsync(config, plan, manifest, default);
@@ -133,6 +177,36 @@ class ForbiddenVisionModelManager:
         await CheckRestored();
         Check(await Git(comfy, "rev-parse", "HEAD") == core, "compatibility updates and rollback preserve ComfyUI itself");
         Check(!ForbiddenVisionCompatibility.IsManagedArtifact(".anima-managed-models-v1/user-note.txt"), "unrecognized files beside receipts remain user-owned");
+        var unrelated = Path.Combine(custom, "unrelated");
+        await Init(unrelated);
+        File.WriteAllText(Path.Combine(unrelated, "README.md"), "unrelated");
+        var unrelatedHead = await Commit(unrelated, "unrelated");
+        await Git(unrelated, "remote", "add", "origin", "https://github.com/example/unrelated.git");
+        var duplicates = new NodeUpdateCoordinator(state, git, null,
+            (repository, _) => Task.FromResult(new NodeRelease(repository.Id, repository.Url, "main", unrelatedHead)));
+        Directory.Move(otherFace + ".disabled", otherFace);
+        var duplicatePlan = await duplicates.CheckAsync(config, manifest, default);
+        Check(duplicatePlan.Entries.Count(entry => entry.Reason.Contains("多个 Forbidden Vision")
+            && entry.Reason.Contains(node) && entry.Reason.Contains(otherFace)) == 2
+            && duplicatePlan.Entries.Single(entry => entry.Directory == unrelated).BeforeSha == unrelatedHead,
+            "duplicate face entries list both paths and leave unrelated node update checks available");
+        Directory.Move(otherFace, otherFace + ".disabled");
+        Directory.Move(node, node + ".disabled");
+        var partialRoot = Path.Combine(directory, "partial-ComfyUI");
+        var partial = Path.Combine(partialRoot, "custom_nodes", declared.Id);
+        Directory.CreateDirectory(partial);
+        File.WriteAllText(Path.Combine(partial, "user-file.txt"), "keep");
+        await Reject(() => Task.FromResult(Installer.PlanNodes(partialRoot, manifest)), "a partial known face installation blocks cloning and repair");
+        Check(File.ReadAllText(Path.Combine(partial, "user-file.txt")) == "keep", "incomplete user-owned source stays intact");
+        await Git(custom, "clone", "--no-hardlinks", source, canonical);
+        await Git(canonical, "checkout", "--detach", before);
+        await Git(canonical, "remote", "set-url", "origin", declared.Url);
+        File.AppendAllText(Path.Combine(canonical, "__init__.py"), "\n# user's customization before setup\n");
+        await ForbiddenVisionCompatibility.CheckOrApply(config, state, canonical, true, default);
+        var customSource = await duplicates.CheckAsync(config, manifest, default);
+        Check(customSource.Entries.Single(entry => entry.Directory == canonical) is { CanUpdate: false } blocked
+            && blocked.Reason.Contains("本地源码修改") && File.ReadAllText(Path.Combine(canonical, "__init__.py")).Contains("user's customization"),
+            "a valid patch receipt never hides personal edits made before setup from the Git update check");
         return count;
     }
 }

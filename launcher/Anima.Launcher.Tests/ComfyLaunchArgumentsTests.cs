@@ -158,6 +158,11 @@ internal static class ComfyLaunchArgumentsTests
             .Distinct().ToDictionary(name => name, _ => new { })));
         File.WriteAllText(entrypoint, """
 import http.server, json, pathlib, sys, os
+with pathlib.Path(__file__).with_name("starts.txt").open("a") as starts:
+    print(os.getpid(), file=starts)
+if pathlib.Path(__file__).with_name('exit-on-start').exists():
+    print('fixture startup failed', file=sys.stderr, flush=True)
+    sys.exit(31)
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
@@ -218,15 +223,86 @@ server.serve_forever()
             }
         }
 
-        var ownedManager = new ServiceManager(Path.Combine(work, "owned-python-fixture"), _ => { });
+        var startsFile = Path.Combine(pythonRoot, "starts.txt");
+        async Task CheckServiceLog(string scenario, bool fallback, bool blockedDirectory = false)
+        {
+            var state = Directory.CreateDirectory(Path.Combine(work, "日志 测试 " + scenario)).FullName;
+            var logDirectory = Path.Combine(state, "logs");
+            var original = Path.Combine(logDirectory, "ComfyUI.log");
+            if (blockedDirectory) File.WriteAllText(logDirectory, "existing file");
+            else
+            {
+                Directory.CreateDirectory(logDirectory);
+                File.WriteAllText(original, "prior log\n");
+            }
+            var previousStarts = File.ReadAllLines(startsFile).Length;
+            var manager = new ServiceManager(state, _ => { });
+            using var ownedDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            FileStream? locked = null;
+            ServiceLogSession session;
+            try
+            {
+                if (scenario == "read-only") File.SetAttributes(original, FileAttributes.ReadOnly);
+                if (scenario == "locked") locked = new FileStream(original, FileMode.Open, FileAccess.Read, FileShare.None);
+                session = await manager.StartComfy(pythonConfig, manifest, ownedDeadline.Token)
+                    ?? throw new Exception("Expected a newly started ComfyUI.");
+                Check(manager.IsOwnedRunning("ComfyUI") && await ServiceManager.CheckComfyReuseAsync(pythonConfig, ownedDeadline.Token)
+                    && File.ReadAllLines(startsFile).Length == previousStarts + 1, scenario + " starts one verified Python service");
+                Check(File.Exists(session.Path) && (session.Path != original) == fallback
+                    && ServiceManager.ReadLastServiceLog(state, "ComfyUI") == session, scenario + " reports the actual persistent service log");
+            }
+            finally
+            {
+                locked?.Dispose();
+                if (scenario == "read-only") File.SetAttributes(original, FileAttributes.Normal);
+                await manager.StopOwnedAsync("ComfyUI");
+            }
+            using var logFile = File.OpenRead(session.Path);
+            logFile.Position = session.StartOffset;
+            using var reader = new StreamReader(logFile);
+            Check(reader.ReadToEnd().StartsWith("ready", StringComparison.Ordinal), scenario + " captures the current startup from its actual offset");
+            if (fallback && !blockedDirectory) Check(File.ReadAllText(original) == "prior log\n", scenario + " preserves the original log");
+        }
+        await CheckServiceLog("normal", false);
+        await CheckServiceLog("read-only", true);
+        await CheckServiceLog("locked", true);
+        await CheckServiceLog("blocked-directory", true, blockedDirectory: true);
+
+        var blockedState = Directory.CreateDirectory(Path.Combine(work, "all-log-directories-blocked")).FullName;
+        foreach (var name in new[] { "logs", "service-logs" }) File.WriteAllText(Path.Combine(blockedState, name), "existing file");
+        var beforeBlocked = File.ReadAllLines(startsFile).Length;
         try
         {
-            using var ownedDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            await ownedManager.StartComfy(pythonConfig, manifest, ownedDeadline.Token);
-            Check(ownedManager.IsOwnedRunning("ComfyUI") && await ServiceManager.CheckComfyReuseAsync(pythonConfig, ownedDeadline.Token),
-                "a newly started managed Python is verified by the same listener identity and argv policy");
+            await new ServiceManager(blockedState, _ => { }).StartComfy(pythonConfig, manifest, default);
+            throw new Exception("A service started with no writable log directory.");
         }
-        finally { await ownedManager.StopOwnedAsync("ComfyUI"); }
+        catch (IOException error)
+        {
+            Check(error.Message.Contains("日志") && error.Message.Contains(blockedState) && File.ReadAllLines(startsFile).Length == beforeBlocked,
+                "when all service log directories are unavailable the launcher explains the failure before spawning a child");
+        }
+
+        var failingState = Path.Combine(work, "service-exit-with-locked-log");
+        var previousLog = Path.Combine(Directory.CreateDirectory(Path.Combine(failingState, "logs")).FullName, "ComfyUI.log");
+        var exitMarker = Path.Combine(pythonRoot, "exit-on-start");
+        var beforeExit = File.ReadAllLines(startsFile).Length;
+        using (File.Open(previousLog, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            File.WriteAllText(exitMarker, "");
+            try
+            {
+                await new ServiceManager(failingState, _ => { }).StartComfy(pythonConfig, manifest, default);
+                throw new Exception("A failed service was marked ready.");
+            }
+            catch (IOException error)
+            {
+                var failureLog = ServiceManager.ReadLastServiceLog(failingState, "ComfyUI");
+                Check(failureLog is not null && failureLog.Path != previousLog && error.Message.Contains(failureLog.Path)
+                    && File.ReadAllText(failureLog.Path).Contains("fixture startup failed") && File.ReadAllLines(startsFile).Length == beforeExit + 1,
+                    "a child failure names its actual fallback log with stderr and does not start the service twice");
+            }
+            finally { File.Delete(exitMarker); }
+        }
 
         var exitingListener = new TcpListener(IPAddress.Loopback, 0);
         exitingListener.Start();

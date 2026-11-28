@@ -22,6 +22,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
     private string? git;
     private string? uv;
     private ComfyDependencySnapshot? activeDependencies;
+    private string[]? importedPipBaseline;
     private string? installationDependenciesPath;
     private Dictionary<string, string> Env(LauncherConfig config, string? destination = null)
     {
@@ -111,7 +112,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             throw;
         }
     }
-    private async Task Clone(Repository repo, string target, LauncherConfig config, CancellationToken ct)
+    private async Task Clone(Repository repo, string target, LauncherConfig config, CancellationToken ct, bool externalRepair = false)
     {
         ct.ThrowIfCancellationRequested();
         Safety.Commit(repo.Commit);
@@ -119,10 +120,14 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         if (File.Exists(marker))
         {
             await ValidateClone(repo, target, config, ct);
+            if (repo.Id == ForbiddenVisionCompatibility.NodeId)
+                await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, target, true, ct);
             return;
         }
         if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any()) throw new IOException($"目标已存在，不能覆盖：{target}");
+        var portableLora = externalRepair && repo.Id == "ComfyUI-Lora-Manager";
         var staging = target + ".anima-installing";
+        if (portableLora || repo.Id == ForbiddenVisionCompatibility.NodeId) staging = DisabledNodeStage(staging, repo);
         Directory.CreateDirectory(staging);
         var stageMarker = Path.Combine(staging, ".anima-install.json");
         // A crash between writing the revision marker and moving the directory leaves
@@ -162,15 +167,100 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             File.Delete(stageMarker);
         }
         else await ValidateClone(repo, staging, config, ct);
+        if (repo.Id == ForbiddenVisionCompatibility.NodeId)
+            await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, staging, true, ct);
+        if (portableLora) PreparePortableLoraSettings(staging);
         ct.ThrowIfCancellationRequested();
         if (Directory.Exists(target)) Directory.Delete(target); // Only an empty target reaches this point.
         Directory.Move(staging, target);
+    }
+
+    private static string DisabledNodeStage(string legacy, Repository repo)
+    {
+        // ComfyUI skips .disabled during both prestartup and node discovery.
+        var disabled = legacy + ".disabled";
+        ComfyUpdateCoordinator.CheckParents(Path.GetDirectoryName(legacy)!, legacy);
+        if (Directory.Exists(disabled)) ComfyUpdateCoordinator.RejectLink(disabled);
+        if (!Directory.Exists(legacy)) return disabled;
+        ComfyUpdateCoordinator.RejectLink(legacy);
+        if (!Directory.EnumerateFileSystemEntries(legacy).Any()) return disabled;
+        var markers = ReadStageMarkers(legacy);
+        if (markers.Count == 0) throw new IOException($"旧版 {repo.Id} 暂存目录没有安装记录，请先核对：{legacy}");
+        foreach (var marker in markers) ValidateRepositoryIdentity(marker, repo, legacy);
+        if (Directory.Exists(disabled) || File.Exists(disabled))
+            throw new IOException($"发现两个 {repo.Id} 暂存目录，请先核对：{legacy}、{disabled}");
+        Directory.Move(legacy, disabled);
+        return disabled;
+    }
+
+    // Only initialize a new staged plugin. The plugin reads this file even when
+    // the original third-party launcher starts ComfyUI without our environment.
+    private static void PreparePortableLoraSettings(string staging)
+    {
+        var path = Path.Combine(staging, "settings.json");
+        if (File.Exists(path)) return;
+        ComfyUpdateCoordinator.RejectLink(staging);
+        var temporary = Path.Combine(staging, ".anima-settings-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllText(temporary, "{\"use_portable_settings\": true}\n");
+            try { File.Move(temporary, path); }
+            catch (IOException) when (File.Exists(path)) { } // A concurrently supplied setting takes precedence.
+        }
+        finally { File.Delete(temporary); }
     }
 
     private static void ValidateRepositoryIdentity(Repository saved, Repository requested, string path)
     {
         if (saved.Id != requested.Id || saved.Commit != requested.Commit || saved.Url != requested.Url)
             throw new InvalidDataException($"安装目录的仓库身份或锁定提交与当前清单不同，已保留：{path}。请使用原清单恢复或另选空目录。");
+    }
+
+    internal static string? PreserveSupersededNodeStage(InstallationPlan plan, NodeInstallPlan node)
+    {
+        var next = node.Repository;
+        var old = plan.SupersededNodeVersions.SingleOrDefault(item => item.Id == next.Id);
+        if (old is null || node.PreserveExisting || Directory.Exists(node.Directory) || File.Exists(node.Directory)
+            || InstallationPlanner.SupportsInstallCommit(old) || !InstallationPlanner.SupportsInstallCommit(next)
+            || !plan.NodeVersions.Any(item => item.Id == next.Id && item.Url == next.Url && item.Commit == next.Commit)) return null;
+        Safety.Commit(old.Commit);
+        if (!NodeReleases.RepositoryName(old.Url).Equals(NodeReleases.RepositoryName(next.Url), StringComparison.OrdinalIgnoreCase)) return null;
+        var target = Safety.Under(plan.ComfyRoot, "custom_nodes/" + next.Id);
+        if (!target.Equals(Path.GetFullPath(node.Directory), StringComparison.OrdinalIgnoreCase)) return null;
+        var staging = target + ".anima-installing";
+        if (next.Id == ForbiddenVisionCompatibility.NodeId && Directory.Exists(staging + ".disabled"))
+        {
+            ComfyUpdateCoordinator.CheckParents(plan.ComfyRoot, staging);
+            if (Directory.Exists(staging))
+            {
+                ComfyUpdateCoordinator.RejectLink(staging);
+                if (Directory.EnumerateFileSystemEntries(staging).Any())
+                    throw new IOException($"发现两个 {next.Id} 暂存目录，请先核对：{staging}、{staging}.disabled");
+            }
+            staging += ".disabled";
+        }
+        if (!Directory.Exists(staging)) return null;
+        ComfyUpdateCoordinator.CheckParents(plan.ComfyRoot, staging);
+        ComfyUpdateCoordinator.RejectLink(staging);
+        var markers = ReadStageMarkers(staging);
+        if (markers.All(item => item.Id == next.Id && item.Url == next.Url && item.Commit == next.Commit)) return null;
+        foreach (var marker in markers) ValidateRepositoryIdentity(marker, old, staging);
+        var backup = target + "." + old.Commit[..12] + "." + Guid.NewGuid().ToString("N") + ".disabled";
+        Directory.Move(staging, backup);
+        return backup;
+    }
+
+    private static List<Repository> ReadStageMarkers(string staging)
+    {
+        var markers = new List<Repository>();
+        foreach (var name in new[] { ".anima-install.json", ".anima-revision.json" })
+        {
+            var path = Path.Combine(staging, name);
+            if (!File.Exists(path)) continue;
+            ComfyUpdateCoordinator.RejectLink(path);
+            markers.Add(JsonFile.Read<Repository>(path));
+        }
+        return markers;
     }
 
     private async Task ValidateClone(Repository repo, string path, LauncherConfig config, CancellationToken ct)
@@ -185,8 +275,9 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         var changes = await Commands.Run(git!, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"], path, null, ct);
         if (!string.IsNullOrWhiteSpace(changes))
         {
-            if (repo.Id == ForbiddenVisionCompatibility.NodeId && ForbiddenVisionCompatibility.IsOnlyCompatibilityChange(changes))
-                await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, path, false, ct);
+            if (repo.Id == ForbiddenVisionCompatibility.NodeId && ForbiddenVisionCompatibility.IsOnlyCompatibilityChange(changes)
+                && ForbiddenVisionCompatibility.HasReceipt(path))
+                await ForbiddenVisionCompatibility.ValidateTrackedChangesAsync(config, git!, path, ct);
             else if (repo.Id == PromptAssistantCompatibility.NodeId && PromptAssistantCompatibility.IsOnlyCompatibilityChange(changes))
                 await PromptAssistantCompatibility.CheckOrApply(config, stateDir, path, false, ct);
             else
@@ -318,11 +409,12 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         IReadOnlyList<NodeInstallPlan>? nodeUpdates = null)
     {
         config.RequireEnvironmentWrite();
+        importedPipBaseline = null;
         featureDependencyCheckpoint = false;
         includeWorkbenchDependencies = !config.HasIsolatedWorkbench;
         installationDependenciesPath = null;
         config.Validate();
-        _ = ComfyUpdateCoordinator.IndependentPythonDirectory(config);
+        await ImportedPython.ValidateForWriteAsync(config, ct);
         manifest = nodeUpdates is null ? InstallationPlanner.PreserveExistingNodeVersions(config.ComfyRoot, manifest)
             : manifest with { Nodes = nodeUpdates.Select(node => node.Repository).ToArray() };
         await new ComfyUpdateCoordinator(stateDir, git ?? "git.exe").EnsureStoppedAsync(config, ct);
@@ -353,7 +445,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
     {
         config.RequireEnvironmentWrite();
         config.Validate();
-        _ = ComfyUpdateCoordinator.IndependentPythonDirectory(config);
+        await ImportedPython.ValidateForWriteAsync(config, ct);
         await new ComfyUpdateCoordinator(stateDir, git ?? "git.exe").EnsureStoppedAsync(config, ct);
         await ValidateComfyUpdateInputsAsync(config, dependencies, ct);
         var runtime = InstallationPlanner.ResolveRuntimeRoot(config, stateDir);
@@ -370,7 +462,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
     {
         config.RequireEnvironmentWrite();
         config.Validate();
-        _ = ComfyUpdateCoordinator.IndependentPythonDirectory(config);
+        await ImportedPython.ValidateForWriteAsync(config, ct);
         await new ComfyUpdateCoordinator(stateDir, git ?? "git.exe").EnsureStoppedAsync(config, ct);
         var dependencies = prepared.Snapshot;
         await ValidateComfyUpdateInputsAsync(config, dependencies, ct);
@@ -457,6 +549,8 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         }
         if (activeDependencies is null && RuntimeDependencies.NodeCommit(config.ComfyRoot) is { } commit)
             activeDependencies = new(commit, File.ReadAllText(requirements), File.Exists(manager) ? File.ReadAllText(manager) : "", []);
+        if (importedPipBaseline is not null)
+            activeDependencies ??= FeatureDependencyCheckpoint.SourceArchiveSnapshot(File.ReadAllText(requirements), File.Exists(manager) ? File.ReadAllText(manager) : "");
         if (featureDependencyCheckpoint)
         {
             activeDependencies ??= FeatureDependencyCheckpoint.SourceArchiveSnapshot(File.ReadAllText(requirements), File.Exists(manager) ? File.ReadAllText(manager) : "");
@@ -478,6 +572,21 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 activeDependencies = await ComfyDependencyResolver.ResolveAsync(config, activeDependencies,
                     Path.Combine(InstallationPlanner.ResolveRuntimeRoot(config, stateDir), "cache"), ct, log, nodes, Env(config), manifest.Sam2Commit,
                     dependencyProgress: intermediateProgress, includeWorkbench: includeWorkbenchDependencies);
+                if (importedPipBaseline is { Length: > 0 })
+                {
+                    var inputs = new[] { requirements, manager }.Where(File.Exists).Concat(nodes);
+                    try
+                    {
+                        var roots = await WorkbenchDependencies.PipRootsAsync(config, inputs, manifest.Sam2Commit, ct);
+                        activeDependencies = activeDependencies with { ImportedPipBaseline = importedPipBaseline, ImportedPipRoots = roots };
+                    }
+                    catch (Exception error) when (error is CommandFailureException or InvalidDataException)
+                    {
+                        log("无法核对所选声明的完整依赖范围，将执行严格的 pip check：" + error.Message);
+                        activeDependencies = activeDependencies with { ImportedPipBaseline = null, ImportedPipRoots = null };
+                    }
+                }
+                else activeDependencies = activeDependencies with { ImportedPipBaseline = null, ImportedPipRoots = null };
                 EnsureConstraints(config, gpuPins);
                 if (installationDependenciesPath is not null) JsonFile.Write(installationDependenciesPath, activeDependencies);
             }
@@ -544,7 +653,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
     public async Task RepairOptionalDependencies(LauncherConfig config, CancellationToken ct)
     {
         config.RequireEnvironmentWrite();
-        _ = ComfyUpdateCoordinator.IndependentPythonDirectory(config);
+        await ImportedPython.ValidateForWriteAsync(config, ct);
         await new ComfyUpdateCoordinator(stateDir, git ?? "git.exe").EnsureStoppedAsync(config, ct);
         if (await ServiceManager.PortOpen(config.ComfyPort, ct) || OwnedComfyRunning())
             throw new IOException("修复可选依赖前请先停止 ComfyUI。");
@@ -653,6 +762,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
     }
     public async Task<LauncherConfig> Install(InstallationPlan plan, CancellationToken ct)
     {
+        importedPipBaseline = null;
         var config = plan.CreateConfig();
         config.RequireEnvironmentWrite();
         featureDependencyCheckpoint = FeaturePreparation.IsFeaturePlan(plan);
@@ -696,11 +806,14 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         }
         config.Validate();
         Safety.ValidateRuntime(manifest);
-        if (string.IsNullOrWhiteSpace(config.ComfyRoot)) throw new InvalidDataException("请先选择 ComfyUI 目录：新建选空目录，导入选含 main.py 的目录。");
+        if (string.IsNullOrWhiteSpace(config.ComfyRoot)) throw new InvalidDataException("请先选择文件夹。新建环境请选择安装位置，导入请选择整合包或 ComfyUI 目录。");
         config.ComfyRoot = Path.GetFullPath(config.ComfyRoot);
         // Resolve aliases before any external command or install mutation. An existing
         // ZIP install must never trigger a second clone into the canonical folder.
         var nodePlans = PlanNodes(config.ComfyRoot, manifest);
+        var facePlan = nodePlans.SingleOrDefault(node => node.Repository.Id == ForbiddenVisionCompatibility.NodeId);
+        if (facePlan is not null && Directory.Exists(facePlan.Directory))
+            await ForbiddenVisionCompatibility.IsPatchedAsync(config, facePlan.Directory, ct);
         await new ComfyUpdateCoordinator(stateDir, git ?? "git.exe").EnsureStoppedAsync(config, ct);
         if (await ServiceManager.PortOpen(config.ComfyPort, ct) || OwnedComfyRunning()) throw new IOException("安装依赖前请先停止此环境的 ComfyUI，避免运行过程中改动 Python 包。");
         var preflight = await InstallationPlanner.PreflightAsync(plan, ct);
@@ -709,6 +822,16 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         {
             var backup = await ExternalRepairBackup.EnsureAsync(plan, nodePlans, preflight.Volumes, log, ct);
             log("外部环境修复备份：" + backup);
+            try
+            {
+                importedPipBaseline = await ImportedPipHealth.FromRepairBackupAsync(config, backup, ct);
+                foreach (var issue in importedPipBaseline) log("修复前备份记录的 Python 依赖问题：" + issue);
+            }
+            catch (CommandFailureException error)
+            {
+                log("修复前备份无法提供可核对的依赖检查记录，将执行严格的 pip check：" + error.Message);
+                importedPipBaseline = [];
+            }
             // Copying the complete interpreter may take minutes. Recheck that nobody
             // restarted the original environment before any installation writes.
             await new ComfyUpdateCoordinator(stateDir, git ?? "git.exe").EnsureStoppedAsync(config, ct);
@@ -728,7 +851,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         if (!fresh)
         {
             if (string.IsNullOrWhiteSpace(config.Python)) throw new InvalidDataException("未找到 Python，请先选择该环境的 python.exe。");
-            _ = ComfyUpdateCoordinator.IndependentPythonDirectory(config);
+            await ImportedPython.ValidateForWriteAsync(config, ct);
             // Fail fast on a bad interpreter instead of at the first pip call.
             await Commands.Run(config.Python, ["--version"], config.ComfyRoot, log, ct, timeout: TimeSpan.FromSeconds(30));
         }
@@ -773,16 +896,27 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         var skip = Path.Combine(custom, "skip_download_model");
         var hadSkip = File.Exists(skip);
         if (!hadSkip) File.WriteAllText(skip, "Model downloads are managed by Comfy Image Atelier.\n");
+        Task InstallNode(NodeInstallPlan node) => Stage(config, "nodes", "安装节点 " + node.Repository.Id, async () =>
+        {
+            if (node.PreserveExisting)
+            {
+                log($"保留已有节点源码 {node.Repository.Id}：{node.Directory}");
+                if (node.Repository.Id == ForbiddenVisionCompatibility.NodeId)
+                    await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, node.Directory, true, ct);
+            }
+            else
+            {
+                ct.ThrowIfCancellationRequested();
+                if (PreserveSupersededNodeStage(plan, node) is { } backup) log("已保留旧提交的节点暂存目录：" + backup);
+                await Clone(node.Repository, node.Directory, config, ct, externalRepair: !fresh && config.ExternalEnvironmentMode == "repair");
+            }
+        });
         if (featureDependencyCheckpoint)
         {
             // Every explicitly requested feature is required here. Resolve the whole
             // selected graph once; replaying earlier optional groups could undo later pins.
             foreach (var node in nodePlans)
-                await Stage(config, "nodes", "安装节点 " + node.Repository.Id, async () =>
-                {
-                    if (node.PreserveExisting) log("保留已有节点源码 " + node.Repository.Id);
-                    else await Clone(node.Repository, node.Directory, config, ct);
-                });
+                await InstallNode(node);
             await InstallCombinedDependencies(config, importedPins, ComfyLaunchArguments.ManagerEnabled(config.ComfyArguments), ct);
             await WithInstallationCheckpoint(config, async () =>
             {
@@ -791,9 +925,6 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 if (manifest.Nodes.Any(node => node.Id == PromptAssistantCompatibility.NodeId)
                     && PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant)
                     await PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistant, true, ct);
-                if (manifest.Nodes.Any(node => node.Id == ForbiddenVisionCompatibility.NodeId)
-                    && ForbiddenVisionCompatibility.ResolveDirectory(config.ComfyRoot) is { } face)
-                    await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, face, true, ct);
                 if (plan.Features.Any(feature => feature is "nvidia" or "dlss"))
                 {
                     var native = await NvidiaRuntimePreparation.PrepareAsync(config, runtimeDirectory, downloads, log, progress, ct, plan.Features);
@@ -811,11 +942,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 manifest = scope;
                 var items = planned.ToArray();
                 foreach (var node in items)
-                    await Stage(config, "nodes", "安装节点 " + node.Repository.Id, async () =>
-                    {
-                        if (node.PreserveExisting) log("保留已有节点源码 " + node.Repository.Id);
-                        else await Clone(node.Repository, node.Directory, config, ct);
-                    });
+                    await InstallNode(node);
                 await InstallCombinedDependencies(config, importedPins, fresh || ComfyLaunchArguments.ManagerEnabled(config.ComfyArguments), ct);
                 await WithInstallationCheckpoint(config, () => CompleteNodeInstallers(config, items, ct));
             }
@@ -851,8 +978,6 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                     if (group.Key == "sesqui") await SesquiRuntimePreparation.PrepareAsync(config, selectedRuntime, runtimeDirectory, downloads, log, progress, ct);
                     if (group.Key == "prompt-assistant" && PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant)
                         await PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistant, true, ct);
-                    if (group.Key == "face-refine" && ForbiddenVisionCompatibility.ResolveDirectory(config.ComfyRoot) is { } face)
-                        await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, face, true, ct);
                     if (group.Key is "nvidia" or "dlss")
                     {
                         await WithInstallationCheckpoint(config, async () =>
@@ -868,15 +993,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         else
         {
             foreach (var node in nodePlans)
-            {
-                var repo = node.Repository;
-                var target = node.Directory;
-                await Stage(config, "nodes", "安装节点 " + repo.Id, async () =>
-                {
-                    if (node.PreserveExisting) log($"保留已有节点源码 {repo.Id}：{target}；检查并补齐声明的依赖。");
-                    else await Clone(repo, target, config, ct);
-                });
-            }
+                await InstallNode(node);
             await InstallCombinedDependencies(config, importedPins, fresh || ComfyLaunchArguments.ManagerEnabled(config.ComfyArguments), ct);
             await WithInstallationCheckpoint(config, () => CompleteNodeInstallers(config, nodePlans, ct));
             if (plan.RuntimeArtifactsIdentity.Length > 0)
@@ -886,9 +1003,6 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             var assistantDirectory = PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot);
             if (assistantDirectory is not null)
                 await Stage(config, "nodes", "验证提示词助手纯模板兼容", () => PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistantDirectory, true, ct));
-            var faceDirectory = ForbiddenVisionCompatibility.ResolveDirectory(config.ComfyRoot);
-            if (faceDirectory is not null)
-                await Stage(config, "nodes", "验证脸部模型受管理下载", () => ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, faceDirectory, true, ct));
             if (plan.RuntimeArtifactsIdentity.Length > 0 && manifest.Nodes.Any(node => node.Id == "DLSS5-Comfyui"))
                 await WithInstallationCheckpoint(config, () => Stage(config, "nodes", "准备并验证 NVIDIA 运行库",
                     async () =>
@@ -904,6 +1018,8 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             // New feature installs validate their resolved dependency scope and the
             // running core. A failed optional package must not become a global gate.
             if (fresh && !featureScoped) await Commands.Run(config.Python, ["-m", "pip", "check"], config.ComfyRoot, log, ct);
+            if (importedPipBaseline is not null && activeDependencies is { } health)
+                await ImportedPipHealth.ValidateAsync(config, health, ct, log);
         });
         InstallationPlanner.MarkStableInstallComplete(config, stateDir);
         return config;

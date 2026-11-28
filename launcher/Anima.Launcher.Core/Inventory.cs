@@ -19,10 +19,42 @@ public static class Inventory
     public static string NormalizeRoot(string selected)
     {
         var path = InstallLocation(selected);
+        return FindExistingRoot(path) ?? throw new InvalidDataException(
+            "未识别 ComfyUI。请选择秋叶整合包的解压目录、含绘世启动器的目录，或包含 main.py 和 folder_paths.py 的 ComfyUI 目录。\n所选位置：" + path);
+    }
+
+    public static string? FindExistingRoot(string selected)
+    {
+        if (!Path.IsPathFullyQualified(selected) || selected.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+        var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(selected));
+        if (!Directory.Exists(path)) return null;
         if (IsComfyDirectory(path)) return path;
+        if (AkiPackageLayout.SourceDirectory(path) is { } source) return source;
         var child = Path.Combine(path, "ComfyUI");
         if (IsComfyDirectory(child)) return child;
-        throw new InvalidDataException("请选择包含 main.py 和 folder_paths.py 的 ComfyUI 根目录，或其便携版上级目录。");
+        return AkiPackageLayout.FindUnderWrapper(path);
+    }
+
+    public static string? ConflictingInstallRoot(string installRoot)
+    {
+        var found = FindExistingRoot(installRoot);
+        if (found is null) return null;
+        var target = Path.Combine(Path.GetFullPath(installRoot), "ComfyUI");
+        if (found.Equals(target, StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(found, ".anima-revision.json"))
+            && !AkiPackageLayout.IsPackageForRoot(installRoot, found)) return null;
+        return found;
+    }
+
+    public static bool SameImportSelection(string previous, string selected)
+    {
+        previous = previous.Trim().Trim('"');
+        selected = selected.Trim().Trim('"');
+        if (previous.Equals(selected, StringComparison.OrdinalIgnoreCase)) return true;
+        try
+        {
+            return FindExistingRoot(previous) is { } root && root.Equals(FindExistingRoot(selected), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or UnauthorizedAccessException) { return false; }
     }
     public static string InstallLocation(string selected)
     {
@@ -59,8 +91,26 @@ public static class Inventory
                 throw new FileNotFoundException("手动指定的 Python 不存在，请重新选择该环境的 python.exe，或清空以自动识别。", path);
             return Path.GetFullPath(path);
         }
-        var candidates = new[] { manual, Path.Combine(root, ".venv", "Scripts", "python.exe"), Path.Combine(root, "venv", "Scripts", "python.exe"), Path.Combine(Path.GetDirectoryName(root)!, "python_embeded", "python.exe"), Path.Combine(Path.GetDirectoryName(root)!, "python_embedded", "python.exe"), Path.Combine(root, "python_embeded", "python.exe") };
-        return candidates.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)) ?? throw new FileNotFoundException("未找到 ComfyUI Python，请在设置中选择该环境的 python.exe。");
+        return FindAutomaticPython(root, manual)
+            ?? throw new FileNotFoundException("已找到 ComfyUI，但未找到其 Python。请展开「手动指定 Python」选择原启动器使用的 python.exe。");
+    }
+
+    public static string? FindAutomaticPython(string root, string previous)
+    {
+        if (!Path.IsPathFullyQualified(root)) return null;
+        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(root));
+        var candidates = new List<string>();
+        var aki = parent is not null && AkiPackageLayout.IsPackageForRoot(parent, root);
+        if (aki) candidates.Add(Path.Combine(parent!, "python", "python.exe"));
+        candidates.Add(Path.Combine(root, ".venv", "Scripts", "python.exe"));
+        candidates.Add(Path.Combine(root, "venv", "Scripts", "python.exe"));
+        foreach (var directory in new[] { parent, root }.OfType<string>())
+            foreach (var name in new[] { "python_embeded", "python_embedded" })
+                candidates.Add(Path.Combine(directory, name, "python.exe"));
+        // Legacy configurations can carry a custom interpreter from before PythonExplicit.
+        // Use it only when this non-Aki target has no recognized local interpreter.
+        if (!aki && Path.IsPathFullyQualified(previous)) candidates.Add(previous);
+        return candidates.FirstOrDefault(File.Exists);
     }
     public static async Task<ProbeResult> Probe(string root, string python, string script, CancellationToken ct, IEnumerable<string>? arguments = null)
     {
@@ -135,6 +185,7 @@ public static class Inventory
         {
             var found = repo.Id.Equals(AnimaToolsDiscovery.NodeId, StringComparison.OrdinalIgnoreCase) ? AnimaToolsDiscovery.Resolve(root)
                 : repo.Id.Equals(PromptAssistantCompatibility.NodeId, StringComparison.OrdinalIgnoreCase) ? PromptAssistantCompatibility.ResolveDirectory(root)
+                : repo.Id.Equals(ForbiddenVisionCompatibility.NodeId, StringComparison.OrdinalIgnoreCase) ? ForbiddenVisionCompatibility.ResolveDirectory(root)
                 : repo.Id.Equals(TaggerRuntime.NodeId, StringComparison.OrdinalIgnoreCase) ? TaggerRuntime.ResolveNode(root) : null;
             paths[repo.Id] = found ?? Path.Combine(Path.GetFullPath(root), "custom_nodes", repo.Id);
         }

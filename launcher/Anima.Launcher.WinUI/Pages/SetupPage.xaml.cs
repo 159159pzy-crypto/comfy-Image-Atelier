@@ -239,7 +239,6 @@ public sealed partial class SetupPage : LauncherPage
                 PrimaryButton.Content = State.Busy ? "正在检查…" : "检查并继续";
                 PrimaryButton.IsEnabled = !State.Busy && !string.IsNullOrWhiteSpace(RootBox.Text);
                 FooterHint.Text = "检查安装内容和磁盘空间后，再开始安装。";
-                UpdateDetectedPython();
                 break;
             case SetupStep.Review:
                 UpdateReview();
@@ -325,22 +324,22 @@ public sealed partial class SetupPage : LauncherPage
         LocationTitle.Text = directRoot ? "继续准备原来的环境。" : fresh ? "给创作环境选一个位置。" : "连接你已有的 ComfyUI。";
         LocationDescription.Text = directRoot ? "这是上次尚未完成的安装。沿用原来的 ComfyUI 目录和工具目录，继续准备剩余内容。"
             : fresh ? "选择空间充足的磁盘。工具、环境和模型会放在同一个安装文件夹下。"
-            : "选择包含 main.py 的 ComfyUI 文件夹，或便携版的上级目录。";
+            : "可选择秋叶整合包的解压目录、含绘世启动器的目录、便携版目录或 ComfyUI 源码目录。";
         RootLabel.Text = fresh && !directRoot ? "安装文件夹" : "ComfyUI 文件夹";
         RootBox.PlaceholderText = fresh && !directRoot ? @"例如 D:\AnimaStudio" : @"例如 D:\ComfyUI";
         ImportPythonPanel.Visibility = Visible(!fresh);
         ModelSummary.Text = fresh ? "将准备 Anima 基础三件套与默认双采样使用的 Sesqui；其他功能按需选择。"
             : "复用现有模型和节点；导入完成后，会列出仍需补齐的模型。";
-        UpdateDetectedPython();
+        DetectedPython.Text = "Python：识别出 ComfyUI 目录后自动检查。";
         ImportDetectedRoot.Visibility = Visibility.Collapsed;
         try
         {
             var raw = RootBox.Text.Trim().Trim('"');
             if (!Path.IsPathFullyQualified(raw)) throw new ArgumentException();
             var path = Inventory.InstallLocation(raw);
-            if (fresh && !directRoot && Inventory.IsComfyDirectory(path))
+            if (fresh && !directRoot && Inventory.ConflictingInstallRoot(path) is { } existingRoot)
             {
-                ResolvedRoot.Text = "此处已经包含 ComfyUI。可以导入此环境，或另选位置进行全新安装。";
+                ResolvedRoot.Text = $"已找到 ComfyUI：{existingRoot}\n可以导入此环境，或另选位置进行全新安装。";
                 DiskSummary.Text = "";
                 ImportDetectedRoot.Visibility = Visibility.Visible;
                 return;
@@ -348,8 +347,9 @@ public sealed partial class SetupPage : LauncherPage
             var comfy = fresh && !directRoot ? Path.Combine(path, "ComfyUI") : path;
             if (!fresh)
             {
-                try { comfy = Inventory.NormalizeRoot(path); }
-                catch { /* Show the selected path until preflight can explain the issue. */ }
+                comfy = Inventory.NormalizeRoot(path);
+                try { DetectedPython.Text = "Python：" + State.FindSetupPython(comfy, PythonBox.Text, pythonExplicit); }
+                catch (FileNotFoundException ex) { DetectedPython.Text = ex.Message; }
             }
             ResolvedRoot.Text = fresh
                 ? $"环境：{comfy}\n工具与缓存：{(directRoot ? InstallationPlanner.ResolveRuntimeRoot(State.Setup.Draft, Program.StateDir) : Path.Combine(path, "runtime"))}"
@@ -360,30 +360,9 @@ public sealed partial class SetupPage : LauncherPage
         catch (Exception ex)
         {
             ResolvedRoot.Text = string.IsNullOrWhiteSpace(RootBox.Text) ? "选择文件夹后，这里会显示实际环境位置。"
-                : ex is IOException or InvalidDataException ? ex.Message : "请输入完整的本地文件夹路径。";
+                : ex is IOException or InvalidDataException or UnauthorizedAccessException ? ex.Message : "请输入完整的本地文件夹路径。";
             DiskSummary.Text = "磁盘空间将在检查时确认。";
         }
-    }
-
-    private void UpdateDetectedPython()
-    {
-        var python = State.Setup.Draft.Python;
-        if (!State.Setup.Fresh && !string.IsNullOrWhiteSpace(RootBox.Text))
-        {
-            try
-            {
-                var root = Inventory.NormalizeRoot(RootBox.Text.Trim().Trim('"'));
-                python = Inventory.FindPython(root, pythonExplicit ? PythonBox.Text : "", pythonExplicit);
-                DetectedPython.Text = "Python：" + python;
-                return;
-            }
-            catch (Exception ex)
-            {
-                DetectedPython.Text = pythonExplicit && ex is FileNotFoundException ? ex.Message : "尚未找到可用 Python。请确认目录，或展开下方选项手动指定。";
-                return;
-            }
-        }
-        DetectedPython.Text = string.IsNullOrWhiteSpace(python) ? "Python：选择目录后自动识别。" : "Python：" + python;
     }
 
     private void UpdateReview()
@@ -688,7 +667,7 @@ public sealed partial class SetupPage : LauncherPage
             // Path/Python validation can fail before a plan is available.
             if (State.Busy || string.IsNullOrWhiteSpace(State.SetupError)) return;
             IssuesPanel.Visibility = Visibility.Visible;
-            if (State.Setup.Fresh && Inventory.IsComfyDirectory(State.Setup.Draft.InstallRoot))
+            if (State.Setup.Fresh && ImportDetectedRoot.Visibility == Visibility.Visible)
                 AddIssueAction("导入这个已有环境", ImportSelectedRoot);
             AddIssueAction("检查目录与 Python", () => EditLocation(!State.Setup.Fresh));
             return;
@@ -789,9 +768,10 @@ public sealed partial class SetupPage : LauncherPage
     private void Root_Changed(object sender, TextChangedEventArgs e)
     {
         if (loading) return;
-        if (!pythonExplicit)
+        if (PythonBox.Text.Length > 0 && !Inventory.SameImportSelection(State.Setup.Draft.ComfyRoot, RootBox.Text))
         {
             loading = true;
+            pythonExplicit = false;
             PythonBox.Text = "";
             loading = false;
         }
@@ -984,7 +964,7 @@ public sealed partial class SetupPage : LauncherPage
 
     private void StopSetupServices_Click(object sender, RoutedEventArgs e) => RunUi(State.StopSetupStartedServices);
     private void ManualOpenDone_Click(object sender, RoutedEventArgs e) => RunUi(State.FinishSetupAfterManualOpen);
-    private void OpenLogDirectory_Click(object sender, RoutedEventArgs e) => RunUi(() => Program.Open(Path.Combine(Program.StateDir, "logs")));
+    private void OpenLogDirectory_Click(object sender, RoutedEventArgs e) => State.OpenLogDirectories();
     private void RepairSetup_Click(object sender, RoutedEventArgs e) => RunUi(() => State.MoveSetupTo(SetupStep.Location));
 
     private async void PrepareAssistant_Click(object sender, RoutedEventArgs e)

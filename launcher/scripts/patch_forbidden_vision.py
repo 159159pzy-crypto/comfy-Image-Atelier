@@ -12,7 +12,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
+import tempfile
 
 
 BACKUP = ".anima-managed-models-v1"
@@ -86,16 +88,22 @@ def contained(root: Path, relative: str, *, required: bool = False) -> Path:
     path = root / relative
     if not path.resolve(strict=required).is_relative_to(root):
         raise ValueError("Compatibility file resolves outside its node directory")
-    if path.is_symlink():
-        raise ValueError("Compatibility file is a symbolic link")
+    for part in (path, *path.parents):
+        if part.is_symlink() or (part.exists() and getattr(part.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError(f"Compatibility path is linked: {part}")
+        if part == root:
+            break
     return path
 
 
 def inspect(root: Path) -> tuple[list, dict]:
+    root = root.absolute()
+    contained(root, ".", required=True)
     root = root.resolve(strict=True)
     receipt_path = contained(root, f"{BACKUP}/receipt.json")
     receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else None
-    if receipt is not None and (receipt.get("schemaVersion") != 1 or set(receipt.get("files", {})) != set(FILES)):
+    if receipt_path.exists() and (not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1
+            or not isinstance(receipt.get("files"), dict) or set(receipt["files"]) != set(FILES)):
         raise ValueError("Invalid managed model patch receipt")
     plans, entries = [], {}
     for relative in FILES:
@@ -106,8 +114,10 @@ def inspect(root: Path) -> tuple[list, dict]:
             if not backup.is_file():
                 raise ValueError(f"Managed patch backup is missing: {relative}")
             original = backup.read_text(encoding="utf-8-sig")
+            original_bytes = backup.read_bytes()
         else:
             original = current
+            original_bytes = path.read_bytes()
             if backup.is_file() and backup.read_text(encoding="utf-8-sig") != original:
                 raise ValueError(f"Unknown local changes were preserved: {relative}")
         patched = transform(relative, original)
@@ -115,23 +125,29 @@ def inspect(root: Path) -> tuple[list, dict]:
         if receipt is not None and (receipt["files"][relative] != entry or current not in (original, patched)):
             raise ValueError(f"Unknown local changes were preserved: {relative}")
         entries[relative] = entry
-        plans.append((path, backup, original, patched, current == patched))
+        patched_bytes = patched.encode("utf-8")
+        if b"\r\n" in original_bytes and b"\n" not in original_bytes.replace(b"\r\n", b""):
+            patched_bytes = patched_bytes.replace(b"\n", b"\r\n")
+        if original_bytes.startswith(b"\xef\xbb\xbf"):
+            patched_bytes = b"\xef\xbb\xbf" + patched_bytes
+        plans.append((path, backup, original_bytes, patched_bytes, current == patched))
     return plans, {"schemaVersion": 1, "files": entries}
 
 
-def atomic_write(path: Path, text: str) -> None:
-    temporary = path.with_name(path.name + ".anima-tmp")
-    if temporary.is_symlink():
-        raise ValueError("Compatibility staging file is a symbolic link")
-    with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-        stream.write(text)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
+def atomic_write(path: Path, data: bytes) -> None:
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".anima-patch-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def patch(root: Path, apply: bool = False) -> dict:
-    root = root.resolve(strict=True)
+    root = root.absolute()
     plans, receipt = inspect(root)
     changed = [plan for plan in plans if not plan[4]]
     if apply and changed:
@@ -140,7 +156,7 @@ def patch(root: Path, apply: bool = False) -> dict:
             if not backup.exists():
                 atomic_write(backup, original)
         receipt_path = contained(root, f"{BACKUP}/receipt.json")
-        atomic_write(receipt_path, json.dumps(receipt, indent=2) + "\n")
+        atomic_write(receipt_path, (json.dumps(receipt, indent=2) + "\n").encode("utf-8"))
         for path, _, _, replacement, _ in changed:
             atomic_write(path, replacement)
     return {"supported": True, "patched": bool(apply or not changed), "changed": bool(apply and changed)}
@@ -151,6 +167,7 @@ def main() -> int:
     parser.add_argument("--root", type=Path, required=True)
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--check", action="store_true")
+    operation.add_argument("--inspect", action="store_true")
     operation.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     try:
@@ -159,7 +176,7 @@ def main() -> int:
         print(str(error), file=sys.stderr)
         return 1
     print(json.dumps(result))
-    return 0 if result["patched"] else 2
+    return 0 if args.inspect or result["patched"] else 2
 
 
 if __name__ == "__main__":

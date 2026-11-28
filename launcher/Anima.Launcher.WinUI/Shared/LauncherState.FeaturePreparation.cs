@@ -48,17 +48,19 @@ internal sealed partial class LauncherState
             if (!snapshot.HasIsolatedWorkbench) await WorkbenchDependencies.ValidateInterpreterAsync(snapshot, timeout.Token);
             var plan = await Task.Run(() => FeaturePreparation.Create(snapshot, Program.Runtime, Program.StateDir,
                 Program.Models, Program.ModelProfiles, choiceIds), timeout.Token);
-            plan = await InstallationPlanner.ResolveStableAsync(plan, Program.Runtime, Program.StateDir, timeout.Token);
+            plan = await InstallationPlanner.ResolveStableAsync(plan, Program.Runtime, Program.StateDir, timeout.Token, newReview: true);
             plan = await InstallationPlanner.PreparePlanAsync(plan, Program.Models, Program.ModelProfiles,
                 Path.Combine(Program.Assets, "probe_comfy.py"), timeout.Token);
             var preflight = await InstallationPlanner.PreflightAsync(plan, timeout.Token);
+            if (preflight.CanInstall)
+                preflight = await ExternalRepairBackup.ReviewSpaceAsync(plan, preflight, timeout.Token);
             if (!preflight.CanInstall)
                 throw new InvalidOperationException(string.Join("\n", preflight.Issues.Where(issue => issue.Blocking).Select(issue => issue.Message)));
             var review = await SetupImportReview.InspectAsync(plan.CreateConfig(), plan.ResolvedRuntime ?? Program.Runtime,
                 timeout.Token, Program.StateDir);
             plan = plan with { DependencyReviewIssues = review.PreparationIssues
                 .Concat(review.MissingCoreModules.Select(name => "缺少核心模块：" + name))
-                .Append(ExternalRepairBackup.Preview(plan)).Where(issue => issue.Length > 0)
+                .Concat(preflight.Issues.Where(issue => issue.Code == "repair_backup").Select(issue => issue.Message))
                 .Select(DiagnosticRedaction.Text).Distinct(StringComparer.Ordinal).ToArray() };
             try { await RequireFeatureServicesStoppedAsync(plan.CreateConfig(), timeout.Token); }
             catch (Exception error) when (error is IOException or InvalidOperationException or TimeoutException)

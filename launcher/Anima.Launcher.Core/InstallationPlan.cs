@@ -55,6 +55,7 @@ public sealed record InstallationPlan(
     public ComfyRelease? Release { get; init; }
     public ComfyDependencySnapshot? Dependencies { get; init; }
     public NodeRelease[] NodeVersions { get; init; } = [];
+    public Repository[] SupersededNodeVersions { get; init; } = [];
     public bool NodeVersionsResolved { get; init; }
     public long EnvironmentReserveBytes { get; init; }
     public long RuntimeReserveBytes { get; init; }
@@ -78,6 +79,8 @@ public sealed record InstallationPlan(
     public string Describe() => $"{(Fresh ? "新建 NVIDIA 环境" : "补齐现有环境")} · {(SelectedProfile == "anima" ? "Anima" : "Krea 2")}\n" +
         $"ComfyUI：{ComfyRoot}\n" + (Release is null ? "" : $"稳定版本：{Release.Tag} · {Release.Commit[..12]}（已固定，继续安装不会换版）\n") +
         (NodeVersions.Length == 0 ? "" : "新装节点提交已固定：\n" + string.Join("\n", NodeVersions.Select(node => $"{node.Id} · {node.Branch} · {node.Commit[..12]}" + (node.Archived == true ? "（仓库已归档）" : ""))) + "\n") + $"运行工具与缓存：{RuntimeRoot}\n" +
+        (SupersededNodeVersions.Length == 0 ? "" : "若存在以下旧提交的暂存目录，确认安装时会将其保留为停用备份：" +
+            string.Join("、", SupersededNodeVersions.Select(node => $"{node.Id} {node.Commit[..12]}")) + "\n") +
         $"已知剩余下载至少 {EstimatedDownloadBytes / 1073741824d:N1} GiB（Python 包按需下载）\n" +
         $"还需环境与模型空间 {EnvironmentBytes / 1073741824d:N1} GiB；工具与缓存空间 {RuntimeBytes / 1073741824d:N1} GiB（已扣除可复用内容）。";
 }
@@ -102,9 +105,46 @@ public static class InstallationPlanner
     }
 
     public static async Task<InstallationPlan> ResolveStableAsync(InstallationPlan plan, RuntimeManifest runtime, string stateDir,
-        CancellationToken ct, ComfyReleases? releases = null, NodeReleases? nodeReleases = null)
+        CancellationToken ct, ComfyReleases? releases = null, NodeReleases? nodeReleases = null, bool newReview = false)
     {
         if (plan.ResourcePolicyVersion > 0) runtime = SetupFeatures.SelectRuntime(runtime, plan.Features);
+        var resolved = await ResolveSnapshotAsync(plan, runtime, stateDir, ct, releases, nodeReleases);
+        var frozen = resolved.ResolvedRuntime!;
+        if (resolved.NodeVersions.Any(version => !frozen.Nodes.Any(node => node.Id == version.Id
+            && node.Url == version.Url && node.Commit == version.Commit)))
+            throw new InvalidDataException("节点安装记录与固定清单不一致，请返回检查页重新检查。");
+        var replacements = new Dictionary<string, Repository>(StringComparer.Ordinal);
+        // Receipts from older launchers can lack NodeVersions. Check the actual
+        // repositories that would be installed, including in those receipts.
+        var compatibleNodes = frozen with { Nodes = frozen.Nodes.Where(node => RequiresCompatibilityPin(node.Id)).ToArray() };
+        foreach (var target in Installer.PlanNodes(plan.ComfyRoot, compatibleNodes))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Directory.Exists(target.Directory)) continue;
+            var node = target.Repository;
+            if (SupportsInstallCommit(node)) continue;
+            if (!newReview)
+                throw new InvalidDataException($"原安装计划中的 {node.Id} 提交 {node.Commit} 未通过当前启动器验证。请返回检查页，点击「重新检查」生成新预览。");
+            var bundled = runtime.Nodes.SingleOrDefault(item => item.Id == node.Id);
+            if (bundled is null || !SupportsInstallCommit(bundled))
+                throw new InvalidDataException($"启动器清单缺少已验证的 {node.Id} 版本，请检查启动器版本。");
+            replacements.Add(node.Id, bundled);
+        }
+        if (replacements.Count == 0) return resolved;
+        // A new review gets its own immutable owner. Keep previous receipts intact
+        // so continuing an old task cannot silently approve a different commit.
+        return resolved with
+        {
+            ResolvedRuntime = frozen with { Nodes = frozen.Nodes.Select(node => replacements.GetValueOrDefault(node.Id, node)).ToArray() },
+            SupersededNodeVersions = frozen.Nodes.Where(node => replacements.ContainsKey(node.Id)).ToArray(),
+            NodeVersions = resolved.NodeVersions.Where(node => !replacements.ContainsKey(node.Id))
+                .Concat(replacements.Values.Select(PinnedRelease)).ToArray()
+        };
+    }
+
+    private static async Task<InstallationPlan> ResolveSnapshotAsync(InstallationPlan plan, RuntimeManifest runtime, string stateDir,
+        CancellationToken ct, ComfyReleases? releases, NodeReleases? nodeReleases)
+    {
         if (!plan.Fresh) return await ResolveMissingNodesAsync(plan, runtime, stateDir, ct, nodeReleases);
         if (plan.ResolvedRuntime is not null) return plan;
         var path = StablePlanPath(plan.ComfyRoot, stateDir);
@@ -202,19 +242,25 @@ public static class InstallationPlanner
 
     private static async Task<NodeRelease[]> ResolveInstallVersionsAsync(Repository[] missing, NodeReleases releases, CancellationToken ct)
     {
-        // Keep the download-management patch and the versioned Spectrum node contract pinned.
         ct.ThrowIfCancellationRequested();
-        static bool IsPinned(Repository node) => node.Id is ForbiddenVisionCompatibility.NodeId or "comfyui-spectrum-moss";
+        static bool IsPinned(Repository node) => RequiresCompatibilityPin(node.Id) || node.Id == "comfyui-spectrum-moss";
         var pinned = missing.Where(IsPinned).Select(node =>
         {
-            if (node.Id == ForbiddenVisionCompatibility.NodeId)
-                ForbiddenVisionCompatibility.ValidatePlannedVersion(node.Id, node.Commit);
-            return new NodeRelease(node.Id, node.Url, "已验证版本", node.Commit);
+            if (!SupportsInstallCommit(node)) throw new InvalidDataException($"安装清单中 {node.Id} 的提交尚未通过兼容验证：{node.Commit}");
+            return PinnedRelease(node);
         }).ToArray();
         var latest = await releases.ResolveAsync(missing.Where(node => !IsPinned(node)), ct);
-        foreach (var version in latest) PromptAssistantCompatibility.ValidatePlannedVersion(version.Id, version.Commit);
         return [.. latest, .. pinned];
     }
+
+    private static bool RequiresCompatibilityPin(string id) => id is ForbiddenVisionCompatibility.NodeId or PromptAssistantCompatibility.NodeId;
+    internal static bool SupportsInstallCommit(Repository node) => node.Id switch
+    {
+        ForbiddenVisionCompatibility.NodeId => ForbiddenVisionCompatibility.SupportsCommit(node.Commit),
+        PromptAssistantCompatibility.NodeId => string.Equals(node.Commit, PromptAssistantCompatibility.SupportedCommit, StringComparison.OrdinalIgnoreCase),
+        _ => true
+    };
+    private static NodeRelease PinnedRelease(Repository node) => new(node.Id, node.Url, "已验证版本", node.Commit);
 
     /// <summary>Existing managed node versions belong to the environment; only an explicit update may replace them.</summary>
     public static RuntimeManifest PreserveExistingNodeVersions(string root, RuntimeManifest runtime)
@@ -255,8 +301,8 @@ public static class InstallationPlanner
         if (fresh && !string.IsNullOrWhiteSpace(snapshot.InstallRoot))
         {
             snapshot.InstallRoot = Inventory.InstallLocation(snapshot.InstallRoot);
-            if (Inventory.IsComfyDirectory(snapshot.InstallRoot))
-                throw new InvalidDataException("所选安装文件夹本身就是已有 ComfyUI。请导入此环境或另选安装位置：" + snapshot.InstallRoot);
+            if (Inventory.ConflictingInstallRoot(snapshot.InstallRoot) is { } existingRoot)
+                throw new InvalidDataException("安装位置已包含 ComfyUI，请导入此环境或另选位置：" + existingRoot);
             snapshot.ComfyRoot = Path.Combine(snapshot.InstallRoot, "ComfyUI");
             snapshot.RuntimeRoot = Path.Combine(snapshot.InstallRoot, "runtime");
             snapshot.Python = Path.Combine(snapshot.ComfyRoot, ".venv", "Scripts", "python.exe");
@@ -662,8 +708,8 @@ public static class InstallationPlanner
         {
             try
             {
-                if (!string.IsNullOrWhiteSpace(config.InstallRoot) && Inventory.IsComfyDirectory(config.InstallRoot))
-                    issues.Add(new("install_root_has_environment", "安装位置本身已包含 ComfyUI，请导入此环境或另选安装位置。"));
+                if (Inventory.ConflictingInstallRoot(config.InstallRoot) is { } existingRoot)
+                    issues.Add(new("install_root_has_environment", "安装位置已包含 ComfyUI，请导入此环境或另选位置：" + existingRoot));
                 if (Directory.Exists(plan.ComfyRoot) && Directory.EnumerateFileSystemEntries(plan.ComfyRoot).Any()
                     && !File.Exists(Path.Combine(plan.ComfyRoot, ".anima-revision.json")))
                     issues.Add(new("target_not_empty", "ComfyUI 目标目录不为空，请导入现有环境或选择新的安装目录。"));

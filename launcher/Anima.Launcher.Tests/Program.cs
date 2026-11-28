@@ -157,6 +157,16 @@ var testArtifacts = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_TEST_ROOT
 var work = Path.Combine(string.IsNullOrWhiteSpace(testArtifacts) ? Path.Combine(root, "output", "launcher-tests") : Path.GetFullPath(testArtifacts), Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(work);
 var count = 0;
+if (args.FirstOrDefault() == "--imported-pip-health-only")
+{
+    count += await ImportedPipHealthTests.Run(work, root);
+    Console.WriteLine($"{count} imported pip health checks passed; artifacts: {work}"); return;
+}
+if (args.FirstOrDefault() == "--aki-python-only")
+{
+    count += await AkiPythonTests.Run(work, manifest, args.Skip(1).FirstOrDefault());
+    Console.WriteLine($"{count} Aki Python checks passed; artifacts: {work}"); return;
+}
 if (args.Contains("--pac-startup-only"))
 {
     count += await PacStartupTests.RunAsync(work, root);
@@ -427,6 +437,7 @@ if (args.Contains("--onboarding-only"))
 if (args.Contains("--startup-only"))
 {
     count += await ServiceStartupTests.Run(work);
+    count += await ServiceLogConsumerTests.Run(work);
     Console.WriteLine($"{count} service startup checks passed; artifacts: {work}");
     return;
 }
@@ -471,6 +482,8 @@ if (args.Contains("--tagger-only"))
 }
 count += await ExternalConnectionTests.Run(root, work, manifest);
 count += await OnboardingTests.Run(work, manifest);
+count += await AkiPythonTests.Run(work, manifest);
+count += await ImportedPipHealthTests.Run(work, root);
 count += await FeaturePreparationTests.Run(work, manifest, models,
     JsonFile.Read<ModelProfilesManifest>(Path.Combine(manifestDir, "model-profiles.json")));
 count += await SetupCompletionTests.Run(work);
@@ -498,6 +511,7 @@ count += DownloadOwnerRecoveryTests.Run(work);
 }
 await ModelLibraryTests.RunAsync(models, work, Check);
 count += await ServiceStartupTests.Run(work);
+count += await ServiceLogConsumerTests.Run(work);
 count += await ReleaseRecoveryTests.Run(work, manifest);
 count += await LauncherUpdateTests.Run(work);
 count += await LauncherUpdateProcessTests.Run(work, manifest);

@@ -155,7 +155,7 @@
                         </StackPanel>
                         <Expander x:Name="PythonSection" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Header="手动选择 Python（可选）">
                             <StackPanel Spacing="8">
-                                <TextBlock Text="自动识别 .venv、venv 和便携版 Python；只有自动识别失败时才需要指定。" Style="{StaticResource StudioBodyStyle}" FontSize="11" />
+                                <TextBlock Text="自动识别秋叶整合包、便携版和虚拟环境的 Python。需要时可指定原环境使用的解释器。" Style="{StaticResource StudioBodyStyle}" FontSize="11" />
                                 <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                     <TextBox x:Name="PythonBox" PlaceholderText="留空自动识别 python.exe" TextChanged="Python_Changed" />

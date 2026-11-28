@@ -119,23 +119,11 @@ internal sealed partial class LauncherState
                 (target, dependencies, token) => installer.RepairDependencies(target, dependencies, token, repairNodes),
                 async (target, token) =>
                 {
-                    var path = Path.Combine(Program.StateDir, "logs", "ComfyUI.log");
-                    var offset = File.Exists(path) ? new FileInfo(path).Length : 0;
-                    if (offset > 10 * 1024 * 1024) offset = 0; // ServiceManager rotates the prior log before starting.
+                    var session = await Services.StartComfy(target, runtime, token)
+                        ?? throw new InvalidOperationException("验证节点更新需要重新启动 ComfyUI。请关闭正在运行的实例后重试。");
                     try
                     {
-                        await Services.StartComfy(target, runtime, token);
-                        if (File.Exists(path))
-                        {
-                            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                            input.Position = input.Length >= offset ? offset : 0;
-                            using var reader = new StreamReader(input);
-                            var currentLog = (await reader.ReadToEndAsync(token)).Replace('\\', '/');
-                            var failed = plan.Entries.Where(entry => entry.CanUpdate && currentLog.Split('\n').Any(line =>
-                                line.Contains("IMPORT FAILED", StringComparison.OrdinalIgnoreCase)
-                                && line.Contains(entry.Directory.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))).Select(entry => entry.Name).ToArray();
-                            if (failed.Length > 0) throw new InvalidOperationException("更新后节点加载失败：" + string.Join("、", failed));
-                        }
+                        await NodeUpdateCoordinator.VerifyStartupLogAsync(session, plan.Entries, token);
                     }
                     finally { await Services.StopOwnedAsync("ComfyUI", CancellationToken.None); }
                 }, ct);

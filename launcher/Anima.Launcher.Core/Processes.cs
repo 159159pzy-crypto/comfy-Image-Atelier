@@ -26,6 +26,7 @@ public static class Commands
         // Installer commands must fail explicitly instead of waiting for a hidden login.
         info.Environment["GCM_INTERACTIVE"] = "never";
         NetworkPolicy.Apply(info);
+        ImportedPython.BindPackageEnvironment(info);
         return info;
     }
     public static async Task<string> Run(string exe, IEnumerable<string> args, string cwd, Action<string>? log, CancellationToken ct, IDictionary<string, string>? env = null, TimeSpan? timeout = null, bool terminateOnFailure = true, bool allowBackgroundChildren = false)
@@ -254,12 +255,13 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     }
 
     /// <summary>Ensure ComfyUI is reachable: reuse a matching external instance or start a managed one, then verify nodes and write resource bindings.</summary>
-    public async Task StartComfy(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
+    public async Task<ServiceLogSession?> StartComfy(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
     {
         config.Validate();
         if (!config.ReadOnlyConnection)
             log(ResourceInspectionExtension.Ensure(config, await PortOpen(config.ComfyPort, ct)).Message);
         var before = owned.Count;
+        ServiceLogSession? session = null;
         try
         {
             if (await CheckComfyReuseAsync(config, ct))
@@ -274,8 +276,9 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 // features. Starting the core service never edits dormant plugins.
                 var args = ComfyLaunchArguments.Build(config);
                 var env = PrepareRuntimeEnvironment(config);
-                var process = await StartProcess(config.Python, args, config.ComfyRoot, "ComfyUI", ct, env);
-                await Ready(config.ComfyUrl + "/system_stats", process, ct, "ComfyUI", Path.Combine(stateDir, "logs", "ComfyUI.log"));
+                var started = await StartProcess(config.Python, args, config.ComfyRoot, "ComfyUI", ct, env);
+                session = started.Log;
+                await Ready(config.ComfyUrl + "/system_stats", started.Process, ct, "ComfyUI", session.Path);
                 if (!await CheckComfyReuseAsync(config, ct)) throw new IOException("新启动的 ComfyUI 在身份校验前已退出。");
             }
             var nodes = await Json(config.ComfyUrl + "/object_info", ct) ?? throw new IOException("ComfyUI 节点清单不可读取。");
@@ -297,11 +300,12 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             var bindings = ResourceBindings(nodes);
             var resourceFile = ExternalWorkbench.ResourceBindingsFile(stateDir, config);
             JsonFile.Write(resourceFile, bindings);
+            return session;
         }
         catch
         {
             RollbackStarted(before);
-            Save(); throw;
+            throw;
         }
     }
 
@@ -361,8 +365,8 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 var shutdownToken = supportsShutdown ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant() : null;
                 var argv = WebUiArguments(config, resourceFile, nodeDirectories);
                 if (shutdownToken is not null) { argv.Add("--shutdown-token"); argv.Add(shutdownToken); }
-                var process = await StartProcess(interpreter.Python, argv, config.AppRoot, "WebUI", ct, WorkbenchEnvironment(config), shutdownToken);
-                await Ready(config.WebUrl + "/api/launcher-health", process, ct, "WebUI", Path.Combine(stateDir, "logs", "WebUI.log"));
+                var started = await StartProcess(interpreter.Python, argv, config.AppRoot, "WebUI", ct, WorkbenchEnvironment(config), shutdownToken);
+                await Ready(config.WebUrl + "/api/launcher-health", started.Process, ct, "WebUI", started.Log.Path);
             }
             await VerifyWorkbenchBindingAsync(config, manifest, ct);
             var status = await Json(config.WebUrl + "/api/status", ct);
@@ -373,7 +377,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         catch
         {
             RollbackStarted(before);
-            Save(); throw;
+            throw;
         }
     }
 
@@ -406,9 +410,9 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             var token = SupportsShutdownEndpoint(config.AppRoot) ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant() : null;
             var args = WebUiArguments(config, ExternalWorkbench.ResourceBindingsFile(stateDir, config), nodes);
             if (token is not null) { args.Add("--shutdown-token"); args.Add(token); }
-            var process = await StartProcess(interpreter.Python, args, config.AppRoot, "WebUI", ct,
+            var started = await StartProcess(interpreter.Python, args, config.AppRoot, "WebUI", ct,
                 WorkbenchEnvironment(config), token, preserveOnFailure: true);
-            await Ready(config.WebUrl + "/api/launcher-health", process, ct, "WebUI", Path.Combine(stateDir, "logs", "WebUI.log"));
+            await Ready(config.WebUrl + "/api/launcher-health", started.Process, ct, "WebUI", started.Log.Path);
         }
         var health = await Json(config.WebUrl + "/api/launcher-health", ct);
         if (!IsWorkbenchHealth(health) || !IsOurWebUi(health, config)) throw new PortConflictException(config.WebPort);
@@ -474,7 +478,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         catch
         {
             RollbackStarted(before);
-            Save(); throw;
+            throw;
         }
     }
     public static Dictionary<string, string> ResourceBindings(JsonElement nodes)
@@ -524,42 +528,41 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         }
         return bindings;
     }
-    private async Task<Process> StartProcess(string exe, IEnumerable<string> args, string cwd, string role, CancellationToken ct, IDictionary<string, string>? env = null, string? shutdownToken = null, bool preserveOnFailure = false)
+    private async Task<(Process Process, ServiceLogSession Log)> StartProcess(string exe, IEnumerable<string> args, string cwd, string role, CancellationToken ct, IDictionary<string, string>? env = null, string? shutdownToken = null, bool preserveOnFailure = false)
     {
-        var logs = Path.Combine(stateDir, "logs"); Directory.CreateDirectory(logs);
-        var logPath = Path.Combine(logs, role + ".log");
-        if (File.Exists(logPath) && new FileInfo(logPath).Length > 10 * 1024 * 1024) File.Move(logPath, logPath + ".previous", true);
-        // Give the long-lived child real log file handles, not pipes owned by the launcher.
-        // Otherwise closing the tray would break Python stdout/stderr on the next write.
-        const string script = "import subprocess,sys,json,os; f=open(sys.argv[1],'ab',buffering=0); p=subprocess.Popen(json.loads(sys.argv[2]),cwd=sys.argv[3],stdin=subprocess.DEVNULL,stdout=f,stderr=f,creationflags=0x08000000); print(p.pid)";
-        var pid = await Commands.Run(exe, ["-c", script, logPath, JsonSerializer.Serialize(new[] { exe }.Concat(args)), cwd], cwd, null, ct, env, terminateOnFailure: !preserveOnFailure, allowBackgroundChildren: true);
+        var candidates = ServiceLogCandidates(stateDir, role);
+        var output = await Commands.Run(exe, ["-I", "-S", "-B", "-c", ServiceBootstrap, JsonSerializer.Serialize(candidates),
+            JsonSerializer.Serialize(new[] { exe }.Concat(args)), cwd], cwd, null, ct, env, terminateOnFailure: !preserveOnFailure, allowBackgroundChildren: true);
+        var result = JsonSerializer.Deserialize<ServiceBootstrapResult>(output, JsonFile.Options) ?? throw new InvalidDataException("服务引导未返回启动结果。");
+        if (result.Path is null) throw new IOException($"{role} 无法创建或打开服务日志，启动已停止。请检查以下路径的写入权限与占用情况：\n" + string.Join("\n", result.OpenErrors));
+        if (!candidates.Contains(result.Path, StringComparer.Ordinal) || result.StartOffset < 0) throw new InvalidDataException("服务引导返回了无效的日志位置。");
+        var session = new ServiceLogSession(result.Path, result.StartOffset);
+        RecordServiceLog(role, session);
+        if (result.StartError is not null) throw new IOException($"{role} 进程启动失败：{result.StartError}。日志：{session.Path}");
+        if (result.Pid <= 0) throw new InvalidDataException("服务引导未返回进程号。");
         Process? process = null;
         long started;
         try
         {
-            if (!int.TryParse(pid.Trim(), out var id)) throw new InvalidDataException("服务引导未返回进程号。");
-            process = Process.GetProcessById(id);
+            process = Process.GetProcessById(result.Pid);
             started = process.StartTime.ToUniversalTime().Ticks;
-            if (process.HasExited) throw StartupFailure(process, role, logPath);
+            if (process.HasExited) throw StartupFailure(process, role, session.Path);
         }
         catch (Exception ex)
         {
-            var failure = StartupFailure(process, role, logPath, ex);
-            if (!preserveOnFailure) TryKill(pid.Trim());
+            var failure = StartupFailure(process, role, session.Path, ex);
+            if (!preserveOnFailure && process is not null) Stop(process);
             process?.Dispose();
             throw failure;
         }
         string module;
         try { module = process.MainModule?.FileName ?? exe; } catch { module = exe; }
-        log($"{role} 已启动；日志：{logPath}");
         // The child may exit while its module is inspected; never re-read StartTime
         // outside the startup guard and replace the useful service failure with a runtime error.
         owned.Add(process); records.Add(new(process.Id, started, module, role, shutdownToken)); Save();
-        return process;
-    }
-    private static void TryKill(string pidText)
-    {
-        try { if (int.TryParse(pidText, out var id) && Process.GetProcessById(id) is { HasExited: false } p) p.Kill(true); } catch { }
+        if (result.OpenErrors.Length > 0) log($"{role} 已改用备用日志：{session.Path}。原日志无法写入：{result.OpenErrors[0]}");
+        log($"{role} 已启动；日志：{session.Path}");
+        return (process, session);
     }
     private static IOException StartupFailure(Process? process, string role, string logPath, Exception? cause = null)
     {
@@ -628,10 +631,16 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     }
     private void RollbackStarted(int before)
     {
+        if (owned.Count <= before) return;
         foreach (var p in owned.Skip(before).ToArray())
         {
             if (Stop(p)) { owned.Remove(p); p.Dispose(); }
             else log($"进程 {p.Id} 未能在 5 秒内停止，已保留其所有权记录，可从服务页重试停止。");
+        }
+        try { Save(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log("服务启动回滚后的进程记录写入失败：" + error.Message);
         }
     }
     /// <summary>True when a service with this role ("ComfyUI" or "WebUI") is currently owned and running.</summary>

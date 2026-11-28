@@ -38,6 +38,68 @@ internal static class OnboardingTests
         Directory.CreateDirectory(Path.Combine(directRoot, "ComfyUI"));
         File.WriteAllText(Path.Combine(directRoot, "ComfyUI", "main.py"), "");
         Check(Inventory.NormalizeRoot(directRoot) == directRoot, "a selected environment takes precedence over a partial nested checkout");
+        var wrapper = Path.Combine(state, "秋叶 解压目录");
+        string MakeAkiPackage(string packageName)
+        {
+            var bundle = Path.Combine(wrapper, packageName);
+            var source = Directory.CreateDirectory(Path.Combine(bundle, "ComfyUI")).FullName;
+            File.WriteAllText(Path.Combine(source, "main.py"), "");
+            File.WriteAllText(Path.Combine(source, "folder_paths.py"), "");
+            File.WriteAllText(Path.Combine(bundle, ".app_path"), "ComfyUI");
+            File.WriteAllText(Path.Combine(bundle, "绘世启动器.exe"), "");
+            Directory.CreateDirectory(Path.Combine(bundle, "python"));
+            File.WriteAllText(Path.Combine(bundle, "python", "python.exe"), "");
+            return bundle;
+        }
+        var aki = MakeAkiPackage("秋叶 3.2");
+        var akiSource = Path.Combine(aki, "ComfyUI");
+        var akiPython = Path.Combine(aki, "python", "python.exe");
+        foreach (var selected in new[] { wrapper, aki, akiSource })
+        {
+            Check(Inventory.NormalizeRoot(selected + Path.DirectorySeparatorChar) == akiSource
+                && Inventory.FindPython(akiSource, python) == akiPython && Inventory.FindPython(akiSource, python, true) == python,
+                "Aki wrapper, package and source resolve to the same bundled interpreter while explicit Python wins: " + selected);
+            try
+            {
+                InstallationPlanner.Create(new() { InstallRoot = selected }, manifest, state, true);
+                throw new Exception("Fresh installation accepted an existing Aki package.");
+            }
+            catch (InvalidDataException ex) { Check(ex.Message.Contains(akiSource), "fresh installation offers import of the actual Aki environment"); }
+        }
+        File.Delete(akiPython);
+        try { Inventory.FindPython(akiSource, python); throw new Exception("Missing Aki interpreter silently reused another environment."); }
+        catch (FileNotFoundException ex) { Check(Inventory.NormalizeRoot(wrapper) == akiSource && ex.Message.Contains("手动指定 Python"),
+            "a missing bundled interpreter preserves the recognized source and offers manual Python selection"); }
+        File.WriteAllText(akiPython, "");
+        Check(Inventory.FindPython(comfy, akiPython) == python && Inventory.FindPython(directRoot, akiPython) == akiPython,
+            "a local venv beats a cached Aki interpreter while an unchanged old custom-Python environment can still use its saved path");
+        Check(Inventory.SameImportSelection(akiSource, wrapper) && !Inventory.SameImportSelection(directRoot, aki)
+            && !Inventory.SameImportSelection(akiSource, ""),
+            "equivalent package selections retain an explicit choice and changing or clearing its environment discards it");
+        File.Delete(Path.Combine(aki, "绘世启动器.exe"));
+        Check(Inventory.FindExistingRoot(wrapper) is null && !AkiPackageLayout.IsPackageForRoot(aki, akiSource),
+            "a generic sibling named python and an unrelated marker cannot claim dedicated package ownership");
+        Directory.CreateDirectory(Path.Combine(aki, ".launcher"));
+        File.WriteAllText(Path.Combine(aki, ".launcher", "StableDiffusionWebUILauncher.exe"), "");
+        Check(Inventory.NormalizeRoot(wrapper) == akiSource, "the packaged launcher still identifies Aki when its top-level shortcut was renamed");
+        File.WriteAllText(Path.Combine(aki, ".app_path"), "../existing-comfy");
+        Check(Inventory.FindExistingRoot(wrapper) is null && !AkiPackageLayout.IsPackageForRoot(aki, akiSource),
+            "an out-of-package marker cannot select a source or associate a sibling Python");
+        File.WriteAllText(Path.Combine(aki, ".app_path"), "ComfyUI");
+        var secondAki = MakeAkiPackage("另一个整合包");
+        try { Inventory.NormalizeRoot(wrapper); throw new Exception("Multiple Aki packages were silently selected."); }
+        catch (InvalidDataException ex) { Check(ex.Message.Contains(akiSource) && ex.Message.Contains(secondAki), "ambiguous wrapper lists the selectable package paths"); }
+        File.WriteAllText(Path.Combine(akiSource, ".anima-revision.json"), "{}");
+        Check(Inventory.ConflictingInstallRoot(aki) == akiSource && Inventory.ConflictingInstallRoot(akiSource) == akiSource,
+            "a previously managed Aki core still imports as an external package");
+        var managedParent = Path.Combine(state, "launcher-owned");
+        var managedCore = Directory.CreateDirectory(Path.Combine(managedParent, "ComfyUI")).FullName;
+        foreach (var file in new[] { "main.py", "folder_paths.py", ".anima-revision.json" }) File.WriteAllText(Path.Combine(managedCore, file), "");
+        Check(Inventory.ConflictingInstallRoot(managedParent) is null && Inventory.ConflictingInstallRoot(managedCore) == managedCore,
+            "a fresh installation can resume its own marked child without nesting inside existing source");
+        Directory.Delete(Path.Combine(secondAki, "ComfyUI"), true);
+        Check(Inventory.FindExistingRoot(wrapper) == akiSource && Inventory.ConflictingInstallRoot(wrapper) == akiSource,
+            "a partial second checkout cannot prevent discovery or authorize a second installation beside a managed source");
         if (OperatingSystem.IsWindows())
         {
             var mounted = DriveInfo.GetDrives().Select(drive => drive.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);

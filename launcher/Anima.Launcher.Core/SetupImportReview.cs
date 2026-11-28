@@ -48,20 +48,15 @@ print(json.dumps([name for name in ('aiohttp', 'yaml', 'torch') if importlib.uti
         preparation.AddRange(await SesquiRuntimePreparation.FilesIssuesAsync(config, manifest, ct));
         if (manifest.Nodes.Any(node => node.Id == ForbiddenVisionCompatibility.NodeId))
         {
-            try
+            var face = ForbiddenVisionCompatibility.ResolveDirectory(config.ComfyRoot);
+            if (face is null) preparation.Add("Forbidden Vision 下载管理尚未准备。");
+            else
             {
-                var face = ForbiddenVisionCompatibility.ResolveDirectory(config.ComfyRoot);
-                if (face is null) preparation.Add("Forbidden Vision 下载管理尚未准备。");
-                else
-                {
-                    await ForbiddenVisionCompatibility.CheckOrApply(config, runtimeRoot, face, false, ct);
-                    if (!File.Exists(Path.Combine(config.ComfyRoot, "custom_nodes", "skip_download_model")))
-                        preparation.Add("可选模型的受管理下载标记缺失。");
-                }
+                if (!await ForbiddenVisionCompatibility.IsPatchedAsync(config, face, ct))
+                    preparation.Add("Forbidden Vision 可应用下载管理补丁：" + face);
+                if (!File.Exists(Path.Combine(config.ComfyRoot, "custom_nodes", "skip_download_model")))
+                    preparation.Add("可选模型的受管理下载标记缺失。");
             }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
-            { preparation.Add("Forbidden Vision 下载管理需要准备：" + error.Message); }
         }
         if (!missing.Contains("torch") && manifest.Nodes.Any(node => node.Id is "nvidia-rtx-vsr-pro" or "DLSS5-Comfyui"))
         {
@@ -90,12 +85,22 @@ print(json.dumps([name for name in ('aiohttp', 'yaml', 'torch') if importlib.uti
         {
             // Check the same boundary as Installer before the user starts an install.
             // A complete external interpreter can still be connected without mutation.
-            try { _ = ComfyUpdateCoordinator.IndependentPythonDirectory(config); }
+            try { await ImportedPython.ValidateForWriteAsync(config, ct); }
             catch (InvalidOperationException ex)
             {
-                throw new InvalidOperationException("此导入环境需要补齐节点、依赖或安装准备。请选择 ComfyUI 目录内的独立 .venv、venv 或独立便携 Python，或先在原环境中手动补齐后重新检查。"
+                throw new InvalidOperationException("此导入环境需要补齐节点、依赖或安装准备。请选择此环境内的独立 .venv、venv、便携 Python 或秋叶整合包的专用 Python，或先在原环境中手动补齐后重新检查。"
                     + string.Join("；", preparation) + ex.Message, ex);
             }
+        }
+        if (config.ExternalEnvironmentMode == "repair")
+        {
+            try
+            {
+                foreach (var item in await ImportedPipHealth.CaptureAsync(config, ct))
+                    preparation.Add("原环境已有 Python 依赖问题，补齐后将按所选功能复核：" + item);
+            }
+            catch (CommandFailureException error)
+            { preparation.Add("当前无法记录修复前的 pip check，安装时将按备份核对：" + error.Message); }
         }
         return new(needsRepair, missing) { PreparationIssues = preparation.ToArray(), DependencyIssues = dependencies.Issues };
     }

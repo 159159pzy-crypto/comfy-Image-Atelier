@@ -273,6 +273,12 @@ internal sealed partial class LauncherState
         NotifySetup();
     }
 
+    internal string FindSetupPython(string root, string selected, bool explicitlySelected)
+    {
+        var previous = explicitlySelected || Inventory.SameImportSelection(Config.ComfyRoot, root) ? selected : "";
+        return Inventory.FindPython(root, previous, explicitlySelected);
+    }
+
     private LauncherConfig SetupConfiguration()
     {
         SynchronizeSetupVersion();
@@ -313,7 +319,7 @@ internal sealed partial class LauncherState
             draft.ComfyRoot = Inventory.NormalizeRoot(draft.ComfyRoot);
             if (Config.InstallPending && SamePath(Config.ComfyRoot, draft.ComfyRoot))
                 throw new InvalidOperationException("此目录的安装尚未完成，请选择安装完整环境以继续，或导入另一个环境。");
-            draft.Python = Inventory.FindPython(draft.ComfyRoot, draft.PythonExplicit ? draft.Python : "", draft.PythonExplicit);
+            draft.Python = FindSetupPython(draft.ComfyRoot, draft.Python, draft.PythonExplicit);
             draft.InstallRoot = "";
             draft.ExternalEnvironmentMode ??= "readOnly";
             draft.RuntimeRoot = draft.ReadOnlyConnection ? ExternalWorkbench.RuntimeRoot(Program.StateDir, draft.ComfyRoot)
@@ -365,7 +371,7 @@ internal sealed partial class LauncherState
             if (!fresh && !draft.HasIsolatedWorkbench) await WorkbenchDependencies.ValidateInterpreterAsync(draft, ct);
             var plan = await Task.Run(() => InstallationPlanner.Create(draft, Program.Runtime, Program.StateDir,
                 fresh, Program.Models, Program.ModelProfiles, Setup.OptionalModelIds), ct);
-            plan = await InstallationPlanner.ResolveStableAsync(plan, Program.Runtime, Program.StateDir, ct);
+            plan = await InstallationPlanner.ResolveStableAsync(plan, Program.Runtime, Program.StateDir, ct, newReview: true);
             plan = await InstallationDependencyRecovery.ReviewAsync(plan, Program.StateDir, ct);
             plan = await InstallationPlanner.PreparePlanAsync(plan, Program.Models, Program.ModelProfiles,
                 Path.Combine(Program.Assets, "probe_comfy.py"), ct);
@@ -382,7 +388,11 @@ internal sealed partial class LauncherState
                     setupImportNeedsRepair = import.NeedsRepair;
                     plan = plan with { DependencyReviewIssues = plan.DependencyReviewIssues.Concat(import.PreparationIssues).Distinct().ToArray() };
                     if (draft.ExternalEnvironmentMode == "repair" && import.NeedsRepair)
-                        plan = plan with { DependencyReviewIssues = plan.DependencyReviewIssues.Append(ExternalRepairBackup.Preview(plan)).ToArray() };
+                    {
+                        preflight = await ExternalRepairBackup.ReviewSpaceAsync(plan, preflight, ct);
+                        plan = plan with { DependencyReviewIssues = plan.DependencyReviewIssues
+                            .Concat(preflight.Issues.Where(issue => issue.Code == "repair_backup").Select(issue => issue.Message)).ToArray() };
+                    }
                     if (import.MissingCoreModules.Length > 0)
                         preflight = preflight with { Issues = preflight.Issues.Add(new("import_dependencies",
                             "核心依赖尚未安装完整（" + string.Join("、", import.MissingCoreModules) + "），将在安装环境阶段补齐。", false)) };
