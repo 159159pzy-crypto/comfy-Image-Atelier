@@ -11,8 +11,10 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -42,6 +44,11 @@ class BrowserComfy(FakeComfy):
         return {}
 
 
+def empty_motif_fixture(test):
+    test.empty_motif_library = True
+    return test
+
+
 @unittest.skipUnless(os.environ.get("ANIMA_BROWSER_TESTS") == "1", "set ANIMA_BROWSER_TESTS=1 for Chromium integration")
 class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -51,8 +58,12 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.gates = []
         self.requests = []
         self.comfy = BrowserComfy()
-        self.app = create_app(app_dir=APP_DIR, comfy=self.comfy, data_dir=self.root / "data",
-                              anima_tools_dir=_write_fake_tools(self.root))
+        test_method = getattr(self, self._testMethodName)
+        motif_pack = (patch("anima_webui.krea_motifs._read_defaults", return_value={})
+                      if getattr(test_method, "empty_motif_library", False) else nullcontext())
+        with motif_pack:
+            self.app = create_app(app_dir=APP_DIR, comfy=self.comfy, data_dir=self.root / "data",
+                                  anima_tools_dir=_write_fake_tools(self.root))
 
         @web.middleware
         async def gate_responses(request, handler):
@@ -211,6 +222,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.wait_for_function("resourceResolutionState.result !== null")
         return catalog
 
+    @empty_motif_fixture
     async def test_krea_cast_create_import_select_and_submit(self):
         await self.resource_fixture([])
         await self.switch_profile("krea2")
@@ -223,6 +235,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.keyboard.press("Escape")
         await self.page.locator("#kreaCastCreateMotif").click()
         await self.page.locator("#kreaMotifTitle").fill("车站")
+        await self.page.get_by_label("作者", exact=True).fill("春晓")
         await self.expect(self.page.locator("#kreaMotifSave")).to_be_disabled()
         body = self.page.locator("#kreaMotifText")
         await body.fill("On the platform .")
@@ -237,8 +250,10 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(pool_entry).to_be_focused()
         await pool_entry.click()
         await self.expect(self.page.locator("#kreaMotifList")).to_contain_text("车站")
+        await self.expect(self.page.locator("#kreaMotifList .motif-credit")).to_have_text("作者：春晓")
         edit = self.page.locator("#kreaMotifList article").filter(has_text="车站").get_by_role("button", name="编辑")
         await edit.click()
+        await self.expect(self.page.get_by_label("作者", exact=True)).to_have_value("春晓")
         await self.expect(body).to_have_value("On the platform {{cast}}.")
         await body.fill("At the station, {{cast}} waits for a train.")
         await self.page.locator("#kreaMotifSave").click()
@@ -319,6 +334,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#kreaCastAxes")).to_be_visible()
         self.assertEqual(await self.page.evaluate("readSettings().krea_cast.version"), 2)
 
+    @empty_motif_fixture
     async def test_motif_import_from_empty_card_validates_the_current_content(self):
         await self.switch_profile("moss_image")
         page = self.page
@@ -395,6 +411,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await page.locator("#openKreaMotifs").click()
         await self.expect(page.locator("#kreaMotifList")).to_contain_text("候车厅")
 
+    @empty_motif_fixture
     async def test_motif_drawer_in_krea_and_moss_random_workbenches(self):
         motifs = [{"title": f"车站 {i:02}", "text": f"Platform {i} at dawn.", "groups": ["海边" if i == 0 else f"车站分组 {i}"]}
                   for i in range(35)]
@@ -496,6 +513,199 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
                     await page.keyboard.press("Escape")
                 await self.expect(drawer).to_be_hidden()
                 await self.expect(opener).to_be_focused()
+
+    async def test_default_motif_folder_navigation(self):
+        await self.switch_profile("krea2")
+        page = self.page
+        await page.locator("#openKreaMotifs").click()
+        tree = page.get_by_role("tree", name="母题目录")
+        status = page.locator("#kreaMotifListStatus")
+        await self.expect(tree.get_by_role("treeitem")).to_have_count(3)
+        await self.expect(status).to_contain_text("114 条匹配")
+        dawn = tree.get_by_role("treeitem", name="晨曦光", exact=True)
+        await dawn.focus()
+        await dawn.press("ArrowRight")
+        await self.expect(dawn).to_have_attribute("aria-expanded", "true")
+        await dawn.press("Enter")
+        await self.expect(status).to_contain_text("80 条匹配")
+        await tree.get_by_role("button", name="装置与展陈", exact=True).click()
+        await self.expect(status).to_contain_text("24 条匹配")
+        dawn_child = tree.get_by_role("treeitem", name="装置与展陈", exact=True)
+        await dawn_child.press("ArrowLeft")
+        await self.expect(dawn).to_be_focused()
+        await dawn.press("ArrowLeft")
+        await self.expect(dawn).to_have_attribute("aria-expanded", "false")
+        await page.set_viewport_size({"width": 390, "height": 844})
+        toggle = page.locator("#kreaMotifToggleGroups")
+        await toggle.click()
+        await tree.get_by_role("button", name="展开白垩光").click()
+        await self.expect(toggle).to_have_attribute("aria-expanded", "true")
+        await tree.get_by_role("button", name="白垩光", exact=True).click()
+        await self.expect(status).to_contain_text("34 条匹配")
+        await self.expect(toggle).to_be_focused()
+        await toggle.click()
+        await tree.get_by_role("button", name="装置与展陈", exact=True).click()
+        await self.expect(toggle).to_have_attribute("aria-expanded", "false")
+        await self.expect(status).to_contain_text("23 条匹配")
+        await self.expect(page.locator("#kreaMotifList .motif-categories").first).to_contain_text("白垩光")
+        await page.locator("#kreaMotifNone").click()
+        await page.locator("#kreaMotifSelectMatches").click()
+        await self.expect(page.locator("#kreaMotifSelectionLabel")).to_contain_text("23 项")
+
+    @empty_motif_fixture
+    async def test_manage_motif_folder_paths_and_recursive_removal(self):
+        store = self.app[MANAGER_KEY].krea_motifs
+        first = await store.save_group({"name": "第一册"})
+        second = await store.save_group({"name": "第二册"})
+        page = self.page
+        await self.switch_profile("krea2")
+        await page.locator("#openKreaMotifs").click()
+        await page.locator("#kreaMotifGroups").click()
+        editor = page.locator("#kreaMotifGroupDialog")
+        parent = editor.get_by_label("上级目录")
+        name = editor.get_by_label("分组名称")
+        group = editor.get_by_label("分组", exact=True)
+        save = editor.get_by_role("button", name="保存")
+
+        async def save_group():
+            async with page.expect_response(lambda response: response.request.method == "GET"
+                                            and response.url.endswith("/api/krea-motifs")):
+                await save.click()
+            await self.expect(editor).to_be_hidden()
+
+        await name.fill("海岸")
+        await parent.select_option(first["id"])
+        await save_group()
+        coast = next(g for g in store.list()["groups"] if g["name"] == "海岸")
+        child = await store.save_group({"name": "远景", "parentId": coast["id"]})
+        item = await store.save_item({"title": "海上明月", "text": "Moonlight on the water.",
+                                      "group_ids": [coast["id"], child["id"], first["id"]]})
+        await page.locator("#kreaMotifsDialog").press("Escape")
+        async with page.expect_response(lambda r: r.url.endswith("/api/krea-motifs")):
+            await page.locator("#openKreaMotifs").click()
+        await page.locator("#kreaMotifGroups").click()
+        await group.select_option(label="第一册 / 海岸")
+        await self.expect(parent.locator(f'option[value="{child["id"]}"]')).to_have_count(0)
+        await self.expect(parent.locator(f'option[value="{coast["id"]}"]')).to_have_count(0)
+        await name.fill("海景")
+        await parent.select_option(second["id"])
+        await save_group()
+        await page.locator("#kreaMotifList").get_by_role("button", name="编辑").click()
+        checks = page.locator("#kreaMotifGroupChecks")
+        await self.expect(checks.get_by_label("第二册 / 海景 / 远景", exact=True)).to_be_checked()
+        await self.expect(checks.get_by_label("第二册 / 海景", exact=True)).to_be_checked()
+        await page.locator("#kreaMotifEditor").press("Escape")
+        await page.locator("#kreaMotifGroups").click()
+        await group.select_option(label="第二册 / 海景")
+        messages = []
+
+        async def confirm(dialog):
+            messages.append(dialog.message)
+            await dialog.accept()
+
+        page.once("dialog", confirm)
+        async with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/api/krea-motifs")):
+            await editor.get_by_role("button", name="删除分组").click()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("2 个文件夹", messages[0])
+        self.assertIn("1 条母题", messages[0])
+        self.assertIn("保留母题正文", messages[0])
+        retained = store.list()["items"][0]
+        self.assertEqual((retained["id"], retained["text"], retained["group_ids"]), (item["id"], item["text"], [first["id"]]))
+        await self.expect(page.locator("#kreaMotifList")).to_contain_text("海上明月")
+
+    async def test_default_motif_covers_credits_and_category_search(self):
+        store = self.app[MANAGER_KEY].krea_motifs
+        library = store.list()
+        authored = [item for item in library["items"] if item["author"] == "辞雪沐春"]
+        self.assertEqual(len(authored), 114)
+        self.assertFalse(any(item["adapted"] for item in authored))
+        original = authored[0]
+        for alternate in authored:
+            with Image.open(store.cover_path(alternate["cover_url"].rsplit("/", 1)[1])) as image:
+                if image.height > image.width:
+                    break
+        else:
+            self.fail("Expected a portrait cover in the defaults")
+        broken = next(item for item in authored if item["id"] not in {original["id"], alternate["id"]})
+        group_name = next(g["name"] for g in library["groups"] if g["id"] == original["group_ids"][0])
+        custom = await store.save_item({"title": "候船室习作", "text": "A ferry terminal.", "author": "岸青", "adapted": True})
+        await self.page.route("**" + broken["cover_url"], lambda route: route.fulfill(status=404))
+        await self.switch_profile("krea2")
+        await self.page.locator("#openKreaMotifs").click()
+        search = self.page.locator("#kreaMotifSearch")
+        results = self.page.locator("#kreaMotifList")
+        await search.fill(original["author"])
+        await self.expect(results.get_by_role("checkbox")).to_have_count(32)
+        await self.expect(self.page.locator("#kreaMotifListStatus")).to_contain_text(f"{len(authored)} 条匹配")
+        await search.fill(group_name)
+        await self.expect(results.locator(".motif-categories").first).to_contain_text(group_name)
+        await search.fill(original["title"])
+        row = results.locator("article").filter(has=self.page.get_by_role("checkbox", name=original["title"], exact=True))
+        await self.expect(row.locator(".motif-credit")).to_have_text("作者：辞雪沐春")
+        cover = row.get_by_role("img")
+        await self.expect(cover).to_have_attribute("loading", "lazy")
+        await self.expect(cover).to_have_attribute("src", original["cover_url"])
+        await self.expect(cover).to_have_js_property("complete", True)
+        self.assertGreater(await cover.evaluate("e => e.naturalWidth"), 0)
+        editor = self.page.locator("#kreaMotifEditor")
+        preview = editor.locator("#kreaMotifEditorCover img")
+        thumbnail = await cover.bounding_box()
+        self.assertAlmostEqual(thumbnail["width"], 180, delta=1)
+        self.assertAlmostEqual(thumbnail["width"] / thumbnail["height"],
+                               await cover.evaluate("e => e.naturalWidth / e.naturalHeight"), delta=0.02)
+        await row.get_by_role("button", name="编辑").click()
+        await self.expect(preview).to_have_attribute("src", original["cover_url"])
+        await preview.evaluate("e => e.decode()")
+        large = await preview.bounding_box()
+        self.assertGreater(max(large["width"], large["height"]), max(thumbnail["width"], thumbnail["height"]))
+        await self.page.keyboard.press("Escape")
+        await self.expect(preview).to_have_count(0)
+        await self.page.set_viewport_size({"width": 390, "height": 844})
+        await self.expect(cover).to_be_in_viewport()
+        self.assertEqual(await cover.evaluate("e => getComputedStyle(e).objectFit"), "contain")
+        self.assertAlmostEqual((await cover.bounding_box())["width"], 112, delta=1)
+        self.assertTrue(await row.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
+        await self.expect(row.get_by_role("button", name="编辑")).to_be_visible()
+        await search.fill(alternate["title"])
+        portrait = results.get_by_role("img")
+        await portrait.evaluate("e => e.decode()")
+        portrait_box = await portrait.bounding_box()
+        self.assertGreater(portrait_box["height"], portrait_box["width"])
+        self.assertLessEqual(portrait_box["height"], 100)
+        await results.get_by_role("button", name="编辑").click()
+        await self.expect(preview).to_have_attribute("src", alternate["cover_url"])
+        await preview.evaluate("e => e.decode()")
+        await self.expect(preview).to_be_in_viewport()
+        self.assertEqual(await preview.evaluate("e => getComputedStyle(e).objectFit"), "contain")
+        mobile_preview = await preview.bounding_box()
+        self.assertLessEqual(mobile_preview["height"], 250)
+        natural_ratio = await preview.evaluate("e => e.naturalWidth / e.naturalHeight")
+        self.assertAlmostEqual(mobile_preview["width"] / mobile_preview["height"], natural_ratio, delta=0.02)
+        await self.expect(editor.get_by_role("button", name="保存母题")).to_be_in_viewport()
+        await self.expect(self.page.get_by_label("作者", exact=True)).to_have_value(alternate["author"])
+        await self.expect(self.page.locator("#kreaMotifText")).to_have_value(alternate["text"])
+        await self.page.locator("#kreaMotifText").scroll_into_view_if_needed()
+        await self.expect(self.page.locator("#kreaMotifText")).to_be_in_viewport()
+        await self.page.get_by_text("来源图片", exact=True).click()
+        await self.expect(self.page.locator("#kreaMotifSourceFiles li")).to_have_text(alternate["sources"])
+        await self.page.keyboard.press("Escape")
+        for item in (broken, custom):
+            await search.fill(item["title"])
+            await self.expect(results.get_by_role("checkbox", name=item["title"], exact=True)).to_be_visible()
+            await self.expect(results.get_by_role("img")).to_have_count(0)
+            await results.get_by_role("button", name="编辑").click()
+            await self.expect(editor).to_be_visible()
+            await self.expect(preview).to_have_count(0)
+            await self.page.keyboard.press("Escape")
+        await self.page.locator("#kreaMotifCreate").click()
+        await self.expect(editor).to_be_visible()
+        await self.expect(preview).to_have_count(0)
+        await self.page.keyboard.press("Escape")
+        await search.fill(custom["author"])
+        await self.expect(results.get_by_role("checkbox")).to_have_count(1)
+        await self.expect(results.locator(".krea-prompt-body")).to_have_text(custom["text"])
+        await self.expect(results.locator(".motif-credit")).to_have_text("适龄改编 · 原作：岸青")
 
     async def test_legacy_draw_controls_stay_removed_across_all_pool_views(self):
         item = await self.app[MANAGER_KEY].prompt_pools.create_item("krea2", "A blue teapot on a wooden table.")

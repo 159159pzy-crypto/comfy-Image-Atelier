@@ -2,12 +2,14 @@ import asyncio
 import json
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
+from PIL import Image
 
-from anima_webui.krea_motifs import KreaMotifStore
+from anima_webui.krea_motifs import DEFAULTS_DIR, KreaMotifStore
 from anima_webui.persistence import StorageReadOnlyError
 from anima_webui.server import create_app
 
@@ -20,6 +22,7 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.temp.name) / "data"
+        self.enterContext(patch("anima_webui.krea_motifs._read_defaults", return_value={}))
         self.client = TestClient(TestServer(create_app(app_dir=APP_DIR, data_dir=self.data_dir)))
         await self.client.start_server()
 
@@ -77,8 +80,44 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call("GET"))["items"], [created])
         await self.call("PATCH", "/items/" + created["id"], {"text": "{{not_known}}"}, 400)
 
+    async def test_nested_folders_move_sibling_validation_and_recursive_delete_preserves_items(self):
+        async def folder(name, parent=None):
+            return (await self.call("POST", "/groups", {"name": name, "parentId": parent}, 201))["id"]
+        first, second = await folder("晨曦光"), await folder("白垩光")
+        lake = await folder("自然", first)
+        other = await folder("自然", second)
+        leaf = await folder("湖泊", lake)
+        await self.call("POST", "/groups", {"name": "自然", "parentId": first}, 400)
+        await self.call("POST", "/groups", {"name": "陌生", "parentId": "missing"}, 400)
+        await self.call("PATCH", "/groups/" + first, {"parentId": leaf}, 400)
+        await self.call("PATCH", "/groups/" + first, {"parentId": first}, 400)
+        await self.call("PATCH", "/groups/" + other, {"parentId": first}, 400)
+        made = await self.call("POST", "/items", {"title": "湖", "text": "A lake.", "group_ids": [leaf, second]}, 201)
+        moved = await self.call("PATCH", "/groups/" + other, {"name": "另一个湖", "parentId": lake})
+        self.assertEqual(moved["parentId"], lake)
+        saved = await self.call("PATCH", "/groups/" + leaf, {"name": "原野"})
+        self.assertEqual(saved["parentId"], lake)
+        result = await self.call("DELETE", "/groups/" + first)
+        self.assertEqual(set(result["deletedGroupIds"]), {first, lake, leaf, other})
+        library = await self.call("GET")
+        self.assertEqual(library["groups"], [{"id": second, "name": "白垩光", "parentId": None}])
+        self.assertEqual(library["items"], [{**made, "group_ids": [second]}])
+        self.assertEqual(KreaMotifStore(self.data_dir / "krea_motifs.json").list(), library)
+
+    async def test_flat_import_resolves_only_root_names_and_counts_all_folders(self):
+        parent = (await self.call("POST", "/groups", {"name": "系列"}, 201))["id"]
+        child = await self.call("POST", "/groups", {"name": "自然", "parentId": parent}, 201)
+        body = {"format": "csv", "content": "title,text,groups\n湖泊,A lake.,自然\n"}
+        with patch("anima_webui.krea_motifs.MAX_GROUPS", 2):
+            preview = await self.call("POST", "/import/preview", body)
+            self.assertFalse(preview["valid"])
+        result = await self.call("POST", "/import", body)
+        assigned = result["items"][0]["group_ids"][0]
+        self.assertNotEqual(assigned, child["id"])
+        self.assertIn({"id": assigned, "name": "自然", "parentId": None}, result["groups"])
+
     async def test_quoted_csv_and_replace_keep_ids_and_other_groups(self):
-        csv_content = 'title,text,weight,groups,favorite\r\n图书馆,"Window light, warm.\n{{cast}} reads.",8,夜景|镜头,true\r\n'
+        csv_content = 'title,text,weight,groups,favorite,author,adapted\r\n图书馆,"Window light, warm.\n{{cast}} reads.",8,夜景|镜头,true,辞雪沐春,true\r\n'
         body = {"format": "csv", "mode": "append", "content": csv_content}
         preview = await self.call("POST", "/import/preview", body)
         self.assertTrue(preview["valid"], preview)
@@ -90,11 +129,19 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["group_ids"], [r["id"] for r in saved["groups"]])
         self.assertEqual(first["weight"], 8)
         self.assertTrue(first["favorite"])
+        self.assertEqual(first["author"], "辞雪沐春")
+        self.assertTrue(first["adapted"])
+        self.assertEqual((await self.call("GET", "?q=辞雪沐春"))["items"], [first])
         self.assertEqual((await self.call("POST", "/import", body))["imported_ids"], [])
         await self.call("POST", "/items", {"title": "其他", "text": "The city park."}, 201)
         replaced = await self.call("POST", "/import", {**body, "mode": "replace"})
         self.assertEqual(replaced["items"], [first])
         self.assertEqual(KreaMotifStore(self.data_dir / "krea_motifs.json").list()["groups"], saved["groups"])
+        old_format = json.dumps([{"title": first["title"], "text": first["text"]}])
+        legacy = await self.call("POST", "/import", {"format": "json", "mode": "replace", "content": old_format})
+        self.assertEqual(legacy["items"][0]["id"], first["id"])
+        self.assertEqual(legacy["items"][0]["author"], "辞雪沐春")
+        self.assertTrue(legacy["items"][0]["adapted"])
 
     async def test_template_files_are_valid_and_do_not_change_old_pool(self):
         initial = await self.client.post("/api/prompt-pools/items", json={"model_profile": "krea2", "text": "Legacy prompt"})
@@ -115,7 +162,7 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
 
 class KreaMotifStoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_and_failed_writes_preserve_memory_disk_and_ids(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory() as temp, patch("anima_webui.krea_motifs._read_defaults", return_value={}):
             path = Path(temp) / "motifs.json"
             store = KreaMotifStore(path)
             await asyncio.gather(*(store.save_item({"title": str(i), "text": f"Scene {i}"}) for i in range(10)))
@@ -146,3 +193,181 @@ class KreaMotifStoreTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(StorageReadOnlyError):
                 await store.save_group({"name": "new"})
             self.assertEqual(path.read_bytes(), data)
+
+
+class BundledMotifTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = root / "krea_motifs.json"
+        self.bundle = root / "bundle"
+        (self.bundle / "covers").mkdir(parents=True)
+        self.enterContext(patch("anima_webui.krea_motifs.DEFAULTS_DIR", self.bundle))
+        self.rows = [
+            {"id": "study_one", "title": "清晨", "text": "Early sunlight on a quiet river.", "author": "辞雪沐春",
+             "adapted": False, "groups": ["晨曦光", "河岸"], "sources": ["001.png"], "cover": "study_one.webp"},
+            {"id": "study_two", "title": "傍晚", "text": "Evening mist over a quiet river.", "author": "辞雪沐春",
+             "adapted": True, "groups": ["白垩光", "河岸"], "sources": ["002.png", "003.png"], "cover": "study_two.webp",
+             "source_note": "原文件只保存了预设名。"},
+        ]
+        self.manifest = self.bundle / "motifs.json"
+        self.manifest.write_text(json.dumps({"version": 1, "items": self.rows}), encoding="utf-8")
+        for row in self.rows:
+            Image.new("RGB", (4, 3), "blue").save(self.bundle / "covers" / row["cover"])
+
+    async def test_old_library_merges_once_preserving_ids_edits_favorites_and_deletions(self):
+        legacy = {"version": 1, "groups": [{"id": "user_group", "name": "河岸"}], "items": [
+            {"id": "user_entry", "title": "旧作", "text": "An original landscape.", "group_ids": ["user_group"], "favorite": True},
+        ]}
+        self.path.write_text(json.dumps(legacy), encoding="utf-8")
+        store = KreaMotifStore(self.path)
+        items = store.list()["items"]
+        self.assertEqual([r["id"] for r in items], ["user_entry", "study_one", "study_two"])
+        self.assertTrue(items[0]["favorite"])
+        self.assertIn("user_group", items[1]["group_ids"])
+        self.assertEqual(json.loads(self.path.with_suffix(".json.v1.bak").read_text()), legacy)
+        await store.save_item({"author": "编辑者", "text": "Edited scene.", "favorite": True}, "study_one")
+        await store.delete_item("study_two")
+        before = self.path.read_bytes()
+        restored = KreaMotifStore(self.path)
+        self.assertEqual(restored.list(), store.list())
+        self.assertEqual(restored.list("编辑者")["items"][0]["text"], "Edited scene.")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual([r["id"] for r in restored.list()["items"]], ["user_entry", "study_one"])
+
+    async def test_cover_and_read_only_provenance_through_http(self):
+        async with TestClient(TestServer(create_app(app_dir=APP_DIR, data_dir=self.path.parent))) as client:
+            response = await client.get(ROUTE, params={"q": "辞雪沐春"})
+            library = await response.json()
+            self.assertEqual(library["count"], 2)
+            item = library["items"][1]
+            self.assertEqual(item["sources"], self.rows[1]["sources"])
+            self.assertTrue(item["adapted"])
+            self.assertEqual(item["source_note"], self.rows[1]["source_note"])
+            cover = await client.get(item["cover_url"])
+            self.assertEqual(cover.status, 200)
+            self.assertEqual(cover.content_type, "image/webp")
+            self.assertEqual(await cover.read(), (self.bundle / "covers/study_two.webp").read_bytes())
+            (self.bundle / "covers/unlisted.webp").write_bytes(b"not public")
+            for filename in ("unlisted.webp", "study_two.png", "motifs.json"):
+                self.assertEqual((await client.get(ROUTE + "/covers/" + filename)).status, 404)
+            for changes in ({"sources": ["injected.png"]}, {"cover_url": "local.json"}, {"author": "x" * 101},
+                            {"author": "two\nlines"}, {"adapted": "false"}):
+                response = await client.patch(ROUTE + "/items/study_two", json=changes)
+                self.assertEqual(response.status, 400, await response.text())
+            response = await client.patch(ROUTE + "/items/study_two", json={"favorite": True})
+            self.assertEqual(await response.json(), {**item, "favorite": True})
+
+    async def test_v2_upgrade_retires_only_listed_ids_and_respects_edits_and_folder_choices(self):
+        first_id, second_id = "cisnow_dawn_1abe52e57e27", "cisnow_dawn_88e951eff604"
+        retired = ("cisnow_chalk_ceramic_archive", "cisnow_chalk_pearl_stage", "cisnow_chalk_glass_score")
+        defaults = []
+        for key, title, base in [(first_id, "展墙上化作纸鸟的影子", self.rows[0]),
+                                 (second_id, "闭馆天文馆的穹顶星图", self.rows[1])]:
+            entry = {**base, "id": key, "title": title, "cover": key + ".webp",
+                     "group_paths": [["晨曦光", "河岸"], ["晨曦光", "建筑"], ["晨曦光", "森林"]]}
+            entry.pop("groups")
+            Image.new("RGB", (4, 3), "blue").save(self.bundle / "covers" / entry["cover"])
+            defaults.append(entry)
+        self.manifest.write_text(json.dumps({"version": 2, "items": defaults}), encoding="utf-8")
+        def legacy_id(name):
+            return f"motif_group_{uuid.uuid5(uuid.NAMESPACE_URL, 'krea-default-group:' + name.casefold()).hex}"
+        series, river, buildings, forest = map(legacy_id, ("晨曦光", "河岸", "建筑", "森林"))
+        groups = [{"id": key, "name": name} for key, name in [
+            (series, "我的系列"), (river, "河岸"), (buildings, "建筑"), (forest, "我的林地"), ("user_group", "手动"),
+        ]]
+        first = {"id": first_id, "title": "豆包与展墙上的影子", "text": "Edited text.", "favorite": True,
+                 "weight": 8, "author": "编辑", "group_ids": [series, river, buildings, forest, "user_group"]}
+        second = {"id": second_id, "title": "个人新标题", "text": "Personal scene.", "group_ids": [series, buildings]}
+        custom = {"id": "user_adapted", "adapted": True, "title": "个人改编", "text": "A bridge.",
+                  "group_ids": [river]}
+        old = {"version": 2, "items": [first, second, custom, *[
+            {"id": key, "title": key, "text": "Old scene " + key} for key in retired]],
+               "groups": groups, "applied_defaults": [*retired, first_id, second_id, "previously_deleted"]}
+        original = json.dumps(old).encode()
+        self.path.write_bytes(original)
+        store = KreaMotifStore(self.path)
+        self.assertFalse(store.load_warnings, store.load_warnings)
+        self.assertEqual(self.path.with_suffix(".json.v2.bak").read_bytes(), original)
+        items = {r["id"]: r for r in store.resolve_records()}
+        self.assertEqual(set(items), {first_id, second_id, "user_adapted"})
+        self.assertEqual(items[first_id]["title"], defaults[0]["title"])
+        self.assertEqual([items[first_id][k] for k in ("text", "favorite", "weight", "author")],
+                         [first[k] for k in ("text", "favorite", "weight", "author")])
+        self.assertEqual(items[second_id]["title"], second["title"])
+        by_name = {(g["parentId"], g["name"]): g["id"] for g in store.list()["groups"]}
+        river_leaf, building_leaf = by_name[(series, "河岸")], by_name[(series, "建筑")]
+        self.assertEqual(set(items[first_id]["group_ids"]), {"user_group", forest, river_leaf, building_leaf})
+        self.assertEqual(items[second_id]["group_ids"], [building_leaf])
+        self.assertEqual(items["user_adapted"]["group_ids"], [river])
+        self.assertEqual(by_name[(None, "我的系列")], series)
+        self.assertEqual(by_name[(None, "河岸")], river)
+        self.assertNotIn((None, "建筑"), by_name)
+        self.assertNotIn((series, "森林"), by_name)
+        saved = self.path.read_bytes()
+        self.assertFalse(set(json.loads(saved)["applied_defaults"]).intersection(retired))
+        self.assertEqual(KreaMotifStore(self.path).list(), store.list())
+        self.assertEqual(self.path.read_bytes(), saved)
+        self.assertTrue(all(store.cover_path(key + ".webp") is None for key in retired))
+
+    async def test_bad_bundle_and_capacity_limits_leave_existing_library_intact(self):
+        legacy = {"version": 1, "groups": [], "items": [
+            {"id": "user_entry", "title": "旧作", "text": "A single bridge."}
+        ]}
+        original = json.dumps(legacy).encode()
+        self.path.write_bytes(original)
+        with patch("anima_webui.krea_motifs.MAX_PROMPTS", 2):
+            store = KreaMotifStore(self.path)
+        self.assertTrue(store.load_warnings)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(store.list()["count"], 1)
+        self.rows[1]["sources"] = ["../private.png"]
+        self.manifest.write_text(json.dumps({"version": 1, "items": self.rows}), encoding="utf-8")
+        store = KreaMotifStore(self.path)
+        self.assertTrue(store.load_warnings)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(store.list()["count"], 1)
+
+    async def test_v2_folders_preowned_by_user_keep_direct_memberships(self):
+        row = {**self.rows[0], "group_paths": [["晨曦光", "河岸"]]}
+        row.pop("groups")
+        self.manifest.write_text(json.dumps({"version": 2, "items": [row]}), encoding="utf-8")
+        groups = [{"id": "my-series", "name": "晨曦光"}, {"id": "my-river", "name": "河岸"}]
+        old = {"version": 2, "applied_defaults": [row["id"]], "groups": groups,
+               "items": [{"id": row["id"], "title": row["title"], "text": row["text"],
+                          "group_ids": ["my-series", "my-river"]}]}
+        self.path.write_text(json.dumps(old), encoding="utf-8")
+        store = KreaMotifStore(self.path)
+        listing = store.list()
+        leaf = next(g for g in listing["groups"] if g["parentId"] == "my-series")["id"]
+        self.assertEqual(listing["items"][0]["group_ids"], ["my-series", "my-river", leaf])
+
+    async def test_failed_migration_write_preserves_original_and_retries(self):
+        original = b'{"version":1,"items":[],"groups":[]}'
+        self.path.write_bytes(original)
+        with patch.object(KreaMotifStore, "_write", side_effect=OSError("full disk")):
+            store = KreaMotifStore(self.path)
+        self.assertTrue(store.load_warnings)
+        self.assertEqual(store.list()["count"], 0)
+        self.assertEqual(self.path.read_bytes(), original)
+        await store.save_item({"title": "我的母题", "text": "A new scene."})
+        self.assertLess(json.loads(self.path.read_bytes())["version"], 3)
+        self.assertEqual(KreaMotifStore(self.path).list()["count"], 3)
+
+    async def test_real_package_covers_and_author_search(self):
+        with patch("anima_webui.krea_motifs.DEFAULTS_DIR", DEFAULTS_DIR):
+            store = KreaMotifStore(self.path)
+        self.assertFalse(store.load_warnings, store.load_warnings)
+        items = store.list("辞雪沐春")["items"]
+        self.assertEqual(len(items), 114)
+        self.assertEqual({i["author"] for i in items}, {"辞雪沐春"})
+        groups = {g["id"]: g for g in store.list()["groups"]}
+        self.assertEqual({g["name"] for g in groups.values() if g["parentId"] is None}, {"晨曦光", "白垩光"})
+        self.assertEqual(len(groups), 16)
+        self.assertEqual(sum(len(item["sources"]) for item in items), 120)
+        for item in items:
+            self.assertTrue(item["group_ids"])
+            self.assertTrue(all(groups[g]["parentId"] is not None for g in item["group_ids"]))
+            self.assertTrue(item["sources"])
+            with Image.open(store.cover_path(item["cover_url"].rsplit("/", 1)[-1])) as cover:
+                self.assertEqual(cover.format, "WEBP")
+                cover.verify()

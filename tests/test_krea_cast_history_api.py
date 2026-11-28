@@ -15,7 +15,7 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
             "character_data.js": [{"name": name, "gender": "1girl"} for name in ("June", "Iris", "River", "Anne")],
             "clothing_data.js": [{"id": name, "name": name, "tags": name}
                                  for name in ("blue coat", "red jacket", "gold dress", "green vest")],
-        }):
+        }), patch("anima_webui.krea_motifs._read_defaults", return_value={}):
             await self.fixture.asyncSetUp()
         self.addAsyncCleanup(self.fixture.asyncTearDown)
         self.client = self.fixture.client

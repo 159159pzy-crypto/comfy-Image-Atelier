@@ -39,12 +39,13 @@ try {
         'anima_webui/_vendor/sd_prompt_reader/LICENSE', 'anima_webui/_vendor/sd_prompt_reader/UPSTREAM.txt')
     if ($sourceKind -eq 'git-checkout') {
         $files += @(& git -C $repo -c core.quotePath=false ls-files --cached --others --exclude-standard -- anima_webui static templates) |
-            Where-Object { $_ -match '\.(py|json|js|css|html)$' }
+            Where-Object { $_ -match '\.(py|json|js|css|html)$' -or $_ -match '^anima_webui/krea_defaults/covers/[^/]+\.webp$' }
         if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate application files.' }
     } else {
         foreach ($folder in @('anima_webui', 'static', 'templates')) {
             $files += Get-ChildItem -LiteralPath (Join-Path $repo $folder) -File -Recurse |
-                Where-Object { $_.Extension -in '.py', '.json', '.js', '.css', '.html' -and $_.FullName -notmatch '__pycache__' } |
+                Where-Object { ($_.Extension -in '.py', '.json', '.js', '.css', '.html' -and $_.FullName -notmatch '__pycache__') -or
+                    ($_.Extension -eq '.webp' -and $_.DirectoryName -eq (Join-Path $repo 'anima_webui\krea_defaults\covers')) } |
                 ForEach-Object { $_.FullName.Substring($repo.Length + 1) }
         }
     }

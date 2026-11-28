@@ -14,7 +14,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261127-motif-forms">
+  <link rel="stylesheet" href="/static/styles.css?v=20261127-motif-folders">
   <link rel="stylesheet" href="/static/single-layout.css?v=20261127-prompt-layout">
   <link rel="stylesheet" href="/static/moss-layout.css?v=20261127-model-spacing">
   <link rel="stylesheet" href="/static/single-details.css?v=20261024-motion">
@@ -475,7 +475,7 @@
       <button class="icon-button dark" type="button" data-motif-close="kreaMotifsDialog" title="关闭" aria-label="关闭母题池">×</button>
     </header>
     <div class="pool-toolbar">
-      <label class="search-field"><span aria-hidden="true">⌕</span><input id="kreaMotifSearch" type="search" aria-label="搜索母题" placeholder="搜索标题或正文" autofocus></label>
+      <label class="search-field"><span aria-hidden="true">⌕</span><input id="kreaMotifSearch" type="search" aria-label="搜索母题" placeholder="搜索标题、作者、分组或正文" autofocus></label>
       <button id="kreaMotifToggleGroups" class="button ghost compact pool-sidebar-toggle" type="button" aria-controls="kreaMotifSidebar" aria-expanded="false">分组</button>
       <label class="compact-check"><input id="kreaMotifFavOnly" type="checkbox">仅收藏</label>
       <label class="compact-check"><input id="kreaMotifSelectedOnly" type="checkbox">仅看已选</label>
@@ -495,7 +495,7 @@
       <nav id="kreaMotifSidebar" class="pool-sidebar" aria-label="母题分组">
         <section class="facet-section">
           <div class="facet-heading"><h3>分组</h3><button id="kreaMotifGroups" type="button" class="button ghost compact">管理分组</button></div>
-          <div id="kreaMotifGroupFilter"></div>
+          <div id="kreaMotifGroupFilter" class="favorite-tree motif-folder-tree" role="tree" aria-label="母题目录"></div>
         </section>
       </nav>
       <section class="pool-results"><div id="kreaMotifList" class="pool-grid krea-motifs-list"></div></section>
@@ -518,6 +518,12 @@
       </header>
       <div class="motif-form-body">
         <label class="field"><span>标题 <small class="motif-required" aria-hidden="true">必填</small></span><input id="kreaMotifTitle" required maxlength="200" placeholder="为母题起个名字" autofocus></label>
+        <label class="field"><span id="kreaMotifAuthorLabel">作者</span><input id="kreaMotifAuthor" type="text" maxlength="100" placeholder="填写署名（可选）"></label>
+        <div id="kreaMotifEditorCover" class="motif-editor-cover"></div>
+        <details id="kreaMotifSources" class="krea-motif-help" hidden>
+          <summary>来源图片</summary>
+          <ul id="kreaMotifSourceFiles"></ul><p id="kreaMotifSourceNote"></p>
+        </details>
         <div class="motif-text-section">
           <label class="field"><span>母题正文 <small class="motif-required" aria-hidden="true">必填</small></span><textarea id="kreaMotifText" rows="7" required maxlength="20000" placeholder="清晨的车站笼在薄雾里。{{cast}} 平视构图，暖光从候车厅窗户斜照进来。"></textarea></label>
           <details class="krea-motif-help" open>
@@ -548,8 +554,9 @@
         <button type="button" class="icon-button dark" aria-label="关闭分组管理" data-motif-close="kreaMotifGroupDialog">×</button>
       </header>
       <div class="motif-form-body">
-        <label class="field"><span>分组</span><select id="kreaMotifGroupSelect" autofocus></select></label>
+        <label class="field"><span id="kreaMotifGroupSelectLabel">分组</span><select id="kreaMotifGroupSelect" aria-labelledby="kreaMotifGroupSelectLabel" autofocus></select></label>
         <label class="field"><span>分组名称</span><input id="kreaMotifGroupName" maxlength="100" placeholder="输入分组名称" required></label>
+        <label class="field"><span id="kreaMotifGroupParentLabel">上级目录</span><select id="kreaMotifGroupParent" aria-labelledby="kreaMotifGroupParentLabel"></select></label>
         <p id="kreaMotifGroupStatus" class="field-error" role="alert"></p>
       </div>
       <footer class="motif-form-footer">
@@ -1048,7 +1055,7 @@
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
   <script src="/static/single-details.js?v=20261127-moss" defer></script>
   <script src="/static/krea-pool.js?v=20261127-moss" defer></script>
-  <script src="/static/krea-cast.js?v=20261127-motif-forms" defer></script>
+  <script src="/static/krea-cast.js?v=20261127-motif-folders" defer></script>
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filters.js?v=20261115-filter-window" defer></script>

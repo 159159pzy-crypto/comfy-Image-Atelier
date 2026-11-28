@@ -134,7 +134,8 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         motif = (await created.json())["id"]
         cards = await self.generate("/api/batches", {"model_profile": "moss_image", "count": 1,
                                     "prompt_source": "krea_cards", "krea_cast": {"character_mode": "off",
-                                    "clothing_mode": "off", "motif_mode": "pool"}})
+                                    "clothing_mode": "off", "motif_mode": "pool",
+                                    "motif_pool": {"mode": "include", "ids": [motif]}}})
         self.assertEqual(cards["resolved_selection"]["krea_cast"][0]["motif"]["id"], motif)
         await self.client.delete(f"/api/krea-motifs/items/{motif}")
         path = f"/api/history/{cards['id']}"

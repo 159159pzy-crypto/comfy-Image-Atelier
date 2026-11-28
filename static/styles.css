@@ -1510,9 +1510,30 @@ dialog.pool-drawer[open] { transform: none; }
 .krea-motifs-list { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
 .krea-motifs-list .krea-prompt-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
 .krea-motifs-list .krea-prompt-tools { display: flex; justify-content: flex-end; gap: 6px; }
+.krea-motifs-list .krea-prompt-tools .button { min-width: 30px; min-height: 30px; font-size: 11px; }
 .krea-motifs-list .krea-prompt-body { color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.motif-summary { align-items: start; }
+.motif-summary:has(> .motif-cover) { grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
+.motif-cover {
+  display: block; max-width: 100%; object-fit: contain;
+  background: var(--surface-muted); border-radius: var(--r-sm);
+}
+.motif-summary > .motif-cover { width: auto; height: auto; max-width: clamp(112px, 16vw, 180px); max-height: 132px; }
+.motif-editor-cover { display: grid; place-items: center; min-width: 0; background: var(--surface-muted); border-radius: var(--r-sm); }
+.motif-editor-cover:empty { display: none; }
+.motif-editor-cover .motif-cover { width: auto; max-width: 100%; max-height: min(44dvh, 440px); aspect-ratio: auto; }
+.motif-details { display: grid; align-content: start; gap: 5px; min-width: 0; }
+.motif-details > strong { font-size: 14px; white-space: normal; overflow-wrap: anywhere; }
+.motif-credit { color: var(--text-secondary); font-size: 12px; }
+.motif-categories { display: flex; flex-wrap: wrap; gap: 4px; }
+.motif-categories > span {
+  max-width: 100%; padding: 1px 6px; color: var(--text-secondary); font-size: 11px;
+  background: var(--surface-muted); border: 1px solid var(--separator); border-radius: var(--r-sm);
+}
 .krea-motifs-dialog .facet-heading .button { flex: none; width: auto; height: auto; padding-inline: 7px; font-size: 10px; }
 .krea-motifs-dialog .facet-section button { overflow-wrap: anywhere; }
+.motif-folder-tree .favorite-tree-row { grid-template-columns: 21px minmax(0, 1fr); }
+.motif-folder-tree .group-select > span { min-width: 0; text-align: start; }
 .krea-motifs-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem .65rem; }
 
 .motif-form-drawer {
@@ -1552,6 +1573,8 @@ dialog.pool-drawer[open] { transform: none; }
 .krea-motif-help > summary::marker { color: var(--text-secondary); }
 .krea-motif-help p { margin: 0 0 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
 .krea-motif-help code { color: var(--text); }
+#kreaMotifSourceFiles { margin: 0 0 12px; padding-inline-start: 18px; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+#kreaMotifSourceNote:empty { display: none; }
 .motif-slot-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-bottom: 14px; }
 .motif-metadata { display: grid; grid-template-columns: 116px minmax(0, 1fr); align-items: start; gap: 22px; }
 .motif-group-field { min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -1597,6 +1620,10 @@ dialog.pool-drawer[open] { transform: none; }
   .motif-form-drawer { inset-inline-start: 0; width: auto; }
   .motif-form-body { gap: 20px; padding: 18px 14px; }
   .motif-form-footer { padding-inline: 14px; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+  .motif-summary:has(> .motif-cover) { gap: 9px; }
+  .motif-summary > .motif-cover { max-width: clamp(80px, 29vw, 112px); max-height: 100px; }
+  .motif-editor-cover .motif-cover { max-height: min(30dvh, 250px); }
+  .krea-motifs-list .krea-prompt-tools .button { min-width: 36px; min-height: 36px; font-size: 12px; }
   .krea-motifs-dialog .pool-toolbar,
   .krea-motifs-dialog .pool-selection-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .krea-motifs-dialog .pool-selection-actions > .button:last-child { grid-column: auto; }

@@ -23,6 +23,7 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
     async def mode(self, axis, value):
         await self.card(axis).locator(f'[data-mode="{value}"]').click()
 
+    @_fixture.empty_motif_fixture
     async def test_card_dependencies_and_saved_text(self):
         await self.resource_fixture([])
         await self.switch_profile("krea2")

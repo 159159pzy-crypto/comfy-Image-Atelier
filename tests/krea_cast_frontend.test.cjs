@@ -44,6 +44,27 @@ test("candidate toggle works as an exclusion for whole-library and an inclusion 
   env.setPoolItemsSelected(pool, ["m1"], true);
   assert.deepEqual(raw(pool.ids), ["m1"]);
 });
+test("motif folders keep their paths and count each descendant record once", () => {
+  const {env} = setup();
+  const library = {
+    groups: [
+      {id: "sun", name: "晨曦光"}, {id: "snow", name: "白垩光", parentId: null},
+      {id: "sun-stage", name: "舞台", parentId: "sun"}, {id: "snow-stage", name: "舞台", parentId: "snow"},
+      {id: "lights", name: "灯光", parentId: "sun-stage"},
+    ],
+    items: [
+      {id: "one", group_ids: ["sun-stage", "lights"]}, {id: "two", group_ids: ["sun"]},
+      {id: "three", group_ids: ["snow-stage"]}, {id: "free", group_ids: []},
+    ],
+  };
+  const folders = env.kreaMotifFolders(library);
+  assert.deepEqual(Array.from(folders.roots, n => n.count), [2, 1]);
+  assert.deepEqual(Array.from(folders.itemFolders.get("one")), ["sun", "sun-stage", "lights"]);
+  assert.deepEqual(Array.from(folders.itemFolders.get("free")), []);
+  assert.equal(folders.byId.get("lights").label, "晨曦光 / 舞台 / 灯光");
+  assert.equal(folders.byId.get("snow-stage").label, "白垩光 / 舞台");
+  assert.equal(folders.byId.get("sun-stage").count, 1);
+});
 test("generation readiness uses eligible distinct people and allows repeated outfits and motif reuse", () => {
   const {env, draft, view} = setup();
   draft.krea_cast = env.kreaCastSettings({enabled: true, people_count: 6});

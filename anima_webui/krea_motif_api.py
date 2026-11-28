@@ -16,6 +16,12 @@ def register_krea_motif_routes(
     async def library(request: web.Request) -> web.Response:
         return web.json_response(store.list(request.query.get("q", "")))
 
+    async def cover(request: web.Request) -> web.FileResponse:
+        path = store.cover_path(request.match_info["filename"])
+        if path is None:
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={"Content-Type": "image/webp"})
+
     async def save_item(request: web.Request) -> web.Response:
         item_id = request.match_info.get("id")
         item = await store.save_item(await read_json(request), item_id)
@@ -31,8 +37,8 @@ def register_krea_motif_routes(
         return web.json_response(group, status=200 if group_id else 201)
 
     async def delete_group(request: web.Request) -> web.Response:
-        await store.delete_group(request.match_info["id"])
-        return web.json_response({"deleted": True})
+        removed = await store.delete_group(request.match_info["id"])
+        return web.json_response({"deleted": True, "deletedGroupIds": removed})
 
     async def preview(request: web.Request) -> web.Response:
         return web.json_response(store.preview_import(await read_json(request)))
@@ -53,6 +59,7 @@ def register_krea_motif_routes(
     prefix = "/api/krea-motifs"
     app.add_routes([
         web.get(prefix, library),
+        web.get(prefix + "/covers/{filename}", cover),
         web.post(prefix + "/items", save_item),
         web.patch(prefix + "/items/{id}", save_item),
         web.delete(prefix + "/items/{id}", delete_item),
