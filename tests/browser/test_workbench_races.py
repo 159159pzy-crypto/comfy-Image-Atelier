@@ -795,7 +795,8 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.set_viewport_size({"width": 390, "height": 844})
         await self.expect(cover).to_be_in_viewport()
         self.assertEqual(await cover.evaluate("e => getComputedStyle(e).objectFit"), "contain")
-        self.assertAlmostEqual((await cover.bounding_box())["width"], 112, delta=1)
+        # The cover is visible in both layouts. Wait for Chromium to apply the mobile width.
+        await self.expect(cover).to_have_css("width", "112px")
         self.assertTrue(await row.evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
         await self.expect(row.get_by_role("button", name="编辑")).to_be_visible()
         await search.fill(alternate["title"])
