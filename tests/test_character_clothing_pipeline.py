@@ -56,7 +56,7 @@ def test_modes_preserve_identity_order_and_random_choices(catalog):
             "Blue Eyes", "hair bow", "bare shoulders", "navel", "cleavage", "unknown garment",
         ])
         assert filtered["prompt"] == expected
-        assert results[MODE]["full_prompt"] == f"1girl, {expected}, "
+        assert results[MODE]["full_prompt"] == f"1girl, {expected}"
         assert filtered["snapshot_version"] == 2
         assert filtered["tags"] == full["tags"]
     assert catalog.all_items("character") == original
@@ -73,7 +73,7 @@ def test_custom_fixed_and_other_prompt_sources_are_preserved(catalog):
     fixed = settings(random_character=False, fixed_character="fixed hero, white shirt, barefoot",
                      fixed_clothing="black gloves", extra_prompt="detached sleeves")
     assert catalog.resolve_prompt(fixed, 1)["full_prompt"] == (
-        "fixed hero, white shirt, barefoot, black gloves, 1girl, detached sleeves, "
+        "1girl, fixed hero, white shirt, barefoot, black gloves, detached sleeves"
     )
     mixed = settings(random_clothing=True, extra_prompt="detached sleeves",
                      pools={"character": {"mode": "all"},

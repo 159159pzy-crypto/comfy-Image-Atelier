@@ -221,18 +221,42 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("同时重抽角色", reason)
         self.assertIn("同提示词变体", reason)
 
-    async def test_changed_rule_requires_redrawing_affected_dimension(self):
+    async def test_changed_rule_keeps_verifiable_legacy_dimension(self):
         image = await self.create_legacy_image()
         await self.rules.create({"from": "alpha", "to": "beta", "scopes": ["positive"]})
         options = await self.options(image)
-        self.assertFalse(options["sections"]["character"]["canPreserve"])
-        self.assertIn("当前提示词规则", options["sections"]["character"]["preserveReason"])
+        self.assertTrue(options["sections"]["character"]["canPreserve"])
         response = await self.client.post(f"/api/history/{image['id']}/regenerate", json={
             "mode": "content_redraw", "count": 1, "sections": ["pose"],
         })
-        self.assertEqual(response.status, 400)
-        self.assertEqual(self.comfy.submissions, [])
+        self.assertEqual(response.status, 201, await response.text())
+        await self.manager.wait()
+        stored = (await self.history.list_images())["items"][0]
+        self.assertEqual(stored["positive_prompt"], "1girl, alpha, series, sitting")
         self.assertTrue(options["modes"]["replay"]["available"])
+
+    async def test_empty_recorded_anima_negative_survives_authored_setting_and_replay(self):
+        original = await self.create_legacy_image()
+        stored = await self.history.add_image(
+            batch_id=original["batch_id"], sequence=11, prompt_id="exact", image={"filename": "exact.png"},
+            positive_prompt=original["positive_prompt"], negative_prompt="", sample_seed=22, prompt_seed=33,
+            settings={**original["settings"], "negative_prompt": "older authored input"},
+            resolved_selection=original["resolved_selection"],
+            prompt_assembly={"version": 1, "kind": "text", "encoder_inputs": [
+                {"node": "1010:1004", "slot": "negative", "pipeline": "primary", "text": ""}]})
+        response = await self.client.post(f"/api/history/{stored['id']}/regenerate", json={"mode": "replay"})
+        self.assertEqual(response.status, 201, await response.text())
+        await self.manager.wait()
+        self.assertEqual(self.comfy.submissions[-1]["prompt"]["1010:1004"]["inputs"]["text"], "")
+
+    async def test_legacy_effective_text_can_be_preserved_without_item_id(self):
+        old = await self.create_legacy_image(character={"snapshot_version": 2, "title": "Alpha", "prompt": "alpha, series"})
+        response = await self.client.post(f"/api/history/{old['id']}/regenerate", json={
+            "mode": "content_redraw", "sections": ["pose"], "count": 1})
+        self.assertEqual(response.status, 201, await response.text())
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        graph = self.comfy.submissions[-1]["prompt"]
+        self.assertEqual(graph["1010:995"]["inputs"]["text"], "1girl, alpha, series, sitting")
 
     async def test_new_snapshots_record_effective_prompt_rules_and_survive_rule_removal(self):
         async def captured_history(prompt_id, should_abort=None, missing_timeout=30.0):

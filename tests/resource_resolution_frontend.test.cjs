@@ -47,6 +47,10 @@ function setup() {
     updateGenerationAvailability() {}, toast: value => toasts.push(value),
     setTimeout: callback => { const id = ++timerId; timers.set(id, callback); return id; }, clearTimeout: id => timers.delete(id),
   });
+  const promptFields = app.indexOf('const PROMPT_FIELD_NAMES =');
+  vm.runInContext(app.slice(promptFields, app.indexOf('];', promptFields) + 2), ctx);
+  const authored = app.indexOf('function withAuthoredPromptFields(');
+  vm.runInContext(app.slice(authored, app.indexOf('\n}', authored) + 2), ctx);
   vm.runInContext(source, ctx);
   const resolve = async (index, { replacements = [], issues = [], effective = null } = {}) => {
     pending[index].resolve({ version: 1, ready: !issues.length, issues, replacements, effective_settings: effective || pending[index].body.settings });

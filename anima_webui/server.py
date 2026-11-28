@@ -1274,7 +1274,7 @@ def create_app(
 
     async def normalize_prompts(request: web.Request) -> web.Response:
         body = await _json_body(request)
-        unknown = set(body) - {"fields", "managedTriggers", "model_profile"}
+        unknown = set(body) - {"fields", "managedTriggers", "model_profile", "workbench", "prompt_source"}
         if unknown:
             raise WorkflowError(f"提示词规范请求包含未知参数: {', '.join(sorted(unknown))}")
         try:
@@ -1282,7 +1282,8 @@ def create_app(
         except ValueError as error:
             raise WorkflowError(str(error)) from error
         result = prompt_rules.normalize_fields(
-            body.get("fields"), body.get("managedTriggers", []), model_profile=profile
+            body.get("fields"), body.get("managedTriggers", []), model_profile=profile,
+            moss_tag_pool=body.get("workbench") == "random" and body.get("prompt_source", "anima_tags") == "anima_tags",
         )
         result["model_profile"] = profile
         return web.json_response(result)
@@ -1412,18 +1413,25 @@ def create_app(
         single = settings.setdefault("single", {})
         primary = [item for item in settings.get("loras", []) if isinstance(item, dict) and item.get("enabled")]
         secondary = [item for item in single.get("loras_secondary", []) if isinstance(item, dict) and item.get("enabled")]
-        active = active_lora_pipelines(validate_settings(settings))
+        validated = validate_settings(settings)
+        active = active_lora_pipelines(validated)
+        restored = validated["single"].get("restored_lora_triggers", {})
         if not primary:
             settings["lora_managed_triggers"] = []
         if not secondary:
             single["secondary_managed_triggers"] = []
         if not (("primary" in active and primary) or ("secondary" in active and secondary)):
             return
-        inventory = await client.resource_classifications("loras", refresh=True)
-        lookup = {normalize_lora_path(item.get("filename") or item.get("name")).casefold(): item for item in inventory["items"]}
+        lookup = {}
+        if any(stack and name in active and name not in restored for name, stack in (("primary", primary), ("secondary", secondary))):
+            inventory = await client.resource_classifications("loras", refresh=True)
+            lookup = {normalize_lora_path(item.get("filename") or item.get("name")).casefold(): item for item in inventory["items"]}
         profile = settings.get("model_profile", "anima")
         for name, selected, target, key in (("primary", primary, settings, "lora_managed_triggers"), ("secondary", secondary, single, "secondary_managed_triggers")):
             if name not in active:
+                continue
+            if name in restored:
+                target[key] = list(restored[name]["words"])
                 continue
             words = []
             for selection in selected:
@@ -1515,9 +1523,14 @@ def create_app(
                     body.pop(key, None)
         body = generation_settings(body)
         requested_model_name = body.get("model_name")
+        authored_artist = body.get("manual_artist")
         # The editor submits its source version. New defaults choose the
         # current version explicitly; legacy drafts keep their original graph.
         body = validate_settings(body)
+        if authored_artist is not None and body["workbench"] == "random" and (
+            body["model_profile"] == "anima" or body["model_profile"] == "moss_image" and body["prompt_source"] == "anima_tags"
+        ):
+            body["manual_artist"] = authored_artist.strip()
         await client.status()
         if requested_model_name:
             body["model_name"] = requested_model_name
@@ -1808,7 +1821,13 @@ def create_app(
                 break
         krea_random = is_krea_random(settings)
         saved_negative = record.get("negative_prompt")
-        if (krea_random or settings.get("model_profile") == "moss_image") and isinstance(saved_negative, str):
+        assembly = record.get("prompt_assembly") or {}
+        encoders = assembly.get("encoder_inputs") or []
+        recorded_negative = next((row["text"] for row in encoders if row.get("slot") == "negative"
+                                  and isinstance(row.get("text"), str)), None)
+        if recorded_negative is not None:
+            negative = recorded_negative
+        elif (assembly.get("version") == 1 or krea_random or settings.get("model_profile") == "moss_image") and isinstance(saved_negative, str):
             # Empty is a valid saved final negative prompt, even when an old
             # settings snapshot contains a different authored value.
             negative = saved_negative
@@ -1822,16 +1841,11 @@ def create_app(
         allows_redraw = (check_live_pools and not krea_random
                          and (settings.get("model_profile") != "moss_image" or settings.get("workbench") != "single"))
         restored, preserve_issues = resolve_history_selection(selected, settings, catalog, positive) if allows_redraw else ({}, {})
-        for section, items in restored.items():
-            for item in items:
-                saved_prompt = str(item.get("prompt") or "")
-                normalized, _ = prompt_rules.normalize_text(
-                    saved_prompt, "positive", protected_lora_words=settings.get("lora_managed_triggers", []),
-                    model_profile=settings.get("model_profile", "anima"),
-                )
-                if normalized != saved_prompt:
-                    preserve_issues[section] = "当前提示词规则会改变历史快照，请同时重抽此维度，或使用同提示词变体"
-                    break
+        if allows_redraw and not assembly and settings.get("workbench", "random") == "random":
+            from .five_pool import recover_legacy
+            loras = record.get("lora_runtime") or {}
+            assembly, ambiguous = recover_legacy(settings, restored, positive, loras.get("automatic_trigger_words", []))
+            preserve_issues.update(ambiguous)
         def historical_issues(resolution: dict[str, Any]) -> list[dict[str, Any]]:
             return [{**issue, "type": issue["code"], "label": issue["module"], "name": issue["message"]}
                     for issue in resolution["issues"]]
@@ -1887,13 +1901,17 @@ def create_app(
         warnings = [
             "资源文件内容已被覆盖时无法识别，原种子重跑不承诺像素级一致。"
         ]
-        if not positive:
+        from .five_pool import has_empty_snapshot
+        has_positive = bool(positive) or has_empty_snapshot(record.get("prompt_assembly"))
+        if not has_positive:
             warnings.append("历史记录缺少最终正向提示词，无法可靠回放。")
         context = {
             "positive": positive,
             "negative": negative,
             "selected": selected,
             "restored": restored,
+            "prompt_assembly": assembly,
+            "has_positive": has_positive,
             "resourceIssues": resource_issues,
             "frozenResourceIssues": frozen_resource_issues,
             "resourceResolution": resource_resolution,
@@ -1948,7 +1966,7 @@ def create_app(
         ]
         if history.read_only_reason:
             reasons.append(history.read_only_reason)
-        if require_prompt and not context["positive"]:
+        if require_prompt and not context["has_positive"]:
             reasons.append("历史记录缺少最终正向提示词")
         if require_random is False:
             reasons.append("历史设置没有可重新抽取的随机维度")
@@ -1984,7 +2002,7 @@ def create_app(
         if mode == "replay":
             if set(body) - {"mode"}:
                 raise WorkflowError("replay 不接受 count 或 sections")
-            if not context["positive"]:
+            if not context["has_positive"]:
                 raise WorkflowError("历史记录缺少可回放的最终正向提示词")
             settings["count"] = 1
             regeneration = {
@@ -2006,7 +2024,7 @@ def create_app(
             if mode == "prompt_variant":
                 if "sections" in body:
                     raise WorkflowError("prompt_variant 不接受 sections")
-                if not context["positive"]:
+                if not context["has_positive"]:
                     raise WorkflowError("历史记录缺少可回放的最终正向提示词")
                 regeneration = {
                     "mode": mode,
@@ -2061,6 +2079,12 @@ def create_app(
                     "fixed_selection": fixed_selection,
                     "original_selection": context["selected"],
                 }
+        if context.get("prompt_assembly") and mode in {"replay", "prompt_variant", "content_redraw"}:
+            regeneration["prompt_assembly"] = copy.deepcopy(context["prompt_assembly"])
+        if mode == "settings_reroll":
+            settings.update((record.get("prompt_assembly") or {}).get("authored_fields", {}))
+        if mode == "content_redraw":
+            regeneration["frozen_negative_prompt"] = context["negative"]
         lora_runtime = record.get("lora_runtime") or {}
         if isinstance(lora_runtime, dict) and lora_runtime.get("version") == 1 and isinstance(lora_runtime.get("manual_loras"), list):
             regeneration["lora_runtime"] = copy.deepcopy(lora_runtime)

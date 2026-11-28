@@ -8,7 +8,7 @@ from PIL import Image
 
 from ._vendor.sd_prompt_reader.comfyui import parse_comfyui
 from ._vendor.sd_prompt_reader.formats import (
-    MAX_GRAPH_NODES, MAX_METADATA_BYTES, candidate, object_json, parameters, parse_image, result,
+    MAX_GRAPH_NODES, MAX_METADATA_BYTES, MAX_TEXT_LENGTH, candidate, object_json, parameters, parse_image, result,
     safe_parameters, text,
 )
 from .single_workbench import active_lora_pipelines
@@ -19,6 +19,42 @@ WARDROBE_KEYS = ("anima_v4_prompt", "anima_v3_prompt")
 def empty_metadata(*, warning: str = "") -> dict[str, Any]:
     return {"source": "none", "format": "", "text": "", "negative": "", "parameters": {},
             "candidates": [], "warnings": [warning] if warning else []}
+
+
+def _encoder_candidates(assembly: Any, profile: str, values: dict) -> list[dict]:
+    """Read complete polarity pairs captured from the submitted graph, including empty widgets."""
+    if not isinstance(assembly, dict) or assembly.get("version") != 1:
+        return []
+    rows = assembly.get("encoder_inputs")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_GRAPH_NODES:
+        return []
+    stacks = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return []
+        stack, slot, node, value = (row.get(key) for key in ("pipeline", "slot", "node", "text"))
+        if (stack not in ("primary", "secondary") or slot not in ("positive", "negative")
+                or not isinstance(node, str) or not node or not isinstance(value, str) or len(value) > MAX_TEXT_LENGTH):
+            return []
+        pair = stacks.setdefault(stack, {})
+        if slot in pair and pair[slot] != value:
+            return []
+        pair[slot] = value
+    candidates, seen = [], set()
+    for stack, label in (("primary", "主"), ("secondary", "副")):
+        if stack not in stacks:
+            continue
+        pair = stacks[stack]
+        if "positive" not in pair or "negative" not in pair:
+            return []
+        words = (pair["positive"], pair["negative"])
+        if words in seen:
+            continue
+        seen.add(words)
+        candidates.append({"id": f"anima:{stack}", "label": f"{profile} {label}管线实际提示词",
+                           "text": words[0], "negative": words[1], "encoder_input": True,
+                           "parameters": {**values, "pipeline": stack}})
+    return candidates
 
 
 def _native(info: dict[str, Any]) -> dict[str, Any] | None:
@@ -35,28 +71,31 @@ def _native(info: dict[str, Any]) -> dict[str, Any] | None:
                             exclude=("negative_prompt", "positive_prompt", "extra_prompt", "quality_prompt"))
         if runtime.get("effective_positive"):
             values["pipeline_prompts"] = safe_parameters(runtime["effective_positive"])
+        profile = {"moss_image": "MOSS", "krea2": "Krea 2"}.get(settings.get("model_profile"), "Anima")
+        encoders = _encoder_candidates(native.get("prompt_assembly"), profile, values)
+        if encoders:
+            return {"format": "Anima Random Studio", "candidates": encoders, "parameters": values, "warnings": []}
         parsed = result("Anima Random Studio", positive, negative, values)
         if parsed["candidates"]:
-            parsed["candidates"][0]["id"] = "anima:base"
-            parsed["candidates"][0]["label"] = "Anima 基础提示词"
-            effective = runtime.get("effective_positive")
-            # The saved settings are authoritative about which LoRA stacks
-            # participated. Dormant secondary prompts must never be offered as
-            # an actual image prompt. Old incomplete records keep their base.
+            parsed["candidates"][0].update(id="anima:base", label=f"{profile} 基础提示词")
+        # A layout-only MOSS image can have no caption and still have one or
+        # more nonempty compiled encoder inputs. Only offer stacks used by the graph.
+        effective = runtime.get("effective_positive")
+        if isinstance(effective, dict) and settings.get("workbench") == "single":
             try:
-                active = active_lora_pipelines(settings) if settings.get("workbench") == "single" else frozenset()
+                active = active_lora_pipelines(settings)
             except (KeyError, TypeError, AttributeError):
                 active = frozenset()
-            seen = {parsed["candidates"][0]["text"]}
-            if isinstance(effective, dict):
-                for pipeline in ("primary", "secondary"):
-                    if pipeline not in active:
-                        continue
-                    item = candidate(f"anima:{pipeline}", f"Anima {'主' if pipeline == 'primary' else '副'}管线实际提示词",
-                                     effective.get(pipeline), negative, {**values, "pipeline": pipeline})
-                    if item and item["text"] not in seen:
-                        seen.add(item["text"])
-                        parsed["candidates"].append(item)
+            seen = {item["text"] for item in parsed["candidates"]}
+            for pipeline in ("primary", "secondary"):
+                if pipeline not in active:
+                    continue
+                item = candidate(f"anima:{pipeline}", f"{profile} {'主' if pipeline == 'primary' else '副'}管线实际提示词",
+                                 effective.get(pipeline), negative, {**values, "pipeline": pipeline})
+                if item and item["text"] not in seen:
+                    seen.add(item["text"])
+                    parsed["candidates"].append(item)
+        if parsed["candidates"]:
             return parsed
     for key, field in (("anima_prompt", "positive"), ("anima_prompt_composer", "resolved_prompt")):
         if key not in info:

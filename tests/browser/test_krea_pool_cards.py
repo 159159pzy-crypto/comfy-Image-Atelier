@@ -5,6 +5,8 @@ from pathlib import Path
 import sys
 import unittest
 
+from anima_webui import krea_cast
+from anima_webui.workflow import validate_settings
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 _fixture = importlib.import_module("test_workbench_races")
@@ -92,3 +94,82 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(settings["clothing_fixed"], "blue jacket")
             self.assertEqual(settings["motif_mode"], "off")
             self.assertFalse(posts[-1]["krea_prompt_pool"]["enabled"])
+
+    async def test_inventory_refresh_preserves_prose_through_real_card_submission(self):
+        await self.resource_fixture([])
+        await self.switch_profile("krea2")
+        people = "Mira Chen reads a book. She turns a page.\n阿宁站在窗边"
+        wardrobe = "a blue and white jacket"
+        for axis, value in (("character", people), ("clothing", wardrobe)):
+            await self.mode(axis, "fixed")
+            await self.card(axis).locator("[data-fixed]").fill(value)
+        await self.mode("motif", "fixed")
+        await self.page.locator("details.advanced-section:has(#extra_prompt) > summary").click()
+        extra = self.page.locator("#extra_prompt")
+        prose = 'A sign reads "One, two".\n\nOn the table,  two paper birds.'
+        await extra.fill(prose)
+        async with self.page.expect_response(lambda r: "/api/loras?" in r.url and "refresh=1" in r.url):
+            await self.page.evaluate("() => loadLoraInventory({ refresh: true })")
+        await self.expect(extra).to_have_value(prose)
+        posts = []
+
+        async def capture(route):
+            posts.append(route.request.post_data_json)
+            await route.fulfill(status=400, json={"error": "test submission captured"})
+
+        await self.page.route("**/api/batches", capture)
+        for direction, horizontal in (("Do not stand side by side.", False), ("The subjects stand side by side.", True)):
+            motif = "{{character}}\n{{outfit:upper}}\n" + direction + " A sign lists {{name}}."
+            await self.card("motif").locator("[data-fixed]").fill(motif)
+            async with self.page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/batches")):
+                await self.page.locator("#startButton").click()
+            await self.expect(self.page.locator("#startButton")).to_be_enabled()
+            payload = posts[-1]
+            self.assertEqual(payload["extra_prompt"], prose)
+            self.assertEqual(payload["krea_cast"]["motif_fixed"], motif)
+            settings = validate_settings({k: v for k, v in payload.items() if k not in {"seeds", "resource_replacements"}})
+            sources = krea_cast.prepare_sources(settings, None, None)
+            compiled = krea_cast.resolve(settings, 1, sources)["full_prompt"]
+            self.assertTrue(compiled.endswith(prose))
+            self.assertIn("A sign lists Mira Chen and 阿宁.", compiled)
+            self.assertEqual(compiled.count(wardrobe), 2)
+            self.assertEqual("The person on the left" in compiled, horizontal)
+
+    async def test_random_trigger_changes_keep_the_source_of_a_rule_preview(self):
+        await self.resource_fixture([])
+        for source, target in (("acorn", "oak"), ("oak", "forest")):
+            response = await self.context.request.post(self.origin + "/api/prompt-rules", data={
+                "from": source, "to": target, "scopes": ["positive"],
+            })
+            self.assertEqual(response.status, 201, await response.text())
+        await self.page.locator("details.advanced-section:has(#extra_prompt) > summary").click()
+        extra = self.page.locator("#extra_prompt")
+        await extra.fill("acorn")
+        await extra.press("Tab")
+        await self.expect(extra).to_have_value("oak")
+        item = {"filename": "paper-style.safetensors", "model_profile": "anima", "classification_status": "recognized",
+                "trigger_words": ["Paper_Style"], "default_strength": 0.8}
+        posts = []
+
+        async def capture(route):
+            posts.append(route.request.post_data_json)
+            await route.fulfill(status=400, json={"error": "test submission captured"})
+
+        await self.page.route("**/api/batches", capture)
+        for add, source, shown in ((True, "acorn, Paper_Style", "oak, Paper_Style"), (False, "acorn", "oak")):
+            async with self.page.expect_response(lambda r: r.url.endswith("/api/prompts/normalize")):
+                if add:
+                    result = await self.page.evaluate("item => addManagedLoras([item])", item)
+                    self.assertEqual(len(result["added"]), 1)
+                else:
+                    await self.page.evaluate("name => removeManagedLoras([name])", item["filename"])
+            await self.expect(extra).to_have_value(shown)
+            async with self.page.expect_response(lambda r: r.url.endswith("/api/batches")):
+                await self.page.locator("#startButton").click()
+            await self.expect(self.page.locator("#startButton")).to_be_enabled()
+            self.assertEqual(posts[-1]["extra_prompt"], source)
+            normalized = await self.context.request.post(self.origin + "/api/prompts/normalize", data={
+                "fields": {"extra_prompt": posts[-1]["extra_prompt"]}, "managedTriggers": posts[-1]["lora_managed_triggers"],
+                "model_profile": "anima", "workbench": "random",
+            })
+            self.assertEqual((await normalized.json())["fields"]["extra_prompt"], shown)

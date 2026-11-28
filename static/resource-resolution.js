@@ -200,7 +200,7 @@ async function resolveSubmissionResources(settings) {
     renderResourceResolution();
   }
   if (!result.ready) throw new Error((result.issues || []).map(item => item.message).join("；") || "当前生成资源不可用");
-  return { ...result.effective_settings, resource_replacements: mergeResourceReplacements(settings.resource_replacements, result.replacements)
+  return { ...withAuthoredPromptFields(result.effective_settings, settings), resource_replacements: mergeResourceReplacements(settings.resource_replacements, result.replacements)
     .filter(item => resourceModuleEnabled(item.module || "base", settings)) };
 }
 function acceptSubmittedResourceResolution(state, submittedSettings, submittedKey) {

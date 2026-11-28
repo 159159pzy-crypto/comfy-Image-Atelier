@@ -22,7 +22,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_server import APP_DIR, FakeComfy, _write_fake_tools  # noqa: E402
-from anima_webui.server import CUSTOM_PROMPTS_KEY, MANAGER_KEY, STYLE_PRESETS_KEY, create_app  # noqa: E402
+from anima_webui.server import CATALOG_KEY, CUSTOM_PROMPTS_KEY, MANAGER_KEY, PROMPT_RULES_KEY, STYLE_PRESETS_KEY, create_app  # noqa: E402
 
 
 @dataclass
@@ -126,8 +126,9 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
             if hasattr(self, "page") and not self.page.is_closed():
                 await self.page.screenshot(path=str(artifacts / f"{self._testMethodName}.png"))
             await self.context.tracing.stop(path=str(artifacts / f"{self._testMethodName}.zip"))
-        self.assertEqual(self.comfy.submissions, [], "browser race tests must never submit GPU work")
-        self.assertNotIn(("POST", "/api/batches"), self.requests)
+        expected = getattr(self, "expected_fake_submissions", 0)
+        self.assertEqual(len(self.comfy.submissions), expected)
+        self.assertEqual(self.requests.count(("POST", "/api/batches")), expected)
         self.assertEqual(getattr(self, "page_errors", []), [])
 
     def hold(self, method, path, **kwargs):
@@ -221,6 +222,136 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.evaluate("() => loadResources({refresh: true})")
         await self.page.wait_for_function("resourceResolutionState.result !== null")
         return catalog
+
+    async def test_random_preview_undo_reload_and_immediate_submission_use_authored_text(self):
+        await self.resource_fixture([])
+        for source, target in [("acorn", "oak"), ("oak", "forest")]:
+            response = await self.context.request.post(self.origin + "/api/prompt-rules", data={
+                "from": source, "to": target, "scopes": ["positive"], "enabled": True})
+            self.assertEqual(response.status, 201)
+        await self.page.evaluate("""() => {
+            const settings = readSettings();
+            for (const section of SECTIONS) {
+                settings['random_' + section] = false;
+                settings['fixed_' + section] = '';
+            }
+            for (const stage of Object.values(settings.upscalers)) stage.enabled = false;
+            applySettings({...settings, count:1, base_mode:'normal', sampler_name:'euler', scheduler:'karras',
+              loras:[], lora_managed_triggers:[],
+              female_count:0, male_count:0, quality_prompt:'', manual_artist:'', negative_prompt:'haze'});
+        }""")
+        field = self.page.locator("#extra_prompt")
+        await field.locator("xpath=ancestor::details/summary").click()
+        await field.fill("acorn")
+        await field.press("Tab")
+        await self.expect(field).to_have_value("oak")
+        await field.focus()
+        async with self.page.expect_response(lambda resp: resp.url.endswith("/api/prompts/normalize")):
+            await field.press("Tab")
+        await self.expect(field).to_have_value("oak")
+        await self.page.locator("#undoPromptNormalization").click()
+        await self.expect(field).to_have_value("acorn")
+        await field.focus()
+        await field.press("Tab")
+        await self.expect(field).to_have_value("oak")
+        await self.page.reload()
+        await self.page.wait_for_function("initialized && singleWorkbenchState.ready")
+        await self.expect(field).to_have_value("oak")
+        self.assertEqual(await self.page.evaluate("readSettings().extra_prompt"), "acorn")
+
+        if not await field.is_visible():
+            await field.locator("xpath=ancestor::details/summary").click()
+        await self.new_preset("Oak preview")
+        await self.page.locator("#stylePresetSave").click()
+        await self.expect(self.page.locator("#stylePresetEditor")).to_be_hidden()
+        await field.fill("other")
+        await self.page.locator(".preset-apply").filter(has_text="Oak preview").click()
+        await self.expect(field).to_have_value("oak")
+        self.assertEqual(await self.page.evaluate("readSettings().extra_prompt"), "acorn")
+        gate = self.hold("POST", "/api/prompts/normalize")
+        await field.fill("acorn")
+        async with self.page.expect_response(lambda res: res.request.method == "POST" and res.url.endswith("/api/batches")) as sent:
+            await self.page.locator("#startButton").click()
+        await self.entered(gate)
+        response = await sent.value
+        self.assertEqual(response.status, 201, await response.text())
+        self.expected_fake_submissions = 1
+        settings = response.request.post_data_json
+        self.assertEqual(settings["extra_prompt"], "acorn")
+        await self.release(gate)
+        await self.expect(field).to_have_value("oak")
+        self.assertEqual((await self.app[MANAGER_KEY].wait())["status"], "completed")
+        graph = self.comfy.submissions[0]["prompt"]
+        self.assertEqual(graph["1010:995"]["inputs"]["text"], await field.input_value())
+        self.assertEqual(graph["1010:1004"]["inputs"]["text"], "haze")
+
+    async def test_single_manual_normalization_repeats_from_source_and_submits_visible_text(self):
+        await self.resource_fixture([])
+        for source, target in [("acorn", "oak"), ("oak", "forest")]:
+            await self.app[PROMPT_RULES_KEY].create({"from": source, "to": target, "scopes": ["positive"]})
+        await self.page.locator("#singleWorkbenchTab").click()
+        await self.page.evaluate("""() => {
+            const settings = readSettings();
+            for (const stage of Object.values(settings.upscalers)) stage.enabled = false;
+            applySettings({...settings, base_mode:'normal', sampler_name:'euler', scheduler:'karras'});
+        }""")
+        field = self.page.locator("#single_positive_prompt")
+        await field.fill("acorn")
+
+        async def normalize(source, expected):
+            async with self.page.expect_response(lambda response: response.url.endswith("/api/prompts/normalize")) as received:
+                await self.page.locator("#singleNormalize").click()
+            response = await received.value
+            self.assertEqual(response.request.post_data_json["fields"], {"single_positive_prompt": source})
+            await self.expect(field).to_have_value(expected)
+
+        await normalize("acorn", "oak")
+        await normalize("acorn", "oak")
+        await self.page.reload()
+        await self.page.wait_for_function("initialized && singleWorkbenchState.ready")
+        await self.expect(self.page.locator("#singleUndoNormalization")).to_be_visible()
+        await normalize("acorn", "oak")
+        async with self.page.expect_response(lambda response: response.url.endswith("/api/batches")
+                                             and response.request.method == "POST") as sent:
+            await self.page.locator("#startButton").click()
+        response = await sent.value
+        self.assertEqual(response.status, 201, await response.text())
+        self.expected_fake_submissions = 1
+        self.assertEqual(response.request.post_data_json["single"]["positive_prompt"], "oak")
+        self.assertEqual((await self.app[MANAGER_KEY].wait())["status"], "completed")
+        self.assertEqual(self.comfy.submissions[0]["prompt"]["single:primary:positive"]["inputs"]["text"], "oak")
+        await self.page.locator("#singleUndoNormalization").click()
+        await self.expect(field).to_have_value("acorn")
+        await normalize("acorn", "oak")
+        await field.fill("")
+        await field.fill("oak")
+        await normalize("oak", "forest")
+        await self.page.locator("#singleUndoNormalization").click()
+        await self.expect(field).to_have_value("oak")
+
+    async def test_custom_pool_entry_saves_the_source_of_a_blur_preview(self):
+        for source, target in [("acorn", "oak"), ("oak", "forest")]:
+            await self.app[PROMPT_RULES_KEY].create({"from": source, "to": target, "scopes": ["positive"]})
+        await self.page.locator('[data-manage="pose"]').click()
+        await self.page.locator("#addCustom").click()
+        await self.page.locator("#customTitle").fill("Oak study")
+        prompt = self.page.locator("#customPrompt")
+        await prompt.fill("acorn")
+        await prompt.press("Tab")
+        await self.expect(prompt).to_have_value("oak")
+        async with self.page.expect_response(lambda response: response.request.method == "POST"
+                                            and response.url.endswith("/api/custom-prompts")) as saved:
+            await self.page.locator('#customForm [type="submit"]').click()
+        response = await saved.value
+        self.assertEqual(response.status, 201, await response.text())
+        item = await response.json()
+        self.assertEqual(item["prompt"], "acorn")
+        settings = await self.page.evaluate("readSettings()")
+        settings.update(random_pose=True, random_pose_count=1)
+        settings["pools"]["pose"] = {"mode": "include", "ids": [item["id"]]}
+        resolved = self.app[CATALOG_KEY].resolve_prompt(settings, 11, rules=self.app[PROMPT_RULES_KEY].freeze())
+        emitted = [row["text"] for row in resolved["assembly"]["fragments"] if row["source"] == "pose" and row["emitted"]]
+        self.assertEqual(emitted, ["oak"])
 
     @empty_motif_fixture
     async def test_krea_cast_create_import_select_and_submit(self):

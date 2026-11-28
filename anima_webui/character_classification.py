@@ -37,53 +37,8 @@ def comparison_key(value: str) -> str:
 
 def split_character_prompt(value: str) -> list[str]:
     """Split separators while leaving escaped/compound prompt expressions opaque."""
-    parts: list[str] = []
-    current: list[str] = []
-    stack: list[str] = []
-    escaped = False
-    quote = ""
-    pairs = {"(": ")", "[": "]", "{": "}"}
-    for index, char in enumerate(value):
-        if escaped:
-            current.append(char)
-            escaped = False
-            continue
-        if char == "\\":
-            current.append(char)
-            escaped = True
-            continue
-        if quote:
-            current.append(char)
-            if char == quote:
-                quote = ""
-            continue
-        previous = value[index - 1] if index else ""
-        if char in {'"', "'"} and not (char == "'" and (previous.isalnum() or previous == "_")):
-            closing = index + 1
-            while closing < len(value):
-                if value[closing] == "\\":
-                    closing += 2
-                    continue
-                if value[closing] == char:
-                    break
-                closing += 1
-            if closing < len(value):
-                quote = char
-        if char in pairs:
-            stack.append(pairs[char])
-        elif stack and char == stack[-1]:
-            stack.pop()
-        if not stack and not quote and char in {",", "\r", "\n"}:
-            text = "".join(current).strip()
-            if text:
-                parts.append(text)
-            current = []
-        else:
-            current.append(char)
-    text = "".join(current).strip()
-    if text:
-        parts.append(text)
-    return parts
+    from .prompt_lex import split_tags
+    return split_tags(value)
 
 
 def _text_list(value: Any, field: str) -> list[str]:

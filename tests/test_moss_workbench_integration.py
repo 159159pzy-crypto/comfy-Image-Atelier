@@ -200,6 +200,40 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(copy["resolved_selection"], old_selection)
             self.assertEqual(copy["settings"]["female_count"], 1)
 
+    async def test_pool_rules_and_partial_redraw_share_frozen_encoder_fragments(self):
+        await self.client.post("/api/prompt-rules", json={
+            "model_profile": "moss_image", "from": "walking", "to": "strolling", "scopes": ["positive"]})
+        async def item(section, title, prompt, **fields):
+            response = await self.client.post("/api/custom-prompts", json={
+                "section": section, "title": title, "prompt": prompt, **fields})
+            self.assertEqual(response.status, 201, await response.text())
+            return (await response.json())["id"]
+
+        people = [await item("character", name, name, gender="1boy") for name in ("Pilot", "Painter")]
+        pose = await item("pose", "Walk", "walking")
+        settings = {"model_profile": "moss_image", "count": 1, "quality_prompt": "", "manual_artist": "",
+                    "extra_prompt": "", "fixed_background": "solo, lamp", "random_character": True,
+                    "random_pose": True, "pools": {"character": {"mode": "include", "ids": people},
+                                                   "pose": {"mode": "include", "ids": [pose]}}}
+        original = await self.generate("/api/batches", settings)
+        await self.client.post("/api/prompt-rules", json={
+            "model_profile": "moss_image", "from": "strolling", "to": "running", "scopes": ["positive"]})
+        path = f"/api/history/{original['id']}"
+        options = await (await self.client.get(path + "/regeneration-options")).json()
+        self.assertTrue(options["sections"]["pose"]["canPreserve"])
+        changed = await self.generate(path + "/regenerate", {"mode": "content_redraw", "sections": ["character"], "count": 1})
+        self.assertNotEqual(original["resolved_selection"]["character"], changed["resolved_selection"]["character"])
+        for record in (original, changed):
+            self.assertEqual(record["resolved_selection"]["pose"][0]["prompt"], "strolling")
+            self.assertIn("strolling", record["positive_prompt"])
+            self.assertNotIn("solo", record["positive_prompt"])
+            self.assertNotIn("running", record["positive_prompt"])
+        def keep(rec):
+            return [row for row in rec["prompt_assembly"]["fragments"] if row["source"] not in {"people", "character"}]
+        self.assertEqual(keep(original), keep(changed))
+        graph_text = self.fixture.comfy.submissions[-1]["prompt"]["moss:primary:positive"]["inputs"]["text"]
+        self.assertEqual(graph_text, changed["positive_prompt"])
+
     async def test_no_people_are_added_to_fixed_text_or_scenery(self):
         base = {"model_profile": "moss_image", "count": 1, "quality_prompt": "", "manual_artist": "",
                 "extra_prompt": "garden", "random_character": False, "female_count": 5, "male_count": 5}
@@ -220,6 +254,12 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay["positive_prompt"], original["positive_prompt"])
         metadata = self.fixture.comfy.submissions[-1]["extra_data"]["extra_pnginfo"]["anima_random_webui"]
         self.assertEqual(metadata["single_runtime"]["effective_positive"], saved)
+        assembly = metadata["prompt_assembly"]
+        self.assertEqual((assembly["version"], assembly["kind"]), (1, "single"))
+        self.assertEqual(assembly, replay["prompt_assembly"])
+        self.assertEqual(assembly, original["prompt_assembly"])
+        primary = {row["slot"]: row["text"] for row in assembly["encoder_inputs"] if row["pipeline"] == "primary"}
+        self.assertEqual(primary, {"positive": saved["primary"], "negative": original["negative_prompt"]})
         self.assertEqual(metadata["settings"]["moss_layout"], original["settings"]["moss_layout"])
 
     async def test_sampling_receipt_matches_png_and_replays_frozen_spectrum(self):

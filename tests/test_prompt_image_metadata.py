@@ -364,6 +364,27 @@ def test_native_anima_has_priority_and_preserves_pipeline_details(tmp_path, sing
         assert parsed["parameters"]["pipeline_prompts"]["primary"] == "trigger, a blue bird"
 
 
+@pytest.mark.parametrize("positive", ["  North gate.  \nSecond line.  ", "", "  "])
+def test_native_encoder_snapshots_preserve_exact_widgets_across_png_and_storage(tmp_path, positive):
+    store = PromptImageStore(tmp_path)
+    native = {"settings": {"model_profile": "moss_image", "negative_prompt": "unused negative"},
+              "resolved_prompt_full": "unused base", "single_runtime": {"positive": "unused runtime"},
+              "prompt_assembly": {"version": 1, "encoder_inputs": [
+                  {"node": "moss:primary:positive", "pipeline": "primary", "slot": "positive", "text": positive},
+                  {"node": "moss:primary:negative", "pipeline": "primary", "slot": "negative", "text": ""},
+              ]}}
+    asset = store.add(image_bytes({"anima_random_webui": native}))
+    actual = store.get(asset["id"])["metadata"]
+    assert actual["text"] == positive and actual["negative"] == ""
+    assert len(actual["candidates"]) == 1 and actual["candidates"][0]["encoder_input"] is True
+    native["prompt_assembly"]["encoder_inputs"].extend([
+        {"node": "moss:secondary:positive", "pipeline": "secondary", "slot": "positive", "text": positive},
+        {"node": "moss:secondary:negative", "pipeline": "secondary", "slot": "negative", "text": "  other  "},
+    ])
+    branches = store.add(image_bytes({"anima_random_webui": native}))["metadata"]["candidates"]
+    assert [(item["text"], item["negative"]) for item in branches] == [(positive, ""), (positive, "  other  ")]
+
+
 def test_native_anima_tools_multiple_cached_prompt_records(tmp_path):
     info = {"anima_prompt": {"42": {"positive": "a blue bird", "negative": "blur"}, "43": {"positive": "a red bird"}}}
     result = PromptImageStore(tmp_path).add(image_bytes(info))["metadata"]

@@ -96,7 +96,8 @@ def test_one_lora_list_drives_every_sampler_and_face_clip(templates, profile, ba
     ]
     # Triggers are frozen into the encoding once, never re-appended by the loader.
     assert api["72"]["inputs"]["text"] == ""
-    assert api["single:primary:positive"]["inputs"]["text"] == "portrait, shared word, blue ink, paper grain"
+    separator = "\n" if profile == "krea2" else ", "
+    assert api["single:primary:positive"]["inputs"]["text"] == f"portrait, shared word{separator}blue ink, paper grain"
     assert api["single:primary:negative"]["inputs"]["text"] == "blurred"
     nodes = ["691:1240"] if base == "normal" else ["701:1245", "701:1246"]
     for node_id in [*nodes, "704:1248", "1253:1215"]:

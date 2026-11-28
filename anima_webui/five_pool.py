@@ -1,0 +1,241 @@
+"""Compile fixed and sampled five-pool content into the exact encoder text."""
+from __future__ import annotations
+
+import copy
+from collections import Counter, defaultdict
+
+from .catalog import SECTIONS, compose_people_tags, moss_character_tags, normalize_text, split_prompt
+from .character_classification import comparison_key
+from .model_profiles import uses_moss_tag_pool
+from .prompt_lex import artist_tags, tag_spans
+from .five_pool_tags import is_person_tag, known_slot, moss_parts
+
+ANIMA_ORDER = ("quality", "artist", "people", *SECTIONS, "extra", "lora")
+MOSS_ORDER = ("quality", "score", "meta", "year", "character", "series", "artist", "general")
+
+
+def _slot(source, raw, moss, identity):
+    if not moss:
+        return source
+    if identity:
+        return identity
+    return "artist" if source == "artist" else known_slot(raw) or "general"
+
+
+def has_empty_snapshot(assembly):
+    return (isinstance(assembly, dict) and assembly.get("version") == 1 and
+            isinstance(assembly.get("fragments"), list) and not any(
+                row.get("emitted") and row.get("text") for row in assembly["fragments"] if isinstance(row, dict)))
+
+
+def render(assembly):
+    parts = []
+    for row in assembly["fragments"]:
+        if row["emitted"]:
+            if parts:
+                parts.append(row.get("leading", assembly.get("separator", ", ")))
+            parts.append(row["text"])
+    return assembly.get("prefix", "") + "".join(parts) + assembly.get("suffix", "")
+
+
+def recover_legacy(settings, restored, positive, lora_words=()):
+    """Attribute only verifiable tokens. Unclaimed literals retain their exact positions."""
+    if not positive:
+        return {}, {}
+    owners = defaultdict(set)
+    claimed = Counter()
+    for section, entries in restored.items():
+        for item in entries:
+            for tag in split_prompt(item.get("prompt")):
+                owners[normalize_text(tag)].add(section)
+                claimed[normalize_text(tag)] += 1
+    for source, field in [("artist", "manual_artist"), ("quality", "quality_prompt"), ("extra", "extra_prompt"),
+                          *((key, "fixed_" + key) for key in SECTIONS if not settings.get("random_" + key))]:
+        for tag in split_prompt(settings.get(field)):
+            owners[normalize_text(tag)].add(source)
+    for tag in lora_words:
+        owners[normalize_text(tag)].add("lora")
+    moss = uses_moss_tag_pool(settings)
+    counts = (moss_character_tags(restored.get("character", [])) if moss else
+              compose_people_tags(settings.get("female_count", 0), settings.get("male_count", 0)))
+    for tag in counts:
+        owners[normalize_text(tag)].add("people")
+    spans = tag_spans(positive)
+    occurrences = Counter(normalize_text(positive[start:end]) for start, end in spans)
+    found = set()
+    fragments = []
+    issues = {}
+    for n, (start, end) in enumerate(spans):
+        text = positive[start:end]
+        key = normalize_text(text)
+        sources = owners.get(key, set())
+        ambiguous = len(sources) > 1 or occurrences[key] > max(1, claimed[key])
+        if ambiguous:
+            for section in sorted(sources.intersection(restored)):
+                issues[section] = "旧提示词有相同片段，无法确认此维度的归属，请同时重抽此维度"
+        found.add(key)
+        source = next(iter(sorted(sources)), "extra")
+        if not sources and moss and settings.get("random_character") and is_person_tag(text, True):
+            source = "people"
+        row = {"source": source, "slot": _slot(source, text, moss, None), "raw": text,
+               "text": text, "emitted": True, "legacy_position": n}
+        if n:
+            row["leading"] = positive[spans[n - 1][1]:start]
+        fragments.append(row)
+    for key, sources in owners.items():
+        if key not in found:
+            for section in sources.intersection(restored):
+                issues[section] = "此维度的旧快照与实际提示词不一致，请同时重抽此维度"
+    assembly = {"version": 1, "model_profile": settings.get("model_profile", "anima"), "rule_revision": "",
+                "legacy_order": True, "fragments": fragments, "separator": ", ",
+                "prefix": positive[:spans[0][0]] if spans else "", "suffix": positive[spans[-1][1]:] if spans else ""}
+    return assembly, issues
+
+
+def _order_rows(fragments, moss):
+    order = MOSS_ORDER if moss else ANIMA_ORDER
+    fragments.sort(key=lambda row: (order.index(row["slot"]), ANIMA_ORDER.index(row["source"])))
+
+
+def append_loras(resolved, words, rules, *, automatic=False, frozen_words=None):
+    assembly = resolved["assembly"]
+    profile = assembly["model_profile"]
+    moss = profile == "moss_image"
+    fragments = assembly["fragments"]
+    seen = {word.casefold() for row in fragments if row["emitted"] for word in
+            ([row["text"], *split_prompt(row["text"])] if row.get("verbatim") else [row["text"]])}
+    count_from_draw = moss and any(row["source"] == "people" and row["emitted"] for row in fragments)
+    pairs = frozen_words if frozen_words is not None else [
+        {"raw": word, "text": rules.normalize_text(word, "lora", model_profile=profile)[0] if rules else word}
+        for word in words]
+    assembly["automatic_lora_words" if automatic else "manual_lora_words"] = copy.deepcopy(pairs)
+    for pair in pairs:
+        word, text = pair["raw"], pair["text"]
+        if text and text.casefold() not in seen and not (count_from_draw and is_person_tag(text, moss)):
+            seen.add(text.casefold())
+            fragments.append({"source": "lora", "slot": _slot("lora", text, moss, None), "scope": "lora",
+                              "automatic": automatic, "raw": word, "text": text, "emitted": True})
+    if pairs and not assembly.get("legacy_order"):
+        _order_rows(fragments, moss)
+    resolved["full_prompt"] = resolved["composer_prompt"] = render(assembly)
+
+
+def compile_selection(catalog, settings, selected, rules, preserved, previous, redraw):
+    moss = uses_moss_tag_pool(settings)
+    profile = "moss_image" if moss else "anima"
+    people = (moss_character_tags(selected["character"]) if moss and settings.get("random_character")
+              else [] if moss else compose_people_tags(settings.get("female_count", 0), settings.get("male_count", 0)))
+    protected = settings.get("lora_managed_triggers", [])
+    fragments = []
+    snapshots = {section: [] for section in SECTIONS}
+
+    def add(source, raw, *, item=None, identity=None, authored=False, frozen=False):
+        if not raw:
+            return
+        authored = authored or moss and len(moss_parts(raw)) == 1 and len(split_prompt(raw)) > 1
+        text = raw
+        if rules is not None and not frozen:
+            field = "manual_artist" if source == "artist" else source
+            text, _ = rules.five_pool_part(raw, field, profile, protected, verbatim=authored)
+        elif moss and source == "artist" and not frozen:
+            text = "@" + (raw[3:] if raw.lower().startswith("by ") else raw.lstrip("@")).strip()
+        count_conflict = (not authored and source != "people" and people and (moss or source == "character")
+                          and is_person_tag(text, moss))
+        if not text or count_conflict:
+            return
+        row = {"source": source, "slot": _slot(source, text, moss, identity), "raw": raw, "text": text,
+               "emitted": True}
+        if item is not None and item.get("id"):
+            row["item_id"] = item["id"]
+        if authored:
+            row["verbatim"] = True
+        fragments.append(row)
+
+    def parts(value):
+        return moss_parts(value or "") if moss else split_prompt(value)
+    for source, values in (("quality", parts(settings.get("quality_prompt"))),
+                           ("artist", artist_tags(settings.get("manual_artist") or "")), ("people", people)):
+        for value in values:
+            add(source, value)
+    for section in SECTIONS:
+        if not settings.get("random_" + section):
+            fixed = settings.get("fixed_" + section, "")
+            verbatim = moss and section == "character"
+            for value in ([fixed] if verbatim else parts(fixed)):
+                add(section, value, identity="character" if verbatim else None, authored=verbatim)
+            continue
+        for item in selected[section]:
+            frozen = section in preserved
+            snapshot = copy.deepcopy(item) if frozen else catalog.public_item(item)
+            snapshot["snapshot_version"] = 2
+            values = (split_prompt(item.get("prompt")) if frozen else
+                      catalog.prompt_parts(item, section, settings.get("character_detail", "trigger_tags")))
+            if moss and not frozen and section != "character":
+                # Use the original source for sentence-like catalog records too.
+                original = item.get("prompt") or ""
+                if len(moss_parts(original)) == 1 and len(split_prompt(original)) > 1:
+                    values = [original]
+            triggers = {normalize_text(token) for token in split_prompt(item.get("trigger"))}
+            series = comparison_key(str(item.get("copyright") or ""))
+            start = len(fragments)
+            for value in values:
+                key = normalize_text(value)
+                identity = None
+                if section == "character" and key in triggers:
+                    identity = "series" if comparison_key(value) == series else "character"
+                add(section, value, item=item, identity=identity, frozen=frozen)
+            if not frozen:
+                snapshot["prompt"] = ", ".join(row["text"] for row in fragments[start:])
+                if item.get("trigger"):
+                    snapshot["trigger"] = [row["text"] for row in fragments[start:]
+                                           if normalize_text(row["raw"]) in triggers]
+            snapshots[section].append(snapshot)
+    for value in parts(settings.get("extra_prompt")):
+        add("extra", value)
+
+    # Frozen rows carry their original casing, punctuation and emission decision.
+    # Only the redrawn dimensions and their dependent people/LoRA rows are replaced.
+    replaced = set(redraw)
+    if "character" in replaced and moss:
+        replaced.add("people")
+    frozen_ids = set()
+    if previous:
+        kept = [copy.deepcopy(row) for row in previous["fragments"] if row["source"] not in replaced
+                and not ("character" in replaced and row["source"] == "lora" and row.get("automatic", True))]
+        fresh = [row for row in fragments if row["source"] in replaced]
+        fragments = kept + fresh
+        frozen_ids = {id(row) for row in kept}
+    _order_rows(fragments, moss)
+    if previous and previous.get("legacy_order"):
+        anchors = {}
+        for index, row in enumerate(previous["fragments"]):
+            anchors.setdefault(row["source"], index)
+        for row in fragments:
+            row.setdefault("legacy_position", anchors.get(row["source"], len(previous["fragments"])))
+        fragments.sort(key=lambda row: row["legacy_position"])
+        for index, row in enumerate(fragments):
+            row["legacy_position"] = index
+    dedup = not moss and (rules is None or "deduplicate" not in rules.disabled_builtins)
+    seen = {row["text"].casefold() for row in fragments if id(row) in frozen_ids and row["emitted"]}
+    for row in fragments:
+        if id(row) in frozen_ids or row.get("verbatim"):
+            continue
+        key = row["text"].casefold()
+        if dedup and key in seen:
+            row["emitted"] = False
+        seen.add(key)
+    separator = "," if not moss and rules and "format-separators" in rules.disabled_builtins else ", "
+    revision = rules.revision(profile) if rules else ""
+    revisions = {source: revision for source in ANIMA_ORDER}
+    if previous:
+        revisions.update({source: rev for source, rev in previous.get("rules_by_source", {}).items()
+                          if source not in replaced})
+    assembly = {"version": 1, "model_profile": profile, "rule_revision": revision, "rules_by_source": revisions,
+                "separator": previous.get("separator", separator) if previous else separator, "fragments": fragments}
+    if previous and previous.get("legacy_order"):
+        assembly.update({key: previous[key] for key in ("legacy_order", "prefix", "suffix")})
+    if moss:
+        source = ("draw" if selected["character"] else "fixed" if settings.get("fixed_character", "").strip() else "none")
+        snapshots["moss_people"] = [{"source": source, **({"count": len(selected["character"])} if source == "draw" else {})}]
+    text = render(assembly)
+    return {"full_prompt": text, "composer_prompt": text, "selected": snapshots, "assembly": assembly}

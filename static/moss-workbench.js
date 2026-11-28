@@ -69,6 +69,8 @@ function mossChangeVariant() {
 }
 function mossChangeSource() {
   invalidatePoolContext();
+  clearNormalizationUndo();
+  refreshRandomPromptPreviews();
   if (!draft.krea_cast) draft.krea_cast = kreaCastSettings();
   sharedFavoritesResetModel();
   renderKreaPromptPool();

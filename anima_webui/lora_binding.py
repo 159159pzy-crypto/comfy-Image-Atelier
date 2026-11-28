@@ -48,6 +48,9 @@ def _words(values: Any) -> list[str]:
 
 
 def append_trigger_words(resolved: dict[str, Any], words: list[str]) -> dict[str, Any]:
+    if "compile_five_pool" in resolved:
+        # The five-pool compiler receives the effective managed words after binding.
+        return resolved
     value = copy.deepcopy(resolved)
     for field in ("composer_prompt", "full_prompt"):
         prompt = str(value.get(field) or "")

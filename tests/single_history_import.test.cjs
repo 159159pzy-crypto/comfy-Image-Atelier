@@ -158,6 +158,48 @@ test('sending legacy single history preserves secondary routes and low frequency
   assert.equal(elements.singleSampleSeed.disabled, false);
 });
 
+test('history transfer preserves empty authored prompts and honors editable prefix ownership', async () => {
+  const { ctx, imported } = setup();
+  let record = historyRecord('single');
+  record.settings.model_profile = 'moss_image';
+  record.single_runtime = { positive: '', negative: '' };
+  record.settings.moss_layout = {items: [{ label: 'text', text: 'NORTH', caption: 'ink', bbox: [0, .2, .6, .8] }]};
+  await ctx.singleWorkbenchFromHistory(record);
+  assert.equal(imported[0].settings.single.positive_prompt, '');
+  assert.equal(imported[0].settings.negative_prompt, '');
+  assert.deepEqual(imported[0].settings.moss_layout, record.settings.moss_layout);
+  record = historyRecord('single');
+  record.single_runtime.positive = 'saved prefix, glass bridge';
+  await ctx.singleWorkbenchFromHistory(record);
+  assert.equal(imported[1].settings.single.prefix, 'saved prefix');
+  assert.equal(imported[1].settings.single.positive_prompt, 'glass bridge');
+  assert.deepEqual(imported[1].settings.single.lora_prefix_managed_triggers, ['saved prefix']);
+});
+
+test('legacy trigger suffixes stay in their own stacks when historical metadata is missing', async () => {
+  const { ctx, imported } = setup();
+  const record = historyRecord('single');
+  record.settings.base_mode = 'dual_sampler';
+  record.settings.single.dual.first_pipeline = 'primary';
+  delete record.settings.single.secondary_managed_triggers;
+  record.single_runtime = {
+    positive: 'glass bridge\n\nThe sky clears.',
+    effective_positive: {
+      primary: 'glass bridge, archived ink\n\nThe sky clears.',
+      secondary: 'glass bridge, archived chalk\n\nThe sky clears.',
+    },
+  };
+  await ctx.singleWorkbenchFromHistory(record);
+  const restored = imported[0].settings;
+  assert.equal(restored.single.positive_prompt, record.single_runtime.positive);
+  assert.deepEqual(restored.single.restored_lora_triggers, {
+    primary: { files: ['primary.safetensors'], words: ['archived ink'] },
+    secondary: { files: ['legacy.safetensors'], words: ['archived chalk'] },
+  });
+  ctx.singleWorkbenchCheckRestoredTriggers(restored.single, []);
+  assert.deepEqual(Object.keys(restored.single.restored_lora_triggers), ['secondary']);
+});
+
 test('a failed reference import leaves the current workbench and detail intact', async () => {
   const { ctx, imported, saved } = setup(); const messages = [];
   ctx.request = async () => { throw new Error('原图不可用'); };

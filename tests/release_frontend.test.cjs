@@ -92,6 +92,33 @@ test('unchanged single normalization preserves independent rewrite preview and c
   assert.equal(changes.length, 0);
 });
 
+test('single manual normalization keeps the authored source until that field receives a new edit', async () => {
+  const { ctx, requests, changes } = normalizationContext();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8'), ctx);
+  const state = vm.runInContext('singleWorkbenchState', ctx);
+  const target = { id: 'singleNegative', value: 'acorn' };
+  state.ready = true; state.mode = 'single'; state.promptTarget = target;
+  ctx.document.getElementById = id => id === target.id ? target : null;
+  async function normalize(expectedSource, display) {
+    const operation = ctx.singleWorkbenchNormalizePrompt(), request = requests.at(-1);
+    assert.equal(request.body.fields.negative_prompt, expectedSource);
+    request.resolve({ fields: {negative_prompt: display}, changed: true });
+    await operation;
+    assert.equal(target.value, display);
+  }
+  await normalize('acorn', 'oak');
+  await normalize('acorn', 'oak');
+  assert.equal(changes.length, 1);
+  const saved = plain({manualPromptPreviews: state.manualPromptPreviews, manualUndoField: state.manualUndoField});
+  state.manualPromptPreviews = {}; state.manualUndoField = '';
+  ctx.singleWorkbenchRestoreManualSources(saved);
+  await normalize('acorn', 'oak');
+  assert.deepEqual(plain(changes.at(-1)), [{field:'negative_prompt', before:'acorn', after:'oak'}]);
+  ctx.singleWorkbenchForgetManualSource(target.id);
+  await normalize('oak', 'forest');
+  assert.deepEqual(plain(changes.at(-1)), [{field:'negative_prompt', before:'oak', after:'forest'}]);
+});
+
 test('single normalization protects owned prefix words and enabled metadata without using random or disabled triggers', async () => {
   const { ctx, requests } = normalizationContext();
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8'), ctx);
@@ -104,7 +131,7 @@ test('single normalization protects owned prefix words and enabled metadata with
   assert.equal(requests[0].url, '/api/prompts/normalize');
   assert.deepEqual(requests[0].body, {
     fields: { single_prefix: 'Prefix_Owned, Enabled_Word' },
-    managedTriggers: ['Prefix_Owned', 'Enabled_Word'], model_profile: 'anima',
+    managedTriggers: ['Prefix_Owned', 'Enabled_Word'], model_profile: 'anima', workbench: 'single',
   });
   requests[0].resolve({ fields: { single_prefix: 'Prefix_Owned, Enabled_Word' }, changed: false });
   await pending;

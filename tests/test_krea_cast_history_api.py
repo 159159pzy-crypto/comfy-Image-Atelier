@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from test_server import FAKE_TOOLS_DATASETS
+from test_moss_workbench_integration import moss_inventory
 import test_single_backend as fixtures
 from anima_webui.server import HISTORY_KEY
 
@@ -35,6 +36,78 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
         result = await self.fixture.manager.wait()
         self.assertEqual(result["status"], "completed", result)
         return (await self.history.list_images())["items"][0]
+
+    async def test_natural_sources_apply_exact_rules_once_through_encoders_and_rerolls(self):
+        async def create(path, body):
+            response = await self.client.post(path, json=body)
+            self.assertEqual(response.status, 201, await response.text())
+            return (await response.json())["id"]
+
+        initial = "Courtyard. {{cast}}"
+        middle = "Atrium. {{cast}}"
+        ids = {
+            "character": await create("/api/custom-prompts", {"section": "character", "title": "Mira", "prompt": "Mira"}),
+            "clothing": await create("/api/custom-prompts", {"section": "clothing", "title": "Coat", "prompt": "blue coat"}),
+            "motif": await create("/api/krea-motifs/items", {"title": "Scene", "text": initial}),
+        }
+        pool_id = await create("/api/prompt-pools/items", {"model_profile": "krea2", "text": "Paper boat."})
+        moss_resources = {**await self.fixture.comfy.resource_inventory(), **moss_inventory()}
+
+        async def installed_moss():
+            return moss_resources
+
+        for profile in ("krea2", "moss_image"):
+            if profile == "moss_image":
+                self.fixture.comfy.resource_inventory = installed_moss
+            for a, b, c, scope in (
+                ("Mira", "Noa", "Theo", "positive"), ("blue coat", "gold vest", "red jacket", "positive"),
+                (initial, middle, "Hall. {{cast}}", "positive"), ("Oak.", "Elm.", "Willow.", "positive"),
+                ("Paper boat.", "Paper crane.", "Paper lantern.", "positive"),
+                ("Blur.", "Noise.", "Grain.", "negative"),
+            ):
+                for source, target in ((a, b), (b, c)):
+                    await create("/api/prompt-rules", {"model_profile": profile, "from": source, "to": target, "scopes": [scope]})
+            for mode in (("fixed", "pool", "text") if profile == "krea2" else ("fixed", "pool")):
+                with self.subTest(profile=profile, mode=mode):
+                    settings = {"model_profile": profile, "count": 1, "extra_prompt": "Oak.", "negative_prompt": "Blur."}
+                    if mode == "text":
+                        settings["krea_prompt_pool"] = {"enabled": True, "ids": [pool_id]}
+                    else:
+                        cast = {"version": 2, "enabled": True}
+                        for key, val in (("character", "Mira"), ("clothing", "blue coat"), ("motif", initial)):
+                            cast[key + "_mode"] = mode
+                            cast[key + "_fixed"] = val
+                            cast[key + "_pool"] = {"mode": "include", "ids": [ids[key]]}
+                        settings["krea_cast"] = cast
+                        if profile == "moss_image":
+                            settings["prompt_source"] = "krea_cards"
+                    first = await self.generated("/api/batches", settings)
+                    record = first
+                    for action in (None, "replay", "settings_reroll"):
+                        if action:
+                            body = {"mode": action, **({"count": 1} if action == "settings_reroll" else {})}
+                            record = await self.generated(f"/api/history/{record['id']}/regenerate", body)
+                        graph = self.fixture.comfy.submissions[-1]["prompt"]
+                        positive = graph["moss:primary:positive" if profile == "moss_image" else "1010:995"]["inputs"]["text"]
+                        self.assertEqual(positive, record["positive_prompt"])
+                        self.assertEqual(record["negative_prompt"], "Noise.")
+                        self.assertEqual(positive, first["positive_prompt"])
+                        self.assertTrue(positive.endswith("\nElm."), positive)
+                        self.assertEqual(record["prompt_assembly"]["authored_fields"]["extra_prompt"], "Oak.")
+                        self.assertEqual(record["settings"]["extra_prompt"], "Oak.")
+                        png = self.fixture.comfy.submissions[-1]["extra_data"]["extra_pnginfo"]["anima_random_webui"]
+                        self.assertEqual(png["settings"]["negative_prompt"], "Blur.")
+                        self.assertEqual(png["prompt_assembly"], record["prompt_assembly"])
+                        if mode == "text":
+                            self.assertEqual(positive, "Paper crane.\nElm.")
+                            self.assertEqual(record["resolved_selection"]["krea_prompt_pool"][0]["text"], "Paper boat.")
+                        else:
+                            for expected in ("Atrium.", "Noa", "gold vest"):
+                                self.assertIn(expected, positive)
+                            entry = record["resolved_selection"]["krea_cast"][0]
+                            self.assertEqual(entry["motif"]["text"], initial)
+                            self.assertEqual(entry["actors"][0]["character"]["source_text"], "Mira")
+                            self.assertEqual(entry["actors"][0]["outfit"]["source_text"], "blue coat")
 
     async def test_frozen_modes_survive_deleted_motif_and_partial_redraw_is_rejected(self):
         created = await self.client.post("/api/krea-motifs/items", json={"title": "车站构图", "text": "At a station. {{cast}}"})

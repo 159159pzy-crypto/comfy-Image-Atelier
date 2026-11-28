@@ -1366,7 +1366,9 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
         "extra_prompt",
         "negative_prompt",
     ):
-        settings[name] = _text(name, settings[name])
+        raw = settings[name]
+        cleaned = _text(name, raw)
+        settings[name] = raw if tag_pool and name == "fixed_character" and cleaned else cleaned
 
     for name in ("width", "height"):
         settings[name] = _integer(name, settings[name], 64, 4096)
@@ -1943,10 +1945,14 @@ def _v2_set_ui_loras(ui: dict[str, Any], node_id: str, loras: list[dict[str, Any
         return
 
 
-def _v2_prompt(settings: dict[str, Any], resolved_prompt: str, resolved_prompt_full: str) -> str:
+def _resolved_five_pool(selection: dict | None) -> bool:
+    return isinstance(selection, dict) and all(section in selection for section in PROMPT_SECTIONS)
+
+
+def _v2_prompt(settings: dict[str, Any], resolved_prompt: str, resolved_prompt_full: str, *, exact: bool = False) -> str:
     """Build a deterministic prompt for the graph's plain CLIPTextEncode."""
 
-    if resolved_prompt_full.strip():
+    if exact or resolved_prompt_full.strip():
         return resolved_prompt_full
     if resolved_prompt.strip():
         return resolved_prompt
@@ -2001,6 +2007,7 @@ def _render_v2_workflows(
     frozen_positive_prompt: str,
     frozen_negative_prompt: str,
     resource_paths: dict[str, str] | None = None,
+    *, exact_positive: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Render the attached graphToPrompt workflow.
 
@@ -2062,7 +2069,7 @@ def _render_v2_workflows(
     # nodes intact for visual editing, but put the resolved strings directly on
     # the encode nodes so API submissions are deterministic even when a custom
     # prompt plugin is unavailable.
-    positive_text = frozen_positive_prompt or _v2_prompt(settings, resolved_prompt, resolved_prompt_full)
+    positive_text = frozen_positive_prompt or _v2_prompt(settings, resolved_prompt, resolved_prompt_full, exact=exact_positive)
     negative_text = frozen_negative_prompt or settings["negative_prompt"]
     _v2_set_input(api, "168", "value", positive_text)
     _v2_set_input(api, "250", "value", negative_text)
@@ -2409,7 +2416,7 @@ def render_workflows(
         from .moss_workflow import render_moss
         return render_moss(ui_template, settings, sample_seed, prompt_seed, filename_prefix,
                            resolved_prompt, resolved_prompt_full, frozen_positive_prompt, frozen_negative_prompt,
-                           resource_paths, single_runtime, execution_nonce, spectrum_inputs)
+                           resource_paths, single_runtime, execution_nonce, spectrum_inputs, exact_positive=_resolved_five_pool(resolved_selection))
 
     # graphToPrompt exports from the v2 attachment use namespaced ids and a
     # different node contract.  Keep the mature v1 renderer below intact for
@@ -2434,7 +2441,7 @@ def render_workflows(
             resolved_prompt_full,
             frozen_positive_prompt,
             frozen_negative_prompt,
-            resource_paths,
+            resource_paths, exact_positive=_resolved_five_pool(resolved_selection),
         )
         if settings["pipeline_version"] >= 3:
             from .pipeline_v3 import build_pipeline
@@ -2569,9 +2576,8 @@ def render_workflows(
     ]
     frozen_positive_prompt = str(frozen_positive_prompt or "")
     frozen_negative_prompt = str(frozen_negative_prompt or "")
-    positive_text = frozen_positive_prompt or _legacy_positive_prompt(
-        settings, resolved_prompt, resolved_prompt_full
-    )
+    positive_text = frozen_positive_prompt or (resolved_prompt_full if _resolved_five_pool(resolved_selection) else
+                                              _legacy_positive_prompt(settings, resolved_prompt, resolved_prompt_full))
     _set_native_positive(api, ui, positive_text)
     api[str(NEGATIVE_ID)]["inputs"]["text"] = frozen_negative_prompt or settings["negative_prompt"]
     api["23"]["inputs"]["value"] = settings["width"]
@@ -2640,6 +2646,32 @@ def render_workflows(
     return api, ui
 
 
+def encoder_prompt_inputs(graph: dict[str, Any]) -> list[dict[str, str]]:
+    """Read the final positive and negative widgets from the rendered graph."""
+    legacy = {str(POSITIVE_ID): ("primary", "positive"), str(NEGATIVE_ID): ("primary", "negative"),
+              "1010:995": ("primary", "positive"), "1010:1004": ("primary", "negative"),
+              "1026:1011": ("secondary", "positive"), "1026:1020": ("secondary", "negative")}
+    entries = []
+    for node_id, node in graph.items():
+        if node.get("class_type") != "CLIPTextEncode":
+            continue
+        address = legacy.get(node_id)
+        if address is None:
+            parts = node_id.split(":")
+            if len(parts) != 3 or parts[0] not in {"single", "moss"}:
+                continue
+            address = (parts[1], parts[2])
+        text = node["inputs"].get("text")
+        if isinstance(text, list) and len(text) == 2:
+            string_node = graph.get(text[0], {})
+            if string_node.get("class_type") == "PrimitiveStringMultiline":
+                text = string_node["inputs"].get("value")
+        if isinstance(text, str):
+            pipeline, polarity = address
+            entries.append({"node": node_id, "pipeline": pipeline, "slot": polarity, "text": text})
+    return entries
+
+
 def build_submission(
     api_template: dict[str, Any],
     ui_template: dict[str, Any],
@@ -2685,7 +2717,8 @@ def build_submission(
     if native_moss and metadata_settings["workbench"] == "single":
         final_positive = ui["extra"]["single_workbench"]["positive"]
     elif _is_v2_api_template(api_template) or native_moss:
-        final_positive = frozen_positive_prompt or _v2_prompt(metadata_settings, resolved_prompt, resolved_prompt_full)
+        final_positive = frozen_positive_prompt or _v2_prompt(metadata_settings, resolved_prompt, resolved_prompt_full,
+                                                               exact=_resolved_five_pool(resolved_selection))
     else:
         final_positive = api[str(POSITIVE_ID)]["inputs"]["text"]
     metadata = {

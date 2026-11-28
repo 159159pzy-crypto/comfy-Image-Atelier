@@ -222,7 +222,7 @@ def test_generation_and_effective_snapshots_apply_custom_roles_in_place(catalog)
         restored, issues = resolve_history_selection(result["selected"], current, catalog)
         assert issues == {}
         assert restored["character"][0]["prompt"] == prompt
-        assert result["full_prompt"] == prompt + ", "
+        assert result["full_prompt"] == prompt
     settings["pools"]["character"]["ids"] = ["custom:features"]
     settings["character_detail"] = "trigger"
     result = catalog.resolve_prompt(settings, 7)

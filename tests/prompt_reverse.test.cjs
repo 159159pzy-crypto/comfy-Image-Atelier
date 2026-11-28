@@ -324,6 +324,24 @@ test('multiple metadata candidates require explicit choice; positive and negativ
   await ctx.promptReverseCopy(true); assert.equal(ctx.copied, 'bad second');
 });
 
+test('native encoder text replaces fields exactly, including blank negative, and supports undo', async () => {
+  const { ctx, configure, elements } = setup(); await tick(); const draft = configure();
+  const text = '  North gate.  \nSecond line.  ';
+  ctx.promptReverseApplyResult(draft, metadata({ candidates: [
+    { id: 'anima:primary', label: 'MOSS', encoder_input: true, text, negative: '', parameters: {} },
+  ] }));
+  ctx.promptReverseRender();
+  assert.equal(elements.reverseNegativeReplace.disabled, false);
+  ctx.promptReverseAdopt('replace'); ctx.promptReverseAdopt('replace', true);
+  assert.equal(elements.single_positive_prompt.value, text);
+  assert.equal(elements.singleNegative.value, '');
+  ctx.promptReverseUndo(true);
+  assert.equal(elements.singleNegative.value, 'current negative');
+  ctx.promptReverseEdit('result', '');
+  ctx.promptReverseAdopt('replace');
+  assert.equal(elements.single_positive_prompt.value, '');
+});
+
 test('parameter table uses Chinese labels, deduplicates equal aliases and keeps unsafe text and large seeds literal', async () => {
   const { ctx, elements } = setup(); await tick();
   const seed = '18446744073709551615', injection = '<img src=x onerror=alert(1)>', long = 'detail '.repeat(80);

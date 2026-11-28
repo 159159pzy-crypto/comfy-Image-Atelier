@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import os
 import re
@@ -10,6 +11,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .prompt_lex import artist_tags, split_tags
+from .five_pool_tags import moss_parts
 from .async_utils import serialized_mutation
 from .model_profiles import MODEL_PROFILE_IDS, normalize_model_profile
 from .persistence import StorageProtection, backup_for_migration
@@ -74,80 +77,41 @@ _WEIGHT_RE = re.compile(r"^\((.*):(-?\d+(?:\.\d+)?)\)$", re.DOTALL)
 _TAG_SHAPE_RE = re.compile(r"^[\w@+\\/\-;' ]+$", re.UNICODE)
 _SENTENCE_PUNCTUATION_RE = re.compile(r"[.!?。！？]")
 _PROMPT_PARAGRAPH_BREAK_RE = re.compile(r"\r?\n(?:[ \t]*\r?\n)+")
-_ENGLISH_SENTENCE_RE = re.compile(r"""[('"“‘]*[A-Z][A-Za-z0-9'’\-]*\s+\S.*[.!?]['"”’)\]]*""", re.DOTALL)
+_SENTENCE_END_RE = re.compile(r"""[.!?。！？]['"”’)\]]*\s*$""")
 ANIMA_HYBRID_SEPARATOR = "\n\n"
 
 
+def is_prose_paragraph(value: str) -> bool:
+    return bool(_SENTENCE_END_RE.search(value) and re.search(r"\w", value))
+
+
 def split_anima_hybrid(value: str) -> tuple[str, str] | None:
-    """Recognize the generated single-image format's explicit prose boundary."""
-    breaks = list(_PROMPT_PARAGRAPH_BREAK_RE.finditer(value))
-    if breaks and _ENGLISH_SENTENCE_RE.fullmatch(value[:breaks[0].start()].strip()):
+    """Separate the leading tag blocks from the authored prose, keeping its punctuation."""
+    boundaries = list(_PROMPT_PARAGRAPH_BREAK_RE.finditer(value))
+    if not boundaries:
         return None
-    for index, boundary in enumerate(breaks):
-        end = breaks[index + 1].start() if index + 1 < len(breaks) else len(value)
-        paragraph = value[boundary.end():end].strip()
-        if _ENGLISH_SENTENCE_RE.fullmatch(paragraph):
-            tags = value[:boundary.start()].rstrip()
-            return (tags, value[boundary.end():]) if tags else None
-    return None
+    blocks = _PROMPT_PARAGRAPH_BREAK_RE.split(value)
+    if not blocks[0].strip() or is_prose_paragraph(blocks[0]):
+        return None
+    first_prose = next((i for i, block in enumerate(blocks[1:], 1) if is_prose_paragraph(block)), None)
+    if first_prose is None:
+        return None
+    tags = [value[:boundaries[first_prose - 1].start()].rstrip()]
+    prose = [blocks[first_prose]]
+    for index in range(first_prose + 1, len(blocks)):
+        block = blocks[index]
+        # Older drafts appended complete AI results as text. Move an identifiable
+        # second tag block ahead of its prose without reclassifying arbitrary headings.
+        if (index + 1 < len(blocks) and not is_prose_paragraph(block)
+                and ("," in block or "_" in block) and is_prose_paragraph(blocks[index + 1])):
+            tags.append(block.strip())
+        else:
+            prose.extend((boundaries[index - 1].group(), block))
+    return ", ".join(tags), "".join(prose)
 
 
 def _split_top_level(value: str) -> list[str]:
-    text = value.replace("，", ",").replace("､", ",").replace("\r", "\n")
-    result: list[str] = []
-    current: list[str] = []
-    stack: list[str] = []
-    quote = ""
-    escaped = False
-    pairs = {"(": ")", "[": "]", "{": "}"}
-    for index, char in enumerate(text):
-        if escaped:
-            current.append(char)
-            escaped = False
-            continue
-        if char == "\\":
-            current.append(char)
-            escaped = True
-            continue
-        if quote:
-            current.append(char)
-            if char == quote:
-                quote = ""
-            continue
-        previous = text[index - 1] if index else ""
-        if char in {'"', "'"} and not (char == "'" and (previous.isalnum() or previous == "_")):
-            # Possessives, contractions and unfinished quotes are plain prose.
-            closing = index + 1
-            while closing < len(text):
-                if text[closing] == "\\":
-                    closing += 2
-                    continue
-                if text[closing] == char:
-                    break
-                closing += 1
-            if closing < len(text):
-                quote = char
-                current.append(char)
-                continue
-        if char in pairs:
-            stack.append(pairs[char])
-            current.append(char)
-            continue
-        if stack and char == stack[-1]:
-            stack.pop()
-            current.append(char)
-            continue
-        if not stack and char in {",", "\n"}:
-            part = "".join(current).strip()
-            if part:
-                result.append(part)
-            current = []
-            continue
-        current.append(char)
-    part = "".join(current).strip()
-    if part:
-        result.append(part)
-    return result
+    return split_tags(value)
 
 
 def _looks_like_tag(value: str) -> bool:
@@ -168,6 +132,18 @@ class PromptRuleStore(StorageProtection):
         self.load_warnings: list[str] = []
         self._lock = asyncio.Lock()
         self.reload()
+
+    def freeze(self) -> "PromptRuleStore":
+        """Queued generations read this private copy even if live rules change."""
+        frozen = copy.copy(self)
+        frozen.profiles = copy.deepcopy(self.profiles)
+        return frozen
+
+    def revision(self, profile: str) -> str:
+        state = self.profiles[profile]
+        encoded = json.dumps([sorted(state["disabledBuiltins"]), state["rules"]],
+                             ensure_ascii=False, sort_keys=True).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     @property
     def disabled_builtins(self) -> set[str]:
@@ -325,6 +301,20 @@ class PromptRuleStore(StorageProtection):
             raise
         return True
 
+    def five_pool_part(self, value, field, profile, managed, *, verbatim=False, apply_custom=True):
+        if profile == "moss_image" and verbatim:
+            # Preserve every character unless the author explicitly defined a whole-text replacement.
+            scope = "lora" if value in managed else "positive"
+            for rule in reversed(self.profiles[profile]["rules"]) if apply_custom else ():
+                if rule["enabled"] and scope in rule["scopes"] and rule["from"] == value:
+                    return rule["to"], {rule["id"]}
+            return value, set()
+        text, used = self.normalize_text(value, "positive", model_profile=profile, protected_lora_words=managed,
+                                         artist_field=field == "manual_artist", apply_custom=apply_custom)
+        if profile == "moss_image" and field == "manual_artist" and text:
+            text = "@" + (text[3:] if text.lower().startswith("by ") else text.lstrip("@")).strip()
+        return text, used
+
     def normalize_fields(
         self,
         fields: Any,
@@ -332,6 +322,7 @@ class PromptRuleStore(StorageProtection):
         *,
         model_profile: str = "anima",
         apply_custom: bool = True,
+        moss_tag_pool: bool = False,
     ) -> dict[str, Any]:
         model_profile = _profile(model_profile)
         if not isinstance(fields, dict):
@@ -357,7 +348,29 @@ class PromptRuleStore(StorageProtection):
                 raise WorkflowError(f"fields.{field} 必须是字符串")
             if len(raw) > 20000:
                 raise WorkflowError(f"fields.{field} 不能超过 20000 个字符")
+            if moss_tag_pool and model_profile == "moss_image" and field in {
+                "quality_prompt", "manual_artist", "fixed_character", "fixed_clothing", "fixed_pose",
+                "fixed_background", "fixed_expression", "extra_prompt",
+            }:
+                # Free-form character text belongs to the author, including line breaks.
+                tokens = artist_tags(raw) if field == "manual_artist" else moss_parts(raw, field == "fixed_character")
+                normalized_parts = []
+                used = set()
+                for token in tokens:
+                    text, rules = self.five_pool_part(token, field, model_profile, protected, apply_custom=apply_custom,
+                                                      verbatim=field == "fixed_character" or len(moss_parts(token)) == 1 and len(split_tags(token)) > 1)
+                    normalized_parts.append(text)
+                    used.update(rules)
+                normalized = ", ".join(normalized_parts)
+                result[field] = normalized
+                if normalized != raw:
+                    changes.append({"field": field, "before": raw, "after": normalized, "rules": sorted(used)})
+                continue
             hybrid = split_anima_hybrid(raw) if model_profile == "anima" and field == "single_positive_prompt" else None
+            if model_profile == "anima" and field == "single_positive_prompt" and is_prose_paragraph(_PROMPT_PARAGRAPH_BREAK_RE.split(raw, maxsplit=1)[0]):
+                # A prose-only body has no tag section. Preserve its paragraph breaks and literal text.
+                result[field] = raw
+                continue
             normalized, rules = self.normalize_text(
                 hybrid[0] if hybrid else raw,
                 FIELD_SCOPES[field],
@@ -423,7 +436,7 @@ class PromptRuleStore(StorageProtection):
             return self._normalize_natural(value, scope, apply_custom=apply_custom,
                                            protected_lora_words=protected_lora_words, model_profile=model_profile)
         protected = {item.casefold() for item in protected_lora_words or []}
-        parts = _split_top_level(value)
+        parts = artist_tags(value) if artist_field else _split_top_level(value)
         rules_used: set[str] = set()
         result: list[str] = []
         seen: set[str] = set()

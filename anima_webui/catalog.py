@@ -10,7 +10,8 @@ from typing import Any, Callable, Iterable
 
 from .character_clothing_tags import is_character_clothing_tag
 from .draw import DrawSession
-from .model_profiles import uses_moss_tag_pool
+from .prompt_lex import split_tags
+from .five_pool_tags import MOSS_PERSON_TAGS as MOSS_PERSON_TAGS, PERSON_TAGS
 from .character_classification import CHARACTER_FIELDS, CharacterClassifier, CharacterClassificationError
 
 
@@ -51,14 +52,6 @@ EXPRESSION_DATA = [
     {"id": "playful", "name": "Playful", "name_zh": "俏皮", "tags": "playful expression, wink, tongue out", "categories": ["个性"], "traits": ["wink", "tongue out"]},
     {"id": "neutral", "name": "Neutral", "name_zh": "平静", "tags": "neutral expression, relaxed face", "categories": ["平静"], "traits": ["neutral", "relaxed"]},
 ]
-PERSON_TAGS = {
-    "1girl", "2girls", "3girls", "4girls", "5girls", "multiple girls",
-    "1boy", "2boys", "3boys", "4boys", "5boys", "multiple boys",
-    "1other", "2others", "multiple people", "multiple persons", "solo",
-    "no humans", "no human",
-}
-MOSS_PERSON_TAGS = PERSON_TAGS | {"1 person", "one person", *(f"{n} people" for n in range(2, 6)),
-                                "1person", *(f"{n}people" for n in range(2, 6))}
 
 POSE_SLOT_LABELS = {
     "hand_action": "手部动作",
@@ -117,11 +110,9 @@ def split_prompt(value: Any) -> list[str]:
         for item in value:
             parts.extend(split_prompt(item))
         return parts
-    return [
-        part.replace("_raw_:", "", 1).strip()
-        for part in str(value or "").replace("\r", ",").replace("\n", ",").split(",")
-        if part.replace("_raw_:", "", 1).strip()
-    ]
+    return [part for token in split_tags(str(value or ""))
+            if (part := token.removeprefix("_raw_:").strip())]
+
 
 
 def _read_js_array(path: Path) -> list[dict[str, Any]]:
@@ -768,90 +759,33 @@ class PromptCatalog:
     def resolve_prompt(
         self, settings: dict[str, Any], prompt_seed: int, *, draw_session: DrawSession | None = None,
         previous_orders: dict[str, list[str]] | None = None, preserved_characters: list[dict] | None = None,
+        rules=None, preserved: dict[str, list[dict]] | None = None, previous_assembly: dict | None = None,
+        defer_compilation: bool = False,
     ) -> dict[str, Any]:
+        from .five_pool import compile_selection
+        preserved = dict(preserved or {})
+        if preserved_characters is not None:
+            preserved["character"] = preserved_characters
         if previous_orders is not None:
-            # A pool can change between images; check every requested redraw before advancing any cursor.
-            self.validate_settings(settings, previous_orders=previous_orders)
+            drawing = {**settings, **{f"random_{section}": False for section in preserved}}
+            self.validate_settings(drawing, previous_orders=previous_orders)
         session = draw_session or DrawSession(session_seed=prompt_seed)
-        selected: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
+        selected = {}
         for section in SECTIONS:
-            if settings.get(f"random_{section}"):
+            if section in preserved:
+                selected[section] = preserved[section]
+            elif settings.get(f"random_{section}"):
                 selected[section] = self.resolve_selection(
                     section, settings.get("pools", {}).get(section, {}), settings.get(f"random_{section}_count", 1),
                     draw_session=session, previous_order=(previous_orders or {}).get(section),
                 )
-        moss = uses_moss_tag_pool(settings)
-        characters = selected["character"] if preserved_characters is None else preserved_characters
-        composer_parts = (moss_character_tags(characters) if moss
-                          else compose_people_tags(settings.get("female_count", 0), settings.get("male_count", 0)))
-        seen = {normalize_text(value) for value in composer_parts}
-        strip_people = bool(composer_parts)
-        person_tags = MOSS_PERSON_TAGS if moss else PERSON_TAGS
-        for section in SECTIONS:
-            if not settings.get(f"random_{section}"):
-                if section == "expression":
-                    for part in split_prompt(settings.get("fixed_expression")):
-                        key = normalize_text(part)
-                        if key and key not in seen:
-                            seen.add(key)
-                            composer_parts.append(part)
-                continue
-            for entry in selected[section]:
-                for part in self.prompt_parts(
-                    entry,
-                    section,
-                    settings.get("character_detail", "trigger_tags"),
-                    strip_people and (moss or section == "character"), person_tags,
-                ):
-                    key = normalize_text(part)
-                    if key and key not in seen:
-                        seen.add(key)
-                        composer_parts.append(part)
-        for part in split_prompt(settings.get("extra_prompt")):
-            key = normalize_text(part)
-            if key and key not in seen:
-                seen.add(key)
-                composer_parts.append(part)
-
-        full_parts: list[str] = []
-        full_seen: set[str] = set()
-
-        def append(values: Iterable[str]) -> None:
-            for value in values:
-                key = normalize_text(value)
-                if key and key not in full_seen:
-                    full_seen.add(key)
-                    full_parts.append(value)
-
-        append(split_prompt(settings.get("quality_prompt")))
-        append(split_prompt(settings.get("manual_artist")))
-        for section in SECTIONS:
-            if not settings.get(f"random_{section}"):
-                append(split_prompt(settings.get(f"fixed_{section}")))
-        append(composer_parts)
-        public_selected = {}
-        for section, entries in selected.items():
-            snapshots = []
-            for item in entries:
-                snapshot = self.public_item(item)
-                snapshot["snapshot_version"] = 2
-                snapshot["prompt"] = ", ".join(self.prompt_parts(
-                    item, section, settings.get("character_detail", "trigger_tags"),
-                    strip_people and (moss or section == "character"), person_tags,
-                ))
-                snapshots.append(snapshot)
-            public_selected[section] = snapshots
-        if moss:
-            if characters:
-                people = {"source": "draw", "count": len(characters)}
             else:
-                people = {"source": "fixed" if settings.get("fixed_character", "").strip() else "none"}
-            public_selected["moss_people"] = [people]
-        return {
-            "composer_prompt": f"{', '.join(composer_parts)}, " if composer_parts else "",
-            "full_prompt": f"{', '.join(full_parts)}, " if full_parts else "",
-            "selected": public_selected,
-        }
+                selected[section] = []
+        if defer_compilation:
+            return {"selected": selected, "compile_five_pool": {
+                "preserved": preserved, "previous": previous_assembly, "redraw": previous_orders or {},
+            }}
+        return compile_selection(self, settings, selected, rules, preserved, previous_assembly, previous_orders or ())
 
     @staticmethod
     def public_item(item: dict[str, Any]) -> dict[str, Any]:

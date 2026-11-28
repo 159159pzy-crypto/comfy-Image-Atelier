@@ -236,12 +236,36 @@ async function promptAssistantResume(profile) {
   if (draft.cancelRequested) await promptAssistantCancelJob(profile, draft, id);
   await promptAssistantPoll(profile, id, draft.jobRevision, draft.jobFingerprint);
 }
+function appendSinglePrompt(before, addition, profile, preserveWhitespace = false) {
+  const first = preserveWhitespace ? before : before.trimEnd(), second = preserveWhitespace ? addition : addition.trim();
+  if (!first.trim()) return second;
+  if (profile !== "anima") return first + "\n\n" + second;
+  const paragraphBreak = /\r?\n(?:[ \t]*\r?\n)+/g;
+  const isProse = text => /[.!?。！？]['"”’)\]]*\s*$/u.test(text) && /[\p{L}\p{N}]/u.test(text);
+  function parts(text) {
+    const blocks = text.split(paragraphBreak);
+    const proseIndex = blocks.findIndex(isProse);
+    if (proseIndex < 0) return { tags: text, prose: "" };
+    if (proseIndex === 0) return { tags: "", prose: text };
+    const boundary = [...text.matchAll(paragraphBreak)][proseIndex - 1];
+    return { tags: text.slice(0, boundary.index), prose: text.slice(boundary.index + boundary[0].length) };
+  }
+  const left = parts(first), right = parts(second);
+  // Pure tag drafts can have manual blank lines. Only move tags when there is a prose boundary.
+  if (!left.prose && !right.prose) return first + "\n\n" + second;
+  return [[left.tags, right.tags].filter(Boolean).join(", "), left.prose, right.prose].filter(Boolean).join("\n\n");
+}
+
 function promptAssistantAdopt(mode) {
   const draft = promptAssistantDraft();
   if (draft.busy || !draft.result.trim() || (!draft.legacy && draft.resultFor !== promptAssistantFingerprint(draft))) return;
   const target = document.getElementById("single_positive_prompt"), before = target.value;
   const text = draft.result.trim();
-  const after = mode === "append" && before.trim() ? `${before.replace(/\s+$/, "")}\n\n${text}` : text;
+  const after = mode === "append" ? appendSinglePrompt(before, text, currentProfile()) : text;
+  if (Array.from(after).length > 20000) {
+    draft.status = "画面描述最多支持 20,000 个字符，请精简结果后导入。";
+    promptAssistantPersist(); promptAssistantRender(); return;
+  }
   const metadata = mode !== "append" || !before.trim() ? promptPoolReadMetadata(draft.poolItem, text) : null;
   if (before === after) return;
   target.value = after;

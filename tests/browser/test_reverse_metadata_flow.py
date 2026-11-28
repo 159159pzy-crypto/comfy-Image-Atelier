@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
 from test_prompt_reverse import VisionComfy, source_image  # noqa: E402
+from test_prompt_image_metadata import image_bytes  # noqa: E402
 from test_prompt_tagger import TaggerComfy, write_model  # noqa: E402
 from anima_webui.prompt_processing import OUTPUT_NODE  # noqa: E402
 from anima_webui.server import MANAGER_KEY  # noqa: E402
@@ -87,6 +88,38 @@ class ReverseMetadataBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#reverseSource")).to_contain_text("元数据提取")
         self.assertEqual([job["method"] for job in self.job_requests], ["metadata"])
         self.assertEqual(self.comfy.submissions, [])
+
+    async def test_native_encoder_png_imports_raw_positive_and_empty_negative(self):
+        words = "  North gate.  \nA blue gate opens.  "
+        native = {"model_profile": "moss_image", "settings": {"model_profile": "moss_image"},
+                  "resolved_prompt_full": "draft version", "frozen_negative_prompt": "stale",
+                  "prompt_assembly": {"version": 1, "encoder_inputs": [
+                      {"pipeline": "primary", "slot": slot, "node": f"moss:primary:{slot}", "text": value}
+                      for slot, value in (("positive", words), ("negative", ""))]}}
+        await self.page.locator("#reverseInputUpload").set_input_files({
+            "name": "gate.png", "mimeType": "image/png", "buffer": image_bytes({"anima_random_webui": native}),
+        })
+        await self.expect(self.page.locator("#reverseResult")).to_have_value(words)
+        await self.page.locator("#reverseReplace").click()
+        await self.page.locator("#reverseNegativeReplace").click()
+        await self.expect(self.page.locator("#single_positive_prompt")).to_have_value(words)
+        await self.expect(self.page.locator("#singleNegative")).to_have_value("")
+        await self.page.locator("#reverseNegativeUndo").click()
+        await self.expect(self.page.locator("#singleNegative")).to_have_value("keep my negative prompt")
+
+    async def test_appending_hybrid_results_keeps_each_prose_paragraph(self):
+        await self.upload_metadata()
+        body = self.page.locator("#single_positive_prompt")
+        await body.fill("clouds\n\n3 birds pass overhead.")
+        await self.page.locator("#reverseResult").fill("PAPER_WINGS\n\nA blue kite floats, then turns.")
+        await self.page.locator("#reverseAppend").click()
+        await self.expect(body).to_have_value("clouds, PAPER_WINGS\n\n3 birds pass overhead.\n\nA blue kite floats, then turns.")
+        await self.page.locator("#promptDeskRewrite").click()
+        await self.page.locator("#rewriteResult").fill('BLUE_SKY\n\n"North!"')
+        await self.page.locator("#rewriteAppend").click()
+        await self.expect(body).to_have_value('clouds, PAPER_WINGS, BLUE_SKY\n\n3 birds pass overhead.\n\nA blue kite floats, then turns.\n\n"North!"')
+        await self.page.locator("#rewriteUndo").click()
+        await self.expect(body).to_have_value("clouds, PAPER_WINGS\n\n3 birds pass overhead.\n\nA blue kite floats, then turns.")
 
     async def recognize(self, method, text, source):
         await self.page.locator(f"#reverseMethod-{method}").click()

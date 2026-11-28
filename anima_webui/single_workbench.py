@@ -73,8 +73,13 @@ def _merge(value: Any, defaults: dict[str, Any], path: str) -> dict[str, Any]:
 
 def validate_single_settings(value: Any, settings: dict[str, Any]) -> dict[str, Any]:
     """Validate only the single namespace; callers validate shared settings."""
-    from .workflow import WorkflowError, _boolean, _integer, _text, _normalize_loras, _normalize_managed_triggers
-    s = _merge(value, SINGLE_DEFAULTS, "single")
+    from .workflow import (MAX_LORAS, WorkflowError, _boolean, _integer, _text,
+                           _normalize_loras, _normalize_managed_triggers, normalize_lora_path)
+    # Historical editor transfers may retain trigger metadata for just the stack(s)
+    # that produced the image. Ordinary and preexisting settings need no extra field.
+    restored = value.get("restored_lora_triggers", {}) if isinstance(value, dict) else {}
+    base = {k: v for k, v in value.items() if k != "restored_lora_triggers"} if isinstance(value, dict) else value
+    s = _merge(base, SINGLE_DEFAULTS, "single")
 
     def enum(obj: dict[str, Any], key: str, choices: set[str], path: str = "single") -> None:
         if not isinstance(obj[key], str) or obj[key] not in choices:
@@ -103,6 +108,19 @@ def validate_single_settings(value: Any, settings: dict[str, Any]) -> dict[str, 
     s["loras_secondary"] = _normalize_loras(s["loras_secondary"])
     s["secondary_managed_triggers"] = _normalize_managed_triggers(s["secondary_managed_triggers"])
     s["lora_prefix_managed_triggers"] = _normalize_managed_triggers(s["lora_prefix_managed_triggers"])
+    if not isinstance(restored, dict) or set(restored) - {"primary", "secondary"}:
+        raise WorkflowError("历史 LoRA 触发词管线无效")
+    for name, entry in restored.items():
+        if not isinstance(entry, dict) or set(entry) != {"files", "words"}:
+            raise WorkflowError("历史 LoRA 触发词记录无效")
+        if not isinstance(entry["files"], list) or not 1 <= len(entry["files"]) <= MAX_LORAS:
+            raise WorkflowError("历史 LoRA 文件列表无效")
+        files = [normalize_lora_path(filename) for filename in entry["files"]]
+        words = _normalize_managed_triggers(entry["words"])
+        stack = settings["loras"] if name == "primary" else s["loras_secondary"]
+        enabled_files = [normalize_lora_path(item["filename"]) for item in stack if item["enabled"]]
+        if [path.casefold() for path in files] == [path.casefold() for path in enabled_files]:
+            s.setdefault("restored_lora_triggers", {})[name] = {"files": enabled_files, "words": words}
     for group in ("vae_decode", "vae_encode"):
         tile = s[group]
         tile["tiled"] = _boolean(f"single.{group}.tiled", tile["tiled"])
@@ -157,29 +175,74 @@ def validate_single_settings(value: Any, settings: dict[str, Any]) -> dict[str, 
     return s
 
 
-def compose_single_prompt(settings: dict[str, Any]) -> str:
-    from .prompt_rules import ANIMA_HYBRID_SEPARATOR, split_anima_hybrid
+def _compose_parts(profile: str, prefix: str, body: str, suffix: str) -> str:
+    from .prompt_rules import ANIMA_HYBRID_SEPARATOR, is_prose_paragraph, split_anima_hybrid
 
-    s = settings["single"]
-    prefix, body, suffix = (str(s.get(key) or "").strip() for key in ("prefix", "positive_prompt", "suffix"))
-    hybrid = split_anima_hybrid(body) if settings.get("model_profile", "anima") == "anima" else None
+    if profile != "anima":
+        return "\n".join(filter(None, (prefix, body, suffix)))
+    hybrid = split_anima_hybrid(body)
     if hybrid:
         tags, prose = hybrid
         return ANIMA_HYBRID_SEPARATOR.join((", ".join(filter(None, (prefix, tags, suffix))), prose))
+    if is_prose_paragraph(body):
+        return ANIMA_HYBRID_SEPARATOR.join(filter(None, (", ".join(filter(None, (prefix, suffix))), body)))
     return ", ".join(filter(None, (prefix, body, suffix)))
+
+
+def compose_single_prompt(settings: dict[str, Any]) -> str:
+    single = settings["single"]
+    return _compose_parts(settings.get("model_profile", "anima"),
+                          *(str(single.get(key) or "").strip() for key in ("prefix", "positive_prompt", "suffix")))
+
+
+def _secondary_prefix(prefix: str, owned: set[str]) -> str:
+    """Remove only recorded automatic tokens, keeping the surrounding authored text."""
+    from .prompt_lex import tag_spans
+
+    spans = tag_spans(prefix)
+    removed = set()
+    for index in reversed(range(len(spans))):
+        start, end = spans[index]
+        word = prefix[start:end].casefold()
+        if word in owned:
+            owned.remove(word)
+            removed.add(index)
+    if not removed:
+        return prefix
+    ranges = []
+    for index in sorted(removed):
+        if ranges and ranges[-1][1] == index:
+            ranges[-1] = ranges[-1][0], index + 1
+        else:
+            ranges.append((index, index + 1))
+    for start, end in reversed(ranges):
+        if end < len(spans):
+            prefix = prefix[:spans[start][0]] + prefix[spans[end][0]:]
+        else:
+            prefix = prefix[:spans[start - 1][1]] if start else ""
+    return prefix
 
 
 def effective_single_prompts(settings: dict[str, Any], positive: str) -> dict[str, str]:
     """Append each stack's frozen trigger words once, preserving user prose."""
-    from .prompt_rules import ANIMA_HYBRID_SEPARATOR, _split_top_level, split_anima_hybrid
+    from .prompt_rules import ANIMA_HYBRID_SEPARATOR, _split_top_level, is_prose_paragraph, split_anima_hybrid
 
-    hybrid = split_anima_hybrid(positive) if settings.get("model_profile", "anima") == "anima" else None
-    tags, prose = hybrid or (positive, "")
-    existing = {part.casefold() for part in _split_top_level(tags)}
+    profile = settings.get("model_profile", "anima")
+    single = settings["single"]
     result = {}
     for name, triggers in (("primary", settings.get("lora_managed_triggers", [])),
-                           ("secondary", settings["single"].get("secondary_managed_triggers", []))):
-        seen = existing.copy()
+                           ("secondary", single.get("secondary_managed_triggers", []))):
+        text = positive
+        if name == "secondary" and single.get("lora_prefix_managed_triggers") and positive == compose_single_prompt(settings):
+            exclusive = {word.casefold() for word in single["lora_prefix_managed_triggers"]} - {w.casefold() for w in triggers}
+            if exclusive:
+                prefix = _secondary_prefix(single["prefix"], exclusive)
+                text = _compose_parts(profile, prefix, single["positive_prompt"], single["suffix"])
+        hybrid = split_anima_hybrid(text) if profile == "anima" else None
+        tags, prose = hybrid or (text, "")
+        if profile == "anima" and not hybrid and is_prose_paragraph(text):
+            tags, prose = "", text
+        seen = {part.casefold() for part in _split_top_level(tags)}
         extra = []
         for word in triggers:
             identity = word.strip().casefold()
@@ -187,10 +250,13 @@ def effective_single_prompts(settings: dict[str, Any], positive: str) -> dict[st
                 extra.append(word.strip())
                 seen.add(identity)
         if not extra:
-            result[name] = positive
+            result[name] = text
             continue
-        tag_line = ", ".join(filter(None, (tags, *extra)))
-        result[name] = ANIMA_HYBRID_SEPARATOR.join((tag_line, prose)) if hybrid else tag_line
+        if profile != "anima":
+            result[name] = "\n".join(filter(None, (text, ", ".join(extra))))
+        else:
+            tag_line = ", ".join(filter(None, (tags, *extra)))
+            result[name] = ANIMA_HYBRID_SEPARATOR.join(filter(None, (tag_line, prose)))
     return result
 
 
@@ -340,7 +406,7 @@ def resolve_single_runtime(settings: dict[str, Any], single_runtime: dict[str, A
         positive = compose_single_prompt(settings)
     if not isinstance(positive, str):
         raise WorkflowError("运行期正向提示词必须是字符串")
-    effective = runtime.get("effective_positive", effective_single_prompts(settings, positive))
+    effective = runtime["effective_positive"] if "effective_positive" in runtime else effective_single_prompts(settings, positive)
     if not isinstance(effective, dict) or set(effective) != {"primary", "secondary"} or not all(isinstance(v, str) for v in effective.values()):
         raise WorkflowError("运行期管线提示词无效")
     negative = runtime.get("negative", frozen_negative_prompt or settings["negative_prompt"])

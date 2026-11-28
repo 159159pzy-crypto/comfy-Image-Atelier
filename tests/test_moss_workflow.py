@@ -116,7 +116,7 @@ def test_img2img_layout_is_compiled_once_and_frozen_for_replay(templates):
     assert graph[ref[0]]["class_type"] == "PrimitiveStringMultiline"
     text = graph[ref[0]]["inputs"]["value"]
     assert json.loads(text)["items"][0]["bbox"] == [-384, -256, 0, 256]
-    assert json.loads(text)["summary"]["caption"] == "an orchard, ink"
+    assert json.loads(text)["summary"]["caption"] == "an orchard\nink"
     png = result["extra_data"]["extra_pnginfo"]
     frozen = png["anima_random_webui"]["single_runtime"]
     assert frozen["effective_positive"]["primary"] == text
@@ -124,6 +124,32 @@ def test_img2img_layout_is_compiled_once_and_frozen_for_replay(templates):
     assert replay == graph
     ids = png["workflow"]["extra"]["pipeline_api_ids"]
     assert set(ids.values()) == set(graph)
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_layout_only_png_exposes_the_actual_prompt(templates, native):
+    from io import BytesIO
+    from PIL import Image, PngImagePlugin
+    from anima_webui.prompt_metadata import extract_metadata
+
+    settings = default_settings_for_profile("moss_image", "single")
+    settings["moss_layout"] = {"items": [{"label": "text", "caption": "blue ink", "text": "NORTH\nGATE",
+                                         "bbox": [0.1, 0.2, 0.5, 0.7]}]}
+    payload = submit(templates, settings)
+    png = PngImagePlugin.PngInfo()
+    png.add_text("prompt", json.dumps(payload["prompt"]))
+    if native:
+        for key, value in payload["extra_data"]["extra_pnginfo"].items():
+            png.add_text(key, json.dumps(value))
+    buffer = BytesIO()
+    Image.new("RGB", (16, 16)).save(buffer, format="PNG", pnginfo=png)
+    buffer.seek(0)
+    with Image.open(buffer) as saved:
+        result = extract_metadata(saved)
+    assert len(result["candidates"]) == 1
+    actual = payload["prompt"]["moss:primary:layout"]["inputs"]["value"]
+    assert result["text"] == actual
+    assert json.loads(result["text"])["items"][0]["text"] == "NORTH\nGATE"
 
 
 def test_version_geometry_and_enabled_sesqui_only():

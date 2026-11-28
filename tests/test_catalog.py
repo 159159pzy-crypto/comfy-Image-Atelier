@@ -136,7 +136,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             "mode": "content_redraw", "fixed_selection": restored,
             "original_selection": {"pose": [{"id": "pose:sit"}]}, "redraw_sections": ["pose"],
         })
-        self.assertEqual(resolved["full_prompt"], "2girls, standing, ")
+        self.assertEqual(resolved["full_prompt"], "2girls, standing")
         self.assertEqual(resolved["selected"]["character"][0]["prompt"], "")
 
     def test_effective_and_custom_role_snapshots_check_final_identity(self):

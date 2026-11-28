@@ -9,7 +9,9 @@ import sys
 import unittest
 
 from PIL import Image
+from anima_webui.moss_layout import compile_layout
 from anima_webui.server import HISTORY_KEY
+from anima_webui.workflow import default_settings_for_profile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 _fixture = importlib.import_module("test_workbench_races")
@@ -20,6 +22,76 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = _fixture.WorkbenchRaceTests.asyncSetUp
     asyncTearDown = _fixture.WorkbenchRaceTests.asyncTearDown
     switch_profile = _fixture.WorkbenchRaceTests.switch_profile
+
+    async def transfer_layout_only_history(self, button, runtime):
+        settings = default_settings_for_profile("moss_image", "single")
+        layout = {"items": [{"label": "text", "caption": "blue ink", "text": "NORTH\nGATE", "bbox": [.1, .2, .5, .7]}]}
+        settings.update(moss_layout=layout, width=640, height=480, negative_prompt="old draft")
+        compiled = compile_layout(layout, "", 640, 480)
+        history = self.app[HISTORY_KEY]
+        await history.create_batch("moss-layout", 1, settings)
+        record = await history.add_image(
+            batch_id="moss-layout", sequence=1, prompt_id="layout", image={"filename": "sign.png"},
+            sample_seed=11, prompt_seed=12, positive_prompt=compiled, negative_prompt="", settings=settings,
+            single_runtime={"positive": "", "negative": "", "effective_positive": {"primary": compiled, "secondary": compiled}}
+            if runtime else None,
+        )
+        png = io.BytesIO()
+        Image.new("RGB", (32, 32), "blue").save(png, format="PNG")
+
+        async def image_bytes(record, *, max_bytes=None):
+            return png.getvalue(), "image/png"
+
+        self.comfy.image_bytes = image_bytes
+        await self.page.evaluate("() => loadHistory(1)")
+        await self.page.locator(f'#gallery [data-record-id="{record["id"]}"] .image-card-open').click()
+        await self.page.locator('#detailDialog [data-detail-action="more"]').click()
+        await self.page.locator(button).click()
+        await self.expect(self.page.locator("#detailDialog")).to_be_hidden()
+        await self.expect(self.page.locator("#single_positive_prompt")).to_have_value("")
+        await self.expect(self.page.locator("#singleNegative")).to_have_value("")
+        restored = await self.page.evaluate("readSettings()")
+        self.assertEqual(restored["moss_layout"], layout)
+        self.assertEqual(compile_layout(restored["moss_layout"], restored["single"]["positive_prompt"],
+                                        restored["width"], restored["height"]), compiled)
+        if button == "#useAsInputImage":
+            self.assertTrue(restored["single"]["input_image_id"])
+
+    async def test_layout_only_history_sends_editable_caption(self):
+        await self.transfer_layout_only_history("#sendToSingle", runtime=True)
+
+    async def test_legacy_layout_only_history_reopens_as_reference(self):
+        await self.transfer_layout_only_history("#useAsInputImage", runtime=False)
+
+    async def test_history_editor_keeps_both_lora_stacks_editable(self):
+        settings = default_settings_for_profile("moss_image", "single")
+        settings["base_mode"] = "dual_sampler"
+        settings["single"]["dual"].update(first_pipeline="primary", second_pipeline="secondary")
+        settings["loras"] = [{"filename": "ink.safetensors", "enabled": True, "strength": 1.0}]
+        settings["single"]["loras_secondary"] = [{"filename": "chalk.safetensors", "enabled": True, "strength": 1.0}]
+        history = self.app[HISTORY_KEY]
+        await history.create_batch("historical-triggers", 1, settings)
+        record = await history.add_image(
+            batch_id="historical-triggers", sequence=1, prompt_id="ink", image={"filename": "garden.png"},
+            sample_seed=31, prompt_seed=32, positive_prompt="Garden.\nold chalk", negative_prompt="", settings=settings,
+            single_runtime={"positive": "Garden.", "negative": "", "effective_positive": {
+                "primary": "Garden.\nold ink", "secondary": "Garden.\nold chalk"}},
+        )
+        await self.page.evaluate("() => loadHistory(1)")
+        await self.page.locator(f'#gallery [data-record-id="{record["id"]}"] .image-card-open').click()
+        await self.page.locator('#detailDialog [data-detail-action="more"]').click()
+        await self.page.locator("#sendToSingle").click()
+        await self.expect(self.page.locator("#detailDialog")).to_be_hidden()
+        await self.expect(self.page.locator("#single_positive_prompt")).to_have_value("Garden.")
+        await self.expect(self.page.locator("#singleRestored-primary")).to_have_value("old ink")
+        await self.expect(self.page.locator("#singleRestored-secondary")).to_have_value("old chalk")
+        await self.page.locator("#singleRestored-secondary").fill("revised chalk")
+        restored = await self.page.evaluate("readSettings().single.restored_lora_triggers")
+        self.assertEqual(restored["primary"]["words"], ["old ink"])
+        self.assertEqual(restored["secondary"]["words"], ["revised chalk"])
+        await self.page.locator("#singleUseCurrentTriggers").click()
+        await self.expect(self.page.locator("#singleRestoredTriggers")).to_be_hidden()
+        self.assertFalse(await self.page.evaluate("'restored_lora_triggers' in readSettings().single"))
 
     async def test_historical_sampler_stages_show_the_executed_values_in_both_workbenches(self):
         history = self.app[HISTORY_KEY]

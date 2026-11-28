@@ -134,6 +134,7 @@ class HistoryStore(StorageProtection):
         needs_single_backup = "prompt_jobs" not in tables
         needs_execution_backup = False
         needs_lora_backup = False
+        needs_assembly_backup = False
         for table in ("batches", "images"):
             if table not in tables:
                 continue
@@ -142,6 +143,8 @@ class HistoryStore(StorageProtection):
                 "resolved_selection_json", "resolved_prompt", "bound_resources_json"
             }.issubset(columns):
                 needs_backup = True
+            if table == "images" and "prompt_assembly_json" not in columns:
+                needs_assembly_backup = True
             if table == "images" and "single_runtime_json" not in columns:
                 needs_single_backup = True
             if table == "images" and "execution_context_json" not in columns:
@@ -166,6 +169,8 @@ class HistoryStore(StorageProtection):
             HistoryStore._backup_before_migration(connection)
         if needs_execution_backup:
             HistoryStore._backup_before_single_workbench(connection, suffix="execution-context", label="执行上下文")
+        if needs_assembly_backup:
+            HistoryStore._backup_before_single_workbench(connection, suffix="prompt-assembly", label="提示词编排快照")
         if needs_lora_backup:
             HistoryStore._backup_before_single_workbench(connection, suffix="lora-bindings", label="人物 LoRA 绑定")
 
@@ -302,6 +307,8 @@ class HistoryStore(StorageProtection):
             connection.execute(
                 "ALTER TABLE images ADD COLUMN bound_resources_json TEXT NOT NULL DEFAULT '{}'"
             )
+        if "prompt_assembly_json" not in image_columns:
+            connection.execute("ALTER TABLE images ADD COLUMN prompt_assembly_json TEXT NOT NULL DEFAULT '{}'")
         if "single_runtime_json" not in image_columns:
             connection.execute("ALTER TABLE images ADD COLUMN single_runtime_json TEXT NOT NULL DEFAULT '{}'")
         if "execution_context_json" not in image_columns:
@@ -623,6 +630,7 @@ class HistoryStore(StorageProtection):
         single_runtime: dict[str, Any] | None = None,
         execution_context: dict[str, Any] | None = None,
         lora_runtime: dict[str, Any] | None = None,
+        prompt_assembly: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self.ensure_writable()
         cursor = self.connection.execute(
@@ -631,8 +639,8 @@ class HistoryStore(StorageProtection):
                 batch_id, sequence, prompt_id, filename, subfolder, file_type,
                 positive_prompt, negative_prompt, sample_seed, prompt_seed,
                 settings_json, created_at, resolved_selection_json, resolved_prompt,
-                bound_resources_json, single_runtime_json, execution_context_json, lora_runtime_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                bound_resources_json, single_runtime_json, execution_context_json, lora_runtime_json, prompt_assembly_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 batch_id,
@@ -653,6 +661,7 @@ class HistoryStore(StorageProtection):
                 json.dumps(single_runtime or {}, ensure_ascii=False),
                 json.dumps(execution_context or {}, ensure_ascii=False),
                 json.dumps(lora_runtime or {}, ensure_ascii=False),
+                json.dumps(prompt_assembly or {}, ensure_ascii=False),
             ),
         )
         history_search.write_document(
@@ -701,6 +710,7 @@ class HistoryStore(StorageProtection):
         result["settings"] = json.loads(result.pop("settings_json"))
         result["resolved_selection"] = json.loads(result.pop("resolved_selection_json", "{}") or "{}")
         result["bound_resources"] = json.loads(result.pop("bound_resources_json", "{}") or "{}")
+        result["prompt_assembly"] = json.loads(result.pop("prompt_assembly_json", "{}") or "{}")
         result["single_runtime"] = json.loads(result.pop("single_runtime_json", "{}") or "{}")
         result["execution_context"] = json.loads(result.pop("execution_context_json", "{}") or "{}")
         result["lora_runtime"] = json.loads(result.pop("lora_runtime_json", "{}") or "{}")

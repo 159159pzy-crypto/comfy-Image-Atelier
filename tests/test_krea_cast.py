@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +10,7 @@ from anima_webui.history import HistoryStore
 from anima_webui.model_profiles import model_profile_defaults
 from anima_webui.prompt_rules import PromptRuleStore
 from anima_webui.runner import BatchManager
-from anima_webui.workflow import WorkflowError, validate_settings
+from anima_webui.workflow import WorkflowError, WorkflowTemplates, validate_settings
 from test_runner import FakeComfy, FakeTemplates
 
 
@@ -210,6 +211,23 @@ def cards(**axes):
     return cfg
 
 
+def test_replaced_character_supplies_the_name_and_original_wardrobe_from_the_same_text(tmp_path):
+    raw = "Mira, wearing a blue coat"
+    effective = "Noa, wearing a gold vest"
+    rules = PromptRuleStore(tmp_path / "rules.json")
+    for source, target in ((raw, effective), (effective, "Theo, wearing a red jacket")):
+        asyncio.run(rules.create({"model_profile": "krea2", "from": source, "to": target, "scopes": ["positive"]}))
+    cfg = cards(character_mode="fixed", character_fixed=raw, clothing_mode="off", motif_mode="fixed",
+                motif_fixed="Portrait of {{name}}. {{character}} {{outfit:upper}}")
+    sources = krea_cast.prepare_sources(cfg, None, None)
+    record = krea_cast.resolve(cfg, 1, sources, rules=rules)["selected"]["krea_cast"][0]
+    actor = record["actors"][0]
+    assert actor["character"]["source_text"] == raw
+    assert actor["character"]["effective_text"] == effective
+    assert record["fragments"]["name"] == "Noa"
+    assert actor["written"]["clothing"]["upper"] == "a gold vest"
+
+
 @pytest.mark.parametrize("people_mode,clothing_mode,motif_mode", [
     ("off", "fixed", "pool"), ("fixed", "off", "off"), ("fixed", "pool", "off"),
     ("pool", "fixed", "fixed"), ("pool", "pool", "pool"), ("fixed", "fixed", "fixed"),
@@ -309,6 +327,69 @@ def test_fixed_identity_preserves_subject_actions(person, stripped):
     actor = resolve(None, None, cfg)["selected"]["krea_cast"][0]["actors"][0]
     assert actor["written"]["character"] == stripped
     assert actor["character"]["source_text"] == person
+
+
+@pytest.mark.parametrize("profile", ["krea2", "moss_image"])
+def test_fixed_card_name_position_and_wardrobe_preserve_authored_prose(profile):
+    people = "Mira Chen reads a book. She turns a page.\n阿宁站在窗边"
+    wardrobe = "a blue and white jacket with brass buttons and red boots\n蓝和白的上衣和黑色长靴"
+    cfg = validate_settings({"model_profile": profile, **({"prompt_source": "krea_cards"} if profile == "moss_image" else {}),
+                             "krea_cast": {"version": 2, "enabled": True, "character_mode": "fixed",
+                                           "character_fixed": people, "clothing_mode": "fixed", "clothing_fixed": wardrobe,
+                                           "motif_mode": "fixed", "motif_fixed": "{{character}}\n{{outfit:upper}}\n"
+                                           "One stands behind the other, not side by side. A sign says {{name}}."}})
+    recipe = resolve(None, None, cfg)["selected"]["krea_cast"][0]
+    prompt = recipe["final_prompt"]
+    assert [actor["character"]["source_text"] for actor in recipe["actors"]] == people.splitlines()
+    assert "A sign says Mira Chen and 阿宁." in prompt and "She turns a page." in prompt
+    assert "The person on the left" not in prompt and "The person on the right" not in prompt
+    assert "a blue and white jacket with brass buttons" in prompt and "蓝和白的上衣" in prompt
+    assert "red boots" not in prompt and "长靴" not in prompt
+    templates = WorkflowTemplates.load(Path(__file__).resolve().parents[1] / "templates")
+    payload = templates.submission(cfg, 17, 11, "cast/test", "test", 1,
+                                   resolved_prompt_full=prompt, resolved_selection={"krea_cast": [recipe]}, execution_nonce=5)
+    encoder = "moss:primary:positive" if profile == "moss_image" else "1010:995"
+    assert payload["prompt"][encoder]["inputs"]["text"] == prompt
+    metadata = payload["extra_data"]["extra_pnginfo"]["anima_random_webui"]
+    assert metadata["resolved_prompt_full"] == metadata["resolved_selection"]["krea_cast"][0]["final_prompt"] == prompt
+    cfg["krea_cast"]["motif_fixed"] = "{{outfit}}"
+    full = resolve(None, None, cfg)["full_prompt"]
+    assert all(line in full for line in wardrobe.splitlines())
+
+
+@pytest.mark.parametrize("motif,horizontal", [
+    ("The subjects stand side by side.", True), ("两人并排站在窗前。", True),
+    ("不是前后站，而是并排。", True), ("人物不要并排，一人在前一人在后。", False),
+    ("They do not stand side by side.", False), ("The notice reads “side by side”.", False),
+    ("They look at boats side by side on a pond.", False),
+])
+def test_infer_horizontal_positions_only_from_affirmative_cast_directions(motif, horizontal):
+    cfg = cards(character_mode="fixed", character_fixed="Ari\nBo", clothing_mode="off", motif_mode="fixed",
+                motif_fixed=motif + " {{cast}}")
+    prompt = resolve(None, None, cfg)["full_prompt"]
+    assert ("The person on the left" in prompt) is horizontal
+    assert motif in prompt
+
+
+def test_name_slot_uses_neutral_reference_for_an_unnamed_subject():
+    cfg = cards(character_mode="fixed", character_fixed="An artist reads a book. She smiles.\nJean-Luc",
+                clothing_mode="off", motif_mode="fixed", motif_fixed="The sign lists {{name}}. {{cast}}")
+    prompt = resolve(None, None, cfg)["full_prompt"]
+    assert "The sign lists one person and Jean-Luc." in prompt
+    assert "An artist reads a book. She smiles." in prompt
+
+
+def test_partial_outfits_keep_adjacent_modifiers_and_unlimited_recognized_pieces():
+    wardrobe = "a jacket with brass buttons and blue and white shoes"
+    cfg = cards(character_mode="fixed", character_fixed="Ari", clothing_mode="fixed", clothing_fixed=wardrobe,
+                motif_mode="fixed", motif_fixed="{{outfit:shoes}}")
+    prompt = resolve(None, None, cfg)["full_prompt"]
+    assert "blue and white shoes" in prompt and "jacket" not in prompt and "buttons" not in prompt
+    cfg["krea_cast"].update(character_fixed="Ari wears a blue and white jacket", clothing_mode="off",
+                            motif_fixed="{{character}} {{outfit:upper}}")
+    assert "wears a blue and white jacket" in resolve(None, None, cfg)["full_prompt"]
+    cfg["krea_cast"].update(clothing_mode="fixed", clothing_fixed=", ".join(f"jacket {i}" for i in range(15)))
+    assert "jacket 14" in resolve(None, None, cfg)["full_prompt"]
 
 
 def test_closeup_projects_each_person_and_layers_visible_original_only():

@@ -34,12 +34,15 @@ function startup(stored = null) {
 }
 
 test('workflow normalization posts a pure settings envelope without mutating its source', async () => {
-  const calls = [], source = { pipeline_version: 2, dual: null, upscalers: { latent: { scale_by: 3.2 } } };
-  const ctx = vm.createContext({ request: async (url, options) => { calls.push([url, JSON.parse(options.body)]); return { settings: { ...source, steps: 30 } }; } });
-  for (const name of ['discardLegacyPoolField', 'copyPoolSettings', 'canonicalizeWorkflowSettings']) install(ctx, name);
+  const calls = [], source = { pipeline_version: 2, dual: null, manual_artist: 'by Wood, by Wood', upscalers: { latent: { scale_by: 3.2 } } };
+  const ctx = vm.createContext({ request: async (url, options) => { calls.push([url, JSON.parse(options.body)]); return { settings: { ...source, manual_artist: '@wood', steps: 30 } }; } });
+  const fields = app.indexOf('const PROMPT_FIELD_NAMES =');
+  vm.runInContext(app.slice(fields, app.indexOf('];', fields) + 2), ctx);
+  for (const name of ['discardLegacyPoolField', 'copyPoolSettings', 'withAuthoredPromptFields', 'canonicalizeWorkflowSettings']) install(ctx, name);
   const before = clone(source), result = await ctx.canonicalizeWorkflowSettings(source);
   assert.deepEqual(calls, [['/api/settings/normalize', { settings: source }]]);
   assert.equal(result.pipeline_version, 2); assert.equal(result.dual, null); assert.deepEqual(source, before);
+  assert.equal(result.manual_artist, source.manual_artist);
 });
 
 test('startup bootstraps its random draft from applied settings and cannot save or switch during validation', async () => {

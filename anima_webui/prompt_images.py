@@ -220,7 +220,8 @@ class PromptImageStore:
             for entry in metadata["candidates"]:
                 if (not isinstance(entry, dict) or not isinstance(entry.get("parameters"), dict)
                         or not all(isinstance(entry.get(key), str) and len(entry[key]) <= MAX_TEXT_LENGTH
-                                   for key in ("id", "label", "text", "negative")) or not entry["text"].strip()):
+                                   for key in ("id", "label", "text", "negative"))
+                        or not entry["text"].strip() and entry.get("encoder_input") is not True):
                     raise ValueError("invalid prompt candidate")
             asset["image_url"] = f"/api/prompt-images/{asset_id}/image"
             return asset

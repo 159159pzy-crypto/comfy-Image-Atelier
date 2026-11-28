@@ -306,6 +306,40 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["positive_prompt"], "authored prompt, second-stack")
         self.assertEqual(saved["single_runtime"]["effective_positive"]["primary"], "authored prompt")
 
+    async def test_history_editor_keeps_trigger_overrides_only_on_the_original_lora_stack(self):
+        self.comfy.preview_items = [
+            {"filename": name + ".safetensors", "trigger_words": [word]}
+            for name, word in (("ink", "current ink"), ("chalk", "current chalk"), ("pastel", "new pastel"))
+        ]
+        settings = self.settings()
+        settings["base_mode"] = "dual_sampler"
+        single = settings["single"]
+        single["dual"].update(first_pipeline="primary", second_pipeline="secondary")
+        settings["loras"] = [{"filename": "ink.safetensors", "enabled": True, "strength": 1.0}]
+        single["loras_secondary"] = [{"filename": "chalk.safetensors", "enabled": True, "strength": 1.0}]
+        single["restored_lora_triggers"] = {
+            "primary": {"files": ["ink.safetensors"], "words": ["archived ink"]},
+            "secondary": {"files": ["chalk.safetensors"], "words": ["archived chalk"]},
+        }
+        async def generate(expected):
+            response = await self.client.post("/api/batches", json=settings)
+            self.assertEqual(response.status, 201, await response.text())
+            await self.manager.wait()
+            saved = (await self.app[HISTORY_KEY].list_images())["items"][0]
+            graph = self.comfy.submissions[-1]["prompt"]
+            for stack, text in expected.items():
+                self.assertEqual(saved["single_runtime"]["effective_positive"][stack], text)
+                self.assertEqual(graph[f"single:{stack}:positive"]["inputs"]["text"], text)
+            return saved
+
+        original = await generate({"primary": "authored prompt, archived ink", "secondary": "authored prompt, archived chalk"})
+        self.assertEqual(original["settings"]["single"]["restored_lora_triggers"], single["restored_lora_triggers"])
+        settings["loras"][0]["filename"] = "pastel.safetensors"
+        updated = await generate({"primary": "authored prompt, new pastel", "secondary": "authored prompt, archived chalk"})
+        self.assertEqual(set(updated["settings"]["single"]["restored_lora_triggers"]), {"secondary"})
+        single["restored_lora_triggers"]["secondary"]["words"] = []
+        await generate({"primary": "authored prompt, new pastel", "secondary": "authored prompt"})
+
     async def test_invalid_nested_settings_fail_before_resource_or_job_work(self):
         malformed = [
             {"single": "bad"}, {"single": None}, {"single": []},

@@ -119,7 +119,7 @@ def render_moss(ui_template: dict, settings: dict, sample_seed: int, prompt_seed
                 filename_prefix: str, resolved_prompt: str, resolved_prompt_full: str,
                 frozen_positive_prompt: str, frozen_negative_prompt: str,
                 resource_paths: dict[str, str] | None, single_runtime: dict | None,
-                execution_nonce: int | None, spectrum_inputs: dict | None = None) -> tuple[dict, dict]:
+                execution_nonce: int | None, spectrum_inputs: dict | None = None, *, exact_positive: bool = False) -> tuple[dict, dict]:
     from .workflow import WorkflowError, _mapped_resource_name, _v2_prompt
 
     graph = {}
@@ -141,7 +141,7 @@ def render_moss(ui_template: dict, settings: dict, sample_seed: int, prompt_seed
                          for key, text in effective.items()}
     else:
         runtime = {}
-        positive = frozen_positive_prompt or _v2_prompt(settings, resolved_prompt, resolved_prompt_full)
+        positive = frozen_positive_prompt or _v2_prompt(settings, resolved_prompt, resolved_prompt_full, exact=exact_positive)
         negative = frozen_negative_prompt or settings["negative_prompt"]
         effective = {"primary": positive}
 

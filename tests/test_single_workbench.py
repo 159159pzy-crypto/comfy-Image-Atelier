@@ -160,6 +160,26 @@ def test_workflow_export_preserves_nonempty_prefix_ownership(templates, version)
     assert png["anima_random_webui"]["settings"]["single"]["lora_prefix_managed_triggers"] == ["blue ink"]
 
 
+@pytest.mark.parametrize("profile", ["anima", "krea2", "moss_image"])
+def test_secondary_uses_only_its_owned_or_handwritten_triggers(profile):
+    from anima_webui.workflow import default_settings_for_profile
+    settings = default_settings_for_profile(profile, "single")
+    settings.update(lora_managed_triggers=["inkmark", "shared"])
+    settings["single"].update(normal_pipeline="secondary", positive_prompt="A sign.",
+                              prefix="hand, inkmark, shared, (red, blue:1.2)", suffix="soft light",
+                              secondary_managed_triggers=["shared", "chalkmark"],
+                              lora_prefix_managed_triggers=["inkmark", "shared"])
+    actual = effective_single_prompts(settings, compose_single_prompt(settings))
+    assert "inkmark" in actual["primary"] and "inkmark" not in actual["secondary"]
+    assert "chalkmark" in actual["secondary"] and "chalkmark" not in actual["primary"]
+    for output in actual.values():
+        assert output.count("shared") == 1 and "(red, blue:1.2)" in output
+    if profile != "anima":
+        assert "A sign.\nsoft light" in actual["primary"]
+    settings["single"]["lora_prefix_managed_triggers"] = []
+    assert "inkmark" in effective_single_prompts(settings, compose_single_prompt(settings))["secondary"]
+
+
 def test_normal_uses_frozen_per_pipeline_prompt_and_prunes_llm(templates):
     payload = submit(templates, {"single": {"normal_pipeline": "secondary", "secondary_zero_negative": True,
         "loras_secondary": [{"filename": "example.safetensors", "enabled": True, "strength": 0.7}] }},

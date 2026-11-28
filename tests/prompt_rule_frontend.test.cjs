@@ -11,7 +11,7 @@ function setup() {
   const ui = Object.fromEntries(['promptRuleFrom', 'promptRuleTo', 'promptRuleId', 'promptRulePositive', 'promptRuleNegative', 'promptRuleLora', 'deletePromptRule', 'promptRuleError', 'undoPromptNormalization', 'promptNormalizationStatus'].map(id => [id, field(id)]));
   ui.promptRulePositive.checked = true;
   const ctx = vm.createContext({ ui, document: { getElementById: field }, currentProfile: () => ctx.profile, profile: 'anima', promptRulesProfile: 'anima', promptRulesRequest: 0, promptRules: [], editingPromptRule: null, promptRuleEditorRevision: 0,
-    renderPromptRules() {}, request: async (url, options) => { calls.push({ url, options }); return { items: [] }; }, toast() {},
+    renderPromptRules() {}, refreshRandomPromptPreviews() {}, request: async (url, options) => { calls.push({ url, options }); return { items: [] }; }, toast() {},
     normalizationUndo: null, singleWorkbenchState: { ready: true, mode: 'single' }, invalidatePromptNormalization() {}, singleWorkbenchInvalidatePrompt() {}, schedulePersist() {},
     promptElementForField: id => field(id), applyPromptField: (id, value) => { field(id).value = value; },
     PROMPT_FIELD_LABELS: {},

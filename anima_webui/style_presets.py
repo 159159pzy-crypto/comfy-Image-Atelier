@@ -126,7 +126,7 @@ class StylePresetStore(StorageProtection):
         flags = normalize_include(None if legacy else payload.get("include"))
         origin = normalize_source(None if legacy else payload.get("source"), raw)
         settings = preset_settings({**raw, "model_profile": profile}, include=flags, source=origin,
-                                   force_model_profile=force_model_profile)
+                                   force_model_profile=force_model_profile, preserve_authored=True)
         groups = self._group_ids(payload.get("groups", []), profile)
         cover = payload.get("cover_id")
         if cover is not None and (not isinstance(cover, str) or not _COVER_ID.fullmatch(cover)):
@@ -285,7 +285,7 @@ class StylePresetStore(StorageProtection):
             for key in ("img2img", "affixes")
         ):
             raise WorkflowError("请在单图工作台保存图生图或单图前后缀参数")
-        captured = preset_settings({**raw, "model_profile": profile}, self.prompt_rules, include=flags, source=origin)
+        captured = preset_settings({**raw, "model_profile": profile}, include=flags, source=origin, preserve_authored=True)
         if previous and previous["source"]["workbench"] == "single" and origin["workbench"] == "random":
             # Keep routes, second LoRA stack and optional fields unavailable in
             # the random editor while updating shared sampling/style controls.
@@ -300,7 +300,7 @@ class StylePresetStore(StorageProtection):
                 if key not in raw:
                     captured[key] = previous["settings"][key]
             origin["workbench"] = "single"
-            captured = preset_settings(captured, include=flags, source=origin)
+            captured = preset_settings(captured, include=flags, source=origin, preserve_authored=True)
         return {**payload, "model_profile": profile, "settings": captured, "include": flags, "source": origin}
 
     @_locked

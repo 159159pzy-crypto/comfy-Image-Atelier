@@ -85,7 +85,7 @@ function setup({ prefix = '', positive = 'portrait', suffix = '', managed = [], 
     singleWorkbenchRenderMode() {}, singleWorkbenchLoadFavorites() {}, singleWorkbenchLayout() {},
   });
   loadFunctions(ctx, ['normalizeTriggerWords', 'promptTokens', 'triggerIdentity', 'normalizedPath', 'loraItem',
-    'reconcileLoraTriggers', 'forgetRemovedManagedTriggers', 'addManagedLoras', 'removeManagedLoras', 'renderLoraCatalog', 'applySettings']);
+    'reconcileLoraTriggers', 'updateRandomTriggerText', 'forgetRemovedManagedTriggers', 'addManagedLoras', 'removeManagedLoras', 'renderLoraCatalog', 'applySettings']);
   ctx.readSettings = () => ctx.singleWorkbenchRead({
     workbench: state.mode, model_profile: ctx.currentProfile(), loras: plain(ctx.draft.loras),
     lora_managed_triggers: plain(ctx.draft.managedTriggers), extra_prompt: ui.extra_prompt.value,
@@ -327,6 +327,61 @@ test('random workbench retains its existing extra-prompt trigger ownership behav
   assert.equal(elements.single_prefix.value, 'single unchanged');
   ctx.removeManagedLoras(['one']);
   assert.equal(ui.extra_prompt.value, 'random draft');
+});
+
+test('random natural-language LoRA sync preserves source paragraphs, punctuation and shared trigger ownership', () => {
+  const { ctx, state, ui } = setup();
+  state.mode = 'random';
+  ctx.activeProfileId = ctx.loraInventoryProfile = 'krea2';
+  ctx.draft.managedTriggers = [];
+  const authored = 'A sign reads "Paper, crane".  \n\nOn the table,  two birds.\n';
+  ui.extra_prompt.value = authored;
+  ctx.reconcileLoraTriggers([]);
+  assert.equal(ui.extra_prompt.value, authored);
+  const first = lora('ink', ['Brush_Ink, Wash'], { model_profile: 'krea2' });
+  const second = lora('wash', ['Brush_Ink, Wash'], { model_profile: 'krea2' });
+  ctx.addManagedLoras([first, second]);
+  assert.equal(ui.extra_prompt.value, authored + '\nBrush_Ink, Wash');
+  ctx.reconcileLoraTriggers(ctx.draft.loras);
+  ctx.removeManagedLoras(['ink']);
+  assert.equal(ui.extra_prompt.value, authored + '\nBrush_Ink, Wash');
+  ctx.removeManagedLoras(['wash']);
+  assert.equal(ui.extra_prompt.value, authored);
+});
+
+test('random LoRA removal leaves authored weighted groups, quoted commas and escaped tags intact', () => {
+  const { ctx, state, ui } = setup();
+  state.mode = 'random';
+  ctx.draft.managedTriggers = [];
+  const authored = 'Trees,  (warm light, blue sky:1.1), "Ink, Blue", paper\\,crane';
+  ui.extra_prompt.value = authored;
+  ctx.addManagedLoras([lora('ink', ['PaperStyle'])]);
+  assert.equal(ui.extra_prompt.value, authored + ', PaperStyle');
+  ctx.removeManagedLoras(['ink']);
+  assert.equal(ui.extra_prompt.value, authored);
+});
+
+for (const [open, close] of [['"', '"'], ['“', '”'], ['‘', '’'], ['「', '」'], ['『', '』']]) {
+  test(`single and random trigger ownership ignores text inside ${open}${close}`, () => {
+    const text = `${open}Mira， Ink,   Noa${close}`;
+    for (const mode of ['random', 'single']) {
+      const { ctx, state, ui, elements } = setup({ prefix: text });
+      state.mode = mode;
+      ctx.draft.managedTriggers = [];
+      const field = mode === 'single' ? elements.single_prefix : ui.extra_prompt;
+      field.value = text;
+      ctx.addManagedLoras([lora('paper', ['Ink'])]);
+      assert.equal(field.value, text + ', Ink');
+      ctx.removeManagedLoras(['paper']);
+      assert.equal(field.value, text);
+    }
+  });
+}
+
+test('unclosed CJK quotes leave subsequent standalone trigger words available', () => {
+  const { ctx } = setup();
+  const words = plain(ctx.singleWorkbenchTriggerTokens('「Title, Ink, Mira’s notebook').map(token => token.word));
+  assert.deepEqual(words, ['「Title', 'Ink', 'Mira’s notebook']);
 });
 
 test('model profile switching keeps automatic prefix words and ownership in their own single drafts', () => {

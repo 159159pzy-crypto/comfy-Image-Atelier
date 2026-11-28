@@ -142,8 +142,11 @@ function promptReverseIssue(draft, method = draft.method) {
   if (draft.seed !== "random" && (!/^\d{1,20}$/.test(draft.seed) || BigInt(draft.seed) > 18446744073709551615n)) return "固定种子需为 0 到 18446744073709551615 之间的整数。";
   return "";
 }
+function promptReverseEncoderCandidate(draft) {
+  return draft.source === "metadata" && draft.candidates.some(item => item.id === draft.candidate && item.encoder_input === true);
+}
 function promptReverseStale(draft) {
-  return Boolean((draft.result || draft.negative) && draft.resultFor !== promptReverseFingerprint(draft, draft.source || draft.method));
+  return Boolean((draft.result || draft.negative || promptReverseEncoderCandidate(draft)) && draft.resultFor !== promptReverseFingerprint(draft, draft.source || draft.method));
 }
 function promptReverseParameterLabel(key) {
   const labels = { seed: "图像种子", sampleseed: "图像种子", promptseed: "提示词种子", steps: "采样步数",
@@ -235,10 +238,12 @@ function promptReverseRender() {
   const stale = promptReverseStale(draft), blocked = runtime.uploading || draft.busy || stale || (draft.candidates.length > 1 && !draft.candidate);
   get("reverseStatus").textContent = draft.busy ? draft.jobStatus || "识别任务处理中…" : draft.status || (stale ? "图片或识别选项已变化，请重新识别；旧结果保留供参考。" : promptReverseIssue(draft) || (draft.method === "metadata" ? "图片已就绪，可提取元数据。" : "图片已就绪，点击「开始识别」运行所选模型。"));
   get("reverseResult").value = draft.result; get("reverseNegative").value = draft.negative;
-  for (const id of ["reverseAppend", "reverseReplace"]) get(id).disabled = blocked || !draft.result.trim();
-  get("reverseCopy").disabled = !draft.result.trim();
-  get("reverseNegativeReplace").disabled = blocked || !draft.negative.trim();
-  get("reverseNegativeCopy").disabled = !draft.negative.trim();
+  const exact = promptReverseEncoderCandidate(draft);
+  get("reverseAppend").disabled = blocked || !(exact ? draft.result : draft.result.trim());
+  get("reverseReplace").disabled = blocked || (!exact && !draft.result.trim());
+  get("reverseCopy").disabled = !exact && !draft.result.trim();
+  get("reverseNegativeReplace").disabled = blocked || (!exact && !draft.negative.trim());
+  get("reverseNegativeCopy").disabled = !exact && !draft.negative.trim();
   get("reverseUndo").hidden = !draft.undo; get("reverseNegativeUndo").hidden = !draft.negativeUndo;
   get("reverseCandidateField").hidden = draft.candidates.length < 2;
   promptAssistantSelect("reverseCandidate", draft.candidates.map(item => ({ id: item.id, name: item.label })), draft.candidate, "请选择一组提示词");
@@ -516,10 +521,11 @@ function promptReverseRemove() {
   void promptReverseRenewLease();
 }
 function promptReverseAdopt(mode, negative = false) {
-  const draft = promptReverseDraft(), text = (negative ? draft.negative : draft.result).trim();
-  if (!text || draft.busy || promptReverseRuntime().uploading || promptReverseStale(draft) || (draft.candidates.length > 1 && !draft.candidate)) return;
+  const draft = promptReverseDraft(), exact = promptReverseEncoderCandidate(draft);
+  const raw = negative ? draft.negative : draft.result, text = exact ? raw : raw.trim();
+  if ((!text && !(exact && mode === "replace")) || draft.busy || promptReverseRuntime().uploading || promptReverseStale(draft) || (draft.candidates.length > 1 && !draft.candidate)) return;
   const target = document.getElementById(negative ? "singleNegative" : "single_positive_prompt"), before = target.value;
-  const after = mode === "append" && before.trim() ? `${before.replace(/\s+$/, "")}\n\n${text}` : text;
+  const after = mode === "append" ? appendSinglePrompt(before, text, currentProfile(), exact) : text;
   if (Array.from(after).length > 20000) {
     draft.status = `${negative ? "负面提示词" : "画面描述"}最多支持 20,000 个字符，请精简结果后导入。`;
     promptReversePersist(); promptReverseRender(); return;

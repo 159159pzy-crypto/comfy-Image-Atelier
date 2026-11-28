@@ -531,6 +531,7 @@ const poolSelectionStats = new Map();
 let poolTotalsRequest = 0;
 let editingCustom = null;
 let customEditorSession = 0;
+let customPromptPreview = null;
 let customWriteBusy = false;
 let customCharacterController = null;
 let customCharacterTimer = null;
@@ -767,6 +768,32 @@ function currentPromptFields() {
     negative_prompt: ui.negative_prompt.value,
   };
 }
+function refreshRandomPromptPreviews() {
+  if (singleWorkbenchActive()) return;
+  invalidatePromptNormalization();
+  void normalizePromptFields(currentPromptFields(), { recordUndo: false }).catch(error => toast(error.message));
+}
+function restorePromptPreviews(previews) {
+  if (!previews) return;
+  const values = currentPromptFields();
+  draft.promptPreviews = {};
+  for (const field of PROMPT_FIELD_NAMES) {
+    const saved = previews[field];
+    if (typeof saved?.source !== "string" || typeof saved.display !== "string") continue;
+    if (values[field] !== saved.source && values[field] !== saved.display) continue;
+    draft.promptPreviews[field] = { source: saved.source, display: saved.display };
+    applyPromptField(field, saved.display);
+  }
+}
+function withAuthoredPromptFields(validated, authored) {
+  // Resource resolution and draft migration validate the whole settings object.
+  // Keep the entered text until the batch applies its frozen prompt rules.
+  const result = { ...validated };
+  for (const key of PROMPT_FIELD_NAMES) {
+    if (typeof authored[key] === "string") result[key] = authored[key];
+  }
+  return result;
+}
 function applyPromptField(field, value) {
   if (field.startsWith("fixed_")) {
     const section = field.slice(6);
@@ -798,7 +825,9 @@ function clearNormalizationUndo(message = "") {
   normalizationUndo = null;
   ui.undoPromptNormalization.hidden = true;
   const natural = currentProfile() !== "anima";
-  ui.promptNormalizationStatus.textContent = message || (natural ? "编辑结束后整理自然语言格式，保留原意、大小写与段落。" : "编辑结束后自动按 Anima Tag 规范整理。");
+  const mossTags = currentProfile() === "moss_image" && document.getElementById("mossPromptSource")?.value === "anima_tags";
+  ui.promptNormalizationStatus.textContent = message || (mossTags ? "编辑结束后整理 MOSS 五池标签，手写人物描述保留原文。"
+    : natural ? "编辑结束后整理自然语言格式，保留原意、大小写与段落。" : "编辑结束后自动按 Anima Tag 规范整理。");
   const singleUndo = document.getElementById("singleUndoNormalization"), singleStatus = document.getElementById("singleNormalizationStatus");
   if (singleUndo) singleUndo.hidden = true;
   if (singleStatus) singleStatus.textContent = message || (natural ? "手动整理当前提示词框的自然语言格式，可撤销。" : "手动按 Anima Tag 规则整理当前提示词框，可撤销。");
@@ -813,7 +842,12 @@ function undoPromptNormalization() {
   for (const change of undo.changes) {
     if (!change.element || change.element.value !== change.after) continue;
     change.element.value = change.before;
-    if (mode === "random") applyPromptField(change.field, change.before);
+    if (mode === "random") {
+      if (draft.promptPreviews) delete draft.promptPreviews[change.field];
+      applyPromptField(change.field, change.before);
+    } else if (typeof singleWorkbenchForgetManualSource === "function") {
+      singleWorkbenchForgetManualSource(change.element.id);
+    }
     restored++;
   }
   if (restored && mode === "single") singleWorkbenchInvalidatePrompt();
@@ -833,12 +867,16 @@ function promptElementForField(field) {
   if (field === "custom_prompt") return ui.customPrompt;
   return ui[field] || document.getElementById(field);
 }
-async function normalizePromptFields(fields, { apply = true, recordUndo = true, elements = {} } = {}) {
+async function normalizePromptFields(fields, { apply = true, recordUndo = true, elements = {}, sources = {} } = {}) {
   const context = promptNormalizationContext();
+  const single = typeof singleWorkbenchActive === "function" && singleWorkbenchActive();
+  const randomPreview = !single && !Object.hasOwn(fields, "custom_prompt");
   const captured = Object.fromEntries(Object.entries(fields).map(([field, value]) => {
     const revision = (promptNormalizationRequests.get(field) || 0) + 1;
     promptNormalizationRequests.set(field, revision);
-    return [field, { value, revision, element: elements[field] || promptElementForField(field) }];
+    const preview = field === "custom_prompt" ? customPromptPreview : randomPreview && draft.promptPreviews?.[field];
+    const source = sources[field] ?? (preview && value === preview.display ? preview.source : value);
+    return [field, { value, source, revision, element: elements[field] || promptElementForField(field) }];
   }));
   const managedTriggers = typeof singleWorkbenchActive === "function" && singleWorkbenchActive()
     ? normalizeTriggerWords([
@@ -847,7 +885,13 @@ async function normalizePromptFields(fields, { apply = true, recordUndo = true, 
     ]) : draft.managedTriggers || [];
   const payload = await request("/api/prompts/normalize", {
     method: "POST",
-    body: JSON.stringify({ fields, managedTriggers: clone(managedTriggers), model_profile: Object.hasOwn(fields, "custom_prompt") ? currentProfile(activeSection) : currentProfile() }),
+    body: JSON.stringify({
+      fields: Object.fromEntries(Object.entries(captured).map(([key, owner]) => [key, owner.source])),
+      managedTriggers: clone(managedTriggers),
+      model_profile: Object.hasOwn(fields, "custom_prompt") ? currentProfile(activeSection) : currentProfile(),
+      workbench: single ? "single" : "random",
+      ...(currentProfile() === "moss_image" && !single ? { prompt_source: document.getElementById("mossPromptSource").value } : {}),
+    }),
   });
   const appliedFields = [];
   if (apply && context === promptNormalizationContext()) {
@@ -857,9 +901,15 @@ async function normalizePromptFields(fields, { apply = true, recordUndo = true, 
       if (!owner || owner.revision !== promptNormalizationRequests.get(field) || currentValue !== owner.value) continue;
       if (elements[field]) owner.element.value = value;
       else applyPromptField(field, value);
+      if (randomPreview) {
+        draft.promptPreviews ??= {};
+        if (owner.source === value) delete draft.promptPreviews[field];
+        else draft.promptPreviews[field] = { source: owner.source, display: value };
+      }
+      if (field === "custom_prompt") customPromptPreview = { source: owner.source, display: value };
       appliedFields.push(field);
     }
-    const changes = (payload.changes || []).filter(change => appliedFields.includes(change.field));
+    const changes = (payload.changes || []).filter(change => appliedFields.includes(change.field) && captured[change.field].value !== change.after);
     if (changes.length && recordUndo) setNormalizationUndo(changes);
     if (payload.changed && appliedFields.length) schedulePersist();
   }
@@ -876,16 +926,6 @@ async function normalizePromptElement(element) {
     ui.promptNormalizationStatus.textContent = `规范失败：${error.message}`;
     toast(error.message);
   }
-}
-async function normalizeSettingsPayload(settings) {
-  const fields = Object.fromEntries(
-    PROMPT_FIELD_NAMES.filter((field) => typeof settings[field] === "string").map((field) => [field, settings[field]]),
-  );
-  const payload = await request("/api/prompts/normalize", {
-    method: "POST",
-    body: JSON.stringify({ fields, managedTriggers: settings.lora_managed_triggers || [], model_profile: settings.model_profile || currentProfile() }),
-  });
-  return { ...settings, ...(payload.fields || {}) };
 }
 function defaultPools() {
   return normalizeAnimaPools({});
@@ -971,7 +1011,9 @@ async function canonicalizeWorkflowSettings(settings) {
   delete input.resource_replacements;
   const payload = await request("/api/settings/normalize", { method: "POST", body: JSON.stringify({ settings: input }) });
   if (!payload?.settings || typeof payload.settings !== "object") throw new Error("设置校验未返回有效参数");
-  return Array.isArray(settings.resource_replacements) ? { ...payload.settings, resource_replacements: clone(settings.resource_replacements) } : payload.settings;
+  const result = withAuthoredPromptFields(payload.settings, input);
+  if (Array.isArray(settings.resource_replacements)) result.resource_replacements = clone(settings.resource_replacements);
+  return result;
 }
 function defaultUpscalers(profile = "anima") {
   // Compatibility defaults for incomplete saved settings. Fresh workbenches
@@ -1089,6 +1131,7 @@ function profileSamplingState() {
 }
 function profileDraftFromDraft() {
   return {
+    ...(Object.keys(draft.promptPreviews || {}).length ? { promptPreviews: draft.promptPreviews } : {}),
     modes: draft.modes || {}, counts: draft.counts || {}, fixed: draft.fixed || {}, pools: draft.pools || defaultPools(),
     loras: draft.loras || [], managedTriggers: draft.managedTriggers || [],
   };
@@ -1100,6 +1143,7 @@ function restoreProfileDraft(profile, settings = {}, { preferStored = true } = {
   const profileDefault = profileSettingsDefaults(profile);
   const source = (preferStored ? stored : null) || (settings && settings.modes ? settings : profileStateFrom({ ...profileDefault, ...settings }));
   draft = {
+    promptPreviews: clone(source.promptPreviews || {}),
     modes: clone(source.modes || {}), counts: clone(source.counts || {}), fixed: clone(source.fixed || {}),
     pools: normalizeAnimaPools(source.pools), loras: clone(source.loras || []), managedTriggers: clone(source.managedTriggers || []),
   };
@@ -1241,7 +1285,7 @@ function normalizeSettings(raw) {
     delete merged.upscalers.nvidia.dlss.enabled;
     if (!raw?.upscalers?.dlss && Number(raw?.pipeline_version ?? 2) < 3) merged.upscalers.dlss = { ...merged.upscalers.dlss, ...raw.single.dlss, enabled: Boolean(merged.upscalers.nvidia.enabled) };
   }
-  merged.manual_artist = canonicalArtists(merged.manual_artist);
+  merged.manual_artist = String(merged.manual_artist || "");
   return merged;
 }
 
@@ -1349,7 +1393,8 @@ function invalidateResourceInventories() {
   loraInventoryLoaded = false;
 }
 
-function applySettings(raw, { useProfileDraft = false, preservePromptProcessing = false, preservePoolDraft = false } = {}) {
+function applySettings(raw, { useProfileDraft = false, preservePromptProcessing = false, preservePoolDraft = false, promptPreviews = null } = {}) {
+  const keptPreviews = preservePoolDraft ? draft.promptPreviews : null;
   const keptPools = preservePoolDraft ? clone({ krea_cast: draft.krea_cast, modes: draft.modes, counts: draft.counts, fixed: draft.fixed, pools: draft.pools,
     kreaEnabled: ui.krea_prompt_pool_enabled.checked, kreaIds: kreaPromptPoolSelection, kreaExcluded: kreaPromptPoolExcluded }) : null;
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
@@ -1408,6 +1453,14 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   const storedExtraPrompt = useProfileDraft ? storedProfileState?.extra_prompt : null;
   if (typeof storedExtraPrompt === "string") ui.extra_prompt.value = storedExtraPrompt;
   else if (typeof settings.extra_prompt === "string") ui.extra_prompt.value = settings.extra_prompt;
+  if (settings.workbench !== "single") {
+    // On preset apply, a non-pool field is new authored text even when it
+    // happens to equal the displayed result of a previous replacement.
+    const retained = keptPreviews && Object.fromEntries(Object.entries(keptPreviews)
+      .filter(([field, saved]) => field.startsWith("fixed_") || settings[field] === saved.source));
+    const previews = promptPreviews || retained || (useProfileDraft && storedProfileState?.promptPreviews);
+    if (previews) restorePromptPreviews(previews);
+  }
   renderDimensions({ immediate: true });
   renderLoras();
   renderKreaPromptPool();
@@ -1430,13 +1483,11 @@ function showPipelineUpgradeNotice(source) {
 
 function readSettings() {
   saveCurrentProfileDraft();
-  const normalizedArtist = canonicalArtists(ui.manual_artist.value);
-  if (ui.manual_artist.value !== normalizedArtist) ui.manual_artist.value = normalizedArtist;
   const settings = {
     ...clone(pipelineContractState.source),
     pipeline_version: currentPipelineVersion(),
     count: Number(ui.count.value), female_count: Number(ui.female_count.value), male_count: Number(ui.male_count.value),
-    character_detail: ui.character_detail.value, manual_artist: normalizedArtist, quality_prompt: ui.quality_prompt.value,
+    character_detail: ui.character_detail.value, manual_artist: ui.manual_artist.value, quality_prompt: ui.quality_prompt.value,
     extra_prompt: ui.extra_prompt.value, negative_prompt: ui.negative_prompt.value, width: Number(ui.width.value), height: Number(ui.height.value),
     zero_negative: Boolean(ui.zero_negative?.checked),
     steps: Number(ui.steps.value), cfg: Number(ui.cfg.value), sampler_name: ui.sampler_name.value, scheduler: ui.scheduler.value,
@@ -1465,6 +1516,10 @@ function readSettings() {
     if (settings.krea_cast.enabled) settings.krea_prompt_pool.enabled = false;
   } else {
     delete settings.krea_cast;
+  }
+  for (const [field, preview] of Object.entries(draft.promptPreviews || {})) {
+    if (field.startsWith("fixed_") && draft.modes[field.slice(6)] !== "fixed") continue;
+    if (typeof preview?.source === "string" && settings[field] === preview.display) settings[field] = preview.source;
   }
   const result = typeof singleWorkbenchRead === "function" ? singleWorkbenchRead(settings) : settings;
   if (typeof mossReadSettings === "function") mossReadSettings(result);
@@ -1874,19 +1929,36 @@ function normalizeTriggerWords(values) {
   }
   return result;
 }
-function promptTokens(value) {
-  return String(value || "")
-    .replaceAll("\r", ",")
-    .replaceAll("\n", ",")
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
+function promptTokens(value, knownWords = []) {
+  const tokens = singleWorkbenchTriggerTokens(value).map(({ word, start, end }) => {
+    const offset = start + value.slice(start, end).indexOf(word);
+    return { word, start: offset, end: offset + word.length };
+  });
+  // Inventory or API triggers can themselves contain a comma. Match their
+  // exact text between real tag boundaries, longest first.
+  const compound = knownWords.filter(word => /[,，､\r\n]/.test(word)).sort((a, b) => b.length - a.length);
+  if (!compound.length) return tokens;
+  const ends = new Map(tokens.map((token, index) => [token.end, index]));
+  const grouped = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    const word = compound.find(term => ends.has(token.start + term.length)
+      && triggerIdentity(value.slice(token.start, token.start + term.length)) === triggerIdentity(term));
+    if (word) {
+      const end = token.start + word.length;
+      grouped.push({ word: value.slice(token.start, end), start: token.start, end });
+      index = ends.get(end);
+    } else grouped.push(token);
+  }
+  return grouped;
 }
 function triggerIdentity(value) {
   return String(value || "").trim().toLocaleLowerCase();
 }
 function forgetRemovedManagedTriggers() {
-  const present = new Set(promptTokens(ui.extra_prompt.value).map(triggerIdentity));
+  const display = ui.extra_prompt.value, preview = draft.promptPreviews?.extra_prompt;
+  const source = display === preview?.display ? preview.source : display;
+  const present = new Set(promptTokens(source, draft.managedTriggers || []).map(token => triggerIdentity(token.word)));
   draft.managedTriggers = normalizeTriggerWords(
     (draft.managedTriggers || []).filter((word) => present.has(triggerIdentity(word))),
   );
@@ -1899,14 +1971,18 @@ function reconcileLoraTriggers(addFor = []) {
     const inventoryItem = loraItem(item.filename);
     return !inventoryItem || inventoryItem.trigger_metadata_available === false;
   });
-  const current = promptTokens(ui.extra_prompt.value);
-  const currentIds = new Set(current.map(triggerIdentity));
+  const display = ui.extra_prompt.value, preview = draft.promptPreviews?.extra_prompt;
+  const hasPreview = preview?.display === display && typeof preview.source === "string";
+  const original = hasPreview ? preview.source : display;
+  const additions = [];
   const managed = new Map((draft.managedTriggers || []).map((word) => [triggerIdentity(word), word]));
   const required = new Set();
   for (const item of enabledItems) {
     const inventoryItem = loraItem(item.filename);
     for (const word of normalizeTriggerWords(inventoryItem?.trigger_words || [])) required.add(triggerIdentity(word));
   }
+  const tokens = promptTokens(original, [...managed.values(), ...required]);
+  const currentIds = new Set(tokens.map(token => triggerIdentity(token.word)));
   for (const item of addFor) {
     if (!item.enabled) continue;
     const inventoryItem = loraItem(item.filename);
@@ -1914,7 +1990,7 @@ function reconcileLoraTriggers(addFor = []) {
       const identity = triggerIdentity(word);
       required.add(identity);
       if (!currentIds.has(identity)) {
-        current.push(word);
+        additions.push(word);
         currentIds.add(identity);
         managed.set(identity, word);
       }
@@ -1924,19 +2000,55 @@ function reconcileLoraTriggers(addFor = []) {
   for (const [identity, word] of managed) {
     if (required.has(identity) || metadataUnknown) keptManaged.push(word);
   }
-  if (!metadataUnknown) {
-    const removed = new Set(
-      [...managed.keys()].filter((identity) => !required.has(identity)),
-    );
-    if (removed.size) {
-      for (let index = current.length - 1; index >= 0; index--) {
-        if (removed.has(triggerIdentity(current[index]))) current.splice(index, 1);
-      }
-    }
-  }
   draft.managedTriggers = normalizeTriggerWords(keptManaged);
-  const nextPrompt = current.join(", ");
-  if (ui.extra_prompt.value !== nextPrompt) ui.extra_prompt.value = nextPrompt;
+  const removed = metadataUnknown ? new Set() : new Set([...managed.keys()].filter(id => !required.has(id)));
+  if (!removed.size && !additions.length) return;
+  const natural = currentProfile() === "krea2" || (currentProfile() === "moss_image" && kreaCastActive());
+  const source = updateRandomTriggerText(original, tokens, removed, additions, natural);
+  if (source === original) return;
+  if (!hasPreview) {
+    ui.extra_prompt.value = source;
+    return;
+  }
+  // A blur preview is a view of authored text. Apply the same edit to each
+  // side so generation continues to submit the pre-replacement text.
+  const displayTokens = promptTokens(display, [...managed.values(), ...required]);
+  const nextDisplay = updateRandomTriggerText(display, displayTokens, removed, additions, natural);
+  ui.extra_prompt.value = nextDisplay;
+  draft.promptPreviews.extra_prompt = { source, display: nextDisplay };
+  // Rules may rename the trigger itself or match the entire natural-language
+  // field. Let the ordinary revision-checked preview resolve those cases.
+  void normalizePromptFields({ extra_prompt: nextDisplay }, { recordUndo: false }).catch(error => toast(error.message));
+}
+function updateRandomTriggerText(original, tokens, removed, additions, natural) {
+  let next = original;
+  // The old format records managed words, not positions. An ambiguous repeated
+  // word may have been typed by hand, so leave both copies to the editor.
+  const counts = new Map();
+  for (const token of tokens) {
+    const id = triggerIdentity(token.word);
+    counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  for (const token of tokens.toReversed()) {
+    const id = triggerIdentity(token.word);
+    if (!removed.has(id) || counts.get(id) !== 1) continue;
+    let { start, end } = token;
+    // Consume only the separator inserted alongside the trigger. Other
+    // characters, even whitespace at the end of an authored paragraph, survive.
+    if (next.slice(0, start).endsWith(", ")) start -= 2;
+    else if (start && "\n,，､".includes(next[start - 1])) start--;
+    else if (!start && next.startsWith(", ", end)) end += 2;
+    else if (!start && end < next.length && "\n,，､".includes(next[end])) end++;
+    next = next.slice(0, start) + next.slice(end);
+  }
+  for (const word of additions) {
+    if (counts.has(triggerIdentity(word))) continue;
+    // A newline after an existing tag delimiter avoids a second comma and
+    // can be removed separately from the user's trailing separator.
+    const separator = natural || /[,，､\r\n]\s*$/.test(next) ? "\n" : ", ";
+    next += (next ? separator : "") + word;
+  }
+  return next;
 }
 function loraItem(filename) {
   if (loraInventoryProfile !== currentProfile()) return null;
@@ -5796,6 +5908,7 @@ function attachImportCharacter(element, row, preview, select) {
 }
 
 function openCustom(item = null) {
+  customPromptPreview = null;
   ++customEditorSession;
   const error = document.getElementById("customMutationError");
   if (error) { error.hidden = true; error.textContent = ""; }
@@ -5838,10 +5951,6 @@ async function saveCustom(event) {
   const context = { model_profile: currentProfile(activeSection), section: activeSection }, session = customEditorSession, previousId = editingCustom?.id;
   customWriteBusy = true;
   try {
-    // Character classification refers to the exact original tag text. Keep it
-    // unchanged; generation still applies the user's usual prompt rules later.
-    if (context.section !== "character") await normalizePromptFields({ custom_prompt: ui.customPrompt.value });
-    if (session !== customEditorSession || context.model_profile !== currentProfile(activeSection) || context.section !== activeSection) return;
     let classified = null;
     if (context.section === "character" && typeof customCharacterController !== "undefined" && customCharacterController) {
       const controller = customCharacterController;
@@ -5854,7 +5963,8 @@ async function saveCustom(event) {
       model_profile: context.model_profile,
       title: ui.customTitle.value,
       subtitle: ui.customSubtitle.value,
-      prompt: ui.customPrompt.value,
+      prompt: context.section !== "character" && ui.customPrompt.value === customPromptPreview?.display
+        ? customPromptPreview.source : ui.customPrompt.value,
       gender: ui.customGender.value,
       hair: ui.customHair.value,
       eye: ui.customEye.value,
@@ -6804,7 +6914,10 @@ function renderPromptRules() {
             method: "PUT",
             body: JSON.stringify({ enabled: event.target.checked, model_profile: profile }),
           });
-          if (profile === currentProfile()) await loadPromptRules();
+          if (profile === currentProfile()) {
+            refreshRandomPromptPreviews();
+            await loadPromptRules();
+          }
         } catch (error) {
           if (profile !== currentProfile()) return;
           toast(error.message);
@@ -6820,11 +6933,13 @@ async function loadPromptRules() {
   const profile = currentProfile(), requestId = ++promptRulesRequest;
   const kicker = document.getElementById("promptRuleKicker"), title = document.getElementById("promptRuleTitle");
   const natural = profile !== "anima";
+  const mossTags = profile === "moss_image" && singleWorkbenchState.mode === "random"
+    && document.getElementById("mossPromptSource")?.value === "anima_tags";
   const modelLabel = { anima: "Anima", krea2: "Krea 2", moss_image: "MOSS-Image" }[profile];
-  if (kicker) kicker.textContent = natural ? modelLabel.toUpperCase() + " · NATURAL LANGUAGE" : "ANIMA · TAG RULES";
+  if (kicker) kicker.textContent = mossTags ? "MOSS-IMAGE · TAG RULES" : natural ? modelLabel.toUpperCase() + " · NATURAL LANGUAGE" : "ANIMA · TAG RULES";
   if (title) title.textContent = `${modelLabel} 规范与替换`;
   const hint = document.getElementById("promptRuleHint");
-  if (hint) hint.textContent = natural ? "仅整理空白格式；自定义替换按完整文本、区分大小写匹配，支持逗号和换行，不替换句子中的片段。" : "Anima 按 Tag 规范整理；自定义规则精确匹配单个 Tag，不区分大小写。";
+  if (hint) hint.textContent = mossTags ? "自定义替换区分大小写，匹配独立标签或完整手写描述。" : natural ? "仅整理空白格式；自定义替换按完整文本、区分大小写匹配，支持逗号和换行，不替换句子中的片段。" : "Anima 按 Tag 规范整理；自定义规则精确匹配单个 Tag，不区分大小写。";
   ui.promptRuleFrom.placeholder = natural ? "需要完整匹配的文本（区分大小写）" : "例如 bad_tag";
   ui.promptRuleTo.placeholder = natural ? "替换后的完整文本" : "例如 good tag";
   if (promptRulesProfile !== profile) { promptRulesProfile = profile; promptRules = []; renderPromptRules(); }
@@ -6885,6 +7000,7 @@ async function savePromptRule(event) {
     clearPromptRuleEditor();
     await loadPromptRules();
     toast("提示词替换规则已保存");
+    if (profile === currentProfile()) refreshRandomPromptPreviews();
   } catch (error) {
     if (profile !== currentProfile()) return;
     setPromptRuleError(error.message);
@@ -6902,6 +7018,7 @@ async function deletePromptRule() {
     clearPromptRuleEditor();
     await loadPromptRules();
     toast("提示词替换规则已删除");
+    if (profile === currentProfile()) refreshRandomPromptPreviews();
   } catch (error) {
     if (profile !== currentProfile()) return;
     setPromptRuleError(error.message);
@@ -6929,11 +7046,6 @@ function artistTokensFrom(value) {
     return true;
   });
 }
-function canonicalArtists(value) {
-  return artistTokensFrom(value)
-    .map((name) => `@${name}`)
-    .join(", ");
-}
 function artistTokens() {
   return artistTokensFrom(ui.manual_artist.value);
 }
@@ -6944,31 +7056,6 @@ function appendArtist(name) {
   if (clean && !keys.has(clean.toLowerCase())) values.push(clean);
   ui.manual_artist.value = values.map((value) => `@${value}`).join(", ");
   schedulePersist();
-}
-function artistEditingValue(value) {
-  return String(value || "")
-    .replaceAll("\r", ",")
-    .replaceAll("\n", ",")
-    .split(",")
-    .map((part) => {
-      const leading = part.match(/^\s*/)?.[0] || "";
-      let name = part.slice(leading.length);
-      if (/^by\s+/i.test(name)) name = name.replace(/^by\s+/i, "@");
-      else if (name && !name.startsWith("@")) name = `@${name}`;
-      return name;
-    })
-    .join(", ");
-}
-function normalizeArtistField(finalize = false) {
-  const input = ui.manual_artist;
-  const raw = input.value;
-  const caret = input.selectionStart ?? raw.length;
-  const transform = finalize ? canonicalArtists : artistEditingValue;
-  const next = transform(raw);
-  if (next === raw) return;
-  const nextCaret = transform(raw.slice(0, caret)).length;
-  input.value = next;
-  if (document.activeElement === input) input.setSelectionRange(nextCaret, nextCaret);
 }
 async function loadArtistFavorites() {
   const profile = currentProfile("artist");
@@ -7130,7 +7217,11 @@ ui.settingsForm.addEventListener("change", event => {
   schedulePersist(); updateGenerationAvailability();
 });
 document.addEventListener("input", (event) => {
-  if (promptFieldForElement(event.target) || event.target.matches?.("[data-single-prompt]")) invalidatePromptNormalization();
+  const field = promptFieldForElement(event.target);
+  if (field === "custom_prompt") customPromptPreview = null;
+  if (field && draft.promptPreviews) delete draft.promptPreviews[field];
+  if (field) promptNormalizationRequests.set(field, (promptNormalizationRequests.get(field) || 0) + 1);
+  else if (event.target.matches?.("[data-single-prompt]")) invalidatePromptNormalization();
 });
 ui.stopButton.addEventListener("click", stopCurrentBatch);
 ui.queueBadge?.addEventListener("click", () => {
@@ -7418,29 +7509,13 @@ ui.cancelArtists.addEventListener("click", () => motionDialog(ui.artistDialog, f
 ui.savePreset.addEventListener("click", createStylePreset);
 ui.manageStylePresets.addEventListener("click", () => StylePresetManager.open());
 initializePresetScroll();
-ui.manual_artist.addEventListener("input", () => {
-  normalizeArtistField(false);
-  schedulePersist();
-});
-ui.manual_artist.addEventListener("paste", () =>
-  queueMicrotask(() => {
-    normalizeArtistField(true);
-    schedulePersist();
-  }),
-);
 ui.manual_artist.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     event.preventDefault();
-    normalizeArtistField(true);
-    schedulePersist();
+    normalizePromptElement(ui.manual_artist);
   }
 });
-ui.manual_artist.addEventListener("blur", () => {
-  normalizeArtistField(true);
-  schedulePersist();
-  normalizePromptElement(ui.manual_artist);
-});
-for (const input of [ui.quality_prompt, ui.extra_prompt, ui.negative_prompt, ui.customPrompt])
+for (const input of [ui.manual_artist, ui.quality_prompt, ui.extra_prompt, ui.negative_prompt, ui.customPrompt])
   input.addEventListener("blur", () => {
     if (input === ui.customPrompt && activeSection === "character") return;
     normalizePromptElement(input);

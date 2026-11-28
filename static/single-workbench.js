@@ -3,7 +3,7 @@
 const WORKBENCH_DRAFT_KEY = "anima-studio:workbenches:v1";
 const singleWorkbenchState = {
   ready: false, mode: "random", drafts: { random: {}, single: {} }, single: {},
-  generationMode: "txt2img", promptTarget: null,
+  generationMode: "txt2img", promptTarget: null, manualPromptPreviews: {}, manualUndoField: "",
   inputImage: null, previewRecord: null, promptJob: null, promptPoll: null, promptRevision: 0, inputRequest: 0,
   reading: false, restoring: false, initializing: false, resourceValues: {}, promptSeed: 0,
 };
@@ -12,6 +12,7 @@ function singleWorkbenchActive() { return singleWorkbenchState.ready && singleWo
 // Delimiters inside weights, brackets, quotes or escapes belong to the tag.
 function singleWorkbenchTriggerTokens(value) {
   const text = String(value || ""), tokens = [], stack = [], pairs = { "(": ")", "[": "]", "{": "}" };
+  const quotePairs = { '"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』" };
   let start = 0, quote = "", escaped = false;
   const push = end => { const word = text.slice(start, end).trim(); if (word) tokens.push({ word, start, end }); };
   for (let index = 0; index < text.length; index++) {
@@ -19,14 +20,15 @@ function singleWorkbenchTriggerTokens(value) {
     if (escaped) { escaped = false; continue; }
     if (char === "\\") { escaped = true; continue; }
     if (quote) { if (char === quote) quote = ""; continue; }
-    if ((char === '"' || char === "'") && !(char === "'" && /[\p{L}\p{N}_]/u.test(text[index - 1] || ""))) {
+    const closeQuote = quotePairs[char];
+    if (closeQuote && !(char === "'" && /[\p{L}\p{N}_]/u.test(text[index - 1] || ""))) {
       // Possessives/contractions and unfinished quotes are ordinary prose.
       let closing = index + 1;
       for (; closing < text.length; closing++) {
         if (text[closing] === "\\") { closing++; continue; }
-        if (text[closing] === char) break;
+        if (text[closing] === closeQuote) break;
       }
-      if (closing < text.length) { quote = char; continue; }
+      if (closing < text.length) { quote = closeQuote; continue; }
     }
     if (pairs[char]) { stack.push(pairs[char]); continue; }
     if (stack.length && char === stack.at(-1)) { stack.pop(); continue; }
@@ -57,12 +59,41 @@ function singleWorkbenchForgetRemovedTriggers() {
     (single.lora_prefix_managed_triggers || []).filter(word => present.has(triggerIdentity(word))),
   );
 }
+function singleLoraFiles(stack) {
+  return (stack || []).filter(item => item.enabled).map(item => item.filename.replaceAll("\\", "/").toLowerCase());
+}
+function singleWorkbenchCheckRestoredTriggers(single, primaryStack) {
+  const restored = single.restored_lora_triggers;
+  if (!restored) return;
+  for (const [name, entry] of Object.entries(restored)) {
+    const current = singleLoraFiles(name === "primary" ? primaryStack : single.loras_secondary);
+    const saved = entry.files.map(path => path.replaceAll("\\", "/").toLowerCase());
+    if (JSON.stringify(current) !== JSON.stringify(saved)) delete restored[name];
+  }
+  if (!Object.keys(restored).length) delete single.restored_lora_triggers;
+}
+function singleWorkbenchRenderRestoredTriggers() {
+  const panel = document.getElementById("singleRestoredTriggers");
+  if (!panel) return;
+  const restored = singleWorkbenchState.single?.restored_lora_triggers || {};
+  panel.hidden = !Object.keys(restored).length;
+  if (panel.hidden) return;
+  for (const name of ["primary", "secondary"]) {
+    const field = document.getElementById("singleRestored-" + name);
+    if (!field?.parentElement) continue;
+    field.parentElement.hidden = !restored[name];
+    field.value = (restored[name]?.words || []).join(", ");
+  }
+}
 function singleWorkbenchReconcileLoraTriggers(addFor = []) {
   if (!singleWorkbenchActive() || !loraInventoryLoaded) return;
   const prefix = document.getElementById("single_prefix");
   if (!prefix) return;
   singleWorkbenchForgetRemovedTriggers();
   const single = singleWorkbenchState.single;
+  singleWorkbenchCheckRestoredTriggers(single, draft.loras);
+  singleWorkbenchRenderRestoredTriggers();
+  if (single.restored_lora_triggers?.primary) return;
   const managed = new Map(single.lora_prefix_managed_triggers.map(word => [triggerIdentity(word), word]));
   const currentIds = new Set(["single_prefix", "single_positive_prompt", "single_suffix"].flatMap(id =>
     singleWorkbenchTriggerTokens(document.getElementById(id)?.value).map(token => triggerIdentity(token.word))));
@@ -221,7 +252,10 @@ function singleWorkbenchBuild() {
     '<label class="field single-prompt-negative"><span>负面提示词</span><textarea id="singleNegative" data-single-prompt rows="3"></textarea></label>' +
     '<label class="field"><span>前缀</span><textarea id="single_prefix" data-single-path="prefix" data-single-prompt rows="2" placeholder="风格、画面基调…"></textarea></label>' +
     '<label class="field"><span>后缀</span><textarea id="single_suffix" data-single-path="suffix" data-single-prompt rows="2" placeholder="补充细节、质量词…"></textarea></label>' +
-    '</div><div class="single-prompt-tools"><div class="single-prompt-action-group" role="group" aria-label="共享收藏操作">' +
+    '</div><div id="singleRestoredTriggers" hidden>' +
+    ["primary", "secondary"].map(name => '<label class="field"><span>历史' + (name === "primary" ? "主" : "副") + '管线 LoRA 触发词</span><textarea id="singleRestored-' + name + '" rows="2"></textarea></label>').join("") +
+    '<button id="singleUseCurrentTriggers" class="button ghost compact" type="button">改用当前 LoRA 触发词</button></div>' +
+    '<div class="single-prompt-tools"><div class="single-prompt-action-group" role="group" aria-label="共享收藏操作">' +
     '<label id="mossFavoriteField" class="single-favorite-source" hidden><span>共享收藏来源</span><select id="mossFavoriteSource"><option value="krea2">Krea 自然语言正文</option><option value="anima">Anima 分类标签</option></select></label>' +
     '<button id="singleFavoriteOpen" type="button" class="button ghost compact">♡ 共享收藏</button><button id="singleFavoriteSave" type="button" class="button ghost compact">收藏提示词</button></div>' +
     '<div class="single-prompt-action-group" role="group" aria-label="提示词规范"><button id="singleNormalize" type="button" class="button ghost compact">规范当前提示词框</button><button id="singleManagePromptRules" type="button" class="button ghost compact">管理规范与替换</button><button id="singleUndoNormalization" type="button" class="button ghost compact" hidden>撤销上次规范</button></div></div><p id="singleNormalizationStatus" class="field-hint" role="status"></p>' +
@@ -244,6 +278,7 @@ function singleWorkbenchRead(settings) {
   const single = singleWorkbenchState.single;
   document.querySelectorAll("[data-single-path]").forEach(element => singleWorkbenchPath(single, element.dataset.singlePath, element.type === "checkbox" ? element.checked : element.type === "number" ? Number(element.value) : element.value));
   singleWorkbenchForgetRemovedTriggers();
+  singleWorkbenchCheckRestoredTriggers(single, settings.loras);
   const result = { ...settings, workbench: "single", generation_mode: singleWorkbenchState.generationMode, count: 1, single: singleWorkbenchClone(single), negative_prompt: document.getElementById("singleNegative").value,
     ...singleWorkbenchResourceValues({ ...settings, single, ...singleWorkbenchState.resourceValues,
       ...Object.fromEntries(["clip_name", "vae_name"].filter(key => typeof ui !== "undefined" && ui[key]).map(key => [key, ui[key].value])) }),
@@ -269,6 +304,8 @@ function singleWorkbenchApply(raw, { preservePromptProcessing = false } = {}) {
   if (raw.workbench === "single") {
     singleWorkbenchCancelInput({ render: false });
     singleWorkbenchState.mode = "single";
+    singleWorkbenchState.manualPromptPreviews = {};
+    singleWorkbenchState.manualUndoField = "";
     const full = singleWorkbenchDefaultSettings(raw.model_profile || currentProfile(), { legacy: true });
     singleWorkbenchState.single = singleWorkbenchMerge(full.single, raw.single || {});
     if (!preservePromptProcessing) {
@@ -279,6 +316,7 @@ function singleWorkbenchApply(raw, { preservePromptProcessing = false } = {}) {
     singleWorkbenchState.generationMode = raw.generation_mode === "img2img" ? "img2img" : "txt2img";
     document.querySelectorAll("[data-single-path]").forEach(element => { const value = singleWorkbenchPath(singleWorkbenchState.single, element.dataset.singlePath); if (element.type === "checkbox") element.checked = Boolean(value); else if (element.tagName === "SELECT") ensureSelectValue(element, String(value ?? "")); else element.value = value ?? ""; });
     document.getElementById("singleNegative").value = raw.negative_prompt || "";
+    singleWorkbenchRenderRestoredTriggers();
     singleWorkbenchState.resourceValues = singleWorkbenchResourceValues({ ...full, ...raw });
     singleWorkbenchRenderProcessed();
     void singleWorkbenchRestoreInput();
@@ -289,6 +327,8 @@ function singleWorkbenchApply(raw, { preservePromptProcessing = false } = {}) {
 function singleWorkbenchCapture() {
   const settings = readSettings();
   return { settings: singleWorkbenchClone(settings), profileDrafts: singleWorkbenchClone(profileDrafts), seedMode: document.getElementById("singleSeedMode").value, seed: document.getElementById("singleSampleSeed").value, promptSeed: singleWorkbenchState.promptSeed, samplingModes: typeof sharedSamplingDrafts === "function" ? sharedSamplingDrafts() : {},
+    ...(settings.workbench === "single" && Object.keys(singleWorkbenchState.manualPromptPreviews).length
+      ? { manualPromptPreviews: singleWorkbenchClone(singleWorkbenchState.manualPromptPreviews), manualUndoField: singleWorkbenchState.manualUndoField } : {}),
     ...(settings.model_profile === "moss_image" && settings.workbench === "single" ? { favoriteSource: document.getElementById("mossFavoriteSource")?.value || "krea2" } : {}) };
 }
 function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
@@ -344,7 +384,10 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   state.restoring = true;
   profileDrafts = singleWorkbenchClone(target?.profileDrafts || {});
   const next = settings || target?.settings || (mode === "single" ? singleWorkbenchDefaultSettings(profile) : randomWorkbenchDefaultSettings(profile));
-  applySettings({ ...next, workbench: mode, model_profile: profile });
+  applySettings({ ...next, workbench: mode, model_profile: profile }, {
+    promptPreviews: !settings && mode === "random" ? target?.profileDrafts?.[profile]?.promptPreviews : null,
+  });
+  if (!settings && mode === "single" && target?.manualPromptPreviews) singleWorkbenchRestoreManualSources(target);
   // Inactive fixed text is deliberately omitted from generation settings. Keep
   // the complete editor state when restoring a draft or importing history.
   const preservedPools = poolDraft || (!settings ? target?.profileDrafts?.[profile] : null);
@@ -358,6 +401,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
     if (preservedPools.kreaPromptPoolEnabled !== undefined) ui.krea_prompt_pool_enabled.checked = Boolean(preservedPools.kreaPromptPoolEnabled);
     if (preservedPools.kreaPromptPoolExcluded !== undefined) kreaPromptPoolExcluded = singleWorkbenchClone(preservedPools.kreaPromptPoolExcluded);
     if (preservedPools.kreaPromptPoolSelection !== undefined) kreaPromptPoolSelection = singleWorkbenchClone(preservedPools.kreaPromptPoolSelection);
+    if (!settings && preservedPools.promptPreviews) restorePromptPreviews(preservedPools.promptPreviews);
     renderDimensions();
     renderKreaPromptPool();
     updatePoolOverview();
@@ -490,16 +534,44 @@ function singleWorkbenchInsert(text) {
   target.setRangeText(`${prefix}${text}${suffix}`, start, end, "end"); target.focus();
   target.dispatchEvent(new Event("input", { bubbles: true }));
 }
+function singleWorkbenchForgetManualSource(id) {
+  delete singleWorkbenchState.manualPromptPreviews[id];
+  if (singleWorkbenchState.manualUndoField === id) {
+    singleWorkbenchState.manualUndoField = "";
+    if (typeof clearNormalizationUndo === "function") clearNormalizationUndo();
+  }
+}
+function singleWorkbenchRestoreManualSources(draft) {
+  for (const id of ["single_positive_prompt", "singleNegative", "single_prefix", "single_suffix"]) {
+    const entry = draft.manualPromptPreviews[id], target = document.getElementById(id);
+    if (!target || typeof entry?.source !== "string" || entry.display !== target.value || entry.source === entry.display) continue;
+    singleWorkbenchState.manualPromptPreviews[id] = { source: entry.source, display: entry.display };
+    if (id === draft.manualUndoField) {
+      const field = id === "singleNegative" ? "negative_prompt" : id;
+      singleWorkbenchState.manualUndoField = id;
+      setNormalizationUndo([{ field, before: entry.source, after: entry.display }], { [field]: target });
+    }
+  }
+}
 async function singleWorkbenchNormalizePrompt() {
   const target = singleWorkbenchState.promptTarget || document.getElementById("single_positive_prompt");
   const field = target.id === "singleNegative" ? "negative_prompt" : target.id;
   const context = promptNormalizationContext();
   try {
     const before = target.value;
-    const result = await normalizePromptFields({ [field]: before }, { recordUndo: false, elements: { [field]: target } });
+    const preview = singleWorkbenchState.manualPromptPreviews[target.id];
+    const source = preview?.display === before ? preview.source : before;
+    const result = await normalizePromptFields({ [field]: before }, { recordUndo: false, elements: { [field]: target }, sources: { [field]: source } });
     if (!result.appliedFields.includes(field)) return;
     const changed = target.value !== before;
-    if (changed && typeof setNormalizationUndo === "function") setNormalizationUndo([{ field, before, after: target.value }], { [field]: target });
+    if (target.value === source) singleWorkbenchForgetManualSource(target.id);
+    else {
+      singleWorkbenchState.manualPromptPreviews[target.id] = { source, display: target.value };
+      if (changed && typeof setNormalizationUndo === "function") {
+        singleWorkbenchState.manualUndoField = target.id;
+        setNormalizationUndo([{ field, before: source, after: target.value }], { [field]: target });
+      }
+    }
     if (changed && target.id !== "singleNegative") singleWorkbenchInvalidatePrompt();
     const status = document.getElementById("singleNormalizationStatus");
     if (status) status.textContent = changed ? "已规范当前提示词框，可撤销。" : "当前提示词无需调整。";
@@ -609,6 +681,77 @@ async function singleWorkbenchRestoreHistory(record) {
   singleWorkbenchShowSettings();
   return true;
 }
+function singleHistoryTriggerSnapshots(record) {
+  const saved = record.settings || {}, single = saved.single, runtime = record.single_runtime;
+  if (saved.workbench !== "single" || !single || !runtime?.effective_positive) return {};
+  const snapshots = {};
+  const tokens = text => singleWorkbenchTriggerTokens(text).map(token => token.word);
+  const base = typeof runtime.positive === "string" ? runtime.positive : null;
+  for (const name of singleWorkbenchActivePipelines(saved)) {
+    const files = singleLoraFiles(name === "primary" ? saved.loras : single.loras_secondary);
+    let text = runtime.effective_positive[name];
+    if (!files.length || typeof text !== "string") continue;
+    if (saved.model_profile === "moss_image" && saved.moss_layout?.items?.length) {
+      try { text = JSON.parse(text).summary.caption; } catch { continue; }
+      if (typeof text !== "string") continue;
+    }
+    // Recover only words present in the actual encoder text. Older versions
+    // appended to the known body, or inserted into the tags ahead of unchanged prose.
+    const actual = new Set(tokens(text).map(word => word.toLowerCase()));
+    const listed = name === "primary" ? saved.lora_managed_triggers : single.secondary_managed_triggers;
+    let words = (listed || []).filter(word => actual.has(word.toLowerCase()));
+    if (!words.length && base !== null) {
+      let tail;
+      if (!base || text.startsWith(base + ", ") || text.startsWith(base + "\n")) tail = text.slice(base.length);
+      else if (saved.model_profile === "anima") {
+        const boundary = base.search(/\r?\n[ \t]*\r?\n/);
+        const tags = boundary < 0 ? "" : base.slice(0, boundary);
+        const prose = boundary < 0 ? "\n\n" + base : base.slice(boundary);
+        if (text.endsWith(prose) && (!tags || text.startsWith(tags + ", "))) {
+          tail = text.slice(tags.length, -prose.length);
+        }
+      }
+      if (tail !== undefined) words = tokens(tail);
+    }
+    if ((words.length || text === base || Array.isArray(listed) && !listed.length)
+        && words.length <= 256 && words.every(word => word.length <= 500)) snapshots[name] = { files, words };
+  }
+  return snapshots;
+}
+
+function singleHistoryEditablePrompt(record) {
+  const saved = record.settings || {}, single = saved.workbench === "single";
+  const runtime = single ? record.single_runtime : null;
+  if (typeof runtime?.positive === "string") return { text: runtime.positive };
+  const final = [record.positive_prompt, record.resolved_prompt].find(value => typeof value === "string" && value.trim());
+  if (!final) return { text: single ? saved.single?.processed_prompt_override ?? saved.single?.positive_prompt ?? "" : "" };
+  if (!single || saved.model_profile !== "moss_image" || !Number.isInteger(saved.width) || !Number.isInteger(saved.height)) return { text: final };
+  let layout;
+  try { layout = JSON.parse(final); } catch { return { text: final }; }
+  if (layout?.bbox_coord_space !== "abs_centralized" || layout.bbox_format !== "yxyx" || !Array.isArray(layout.items)
+      || !layout.items.length || typeof layout.summary?.caption !== "string") return { text: final };
+  // Only unpack a graph-owned historical layout. An authored JSON caption is valid text too.
+  const recordedLayout = saved.moss_layout;
+  const frozen = Object.values(runtime?.effective_positive || {}).includes(final);
+  if (!recordedLayout?.items?.length && (!frozen || Array.isArray(recordedLayout?.items))) return { text: final };
+  return singleHistoryRestoreLayout(saved, recordedLayout, layout, final);
+}
+
+async function singleHistoryRestoreLayout(saved, recordedLayout, layout, final) {
+  const convert = (operation, source, caption) => request("/api/moss-layout/convert", { method: "POST", body: JSON.stringify({
+    operation, layout: source, caption, width: saved.width, height: saved.height,
+  }) });
+  if (recordedLayout?.items?.length) {
+    const expected = (await convert("export", recordedLayout, layout.summary.caption)).layout;
+    const sortedKeys = (_, value) => value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value;
+    if (JSON.stringify(expected, sortedKeys) !== JSON.stringify(layout, sortedKeys)) return { text: final, layout: { items: [] } };
+    return { text: layout.summary.caption, layout: recordedLayout };
+  }
+  const imported = await convert("import", layout);
+  return { text: imported.caption, layout: imported.layout };
+}
+
 async function singleWorkbenchFromHistory(record, asImage = false) {
   if (!record) return;
   const owner = singleWorkbenchBeginSettingsImport(record);
@@ -618,6 +761,10 @@ async function singleWorkbenchFromHistory(record, asImage = false) {
   singleWorkbenchState.historyTransferBusy = true;
   if (trigger) { trigger.disabled = true; trigger.setAttribute("aria-busy", "true"); }
   try {
+  const snapshots = singleHistoryTriggerSnapshots(record);
+  let editable = singleHistoryEditablePrompt(record);
+  if (editable instanceof Promise) editable = await editable;
+  if (token !== singleWorkbenchState.historyTransferRequest || !singleWorkbenchSettingsImportCurrent(owner)) return;
   if (typeof canonicalizeWorkflowSettings === "function") record = { ...record, settings: await canonicalizeWorkflowSettings(record.settings || {}) };
   if (token !== singleWorkbenchState.historyTransferRequest || !singleWorkbenchSettingsImportCurrent(owner)) return;
   // Resolve the managed reference before changing the user's current draft.
@@ -633,12 +780,17 @@ async function singleWorkbenchFromHistory(record, asImage = false) {
   settings.single = singleWorkbenchMerge(singleWorkbenchDefaultSettings(profile).single, record.settings?.workbench === "single" ? record.settings.single || {} : {});
   if (typeof adaptPostprocessSettings === "function") adaptPostprocessSettings(settings, record.settings || {}, "single");
   singleWorkbenchAdaptZeroNegative(settings, record.settings || {}, "single");
-  settings.single.prefix = ""; settings.single.suffix = "";
-  settings.single.lora_prefix_managed_triggers = [];
-  settings.single.positive_prompt = (record.settings?.workbench === "single" ? record.single_runtime?.positive : "") || record.positive_prompt || record.resolved_prompt || "";
+  const prefix = settings.single.prefix || "";
+  const ownsPrefix = settings.single.lora_prefix_managed_triggers?.length && prefix &&
+    (editable.text === prefix || editable.text.startsWith(prefix + ", ") || editable.text.startsWith(prefix + "\n"));
+  settings.single.prefix = ownsPrefix ? prefix : ""; settings.single.suffix = "";
+  settings.single.positive_prompt = ownsPrefix ? editable.text.slice(prefix.length).replace(/^(?:, |\n+)/, "") : editable.text;
+  if (editable.layout) settings.moss_layout = editable.layout;
+  if (!ownsPrefix) settings.single.lora_prefix_managed_triggers = [];
+  if (Object.keys(snapshots).length) settings.single.restored_lora_triggers = snapshots;
   settings.single.prompt_processing.expand.enabled = false; settings.single.prompt_processing.oc.enabled = false;
   settings.single.prompt_job_id = ""; settings.single.processed_prompt_override = null; settings.single.input_image_id = "";
-  settings.negative_prompt = record.negative_prompt || settings.negative_prompt || "";
+  settings.negative_prompt = (record.settings?.workbench === "single" ? record.single_runtime?.negative : null) ?? record.negative_prompt ?? settings.negative_prompt ?? "";
   settings.lora_managed_triggers = [];
   singleWorkbenchSwitch("single", profile, { settings });
   if (typeof showPipelineUpgradeNotice === "function") showPipelineUpgradeNotice(record.settings);
@@ -692,6 +844,11 @@ async function singleWorkbenchApplyPreset(item, { isCurrent = () => true } = {})
   if (Array.isArray(replacements)) resolved.settings.resource_replacements = singleWorkbenchClone(replacements);
   const modes = typeof sharedSamplingDrafts === "function" ? sharedSamplingDrafts() : null;
   applySettings(resolved.settings, { preservePromptProcessing: true, preservePoolDraft: true });
+  if (owner.mode === "random") {
+    const fields = Object.fromEntries(["quality_prompt", "manual_artist", "extra_prompt", "negative_prompt"]
+      .map(key => [key, ui[key].value]));
+    void normalizePromptFields(fields).catch(error => toast(`预设提示词预览失败：${error.message}`));
+  }
   if (typeof sharedSamplingRestoreDrafts === "function") sharedSamplingRestoreDrafts(modes);
   if (resolved.notice) toast(resolved.notice);
   return true;
@@ -734,7 +891,13 @@ async function initializeSingleWorkbench({ legacyRestored = false } = {}) {
     state.switchObserver = new ResizeObserver(() => singleWorkbenchPositionIndicator({ immediate: true }));
     state.switchObserver.observe(document.getElementById("workbenchSwitch"));
   }
-  document.querySelectorAll("[data-single-prompt]").forEach(element => { element.addEventListener("focus", () => state.promptTarget = element); if (element.id !== "singleNegative") element.addEventListener("input", singleWorkbenchInvalidatePrompt); });
+  document.querySelectorAll("[data-single-prompt]").forEach(element => {
+    element.addEventListener("focus", () => state.promptTarget = element);
+    element.addEventListener("input", () => {
+      singleWorkbenchForgetManualSource(element.id);
+      if (element.id !== "singleNegative") singleWorkbenchInvalidatePrompt();
+    });
+  });
   document.getElementById("single_prefix").addEventListener("input", singleWorkbenchForgetRemovedTriggers);
   for (const id of ["single_dual_upscale_method", "single_latent_upscale_method"]) document.getElementById(id).addEventListener("change", singleWorkbenchRefreshLimits);
   ui.settingsForm.addEventListener("change", () => singleWorkbenchLayout());
@@ -745,9 +908,34 @@ async function initializeSingleWorkbench({ legacyRestored = false } = {}) {
   document.getElementById("singleRollSeed").addEventListener("click", () => { document.getElementById("singleSampleSeed").value = crypto.getRandomValues(new Uint32Array(1))[0]; document.getElementById("singleSeedMode").value = "fixed"; singleWorkbenchLayout(); schedulePersist(); });
   initializeSharedFavorites();
   document.getElementById("singleNormalize").addEventListener("click", singleWorkbenchNormalizePrompt);
+  for (const name of ["primary", "secondary"]) {
+    document.getElementById("singleRestored-" + name).addEventListener("input", event => {
+      const entry = singleWorkbenchState.single.restored_lora_triggers?.[name];
+      if (!entry) return;
+      const oldWords = entry.words;
+      entry.words = singleWorkbenchTriggerTokens(event.target.value).map(token => token.word);
+      if (name === "primary") {
+        const keep = new Set(entry.words.map(triggerIdentity));
+        const owned = new Set(singleWorkbenchState.single.lora_prefix_managed_triggers.map(triggerIdentity));
+        const removed = new Set(oldWords.map(triggerIdentity).filter(word => owned.has(word) && !keep.has(word)));
+        if (removed.size) {
+          const prefix = document.getElementById("single_prefix");
+          prefix.value = singleWorkbenchRemoveTriggerWords(prefix.value, removed);
+          prefix.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+      singleWorkbenchInvalidatePrompt(); schedulePersist();
+    });
+  }
+  document.getElementById("singleUseCurrentTriggers").addEventListener("click", () => {
+    delete singleWorkbenchState.single.restored_lora_triggers;
+    singleWorkbenchRenderRestoredTriggers();
+    singleWorkbenchReconcileLoraTriggers(draft.loras.filter(item => item.enabled));
+    singleWorkbenchInvalidatePrompt(); schedulePersist();
+  });
   document.getElementById("singleManagePromptRules").addEventListener("click", openPromptRuleDialog);
   document.getElementById("singleUndoNormalization").addEventListener("click", undoPromptNormalization);
-  if (typeof clearNormalizationUndo === "function") clearNormalizationUndo();
+  if (!state.manualUndoField && typeof clearNormalizationUndo === "function") clearNormalizationUndo();
   document.getElementById("sendToSingle").addEventListener("click", () => singleWorkbenchFromHistory(selectedRecord));
   document.getElementById("useAsInputImage").addEventListener("click", () => singleWorkbenchFromHistory(selectedRecord, true));
   window.addEventListener("pagehide", singleWorkbenchPersist);

@@ -58,6 +58,13 @@ class PromptRuleStoreTests(unittest.IsolatedAsyncioTestCase):
     def test_prose_paragraphs_are_not_reinterpreted_as_hybrid(self):
         self.assertIsNone(split_anima_hybrid("A bird crosses the sky.\n\nIt carries a paper door."))
 
+    def test_multiblock_single_prompt_keeps_authored_prose(self):
+        prose = '3 birds turn east, then south.\n\n"North!"'
+        raw = 'BLUE_SKY\n\n3 birds turn east, then south.\n\nPAPER_WINGS\n\n"North!"'
+        normalized = self.store.normalize_fields({"single_positive_prompt": raw})["fields"]
+        self.assertEqual(normalized["single_positive_prompt"], "blue sky, paper wings\n\n" + prose)
+        self.assertEqual(self.store.normalize_fields({"single_positive_prompt": prose})["fields"]["single_positive_prompt"], prose)
+
     def test_prompt_tokens_treat_apostrophes_and_unfinished_quotes_as_prose(self):
         for prose in ("girl's smile", "don't", "artists' style", "James' style", "'unfinished", '"unfinished'):
             with self.subTest(prose=prose):

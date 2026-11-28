@@ -672,7 +672,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(created.status, 201)
         item = await created.json()
-        self.assertEqual(item["settings"]["quality_prompt"], "year 2025, blue hair")
+        self.assertEqual(item["settings"]["quality_prompt"], snapshot["quality_prompt"])
         updated = await self.client.put(
             f"/api/style-presets/{item['id']}", json={"favorite": True, "name": "Soft Light"}
         )
@@ -1037,9 +1037,9 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 201)
         state = await response.json()
         self.assertEqual(
-            state["settings"]["quality_prompt"], "year 2025, score_9, blue hair"
+            state["settings"]["quality_prompt"], settings["quality_prompt"]
         )
-        self.assertEqual(state["settings"]["extra_prompt"], "@Niji9il, blue hair")
+        self.assertEqual(state["settings"]["extra_prompt"], settings["extra_prompt"])
         await self.client.server.app[MANAGER_KEY].wait()
         submitted = self.comfy.submissions[-1]["prompt"]
         final_prompt = "year 2025, score_9, blue hair, 1girl, @Niji9il"
@@ -1540,7 +1540,9 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.comfy.submissions[original_submissions]["extra_data"]["extra_pnginfo"]["anima_random_webui"]["prompt_seed"], image["prompt_seed"]
         )
-        self.assertEqual(replay_prompt["1010:995"]["inputs"]["text"], "generated")
+        original_text = self.comfy.submissions[original_submissions - 1]["prompt"]["1010:995"]["inputs"]["text"]
+        self.assertEqual(image["positive_prompt"], original_text)
+        self.assertEqual(replay_prompt["1010:995"]["inputs"]["text"], original_text)
         for removed_id in ("37", "42", "49", "60"):
             self.assertNotIn(removed_id, replay_prompt)
 

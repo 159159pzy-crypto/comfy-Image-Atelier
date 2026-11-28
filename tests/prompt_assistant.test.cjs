@@ -5,6 +5,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../static/prompt-assistant.js'), 'utf8');
+
+test('Anima appends a tag block ahead of prose and natural profiles retain prose order', () => {
+  const { ctx } = setup();
+  const original = 'clouds\n\n3 birds pass overhead.';
+  const added = 'blue sky\n\n"North!"';
+  assert.equal(ctx.appendSinglePrompt(original, added, 'anima'), 'clouds, blue sky\n\n3 birds pass overhead.\n\n"North!"');
+  for (const profile of ['moss_image', 'krea2']) {
+    assert.equal(ctx.appendSinglePrompt(original, added, profile), original + '\n\n' + added);
+  }
+});
 const singleSource = fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
 const poolItem = (prompt = 'rewritten text') => ({ title: '林间少女', subtitle: '午后的柔和光线', prompt });

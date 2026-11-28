@@ -92,7 +92,7 @@ def parse_comfyui(graph: dict[str, Any]) -> dict[str, Any]:
             if isinstance(sdxl, dict) and sdxl:
                 return {str(k): text(v) for k, v in sdxl.items() if text(v)}
             return conditioning(values.get(role), role, visited)
-        if kind in {"String", "Text Multiline", "PrimitiveNode", "PrimitiveString", "SDParameterGenerator"}:
+        if kind in {"String", "Text Multiline", "PrimitiveNode", "PrimitiveString", "PrimitiveStringMultiline", "SDParameterGenerator"}:
             return conditioning(values.get("text", values.get("value", values.get(role))), role, visited)
         if kind == "ConditioningZeroOut":
             return {}

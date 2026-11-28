@@ -9,6 +9,7 @@ APP_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP_DIR))
 
 from anima_webui.style_presets import PRESET_SETTING_KEYS, StylePresetStore, preset_settings  # noqa: E402
+from anima_webui.prompt_rules import PromptRuleStore  # noqa: E402
 from anima_webui.workflow import DEFAULT_SETTINGS, WorkflowError  # noqa: E402
 
 
@@ -53,6 +54,19 @@ class StylePresetTests(unittest.IsolatedAsyncioTestCase):
         for removed in ("hires", "detailers", "cfg_zero_star", "second_sampler"):
             self.assertNotIn(removed, payload["items"][0]["settings"])
         self.assertEqual(list(self.path.parent.glob("style-presets-*.json")), [])
+
+    async def test_capture_reload_and_apply_keep_source_for_a_single_replacement(self):
+        rules = PromptRuleStore(self.path.with_name("rules.json"))
+        for source, target in [("acorn", "oak"), ("oak", "forest")]:
+            await rules.create({"from": source, "to": target, "scopes": ["positive"]})
+        store = StylePresetStore(self.path, rules)
+        authored = {"extra_prompt": "acorn", "manual_artist": "by Wood, by Wood"}
+        item = await store.create({"name": "Oak", "settings": snapshot(**authored)})
+        reloaded = StylePresetStore(self.path, rules)
+        applied = reloaded.resolve(item["id"], snapshot())["settings"]
+        for field, text in authored.items():
+            self.assertEqual(applied[field], text)
+        self.assertEqual(rules.normalize_fields({"extra_prompt": applied["extra_prompt"]})["fields"]["extra_prompt"], "oak")
 
     def test_corrupt_file_is_backed_up_and_store_starts_empty(self):
         # 回归 #P2-4:坏文件不再阻断启动,改名备份后以空数据继续并给出警告。

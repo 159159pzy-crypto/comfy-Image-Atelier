@@ -11,6 +11,7 @@ from .workflow import CURRENT_PIPELINE_VERSION, DEFAULT_SETTINGS, MOSS_FIELDS, W
 
 
 INCLUDE_KEYS = ("size", "repair", "img2img", "affixes")
+PROMPT_FIELDS = ("manual_artist", "quality_prompt", "extra_prompt", "negative_prompt")
 CORE_KEYS = (
     "model_profile", "model_name", "clip_name", "vae_name", "clip_type", "loras",
     "lora_managed_triggers", "manual_artist", "quality_prompt", "extra_prompt",
@@ -110,6 +111,7 @@ def preset_settings(
     force_model_profile: str | None = None,
     include: Any = None,
     source: Any = None,
+    preserve_authored: bool = False,
 ) -> dict[str, Any]:
     """Validate a capture, then emit only fields the preset may ever apply.
 
@@ -184,10 +186,14 @@ def preset_settings(
             candidate["hires"] = copy.deepcopy(value["hires"])
     candidate["single"] = single
     normalized = validate_settings(candidate)
-    if prompt_rules is not None:
+    if prompt_rules is not None and not preserve_authored:
         normalized, _ = prompt_rules.normalize_settings(normalized, model_profile=normalized["model_profile"])
         normalized = validate_settings(normalized)
     result = _pick(normalized, CORE_KEYS)
+    if preserve_authored:
+        # A saved style is input to a future batch. Applying replacement rules
+        # when saving it would run them again when the style is used.
+        result.update(_pick(candidate, PROMPT_FIELDS))
     result["dual"] = effective_dual(normalized)
     if normalized["base_mode"] == "dual_sampler" and result["dual"]["switch_step"] >= normalized["steps"]:
         raise WorkflowError("旧双采样第二轮起始步不小于总步数，请调整采样参数后保存")
@@ -218,7 +224,7 @@ def resolve_settings(item: dict[str, Any], current_settings: Any) -> dict[str, A
     origin = normalize_source(item["source"])
     # Re-project at the read boundary as defence against future callers handing
     # us a full snapshot instead of a stored portable patch.
-    patch = preset_settings(item["settings"], include=flags, source=origin)
+    patch = preset_settings(item["settings"], include=flags, source=origin, preserve_authored=True)
     target_workbench = current["workbench"]
     source_workbench = origin["workbench"]
     if target_workbench == "random":
@@ -273,6 +279,7 @@ def resolve_settings(item: dict[str, Any], current_settings: Any) -> dict[str, A
     target["single"]["prompt_job_id"] = ""
     target["single"]["processed_prompt_override"] = None
     target = validate_settings(target)
+    target.update(_pick(patch, PROMPT_FIELDS))
     change = ({"from": current["pipeline_version"], "to": target["pipeline_version"]}
               if target["pipeline_version"] != current["pipeline_version"] else None)
     return {"settings": target, "version_change": change}

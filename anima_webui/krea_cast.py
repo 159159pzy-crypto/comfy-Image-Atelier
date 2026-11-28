@@ -77,11 +77,11 @@ ACTION = re.compile(r"\s+(?:stands?|walks?|waves?|holds?|carries|smiles?|looks?|
                     r"|站在|走向|坐在|微笑|望向|挥手|拿着|看向|转身|倚在|靠着")
 EN_ADJECTIVES = re.compile(r"(?:(?:a|an|the|her|his|their|my|dark|light|pale|deep|bright|navy|red|blue|green|yellow|"
                            r"white|black|grey|gray|purple|pink|orange|brown|tan|teal|amber|gold|silver|cream|beige|"
-                           r"wool(?:len)?|cotton|leather|silk|denim|canvas|linen|knit(?:ted)?|velvet|formal|"
+                           r"wool(?:len)?|cotton|leather|silk|denim|canvas|linen|knit(?:ted)?|velvet|formal|and|"
                            r"plain|striped|long|short|hooded|oversized|tailored|pleated|vintage|winter|rain|school|"
                            r"button-down|double-breasted|knee-length)\s+)*", re.I)
 CN_ADJECTIVES = re.compile(r"(?:(?:一件|一条|一双|一套|一顶|一个|一袭|深|浅|淡|亮|藏青|蓝|红|黑|白|绿|黄|紫|粉|青|灰|"
-                           r"橙|棕|金|银|米|色|的|长款|短款|宽松|修身|羊毛|棉质|亚麻|牛仔|针织|条纹|格纹|带帽))*")
+                           r"橙|棕|金|银|米|色|的|和|长款|短款|宽松|修身|羊毛|棉质|亚麻|牛仔|针织|条纹|格纹|带帽))*")
 
 
 def _clothes_phrase(value: str) -> bool:
@@ -110,7 +110,7 @@ def _owned_clothes(clause: str, owner: str = "") -> tuple[str, list[str]]:
     if match.re is not CN_OWNER:
         action = ACTION.search(rest)
         clothing = rest[:action.start()].removesuffix(" and") if action else rest
-        garments = re.split(r"\s+and\s+", clothing)
+        garments = [clothing] if _clothes_phrase(clothing) else re.split(r"\s+and\s+", clothing)
         if all(_clothes_phrase(segment) for segment in garments):
             return " ".join(filter(None, (who, rest[action.start():].strip() if action else ""))), garments
     else:
@@ -122,13 +122,65 @@ def _owned_clothes(clause: str, owner: str = "") -> tuple[str, list[str]]:
 
 def _project_clothing(text: str) -> dict[str, list[str]]:
     zones: dict[str, list[str]] = {}
-    for phrase in re.split(r"[,，;；、]|\s+(?:and|with)\s+|搭配|配上|和", text):
-        phrase = phrase.strip()
-        visible = [zone for zone, pattern in GARMENTS.items()
-                   if pattern.search(phrase) or re.search(CHINESE_GARMENTS[zone], phrase)]
+    for clause in PHRASE_BREAK.split(text):
+        pieces = re.split(r"(\s+(?:and|with)\s+|搭配|配上|和)", clause.strip(), flags=re.I)
+        phrase = pieces[0]
+        visible = _clothing_zones(phrase)
+        pending = []
+        for connector, piece in zip(pieces[1::2], pieces[2::2]):
+            piece_zones = _clothing_zones(piece)
+            if not piece_zones:
+                pending.append((connector, piece))
+                continue
+            if visible:
+                # "coat with brass buttons and blue and white shoes": the
+                # attached buttons belong on the coat, paired colors on the shoes.
+                cut = len(pending)
+                while cut and (EN_ADJECTIVES.fullmatch(pending[cut - 1][1].strip() + " ")
+                               or CN_ADJECTIVES.fullmatch(pending[cut - 1][1].strip())):
+                    cut -= 1
+                phrase += "".join(joiner + word for joiner, word in pending[:cut])
+                if len(visible) == 1:
+                    zones.setdefault(visible[0], []).append(phrase.strip())
+                if cut < len(pending):
+                    phrase = pending[cut][1] + "".join(joiner + word for joiner, word in pending[cut + 1:]) + connector + piece
+                else:
+                    phrase = piece
+            else:
+                phrase += "".join(joiner + word for joiner, word in pending) + connector + piece
+            visible = piece_zones
+            pending.clear()
+        phrase += "".join(joiner + word for joiner, word in pending)
         if len(visible) == 1:
-            zones.setdefault(visible[0], []).append(phrase)
+            zones.setdefault(visible[0], []).append(phrase.strip())
     return zones
+
+
+def _clothing_zones(phrase: str) -> list[str]:
+    return [zone for zone, pattern in GARMENTS.items()
+            if pattern.search(phrase) or re.search(CHINESE_GARMENTS[zone], phrase)]
+
+
+def _fixed_name(text: str) -> str:
+    first = re.split(r"[,，;；、.!?。！？]", text, maxsplit=1)[0].strip()
+    # Unpunctuated Chinese names are accepted before a recognizable action.
+    # An uncertain description is still written in full in the character slot.
+    chinese = re.fullmatch(r"([\u3400-\u9fff]{2,4}?)(?:读书|阅读|正在|站在|走向|坐在|拿着|看向|身穿|穿着|微笑|挥手|转身|倚在|靠着).*", first)
+    if chinese:
+        first = chinese[1]
+    if re.fullmatch(r"[\u3400-\u9fff]{2,4}", first) and not re.search(r"人|者|员|师|士|孩|的|一个|一名|一位|这位|她|他", first):
+        return first
+    words = []
+    for word in first.split():
+        if not word[0].isupper() or not all(c.isalpha() or c in "-'’" for c in word):
+            break
+        words.append(word)
+    if not words or words[0].casefold() in {
+        "a", "an", "the", "one", "two", "she", "he", "they", "in", "with", "portrait",
+        "young", "old", "elderly", "tall", "short", "artist", "painter", "person", "woman", "man",
+    }:
+        return ""
+    return " ".join(words)
 
 
 def _fixed_person(line: str) -> dict:
@@ -150,9 +202,8 @@ def _fixed_person(line: str) -> dict:
         garments.extend(removed)
     text = "".join(core).strip() or line
     outfit_text = _join(garments)
-    first = PHRASE_BREAK.split(text, maxsplit=1)[0].strip()
-    name = ACTION.split(first, maxsplit=1)[0] or first
-    return {"title": name, "name": name, "text": text, "source_text": line, "source": "fixed",
+    name = _fixed_name(text)
+    return {"title": name or text, "name": name, "text": text, "source_text": line, "source": "fixed",
             "original_outfit": {"title": "角色原装", "text": outfit_text, "zones": _project_clothing(outfit_text),
                                "source_text": outfit_text, "original": True}}
 
@@ -485,17 +536,42 @@ def _aspect(settings: dict) -> str:
     return f"{orientation} {width // ratio}:{height // ratio}"
 
 
+def _cast_in_horizontal_order(text: str, names: list[str]) -> bool:
+    # Match directions about the cast, not instructions quoted on signs, a camera
+    # movement, or a row of objects. Unknown scene prose keeps neutral anchors.
+    narrative = re.sub(r'''"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|(?<!\w)'[^'\n]+'(?!\w)''', "", text)
+    horizontal = False
+    negative = re.compile(r"\b(?:not|never|avoid|without|no|instead of|rather than)\b|n['’]t\b|不|别|勿|避免|而非|不要", re.I)
+    subject = re.compile(r"(?:\b(?:people|persons?|subjects?|figures?|pair|friends|they|them|both)|"
+                         r"人物|角色|两人|三人|两位|他们|她们|众人|大家)$", re.I)
+    stance = re.compile(r"(?:\s+(?:stand|sit|pose|walk|are|were|lined|up|arranged|positioned|"
+                        r"together|standing|seated|placed|in|a|single|straight|from))+\Z|(?:站成|站立|站着|站|坐|呈|按)$", re.I)
+    named = {name.casefold() for name in names if name}
+    for clause in re.split(r"[.,!?;:\n。！？，；：]|\bbut\b|而是|但是", narrative, flags=re.I):
+        direction = HORIZONTAL_ORDER.search(clause)
+        if not direction:
+            continue
+        prefix = clause[:direction.start()].strip()
+        if negative.search(prefix):
+            return False
+        who = stance.sub("", prefix).casefold()
+        if not prefix or subject.search(who) or any(who == name or who.endswith(" " + name) for name in named) or re.fullmatch(
+            r"(?:from|standing|stand|posed|arranged|lined up|positioned|按|请|请按|呈|站成|让两人)", prefix, re.I
+        ):
+            horizontal = True
+    return horizontal
+
+
 def _assemble(recipe: dict, settings: dict) -> dict:
     actors = recipe["actors"]
     text = recipe["motif"].get("effective_text", recipe["motif"]["text"])
     slots = set(SLOT.findall(text))
     fragments = {}
     warnings = []
-    names = [actor["character"]["name"] for actor in actors]
     count = len(actors)
     number = NUMERALS[count] if count < len(NUMERALS) else str(count)
     header = f"Exactly {number} {'person appears' if count == 1 else 'people appear'} in this frame."
-    horizontal = HORIZONTAL_ORDER.search(text) is not None
+    horizontal = count > 1 and _cast_in_horizontal_order(text, [actor["character"]["name"] for actor in actors])
     if count > 3 and horizontal:
         header += " Their positions are described from left to right."
     if count == 1:
@@ -515,8 +591,8 @@ def _assemble(recipe: dict, settings: dict) -> dict:
     embedded_original = []
     for index, actor in enumerate(actors):
         person = actor["character"]
-        use_raw = keep_original and not clothing_slots and person.get("source") == "fixed"
-        identity = person["source_text"] if use_raw else person["text"]
+        use_raw = keep_original and not clothing_slots and (person.get("source") == "fixed" or "effective_text" in person)
+        identity = person.get("effective_text", person["source_text"]) if use_raw else person["text"]
         if cards:
             actor["written"] = {"character": identity, "clothing": {}}
         separator = " — " if person.get("source") == "fixed" else " is "
@@ -530,7 +606,7 @@ def _assemble(recipe: dict, settings: dict) -> dict:
         parts = list(zones.get(zone, []))
         if zone in {"upper", "lower"}:
             parts.extend(zones.get("dress", []))
-        return _join(parts[:12])
+        return _join(parts)
 
     def outfit(index: int, zone: str = "full") -> str:
         actor = actors[index]
@@ -561,7 +637,7 @@ def _assemble(recipe: dict, settings: dict) -> dict:
         if token == "character":
             return "\n".join(dressed_character(index, "") for index in range(count))
         if token == "name":
-            return _join(names)
+            return _join([actor["character"]["name"] or anchors[i].lower() for i, actor in enumerate(actors)])
         if token == "aspect":
             return _aspect(settings)
         zone = token.partition(":")[2] or "full"
@@ -631,8 +707,31 @@ def _card_recipe(cast: dict, sources: dict[str, list], session: DrawSession, set
             "extra_prompt": str(settings.get("extra_prompt") or "").strip()}
 
 
+def _apply_actor_rules(actors: list[dict], settings: dict, rules: Any) -> None:
+    for actor in actors:
+        for axis in ("character", "outfit"):
+            entry = actor[axis]
+            raw = entry["source_text"]
+            if entry.get("original") or not raw:
+                continue
+            effective, used = rules.normalize_text(raw, "positive", model_profile=settings["model_profile"],
+                                                   protected_lora_words=settings.get("lora_managed_triggers", []))
+            if effective == raw or not used.difference({"natural-whitespace"}):
+                continue
+            if not _suitable(effective) or INTERNAL.search(effective):
+                raise WorkflowError("替换后的卡片内容包含内部 ID 或不适用的内容")
+            entry["effective_text"] = effective
+            if axis == "character":
+                person = _fixed_person(effective)
+                entry.update({key: person[key] for key in ("name", "text", "original_outfit")})
+                if actor["outfit"].get("original"):
+                    actor["outfit"] = copy.deepcopy(person["original_outfit"])
+            else:
+                entry.update(text=effective, zones=_project_clothing(effective))
+
+
 def resolve(settings: dict, seed: int, sources: dict[str, list], session: DrawSession | None = None,
-            regeneration: dict | None = None) -> dict:
+            regeneration: dict | None = None, *, rules: Any = None) -> dict:
     session = session or DrawSession(session_seed=seed)
     cast = settings["krea_cast"]
     if (regeneration or {}).get("mode") == "content_redraw":
@@ -655,5 +754,7 @@ def resolve(settings: dict, seed: int, sources: dict[str, list], session: DrawSe
         recipe = {"version": 1, "people_count": count, "outfit_mode": cast["outfit_mode"],
                   "actors": actors, "motif": _motif(motifs[0]), "draw": draw,
                   "extra_prompt": str(settings.get("extra_prompt") or "").strip()}
+    if rules:
+        _apply_actor_rules(recipe["actors"], settings, rules)
     recipe["prompt_seed"] = seed
     return _assemble(recipe, settings)
