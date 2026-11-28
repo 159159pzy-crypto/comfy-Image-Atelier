@@ -2,7 +2,7 @@
 
 ## 安装与使用
 
-当前工作区的启动器为 **1.8.2 候选版**。可运行 `AnimaRandomStudio-Setup-win-x64.exe` 安装，也可直接打开 `AnimaRandomStudio.exe`。已有用户请先从托盘退出旧启动器，再打开新版。便携 ZIP 内含同一份 EXE，运行依赖自动提取到用户缓存。软件由 Anima Random Studio 更名，沿用原有 EXE 文件名、安装标识和数据目录。旧仓库版本用户需手动下载一次，之后可由启动器检查正式更新。[GitHub Releases](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)
+当前启动器版本为 **1.8.2**。可运行 `AnimaRandomStudio-Setup-win-x64.exe` 安装，也可直接打开 `AnimaRandomStudio.exe`。已有用户请先从托盘退出旧启动器，再打开新版。便携 ZIP 内含同一份 EXE，运行依赖自动提取到用户缓存。软件由 Anima Random Studio 更名，沿用原有 EXE 文件名、安装标识和数据目录。旧仓库版本用户需手动下载一次，之后可由启动器检查正式更新。[GitHub Releases](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)
 
 安装版默认按用户安装到 `%LOCALAPPDATA%/Programs/AnimaRandomStudio`，也可选择其他位置；创建开始菜单入口，可选桌面快捷方式；卸载保留用户数据、模型和环境。
 
@@ -38,9 +38,9 @@
 
 新安装计划记录功能集合，节点、运行文件、下载量和检查范围使用同一选择。旧暂停任务继续使用原先冻结的文件、版本和必需项，不因升级自动增加 SeedVR2 等选装下载。
 
-## 1.8.0 更新与验证范围
+## 1.8.2 更新与验证范围
 
-向导默认只读连接由原整合包启动的 ComfyUI，在独立 Python 中准备工作台。选择允许修复时，先预览影响范围并建立备份。高级下载设置支持选择网络模式，完成页支持试生成一张 512 × 512 图片并在工作台历史中查看结果。
+导入秋叶（绘世）整合包时，可选择解压目录、绘世目录或包内 ComfyUI 目录。向导会识别随包 Python，允许补齐时可先预览备份所需空间。启动器也能识别改过目录名的脸部细化插件，并在服务日志被占用或只读时切换到备用日志，显示实际路径。
 
 本版的发布检查见[发行说明](../RELEASE_NOTES.md)。下节记录的是 1.5.1 的安装验收。
 

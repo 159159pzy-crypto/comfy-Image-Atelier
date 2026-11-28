@@ -30,9 +30,9 @@ Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 与 A
 >
 > 项目原名 **Anima Random Studio**。仍在使用旧仓库版本的用户，请手动下载新版。版本变化见[发行说明](RELEASE_NOTES.md)。
 
-## 1.8.0 更新 · 提示词创作与参考图复用
+## 1.8.2 更新 · MOSS-Image 布局与 Krea 2 多人穿搭
 
-在单图工作台选「电影分镜」「时装海报」「创意插画」或「场景概念设计」，可将简短构想扩写成适合 Anima 或 Krea 2 的提示词。已有参考图时，可用「构图保真」描述人物站位、裁切和遮挡，再点「用作图生图参考」沿用同一张图。Windows 启动器现在默认只读连接已有 ComfyUI，并可在向导完成页试生成一张 512 × 512 图片。
+在单图台选 **MOSS-Image**，可以拖动人物、物体和文字框安排构图，再导出布局供下次使用。在随机台选 **Krea 2**，可以给多人统一或逐人搭配服装，再从辞雪沐春的 114 篇带封面母题中选择场景。各随机池现在按轮洗牌，连续生成更容易看遍候选。查看[工作台使用指南](docs/guide.md)。
 
 新任务使用 **v5 放大修复流程**：像素高清的缩图比例与算法始终生效，开启整图后采样也保持设定尺寸；已有草稿、预设和历史中的明确参数继续保留。下方提供[八种流程的同区域细节对比](#八种流程的同区域细节对比)，下载与升级说明见[完整发行说明](RELEASE_NOTES.md)。
 
@@ -372,7 +372,7 @@ Anima 与 Krea 2 的提示词收藏关联源词条：编辑或覆盖词条时同
 | 磁盘空间 | 默认基础三件套及 Sesqui，另需环境、依赖与缓存空间；选装功能的下载和预留按本次选择计算，以安装预检为准 |
 | 默认地址 | Studio `http://127.0.0.1:8190`；ComfyUI `http://127.0.0.1:8188` |
 
-**当前工作区为 1.8.2 候选版。** 已发布的 1.8.0 下载与升级说明见[发行说明](RELEASE_NOTES.md)。
+**当前版本为 1.8.2。** 下载、升级及本版验证范围见[发行说明](RELEASE_NOTES.md)。
 
 ## 数据保存与源码运行
 
@@ -388,7 +388,7 @@ python -m venv .venv
 
 端口、节点目录与数据目录参数见 [源码运行指南](docs/guide.md#源码运行)；开发检查与 Windows 打包分别见 [贡献指南](CONTRIBUTING.md) 和 [启动器开发说明](launcher/README.md#开发与构建)。
 
-## 交流、贡献与后续计划
+## 交流与贡献
 
 作者目前是学生，项目仍在维护。欢迎分享实际创作场景、反馈可复现的问题，也欢迎参与功能改进、修复和文档建设。
 
@@ -397,4 +397,4 @@ python -m venv .venv
 - [完整使用指南](docs/guide.md) / [更新日志](CHANGELOG.md) / [发行说明](RELEASE_NOTES.md)：查用法、版本变化与当前限制。
 - [安全与支持范围](SECURITY.md) / [依赖说明](docs/dependencies.md)：了解本机访问边界、第三方组件与已知限制。
 
-后续计划探索 mos 模型支持，目前尚未实现。感谢 [ComfyUI](https://github.com/Comfy-Org/ComfyUI)、Anima Tools 以及各节点与模型作者。项目代码采用 [MIT License](LICENSE)，模型和第三方组件分别遵循各自许可。
+感谢 [ComfyUI](https://github.com/Comfy-Org/ComfyUI)、Anima Tools 以及各节点与模型作者。项目代码采用 [MIT License](LICENSE)，模型和第三方组件分别遵循各自许可。
