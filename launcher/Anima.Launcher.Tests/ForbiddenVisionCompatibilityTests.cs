@@ -60,11 +60,14 @@ class ForbiddenVisionModelManager:
         var source = Path.Combine(directory, "source");
         await Init(source);
         WriteSource(source);
+        var initializer = Path.Combine(source, "__init__.py");
+        File.WriteAllText(initializer, File.ReadAllText(initializer).ReplaceLineEndings("\n") + "# upstream CRLF\r\n");
+        var managerSource = Path.Combine(source, "src", "model_manager.py");
+        File.WriteAllText(managerSource, File.ReadAllText(managerSource).ReplaceLineEndings("\n"));
         var before = await Commit(source, "original source");
         WriteSource(source, "compatible upstream update");
         var target = await Commit(source, "compatible updated source");
         WriteSource(source, "unsupported API");
-        var managerSource = Path.Combine(source, "src", "model_manager.py");
         File.WriteAllText(managerSource, File.ReadAllText(managerSource).Replace("self, model_key", "self, model_key, token"));
         var unsupported = await Commit(source, "unsupported API");
 
@@ -82,6 +85,7 @@ class ForbiddenVisionModelManager:
         var declared = runtime.Nodes.Single(item => item.Id == ForbiddenVisionCompatibility.NodeId);
         var manifest = runtime with { Nodes = [declared] };
         await Git(custom, "clone", "--no-hardlinks", source, node);
+        await Git(node, "config", "core.autocrlf", "true");
         await Git(node, "checkout", "--detach", before);
         await Git(node, "remote", "set-url", "origin", declared.Url);
         using var first = new TcpListener(IPAddress.Loopback, 0);
@@ -147,7 +151,7 @@ class ForbiddenVisionModelManager:
             (_, snapshot, files, map, _) => Task.FromResult(snapshot with { Resolved = true, PythonIdentity = "fixture", Constraints = [],
                 NodeRequirementsIdentity = ComfyDependencyResolver.NodeRequirementsIdentity(files, runtime.Sam2Commit, map) }));
         var plan = await coordinator.CheckAsync(config, manifest, default);
-        Check(plan.Entries.Single().CanUpdate, "managed Forbidden Vision changes remain eligible for upstream updates");
+        Check(plan.Entries.Single().CanUpdate, "managed Forbidden Vision changes remain eligible with upstream CRLF and Git checkout conversion: " + plan.Entries.Single().Reason);
         plan = await coordinator.PrepareAsync(config, plan, manifest, default);
         var staged = plan.Entries.Single().StagedDirectory;
         await ForbiddenVisionCompatibility.CheckOrApply(config, state, staged, false, default);

@@ -34,9 +34,13 @@ public static class ForbiddenVisionCompatibility
         // A valid receipt proves reversibility, but only Git can identify those edits.
         foreach (var file in new[] { "__init__.py", "src/model_manager.py" })
         {
-            var expected = await Commands.Run(git, ["rev-parse", "HEAD:" + file], path, null, ct);
-            var original = await Commands.Run(git, ["hash-object", "--path=" + file, "--", ".anima-managed-models-v1/" + file], path, null, ct);
-            if (original.Trim() != expected.Trim())
+            var expected = (await Commands.Run(git, ["rev-parse", "HEAD:" + file], path, null, ct)).Trim();
+            var backup = ".anima-managed-models-v1/" + file;
+            var raw = await Commands.Run(git, ["hash-object", "--no-filters", "--", backup], path, null, ct);
+            // Some upstream blobs already contain CRLF. A second clean filter may change those original bytes.
+            if (raw.Trim() == expected) continue;
+            var normalized = await Commands.Run(git, ["hash-object", "--path=" + file, "--", backup], path, null, ct);
+            if (normalized.Trim() != expected)
                 throw new InvalidOperationException("Forbidden Vision 应用补丁前已有本地源码修改，请先备份处理：" + Path.Combine(path, file));
         }
     }
