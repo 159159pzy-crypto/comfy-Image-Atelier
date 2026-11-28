@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -51,6 +52,32 @@ class ManagedDownloadsTests(unittest.TestCase):
         self.assertTrue(patcher.patch(self.root, True)["changed"])
         self.assertFalse(patcher.patch(self.root, True)["changed"])
         self.assertTrue(patcher.patch(self.root)["patched"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows 8.3 path spelling")
+    def test_windows_short_path_resolves_to_the_same_node(self):
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(self.root), buffer, len(buffer))
+        self.assertTrue(0 < length < len(buffer))
+        short_root = Path(buffer.value)
+        if short_root == self.root.resolve():
+            self.skipTest("8.3 names are disabled on the test volume")
+        self.assertTrue(short_root.samefile(self.root))
+        self.assertTrue(patcher.patch(short_root, True)["changed"])
+        self.assertTrue(patcher.patch(self.root)["patched"])
+
+    def test_linked_node_or_parent_is_rejected_before_writing(self):
+        for target in (self.root, self.custom):
+            with self.subTest(target=target):
+                alias = self.custom.parent / ("link-" + target.name)
+                if os.name == "nt":
+                    subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(alias), str(target)], check=True, capture_output=True)
+                else:
+                    alias.symlink_to(target, target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, "linked"):
+                    patcher.patch(alias / self.root.relative_to(target), True)
+                self.assertFalse((self.root / patcher.BACKUP).exists())
 
     def test_partial_commit_recovers_without_overwriting_user_changes(self):
         patcher.patch(self.root, True)

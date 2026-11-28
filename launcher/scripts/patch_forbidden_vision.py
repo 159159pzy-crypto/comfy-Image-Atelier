@@ -84,22 +84,27 @@ def transform(relative: str, text: str) -> str:
     return result
 
 
+def reject_link(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f"Compatibility path is linked: {path}")
+
+
 def contained(root: Path, relative: str, *, required: bool = False) -> Path:
     path = root / relative
     if not path.resolve(strict=required).is_relative_to(root):
         raise ValueError("Compatibility file resolves outside its node directory")
     for part in (path, *path.parents):
-        if part.is_symlink() or (part.exists() and getattr(part.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise ValueError(f"Compatibility path is linked: {part}")
+        reject_link(part)
         if part == root:
             break
     return path
 
 
 def inspect(root: Path) -> tuple[list, dict]:
-    root = root.absolute()
-    contained(root, ".", required=True)
-    root = root.resolve(strict=True)
     receipt_path = contained(root, f"{BACKUP}/receipt.json")
     receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else None
     if receipt_path.exists() and (not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1
@@ -148,6 +153,10 @@ def atomic_write(path: Path, data: bytes) -> None:
 
 def patch(root: Path, apply: bool = False) -> dict:
     root = root.absolute()
+    # Resolve Windows 8.3 names only after checking the original path for links.
+    for part in (root, *root.parents):
+        reject_link(part)
+    root = root.resolve(strict=True)
     plans, receipt = inspect(root)
     changed = [plan for plan in plans if not plan[4]]
     if apply and changed:
