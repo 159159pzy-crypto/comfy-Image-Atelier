@@ -206,6 +206,16 @@ Base 和 SFT 的五池顺序相同，依次为质量、评分、元信息、年�
 
 ## 提示词与图像反推
 
+### 离线标签补全
+
+在单图台、随机台、词条编辑、提示词助手或反推结果的提示词框中输入英文、中文或别名，可在光标旁查看候选。用 ↑、↓ 选择，Tab 或 Enter 插入，Esc 关闭，也可以点击候选。输入中文时先用输入法完成选字。标签字段中确认候选会替换光标所在的标签并保留已有权重。正文中只替换命中的词或短语，Ctrl+Z 可撤销一次插入。
+
+Anima 默认开启。在支持权重的标签字段中，Ctrl+↑ 或 Ctrl+↓ 每次调整 0.1。MOSS-Image 默认在随机台标签模式及明确的标签结果中提供候选。Krea 2 可在启动器的「设置 → 提示词编辑增强」手动启用。所有查词都在本机进行。
+
+在同一设置区可调整候选数量、中文释义、别名搜索和权重步长。导入标签 CSV 使用 `标准名,分类,引用数,别名`，多个别名用英文逗号分隔，并用一对双引号包住整个别名单元格。翻译 CSV 使用 `英文标签或别名,中文释义`。两者都支持 UTF-8 和 UTF-8 BOM。移除自定义翻译后会重新显示上一份翻译。备份工作台数据时带上 `prompt-editor` 目录，可以一并保存设置、自定义字典和本地用词记录。
+
+内置字典随软件发行。启动器显示当前版本、实际词条数和上游来源。两个上游的版本和文件摘要可在[字典清单](../anima_webui/prompt_editor_assets/manifest.json)中查阅，许可原文见 [ffdkj](../anima_webui/prompt_editor_assets/LICENSE-ffdkj.txt) 和 [TagComplete](../anima_webui/prompt_editor_assets/LICENSE-TagComplete.txt)。
+
 ### 基础规范与 AI 重写
 
 基础规范在本地整理标签或文本格式，可应用自定义替换规则，不调用 AI。各模型档案分别保存规范规则。
@@ -491,11 +501,15 @@ python -m venv .venv
 .\.venv\Scripts\python.exe run.py
 ```
 
+如果安装的是本项目的 Python wheel，可以在该环境运行 `python -m anima_webui`。同样支持 `--data-dir` 等参数。Windows 上 wheel 默认把用户数据保存在 `%LOCALAPPDATA%\AnimaRandomStudio\data`，从源码运行仍默认使用项目的 `data`。
+
 默认打开 `http://127.0.0.1:8190`。使用其他端口或节点目录时，按自己的布局添加参数：
 
 ```powershell
 .\.venv\Scripts\python.exe run.py --comfy-url http://127.0.0.1:8188 --anima-tools-dir '..\ComfyUI\custom_nodes\Comfyui-Anima-Tools' --data-dir '.\data'
 ```
+
+已安装 Python wheel 的用户可在任意目录运行 `python -m anima_webui` 启动同一工作台，也可用 `--data-dir` 指定已有工作台的数据目录。
 
 示例节点目录需替换成实际路径。工作台与 ComfyUI 连接仅支持本机回环地址，默认面向本机单用户，详见 [安全说明](../SECURITY.md)。
 

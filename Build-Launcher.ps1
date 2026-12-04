@@ -37,6 +37,12 @@ $archive = [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compressi
 try {
     $files = @('run.py', 'LICENSE', 'README.md', 'pyproject.toml', 'launcher/version.txt',
         'anima_webui/_vendor/sd_prompt_reader/LICENSE', 'anima_webui/_vendor/sd_prompt_reader/UPSTREAM.txt')
+    $dictionaryDir = 'anima_webui/prompt_editor_assets'
+    $dictionary = Get-Content -LiteralPath (Join-Path $repo "$dictionaryDir/manifest.json") -Raw | ConvertFrom-Json
+    $files += "$dictionaryDir/tags.sqlite.gz"
+    foreach ($sourceInfoEntry in $dictionary.sources) {
+        $files += "$dictionaryDir/$($sourceInfoEntry.license_file)"
+    }
     if ($sourceKind -eq 'git-checkout') {
         $files += @(& git -C $repo -c core.quotePath=false ls-files --cached --others --exclude-standard -- anima_webui static templates) |
             Where-Object { $_ -match '\.(py|json|js|css|html)$' -or $_ -match '^anima_webui/krea_defaults/covers/[^/]+\.webp$' }

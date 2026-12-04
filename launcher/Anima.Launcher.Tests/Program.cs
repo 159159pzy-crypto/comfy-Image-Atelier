@@ -157,6 +157,11 @@ var testArtifacts = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_TEST_ROOT
 var work = Path.Combine(string.IsNullOrWhiteSpace(testArtifacts) ? Path.Combine(root, "output", "launcher-tests") : Path.GetFullPath(testArtifacts), Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(work);
 var count = 0;
+count += PromptEditorTests.Run(work);
+if (args.Contains("--prompt-editor-only"))
+{
+    Console.WriteLine($"{count} prompt editor checks passed."); return;
+}
 if (args.FirstOrDefault() == "--imported-pip-health-only")
 {
     count += await ImportedPipHealthTests.Run(work, root);

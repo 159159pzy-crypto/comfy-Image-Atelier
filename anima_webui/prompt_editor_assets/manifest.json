@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "version": "2026-12-01+tagcomplete.2706e306.1",
+  "entry_count": 339757,
+  "ffdkj_count": 339981,
+  "tagcomplete_count": 140782,
+  "source_union_count": 343076,
+  "source_added_count": 3095,
+  "sources": [
+    {
+      "name": "ffdkj Danbooru 中英文对照表",
+      "revision": "b6f9dd330a514511ba46c01b82897e6a4ab23ed3",
+      "url": "https://github.com/ffdkj/ffdkj-Danbooru_Tag-Chinese-English-Translation-Table/releases/tag/v2026-12-01",
+      "source_file": "tag.sqlite",
+      "sha256": "df1246b24bae9df7f664bdd76de6c26303013fcc381cba0f10da43ee663ea3eb",
+      "license_file": "LICENSE-ffdkj.txt",
+      "license": "MIT"
+    },
+    {
+      "name": "A1111 TagComplete Danbooru",
+      "revision": "2706e306f65fb1d3f4a150e6eb57b874ab8ee240",
+      "url": "https://github.com/DominikDoom/a1111-sd-webui-tagcomplete/blob/2706e306f65fb1d3f4a150e6eb57b874ab8ee240/tags/danbooru.csv",
+      "source_file": "tags/danbooru.csv",
+      "sha256": "f936684fa0b041e9a55d35f2052588e28d95eef8672be6829241f8b1a7214732",
+      "license_file": "LICENSE-TagComplete.txt",
+      "license": "MIT"
+    }
+  ],
+  "sqlite_bytes": 54202368,
+  "sqlite_sha256": "a89c7189405dd1116156d6c51a9d0dd6ee2464936621c788f70e50d908d59176",
+  "compressed_bytes": 29770389,
+  "compressed_sha256": "ed5422f86f4bc941c96c963194cce611bfc578a671235f8008e37fb554de2b65"
+}

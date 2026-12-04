@@ -1,0 +1,227 @@
+"""Exercise offline autocomplete on the existing pages with an isolated data directory."""
+import importlib
+import asyncio
+import json
+import math
+import os
+from pathlib import Path
+import socket
+import sys
+import unittest
+
+from aiohttp.test_utils import TestServer
+
+from anima_webui.comfy import ComfyClient
+from anima_webui.server import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+fixture = importlib.import_module("test_workbench_races")
+
+
+@unittest.skipUnless(os.environ.get("ANIMA_BROWSER_TESTS") == "1", "opt in to Chromium acceptance")
+class PromptEditorBrowserTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = fixture.WorkbenchRaceTests.asyncSetUp
+    switch_profile = fixture.WorkbenchRaceTests.switch_profile
+    resource_fixture = fixture.WorkbenchRaceTests.resource_fixture
+
+    async def asyncTearDown(self):
+        if getattr(self, "paused_recorder", False):
+            await self.context.tracing.start()
+        await fixture.WorkbenchRaceTests.asyncTearDown(self)
+        self.assertNotIn(("POST", "/api/prompt-jobs"), self.requests)
+
+    @property
+    def popup(self):
+        return self.page.locator("#promptEditorSuggestions")
+
+    async def complete_blue(self, selector, key="Tab"):
+        field = self.page.locator(selector)
+        await field.fill("blue_ey")
+        await self.expect(self.popup.get_by_role("option").first).to_contain_text("blue", ignore_case=True)
+        await field.press(key)
+        await self.expect(field).to_have_value("blue eyes")
+        return field
+
+    async def test_editors_preserve_text_focus_and_drafts(self):
+        page = self.page
+        await page.locator("details:has(#quality_prompt) > summary").click()
+        tags = await self.complete_blue("#quality_prompt")
+        original = "sky, (blue_ey hair:1.3), trees"
+        await tags.fill(original)
+        await tags.evaluate("(el, p) => el.setSelectionRange(p, p)", original.index(" hair"))
+        await page.keyboard.insert_text("e")
+        await self.expect(self.popup.get_by_role("option").first).to_contain_text("blue_eyes")
+        await tags.press("Tab")
+        await self.expect(tags).to_have_value("sky, (blue eyes:1.3), trees")
+        await page.locator("#themeToggle").click()
+        await page.locator('[data-manage="pose"]').click()
+        await page.locator("#addCustom").click()
+        field = await self.complete_blue("#customPrompt", "Enter")
+        await self.expect(page.locator("#customDialog")).to_be_visible()
+        await field.press("Control+z")
+        await self.expect(field).to_have_value("blue_ey")
+        await page.locator("#closeCustom").click()
+        await page.locator("#closePool").click()
+        await page.locator("#singleWorkbenchTab").click()
+        body = page.locator("#single_positive_prompt")
+        before = "blue sky, (蓝眼:1.3), blue sky"
+        await body.fill(before)
+        await body.evaluate("(el, p) => el.setSelectionRange(p, p)", before.index(":"))
+        # Trigger a real editing event at the middle occurrence.
+        await page.keyboard.insert_text("睛")
+        await self.expect(self.popup.get_by_role("option").first).to_contain_text("blue_eyes")
+        await body.press("Enter")
+        await self.expect(body).to_have_value("blue sky, (blue eyes:1.3), blue sky")
+        await body.press("Control+z")
+        await self.expect(body).to_have_value(before.replace("蓝眼:", "蓝眼睛:"))
+        await body.fill("Sno falls, rain returns")
+        await body.evaluate("(el) => el.setSelectionRange(3, 3)")
+        await page.keyboard.insert_text("w")
+        await self.popup.get_by_text("snowflakes", exact=True).click()
+        await self.expect(body).to_have_value("snowflakes falls, rain returns")
+        await page.locator("#singleCategory_prompt").click()
+        await self.complete_blue("#rewriteResult")
+        self.assertEqual(await page.evaluate("promptAssistantDraft().result"), "blue eyes")
+        await page.locator("#promptDeskReverse").click()
+        await self.complete_blue("#reverseResult")
+        self.assertEqual(await page.evaluate("promptReverseDraft().result"), "blue eyes")
+        await page.locator("#reverseReplace").click()
+        await self.expect(body).to_have_value("blue eyes")
+
+    async def test_weights_and_popup_geometry(self):
+        await self.resource_fixture([])
+        await self.page.locator("#singleWorkbenchTab").click()
+        field = self.page.locator("#single_positive_prompt")
+        await field.fill("sky, blue eyes")
+        await self.expect(self.popup.get_by_role("option").first).to_be_visible()
+        await field.press("Control+ArrowUp")
+        await self.expect(field).to_have_value("sky, (blue eyes:1.1)")
+        await field.press("Control+ArrowDown")
+        await self.expect(field).to_have_value("sky, blue eyes")
+        await field.fill("clouds,\n" * 22 + "blue_ey")
+        await self.expect(self.popup.get_by_role("option").first).to_be_visible()
+        await field.scroll_into_view_if_needed()
+        box = await self.popup.bounding_box()
+        self.assertTrue(0 <= box["x"] and box["x"] + box["width"] <= 1441)
+        self.assertTrue(0 <= box["y"] and box["y"] + box["height"] <= 1001)
+        options = self.popup.get_by_role("option")
+        await field.press("ArrowDown")
+        await self.expect(options.nth(1)).to_have_attribute("aria-selected", "true")
+        await field.press("ArrowUp")
+        await self.expect(options.first).to_have_attribute("aria-selected", "true")
+        await self.page.screenshot(path=fixture.APP_DIR / "output/playwright/prompt-editor-candidates.png")
+        await options.first.click()
+        await self.expect(field).to_have_value("clouds,\n" * 22 + "blue eyes")
+
+    async def test_profiles_ime_and_prose(self):
+        page = self.page
+        await self.switch_profile("moss_image")
+        await page.locator("details:has(#quality_prompt) > summary").click()
+        field = page.locator("#extra_prompt")
+        await field.fill("blue_ey")
+        await self.expect(self.popup.get_by_role("option").first).to_be_visible()
+        await field.press("Escape")
+        await self.expect(self.popup).to_be_hidden()
+        await field.press("Control+ArrowUp")
+        await self.expect(field).to_have_value("blue_ey")
+        await self.switch_profile("krea2")
+        await page.locator("#singleWorkbenchTab").click()
+        body = page.locator("#single_positive_prompt")
+        await body.fill("blue_ey")
+        await body.press("Enter")
+        await self.expect(body).to_have_value("blue_ey\n")
+        directory = self.root / "data/prompt-editor"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "settings.json").write_text(json.dumps({"models": {"krea2": True}}), encoding="utf-8")
+        await body.blur()
+        async with page.expect_response(lambda r: "/api/prompt-editor/settings" in r.url):
+            await body.focus()
+        phrase = "Paint {{cast}} beside a blue_ey in the rain."
+        await body.fill(phrase)
+        await body.evaluate("(el, p) => el.setSelectionRange(p, p)", phrase.index(" in the"))
+        await page.keyboard.insert_text("e")
+        await self.expect(self.popup.get_by_role("option").first).to_be_visible()
+        await body.press("Tab")
+        await self.expect(body).to_have_value("Paint {{cast}} beside a blue eyes in the rain.")
+        await body.dispatch_event("compositionstart", {"data": ""})
+        await body.fill("蓝眼")
+        await body.dispatch_event("keydown", {"key": "Enter", "isComposing": True})
+        await self.expect(body).to_have_value("蓝眼")
+        await self.expect(self.popup).to_be_hidden()
+        await body.dispatch_event("compositionend", {"data": "蓝眼"})
+        await self.expect(self.popup.get_by_role("option").first).to_be_visible()
+        # Chromium's input-method pipeline also emits trusted composition events.
+        await body.fill("")
+        ime = await self.context.new_cdp_session(page)
+        try:
+            await ime.send("Input.imeSetComposition", {"text": "蓝眼", "selectionStart": 2, "selectionEnd": 2})
+            await self.expect(body).to_have_value("蓝眼")
+            await self.expect(self.popup).to_be_hidden()
+            await ime.send("Input.insertText", {"text": "蓝眼睛"})
+            await self.expect(self.popup.get_by_role("option").first).to_contain_text("blue_eyes")
+            await body.press("Tab")
+            await self.expect(body).to_have_value("blue eyes")
+        finally:
+            await ime.detach()
+
+    async def test_real_workbench_with_comfy_offline(self):
+        # Reserve a loopback port without listening so no installed Comfy service is contacted.
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            peer = ComfyClient(f"http://127.0.0.1:{reserved.getsockname()[1]}")
+            app = create_app(data_dir=self.root / "separate-install", comfy=peer,
+                             anima_tools_dir=self.root / "no-tools")
+            async with TestServer(app) as offline_server:
+                origin = str(offline_server.make_url(""))
+                self.origin = origin  # existing browser route permits only this local origin
+                status = await self.context.request.get(origin + "/api/status")
+                self.assertFalse((await status.json())["online"])
+                await self.page.goto(origin)
+                await self.page.wait_for_function("initialized")
+                await self.page.locator("#singleWorkbenchTab").click()
+                await self.complete_blue("#single_positive_prompt")
+
+    async def test_cold_and_warm_input_to_visible_latency(self):
+        # Measure the normal localhost transport. Playwright's full request interception
+        # and snapshot recorder add their own round trips to every request in this fixture.
+        await self.page.evaluate("""() => {
+          const policy = document.createElement('meta');
+          policy.httpEquiv = 'Content-Security-Policy';
+          policy.content = "connect-src 'self'; img-src 'self' data: blob:";
+          document.head.append(policy);
+        }""")
+        await self.context.unroute_all(behavior="wait")
+        await self.context.tracing.stop()
+        self.paused_recorder = True
+        asyncio.get_running_loop().set_debug(False)
+        await self.page.locator("details:has(#quality_prompt) > summary").click()
+        field = self.page.locator("#quality_prompt")
+        await field.focus()
+        # Time from the input event through the first frame displaying the new list.
+        await self.page.evaluate("""() => {
+          window.completionLatencies = [];
+          const field = document.getElementById('quality_prompt');
+          field.addEventListener('input', () => {
+            const start = performance.now();
+            const measure = () => {
+              if (document.querySelector('#promptEditorSuggestions [role="option"]')?.getClientRects().length) {
+                window.completionLatencies.push(performance.now() - start);
+              } else if (performance.now() - start < 20000) requestAnimationFrame(measure);
+            };
+            requestAnimationFrame(measure);
+          }, true);
+        }""")
+        queries = ["blue_ey", "watercol", "sunflow", "rainbo", "longhair", "蓝眼", "snowfl"]
+        for i in range(22):
+            await field.fill(queries[i % len(queries)])
+            await self.page.wait_for_function("n => completionLatencies.length === n", arg=i + 1, timeout=22000)
+            await field.press("Escape")
+            await self.expect(self.popup).to_be_hidden()
+        cold, *samples = await self.page.evaluate("completionLatencies")
+        p95 = sorted(samples)[math.ceil(len(samples) * .95) - 1]
+        result = {"cold_ms": round(cold, 1), "warm_p95_ms": round(p95, 1), "warm_samples": samples}
+        out = fixture.APP_DIR / "output/playwright/prompt-editor-latency.json"
+        out.parent.mkdir(exist_ok=True, parents=True)
+        out.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(f"Offline dictionary: cold {cold:.1f} ms, warm P95 {p95:.1f} ms")
+        self.assertLessEqual(p95, 100)

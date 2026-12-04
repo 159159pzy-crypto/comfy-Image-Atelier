@@ -51,6 +51,19 @@ try {
         if ($package.files.path -notcontains $required) { throw "Required embedded file missing: $required" }
     }
     Assert-LauncherSlimBundle $package.files
+    $assemblyFile = Join-Path $package.bundleDirectory 'AnimaRandomStudio.dll'
+    $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($assemblyFile))
+    $payloadNames = @($assembly.GetManifestResourceNames() | Where-Object { $_.EndsWith('.payload.zip') })
+    if ($payloadNames.Count -ne 1) { throw 'Expected a single workbench payload embedded in the launcher assembly.' }
+    $embedded = $assembly.GetManifestResourceStream($payloadNames[0])
+    $payloadPath = Join-Path $verify 'embedded-payload.zip'
+    $payloadFile = [IO.File]::Create($payloadPath)
+    try { $embedded.CopyTo($payloadFile) } finally { $payloadFile.Dispose(); $embedded.Dispose() }
+    if ((Get-FileHash -LiteralPath $payloadPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $info.payloadSha256) {
+        throw 'Embedded workbench payload differs from the build manifest.'
+    }
+    & python (Join-Path $PSScriptRoot 'verify_prompt_editor_payload.py') --payload $payloadPath --work-dir $verify --report (Join-Path $candidate 'prompt-editor-verification.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Offline prompt editor payload verification failed.' }
     Copy-Item -LiteralPath $report -Destination (Join-Path $candidate 'package-info.json') -Force
     Copy-Item -LiteralPath (Join-Path $package.bundleDirectory 'FILES.sha256') -Destination (Join-Path $candidate 'FILES.sha256') -Force
     Write-LauncherPackageSizeReport -CandidateDirectory $candidate -Package $package

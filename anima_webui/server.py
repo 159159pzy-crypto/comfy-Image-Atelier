@@ -14,6 +14,7 @@ import threading
 import webbrowser
 from contextlib import AsyncExitStack
 from email.utils import formatdate
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -49,6 +50,7 @@ from .lora_triggers import LoraTriggerOverrideStore
 from .lora_library import LoraLibraryService, LoraLibraryStore, register_lora_routes
 from .lora_binding import validate_frozen_resources
 from .prompt_rules import PromptRuleStore
+from .prompt_editor_api import register_prompt_editor_routes
 from .prompt_assistant import generation_settings
 from . import krea_cast, krea_draw
 from .krea_motifs import KreaMotifStore
@@ -74,7 +76,41 @@ from .resource_resolution import resources_changed
 from .resource_usage import ResourceUsageStore
 
 
-APP_DIR = Path(__file__).resolve().parents[1]
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _application_root() -> Path:
+    # Source checkouts and launcher payloads keep the original tree beside run.py.
+    if (_SOURCE_ROOT / "run.py").is_file() and (_SOURCE_ROOT / "static" / "index.html").is_file():
+        return _SOURCE_ROOT
+    marker = Path("share/comfy-image-atelier/static/index.html")
+    # pip --target places wheel data inside the target directory. For normal
+    # installations RECORD lists paths relative to the owning dist-info base.
+    if (_SOURCE_ROOT / marker).is_file():
+        return (_SOURCE_ROOT / marker).parent.parent
+    try:
+        installed = distribution("anima-random-studio")
+    except PackageNotFoundError:
+        return _SOURCE_ROOT
+    for item in installed.files or ():
+        if item.parts[-len(marker.parts):] == marker.parts:
+            page = Path(installed.locate_file(item))
+            if page.is_file():
+                return page.resolve().parent.parent
+    return _SOURCE_ROOT
+
+
+APP_DIR = _application_root()
+
+
+def _default_data_dir(root: Path) -> Path:
+    if root != APP_DIR or APP_DIR == _SOURCE_ROOT:
+        return root / "data"
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        return base / "AnimaRandomStudio/data"
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    return base / "anima-random-studio/data"
 
 logger = logging.getLogger(__name__)
 
@@ -347,7 +383,7 @@ def create_app(
     shutdown_token: str | None = None,
 ) -> web.Application:
     root = Path(app_dir)
-    storage = Path(data_dir) if data_dir is not None else root / "data"
+    storage = Path(data_dir) if data_dir is not None else _default_data_dir(root)
     client = comfy or ComfyClient()
     history = HistoryStore(history_path or storage / "history.sqlite3")
     thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history)
@@ -414,6 +450,7 @@ def create_app(
 
     app = web.Application(middlewares=[error_middleware, local_only_middleware], client_max_size=MAX_IMAGE_BYTES + 1024 * 1024)
     register_krea_motif_routes(app, krea_motifs, _json_body)
+    register_prompt_editor_routes(app, storage, _json_body, _query_bool)
     register_export_routes(app, exports, _json_body)
     normalized_trusted_hostnames = {
         hostname
@@ -2420,7 +2457,7 @@ def create_app(
 def _setup_logging(root: Path, data_dir: Path | None = None) -> None:
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     try:
-        directory = data_dir if data_dir is not None else root / "data"
+        directory = data_dir if data_dir is not None else _default_data_dir(root)
         directory.mkdir(parents=True, exist_ok=True)
         from logging.handlers import RotatingFileHandler
         handlers.append(RotatingFileHandler(directory / "webui.log", maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"))
@@ -2439,7 +2476,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8190)
     parser.add_argument("--comfy-url", default="http://127.0.0.1:8188")
     parser.add_argument("--anima-tools-dir", default=None)
-    parser.add_argument("--data-dir", default=None, help="用户数据目录；默认仍为项目 data")
+    parser.add_argument("--data-dir", default=None, help="用户数据目录；源码运行默认使用项目 data，wheel 使用用户数据目录")
     parser.add_argument("--resource-paths", default=None, help="启动器解析的模型相对路径映射 JSON")
     parser.add_argument(
         "--trusted-host",

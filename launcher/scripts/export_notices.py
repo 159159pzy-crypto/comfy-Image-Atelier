@@ -53,10 +53,18 @@ def export(assets: Path, output: Path) -> None:
     with ZipFile(vendor / "packaging-26.0.zip") as archive:
         for name in ("LICENSE", "LICENSE.APACHE", "LICENSE.BSD"):
             notices.append("\n--- packaging/" + name + " ---\n" + archive.read("licenses/" + name).decode("utf-8"))
+    dictionary_dir = Path(__file__).resolve().parents[2] / "anima_webui/prompt_editor_assets"
+    dictionary = json.loads((dictionary_dir / "manifest.json").read_text(encoding="utf-8"))
+    for source in dictionary["sources"]:
+        name = source["license_file"]
+        identity = f'{source["name"]}/{source["revision"]}'
+        inventory.append({"package": identity, "license": source["license"], "project": source["url"],
+                          "notice_files": [name]})
+        notices.append(f'\n--- {identity} ---\n{source["url"]}\n' + (dictionary_dir / name).read_text(encoding="utf-8"))
     output.mkdir(parents=True, exist_ok=True)
     introduction = (
         "Comfy Image Atelier - third-party notices\n"
-        "This inventory covers restored launcher packages, runtime packs and the private Python requirement parser, including build-only dependencies.\n"
+        "This inventory covers launcher packages, runtime packs, the private Python requirement parser and offline prompt dictionaries.\n"
         "Not every listed package is redistributed. Original notices are reproduced below.\n"
         "ComfyUI, Python packages, custom nodes and models are downloaded separately and retain their own licenses.\n"
         "H.NotifyIcon license source: https://github.com/HavenDV/H.NotifyIcon/blob/f7dc5cbb9b7a598236148af30b50d675d85c32c2/LICENSE.md\n"

@@ -28,6 +28,7 @@
             </launch:Card>
 
             <launch:PromptAssistantPanel />
+            <launch:PromptEditorPanel />
 
             <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="True">
                 <Expander.Header>

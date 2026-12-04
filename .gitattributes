@@ -1,5 +1,9 @@
 # Preserve the hash-checked upstream source fixtures, including original trailing spaces.
 launcher/tests/fixtures/prompt-assistant/pinned/** text eol=lf whitespace=-blank-at-eol
+# The dictionary builder verifies the upstream license bytes and emits a deterministic manifest.
+anima_webui/prompt_editor_assets/*.txt text eol=lf
+anima_webui/prompt_editor_assets/manifest.json text eol=lf
+anima_webui/prompt_editor_assets/*.gz binary
 # Local acceptance history stays in Git but is not part of source release archives.
 docs/launcher-onboarding-style-acceptance-2026-10-22.md export-ignore
 docs/launcher-model-onboarding-acceptance-2026-10-24.md export-ignore

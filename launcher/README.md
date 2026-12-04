@@ -2,7 +2,7 @@
 
 ## 安装与使用
 
-当前启动器版本为 **1.8.2**。可运行 `AnimaRandomStudio-Setup-win-x64.exe` 安装，也可直接打开 `AnimaRandomStudio.exe`。已有用户请先从托盘退出旧启动器，再打开新版。便携 ZIP 内含同一份 EXE，运行依赖自动提取到用户缓存。软件由 Anima Random Studio 更名，沿用原有 EXE 文件名、安装标识和数据目录。旧仓库版本用户需手动下载一次，之后可由启动器检查正式更新。[GitHub Releases](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)
+当前启动器源码版本为 **1.8.5**，可按[开发与构建](#开发与构建)生成 Windows 程序。已有发布包可运行 `AnimaRandomStudio-Setup-win-x64.exe` 安装，也可直接打开 `AnimaRandomStudio.exe`。已有用户请先从托盘退出旧启动器，再打开新版。便携 ZIP 内含同一份 EXE，运行依赖自动提取到用户缓存。软件由 Anima Random Studio 更名，沿用原有 EXE 文件名、安装标识和数据目录。旧仓库版本用户需手动下载一次，之后可由启动器检查正式更新。[GitHub Releases](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)
 
 安装版默认按用户安装到 `%LOCALAPPDATA%/Programs/AnimaRandomStudio`，也可选择其他位置；创建开始菜单入口，可选桌面快捷方式；卸载保留用户数据、模型和环境。
 
@@ -38,11 +38,15 @@
 
 新安装计划记录功能集合，节点、运行文件、下载量和检查范围使用同一选择。旧暂停任务继续使用原先冻结的文件、版本和必需项，不因升级自动增加 SeedVR2 等选装下载。
 
-## 1.8.2 更新与验证范围
+## 1.8.5 提示词编辑增强
+
+打开「设置 → 提示词编辑增强」可配置各模型开关、中文释义、别名搜索、候选数量和权重步长，也可导入或移除标签、翻译 CSV。设置与自定义字典保存在工作台数据目录的 `prompt-editor` 子目录。恢复默认会移除导入项并还原设置，原始 CSV 保留。[使用指南](../docs/guide.md#离线标签补全)
+
+### 1.8.2 安装改进
 
 导入秋叶（绘世）整合包时，可选择解压目录、绘世目录或包内 ComfyUI 目录。向导会识别随包 Python，允许补齐时可先预览备份所需空间。启动器也能识别改过目录名的脸部细化插件，并在服务日志被占用或只读时切换到备用日志，显示实际路径。
 
-本版的发布检查见[发行说明](../RELEASE_NOTES.md)。下节记录的是 1.5.1 的安装验收。
+历次版本变化见[更新日志](../CHANGELOG.md)。下节记录的是 1.5.1 的安装验收。
 
 ### 1.5.1 安装修复与历史验证
 

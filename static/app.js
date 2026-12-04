@@ -7596,7 +7596,7 @@ ui.savePreset.addEventListener("click", createStylePreset);
 ui.manageStylePresets.addEventListener("click", () => StylePresetManager.open());
 initializePresetScroll();
 ui.manual_artist.addEventListener("keydown", (event) => {
-  if (event.key === "Enter") {
+  if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     normalizePromptElement(ui.manual_artist);
   }
