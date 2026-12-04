@@ -74,7 +74,10 @@ def test_explicit_catalog_clothing_is_filtered_before_counts_and_selection(catal
     pool = {"mode": "include", "ids": ["o0", "o1", "o2"], "excluded_ids": ["o2"]}
     shown = catalog.search("clothing", selection=pool, selection_state=pool, ids_only=True,
                            predicate=lambda item: krea_cast.eligible_item("clothing", item))
-    assert shown == {"ids": ["o1"], "total": 1, "pool_total": 2, "selected_total": 1}
+    assert shown == {"ids": ["o1"], "total": 1, "pool_total": 2, "selected_total": 1, "matched_selected_total": 1}
+    unselected = catalog.search("clothing", query="pine", selection_state=pool, ids_only=True,
+                                predicate=lambda item: krea_cast.eligible_item("clothing", item))
+    assert unselected == {"ids": ["o2"], "total": 1, "pool_total": 2, "selected_total": 1, "matched_selected_total": 0}
     cfg = settings(clothing_pool=pool)
     assert [item["id"] for item in krea_cast.prepare_sources(cfg, catalog, Motifs())["clothing"]] == ["o1"]
 

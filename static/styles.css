@@ -768,7 +768,10 @@ input:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
 .pool-more-selection[open] > summary { background: var(--surface-pressed); }
 .pool-more-content { position: absolute; z-index: 6; inset: calc(100% + 6px) auto auto 0; width: min(280px, calc(100vw - 32px)); padding: 12px; background: var(--chrome-solid); border: 1px solid var(--separator); border-radius: var(--r-md); box-shadow: var(--shadow-lg); transform-origin: top left; }
 .pool-more-content .button { width: 100%; }
+.pool-more-content .button + .button { margin-top: 6px; }
 .pool-more-content p { margin: 8px 2px 0; color: var(--text-secondary); font-size: 13px; line-height: 1.6; }
+.pool-selection-feedback { position: absolute; z-index: 2; inset: auto 12px 12px auto; max-width: calc(100% - 24px); padding: 7px 12px; border-radius: var(--r-md); border: 1px solid var(--separator); background: var(--chrome-solid); box-shadow: var(--shadow-lg); font-size: 13px; pointer-events: none; }
+.pool-selection-feedback:empty { opacity: 0; }
 #poolModeNote { max-width: 58ch; line-height: 1.5; color: var(--accent); }
 .pool-browser { min-height: 0; display: grid; grid-template-columns: 250px minmax(0, 1fr); border-top: 1px solid var(--separator); }
 .pool-sidebar { min-height: 0; overflow: auto; padding: 14px 12px 22px; background: var(--sidebar); border-right: 1px solid var(--separator); scrollbar-width: thin; scrollbar-color: var(--separator-strong) transparent; }
@@ -1507,6 +1510,7 @@ dialog.pool-drawer:not([open]) { display: none; }
 dialog.pool-drawer[open] { transform: none; }
 .krea-motifs-dialog .pool-toolbar { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
 .krea-motifs-dialog .pool-results { grid-template-rows: minmax(0, 1fr); }
+.krea-motifs-dialog .pool-more-content { inset-inline: 0 auto; transform-origin: top left; }
 .krea-motifs-list { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
 .krea-motifs-list .krea-prompt-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
 .krea-motifs-list .krea-prompt-tools { display: flex; justify-content: flex-end; gap: 6px; }

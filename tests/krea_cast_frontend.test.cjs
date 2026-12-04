@@ -65,6 +65,47 @@ test("motif folders keep their paths and count each descendant record once", () 
   assert.equal(folders.byId.get("snow-stage").label, "白垩光 / 舞台");
   assert.equal(folders.byId.get("sun-stage").count, 1);
 });
+test("motif page and matching exclusions keep the remaining dynamic library and distinguish all three counts", () => {
+  const {env} = setup();
+  const items = Array.from({length: 35}, (_, i) => ({
+    id: String(i), title: "Station " + i, text: "{{cast}}", favorite: i !== 34, group_ids: ["child"],
+  }));
+  items.push({id: "outside", title: "Harbor", text: "Sea", favorite: true, group_ids: []});
+  const library = {items, groups: [{id: "parent", name: "Places"}, {id: "child", parentId: "parent", name: "Stations"}]};
+  const folders = env.kreaMotifFolders(library);
+  const selection = {mode: "all", ids: [], excluded_ids: ["0", "old"]};
+  const filters = {query: "station", group: "parent", favoritesOnly: true, selectedOnly: false, page: 1};
+  const results = () => env.kreaMotifResults(library, folders, selection, filters);
+  const first = results();
+  assert.deepEqual([first.matches.length, first.selectedMatches.length, first.selectedTotal], [34, 33, 35]);
+  assert.equal(env.setPoolItemsSelected(selection, first.selectedPage, false), 31);
+  assert.equal(env.setPoolItemsSelected(selection, first.selectedPage, false), 0);
+  const remaining = results();
+  assert.deepEqual(raw(remaining.selectedMatches), ["32", "33"]);
+  assert.equal(env.setPoolItemsSelected(selection, remaining.selectedMatches, false), 2);
+  assert.deepEqual([selection.mode, results().selectedTotal], ["all", 2]);
+  assert.ok(selection.excluded_ids.includes("old"));
+  assert.ok(results().included("outside") && results().included("34") && results().included("future"));
+});
+test("selected-only motif paging clamps after the last page is removed and ignores stale included IDs", () => {
+  const {env} = setup();
+  const items = Array.from({length: 35}, (_, i) => ({id: String(i), title: "Station", group_ids: []}));
+  const library = {items, groups: []};
+  const folders = env.kreaMotifFolders(library);
+  const selection = {mode: "include", ids: [...items.map(item => item.id), "stale"], excluded_ids: ["0"]};
+  const filters = {query: "", group: "", selectedOnly: true, favoritesOnly: false, page: 2};
+  const results = () => env.kreaMotifResults(library, folders, selection, filters);
+  const last = results();
+  assert.deepEqual([last.pages, last.page, last.selectedTotal], [2, 2, 34]);
+  assert.deepEqual(raw(last.selectedPage), ["33", "34"]);
+  env.setPoolItemsSelected(selection, last.selectedPage, false);
+  const previous = results();
+  assert.deepEqual([previous.pages, previous.page, previous.matches.length, previous.selectedTotal], [1, 1, 32, 32]);
+  env.setPoolItemsSelected(selection, previous.selectedMatches, false);
+  const empty = results();
+  assert.deepEqual([empty.pages, empty.page, empty.selectedMatches.length, empty.selectedTotal], [1, 1, 0, 0]);
+  assert.deepEqual(raw(selection.ids), ["0", "stale"]);
+});
 test("generation readiness uses eligible distinct people and allows repeated outfits and motif reuse", () => {
   const {env, draft, view} = setup();
   draft.krea_cast = env.kreaCastSettings({enabled: true, people_count: 6});

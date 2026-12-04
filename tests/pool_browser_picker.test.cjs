@@ -16,7 +16,7 @@ function harness({ items = ['a', 'b', 'c'], profile = 'anima', request } = {}) {
   const ctx = vm.createContext({ui, profile, currentProfile: () => ctx.profile, clone: plain,
     currentView: () => ctx.PoolBrowser.active?.view || view,
     draft: {pools: plain(original)}, activeSection: 'character', poolPage: 1, poolPages: 1, poolItems: [], poolFacets: {},
-    poolRequest: 0, poolContextRevision: 0, poolSelectionOperation: null, poolResultContext: '', poolQueryCount: null,
+    poolRequest: 0, poolContextRevision: 0, poolSelectionOperation: null, poolResultContext: '', poolQueryStats: null,
     poolSelectionStats: new Map([['character', {selectionKey: JSON.stringify(original.character), selectedTotal: 2}]]),
     config: {catalog: {counts: {character: 3}}}, poseItemCache: new Map(), favoritesAvailable: true,
     clearTimeout() {}, requestAnimationFrame: fn => fn(),

@@ -166,6 +166,9 @@ const ui = Object.fromEntries(
     "clearFilters",
     "selectPage",
     "selectFilteredPool",
+    "deselectPage",
+    "deselectFilteredPool",
+    "poolSelectionFeedback",
     "selectAllPool",
     "poolMoreSelection",
     "poolModeNote",
@@ -526,7 +529,7 @@ let poolRequest = 0;
 let poolContextRevision = 0;
 let poolSelectionOperation = null;
 let poolResultContext = "";
-let poolQueryCount = null;
+let poolQueryStats = null;
 const poolSelectionStats = new Map();
 let poolTotalsRequest = 0;
 let editingCustom = null;
@@ -4274,13 +4277,21 @@ function includedPoolIds(selection) {
   return included;
 }
 function setPoolItemsSelected(selection, ids, checked) {
-  const changed = new Set(ids);
+  const excluded = new Set(selection.excluded_ids);
+  const included = selection.mode === "all" ? null : new Set(selection.ids);
+  const changed = new Set();
+  for (const id of ids) {
+    const selected = !excluded.has(id) && (!included || included.has(id));
+    if (selected !== checked) changed.add(id);
+  }
+  if (!changed.size) return 0;
   if (checked) selection.excluded_ids = selection.excluded_ids.filter(id => !changed.has(id));
   if (selection.mode === "all") {
     if (!checked) selection.excluded_ids = [...new Set([...selection.excluded_ids, ...changed])];
   } else {
     selection.ids = checked ? [...new Set([...selection.ids, ...changed])] : selection.ids.filter(id => !changed.has(id));
   }
+  return changed.size;
 }
 function selectionHas(section, id) {
   const picker = characterPickerSession();
@@ -4295,16 +4306,17 @@ function toggleSelection(section, id, checked) {
     try { picker.toggle(id, checked); } catch (error) { toast(error.message); renderPoolItems(); return; }
     return poolSelectionChanged();
   }
-  setPoolItemsSelected(poolBrowserSelection(section), [id], checked);
-  return poolSelectionChanged();
+  return changeGenerationPoolItems([id], checked);
 }
 
 // A selection operation belongs to one view and draft, including same-model
 // history imports and workbench switches. Older requests must never write back.
 function invalidatePoolContext() {
+  clearTimeout(ui.poolSearch._timer);
   poolContextRevision++;
   poolRequest++;
   poolSelectionOperation = null;
+  ui.poolSelectionFeedback.textContent = "";
   if (ui.selectFilteredPool) {
     ui.selectFilteredPool.disabled = false;
     ui.selectFilteredPool.textContent = "选择全部筛选结果";
@@ -4312,7 +4324,7 @@ function invalidatePoolContext() {
   if (typeof invalidateKreaPoolSelection === "function") invalidateKreaPoolSelection();
 }
 function poolSelectionContext() {
-  return JSON.stringify({ session: characterPickerSession()?.id || "generation", section: activeSection, query: poolQueryBody(), selectedOnly: currentView().selectedOnly, selection: poolBrowserSelection() });
+  return JSON.stringify({ session: characterPickerSession()?.id || "generation", profile: currentProfile(), section: activeSection, query: poolQueryBody(), selectedOnly: currentView().selectedOnly, selection: poolBrowserSelection() });
 }
 function poolSelectionQuery() {
   const selection = clone(poolBrowserSelection());
@@ -4323,42 +4335,106 @@ function updatePoolSelectionControls() {
   const current = poolResultContext === poolSelectionContext();
   ui.poolGrid.inert = !current;
   ui.selectPage.disabled = !current || !poolItems.length || busy;
-  ui.selectFilteredPool.disabled = busy || (current && poolQueryCount === 0);
-  ui.selectFilteredPool.textContent = busy ? "正在选择…" : "选择全部筛选结果";
+  ui.selectFilteredPool.disabled = busy || (current && poolQueryStats?.total === 0);
+  ui.selectFilteredPool.textContent = busy && poolSelectionOperation.checked ? "正在选择…" : "选择全部筛选结果";
   const picker = characterPickerSession();
+  ui.deselectPage.disabled = Boolean(picker) || busy || !current || !poolItems.some(item => selectionHas(activeSection, item.id));
+  ui.deselectFilteredPool.disabled = Boolean(picker) || busy || !current || !poolQueryStats?.matched_selected_total;
   const all = poolBrowserSelection()?.mode === "all";
+  const selected = poolBrowserCount();
   ui.poolModeNote.hidden = !all;
   ui.poolModeNote.textContent = all ? "整个词库参与随机抽取，新增词条也会自动参与；手动取消的词条除外。" : "";
-  ui.poolSelectionLabel.textContent = picker ? `已绑定 ${picker.alreadyBound.size} 位 · 待新增 ${poolBrowserCount()} 位` : `${all ? "整个词库" : "已选择"} · ${selectedCount(activeSection)} 项`;
-  ui.poolMeta.textContent = `${poolQueryCount ?? "—"} 项匹配 · ${poolBrowserCount()} 项已选${favoritesAvailable ? "" : " · 收藏离线"}`;
+  ui.poolSelectionLabel.textContent = picker ? `已绑定 ${picker.alreadyBound.size} 位 · 待新增 ${selected} 位` : `${all ? "整个词库" : "已选择"} · ${selected} 项`;
+  const matched = poolQueryStats?.total ?? "—";
+  const stats = picker ? `${matched} 项匹配 · ${selected} 项已选`
+    : `匹配 ${matched} 项 · 匹配中已选 ${poolQueryStats?.matched_selected_total ?? "—"} 项 · 全池已选 ${selected} 项`;
+  ui.poolMeta.textContent = stats + (favoritesAvailable ? "" : " · 收藏离线");
   if (picker) {
     ui.poolModeNote.hidden = false;
     ui.poolModeNote.textContent = "仅追加到所选人物，保留原有绑定；这里不会更改生成随机池。";
-    ui.confirmPool.textContent = picker.selectionMode === "single" ? "确认选择这位人物" : `确认选择 ${poolBrowserCount()} 位人物`;
+    ui.confirmPool.textContent = picker.selectionMode === "single" ? "确认选择这位人物" : `确认选择 ${selected} 位人物`;
     if (picker.selectionMode === "single") {
-      ui.poolSelectionLabel.textContent = `选择 1 位人物 · 已选 ${poolBrowserCount()} 位`;
+      ui.poolSelectionLabel.textContent = `选择 1 位人物 · 已选 ${selected} 位`;
       ui.selectPage.disabled = true; ui.selectFilteredPool.disabled = true;
     }
     ui.confirmPool.disabled = busy || !current || !picker.selection.ids.length;
   }
 }
-function poolSelectionChanged() {
+function poolSelectionChanged({ preserveView = false, knownTotal = false, feedback = "" } = {}) {
+  if (!characterPickerSession()) {
+    if (knownTotal) renderPoolSelectionOverview();
+    schedulePersist();
+  }
+  const loading = loadPool({ preserveView, overviewCurrent: knownTotal });
+  if (feedback) showPoolSelectionFeedback(ui.poolSelectionFeedback, feedback);
+  return loading;
+}
+function cachePoolSelectedTotal(section, selectedTotal) {
+  const selection = poolBrowserSelection(section);
+  if (typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(section)) {
+    const totals = kreaCastView.totals, key = kreaCastPoolKey(section, selection);
+    if (totals.size >= 50 && !totals.has(key)) {
+      const other = section === "character" ? "clothing" : "character";
+      const otherKey = kreaCastPoolKey(other, draft.krea_cast[`${other}_pool`]);
+      totals.delete([...totals.keys()].find(cached => cached !== otherKey));
+    }
+    totals.set(key, { count: selectedTotal });
+  } else {
+    poolSelectionStats.set(section, { selectionKey: JSON.stringify(selection), selectedTotal });
+  }
+}
+function changeGenerationPoolItems(ids, checked, { announce = false, totals = poolQueryStats } = {}) {
+  const current = poolResultContext === poolSelectionContext();
+  const count = setPoolItemsSelected(poolBrowserSelection(), ids, checked);
+  if (!count) return;
+  const feedback = announce ? `已取消 ${count} 项` : "";
+  const delta = checked ? count : -count;
+  const knownTotal = Number.isFinite(totals?.selected_total);
+  if (knownTotal) cachePoolSelectedTotal(activeSection, totals.selected_total + delta);
+  const catalogChanged = !current || !Number.isFinite(totals?.matched_selected_total) ||
+    ["pool_total", "selected_total", "matched_selected_total"].some(key => totals[key] !== poolQueryStats?.[key]) ||
+    (checked && totals.total !== poolQueryStats?.total);
+  if (current && knownTotal && Number.isFinite(totals.matched_selected_total)) {
+    poolQueryStats = { ...poolQueryStats, selected_total: totals.selected_total + delta,
+      matched_selected_total: totals.matched_selected_total + delta };
+    if (currentView().selectedOnly) poolQueryStats.total = poolQueryStats.matched_selected_total;
+  }
+  if (catalogChanged || currentView().selectedOnly) {
+    return poolSelectionChanged({ preserveView: current, knownTotal, feedback });
+  }
+  // Outside the selected-only view, the same cards stay on the page.
   invalidatePoolContext();
-  renderPoolItems();
-  if (characterPickerSession()) return loadPool();
-  renderDimensions();
+  poolResultContext = poolSelectionContext();
+  const targets = new Set(ids);
+  for (const row of ui.poolGrid.children) {
+    if (!targets.has(row.dataset.itemId)) continue;
+    row.classList.toggle("selected", checked);
+    row.querySelector("label input").checked = checked;
+  }
+  updatePoolSelectionControls();
+  updateFavoriteSelectionButton();
+  renderPoolSelectionOverview();
+  schedulePersist();
+  if (feedback) showPoolSelectionFeedback(ui.poolSelectionFeedback, feedback);
+}
+function renderPoolSelectionOverview() {
+  const cast = typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(activeSection);
+  if (!cast) renderDimensions();
   updatePoolOverview();
   updatePoseConflict();
-  schedulePersist();
-  return loadPool();
+  if (cast) updateGenerationAvailability();
 }
-async function selectFilteredPool() {
-  if (characterPickerSession()?.selectionMode === "single") return;
+async function selectFilteredPool(checked = true) {
+  const picker = characterPickerSession();
+  if (picker && (!checked || picker.selectionMode === "single")) return;
   if (poolSelectionOperation || poolBrowserProfile() !== "anima") return;
-  clearTimeout(ui.poolSearch._timer);
+  const pendingPage = poolResultContext !== poolSelectionContext();
+  if (!checked && (pendingPage || !poolQueryStats?.matched_selected_total)) return;
+  if (!checked) setPoolMoreSelection(false, { immediate: true, restoreFocus: true });
   invalidatePoolContext();
-  const operation = { revision: poolContextRevision, context: poolSelectionContext(), section: activeSection };
+  const operation = { revision: poolContextRevision, context: poolSelectionContext(), section: activeSection, checked };
   const body = poolSelectionQuery();
+  if (!checked) body.selection = body.selection_state;
   poolSelectionOperation = operation;
   updatePoolSelectionControls();
   const current = () => poolSelectionOperation === operation && operation.revision === poolContextRevision && operation.context === poolSelectionContext();
@@ -4366,23 +4442,38 @@ async function selectFilteredPool() {
     const data = await request(`/api/pools/${operation.section}/ids`, { method: "POST", body: JSON.stringify(body) });
     if (!current()) return;
     const ids = new Set(data.ids || []);
-    if (!ids.size) { toast("没有匹配的词条，选择未改变"); return; }
-    const picker = characterPickerSession();
+    if (!ids.size) {
+      if (checked) toast("没有匹配的词条，选择未改变");
+      else {
+        const loading = loadPool({ preserveView: true });
+        showPoolSelectionFeedback(ui.poolSelectionFeedback, "已取消 0 项");
+        await loading;
+      }
+      return;
+    }
     if (picker) { picker.append([...ids]); await poolSelectionChanged(); return; }
-    const selection = poolBrowserSelection(operation.section);
-    setPoolItemsSelected(selection, ids, true);
-    await poolSelectionChanged();
+    await changeGenerationPoolItems(ids, checked, { announce: !checked, totals: data });
   } catch (error) {
-    if (current()) toast(`选择筛选结果失败：${error.message}`);
+    if (current()) {
+      if (checked) toast(`选择筛选结果失败：${error.message}`);
+      else showPoolSelectionFeedback(ui.poolSelectionFeedback, `取消匹配项失败：${error.message}`);
+    }
   } finally {
     if (poolSelectionOperation === operation) {
+      const reload = pendingPage && current();
       poolSelectionOperation = null;
-      updatePoolSelectionControls();
+      if (reload) await loadPool();
+      else updatePoolSelectionControls();
     }
   }
 }
-function setPoolMoreSelection(open, { immediate = false, restoreFocus = false } = {}) {
-  const menu = ui.poolMoreSelection, summary = menu.querySelector?.("summary"), panel = menu.querySelector?.(".pool-more-content");
+function showPoolSelectionFeedback(element, message) {
+  clearTimeout(element.feedbackTimer);
+  element.textContent = message;
+  if (message) element.feedbackTimer = setTimeout(() => { element.textContent = ""; }, 3200);
+}
+function setPoolMoreSelection(open, { menu = ui.poolMoreSelection, immediate = false, restoreFocus = false } = {}) {
+  const summary = menu.querySelector?.("summary"), panel = menu.querySelector?.(".pool-more-content");
   summary?.setAttribute("aria-expanded", String(open));
   if (!panel || typeof StudioMotion === "undefined") { menu.open = open; if (panel) { panel.hidden = !open; panel.inert = !open; } }
   else {
@@ -4399,14 +4490,19 @@ function setPoolMoreSelection(open, { immediate = false, restoreFocus = false } 
 function useEntirePool() {
   if (characterPickerSession()) return;
   setPoolMoreSelection(false, { immediate: true, restoreFocus: true });
+  const current = poolResultContext === poolSelectionContext();
   Object.assign(poolBrowserSelection(), { mode: "all", ids: [], excluded_ids: [] });
-  return poolSelectionChanged();
+  const knownTotal = current && Number.isFinite(poolQueryStats?.pool_total);
+  if (knownTotal) cachePoolSelectedTotal(activeSection, poolQueryStats.pool_total);
+  return poolSelectionChanged({ preserveView: current, knownTotal });
 }
 function clearPoolSelection() {
   const picker = characterPickerSession();
   if (picker) { picker.clear(); return poolSelectionChanged(); }
+  const current = poolResultContext === poolSelectionContext();
   Object.assign(poolBrowserSelection(), { mode: "include", ids: [], excluded_ids: [] });
-  return poolSelectionChanged();
+  cachePoolSelectedTotal(activeSection, 0);
+  return poolSelectionChanged({ preserveView: current, knownTotal: true });
 }
 
 function favoriteKey(item) {
@@ -4483,7 +4579,7 @@ function openCharacterPicker(options = {}) {
   if (characterPickerSession()) return characterPickerSession().promise;
   // Lease the real browser nodes. Only the visual session is suspended; the
   // generation draft is never swapped or used as the picker's selection store.
-  const saved = { activeSection, poolPage, poolPages, poolItems, poolFacets, poolQueryCount,
+  const saved = { activeSection, poolPage, poolPages, poolItems, poolFacets, poolQueryStats,
     favoritesData, favoritesAvailable, customGroups, drawerTrigger,
     scrollTop: ui.poolGrid.scrollTop, sidebarScroll: ui.poolSidebar.scrollTop,
     sidebarOpen: ui.poolSidebar.classList.contains("mobile-open"), drawerOpen: ui.poolDrawer.classList.contains("open") };
@@ -4510,7 +4606,7 @@ function openCharacterPicker(options = {}) {
   invalidatePoolContext(); ++favoritesRequest; ++customGroupsRequest;
   PoolBrowser.activate(session);
   activeSection = "character"; poolPage = 1; poolPages = 1; poolItems = []; poolFacets = {};
-  poolQueryCount = null; poolResultContext = "";
+  poolQueryStats = null; poolResultContext = "";
   favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false; customGroups = [];
   ui.poolDrawer.classList.remove("open");
   ui.poolDrawer.inert = true;
@@ -4543,7 +4639,7 @@ function openCharacterPicker(options = {}) {
     PoolBrowser.release(session);
     nodes.forEach(node => ui.poolDrawer.append(node));
     footer.append(ui.confirmPool); actions.remove(); dialog.remove();
-    ({ activeSection, poolPage, poolPages, poolItems, poolFacets, poolQueryCount,
+    ({ activeSection, poolPage, poolPages, poolItems, poolFacets, poolQueryStats,
       favoritesData, favoritesAvailable, customGroups, drawerTrigger } = saved);
     poolResultContext = "";
     const view = currentView();
@@ -4592,7 +4688,7 @@ async function openPool(section) {
   const revision = poolContextRevision;
   activeSection = section;
   poolResultContext = "";
-  poolQueryCount = null;
+  poolQueryStats = null;
   setPoolMoreSelection(false, { immediate: true });
   poolPage = 1;
   const view = currentView();
@@ -4704,52 +4800,60 @@ function poolQueryBody() {
     series: view.filters.series,
   };
 }
-async function loadPool({ throwOnError = false } = {}) {
+async function loadPool({ throwOnError = false, preserveView = false, overviewCurrent = false } = {}) {
   const requestedProfile = poolBrowserProfile();
   if (requestedProfile === "krea2") {
     await loadKreaPromptPool({ throwOnError });
     return;
   }
   invalidatePoolContext();
+  poolResultContext = "";
   const requestedSection = activeSection;
   const requestId = poolRequest;
   const view = currentView();
   const context = poolSelectionContext();
+  const body = poolSelectionQuery();
+  const previousCount = overviewCurrent ? selectedCount(requestedSection) : null;
   const current = () => requestId === poolRequest && requestedProfile === poolBrowserProfile() && context === poolSelectionContext();
   updatePoolSelectionControls();
   try {
     const data = await request(`/api/pools/${requestedSection}/query`, {
-      method: "POST", body: JSON.stringify(poolSelectionQuery()),
+      method: "POST", body: JSON.stringify(body),
     });
     if (!current()) return;
     poolItems = data.items || [];
-    poolFacets = data.facets || {};
+    const facets = data.facets || {};
+    const refreshSidebar = !preserveView || JSON.stringify(facets) !== JSON.stringify(poolFacets);
+    poolFacets = facets;
     poolPages = data.pages;
     poolPage = data.page;
-    poolQueryCount = data.total;
+    const { total, pool_total, selected_total, matched_selected_total } = data;
+    poolQueryStats = { total, pool_total, selected_total, matched_selected_total };
     poolResultContext = poolSelectionContext();
     const picker = characterPickerSession();
     if (picker) {
       picker.remember(poolItems);
       picker.poolTotal = Number(data.pool_total || 0);
       picker.selectedTotal = Number.isFinite(data.selected_total) ? data.selected_total : null;
-    } else if (typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(requestedSection)) {
-      if (Number.isFinite(data.selected_total)) kreaCastView.totals.set(kreaCastPoolKey(requestedSection, poolBrowserSelection()), {count: data.selected_total});
     } else {
-      if (Number.isFinite(data.pool_total)) config.catalog.counts[requestedSection] = data.pool_total;
-      if (Number.isFinite(data.selected_total)) poolSelectionStats.set(requestedSection, {
-        selectionKey: JSON.stringify(poolBrowserSelection(requestedSection)), selectedTotal: data.selected_total,
-      });
+      if (Number.isFinite(data.selected_total)) cachePoolSelectedTotal(requestedSection, data.selected_total);
+      if (Number.isFinite(data.pool_total) && !body.krea_cast) config.catalog.counts[requestedSection] = data.pool_total;
     }
     if (activeSection === "pose") poolItems.forEach((item) => poseItemCache.set(item.id, item));
     ui.poolPageLabel.textContent = `${data.page} / ${data.pages}`;
     ui.poolPrev.disabled = data.page <= 1;
     ui.poolNext.disabled = data.page >= data.pages;
-    renderPoolSidebar();
+    const scrollTop = ui.poolGrid.scrollTop;
+    if (refreshSidebar) {
+      const sidebarScroll = ui.poolSidebar.scrollTop;
+      renderPoolSidebar();
+      if (preserveView) ui.poolSidebar.scrollTop = sidebarScroll;
+    }
     renderPoolItems();
-    if (!picker) { renderDimensions(); updatePoolOverview(); updatePoseConflict(); }
+    if (preserveView) ui.poolGrid.scrollTop = scrollTop;
+    if (!picker && previousCount !== data.selected_total) renderPoolSelectionOverview();
     requestAnimationFrame(() => {
-      if (requestId === poolRequest && view.scrollTop && poolPage === 1) {
+      if (!preserveView && requestId === poolRequest && view.scrollTop && poolPage === 1) {
         ui.poolGrid.scrollTop = view.scrollTop;
         view.scrollTop = 0;
       }
@@ -5285,6 +5389,7 @@ function renderPoolItems() {
   ui.poolGrid.replaceChildren(
     ...poolItems.map((item) => {
       const article = document.createElement("article");
+      article.dataset.itemId = item.id;
       const selected = selectionHas(activeSection, item.id);
       const savedFavorite = favMap.get(favoriteKey(item));
       const favorite = Boolean(savedFavorite?.groupIds?.length);
@@ -5782,8 +5887,8 @@ function selectCurrentPage(checked) {
     } catch (error) { toast(error.message); return; }
     return poolSelectionChanged();
   }
-  setPoolItemsSelected(poolBrowserSelection(activeSection), poolItems.map(item => item.id), checked);
-  return poolSelectionChanged();
+  if (!checked) setPoolMoreSelection(false, { immediate: true, restoreFocus: true });
+  return changeGenerationPoolItems(poolItems.map(item => item.id), checked, { announce: !checked });
 }
 
 function characterAnalysisRequest(payload) {
@@ -7386,7 +7491,6 @@ ui.poolSearch.addEventListener("input", () => {
   poolPage = 1;
   invalidatePoolContext();
   updatePoolSelectionControls();
-  clearTimeout(ui.poolSearch._timer);
   ui.poolSearch._timer = setTimeout(loadPool, 220);
   persistPoolView();
 });
@@ -7429,23 +7533,31 @@ ui.poolNext.addEventListener("click", () => {
   loadPool();
 });
 ui.selectPage.addEventListener("click", () => selectCurrentPage(true));
-ui.selectFilteredPool.addEventListener("click", selectFilteredPool);
+ui.selectFilteredPool.addEventListener("click", () => selectFilteredPool(true));
+ui.deselectPage.addEventListener("click", () => selectCurrentPage(false));
+ui.deselectFilteredPool.addEventListener("click", () => selectFilteredPool(false));
 ui.selectAllPool.addEventListener("click", useEntirePool);
 ui.clearPool.addEventListener("click", clearPoolSelection);
-ui.poolMoreSelection.querySelector("summary").setAttribute("aria-expanded", "false");
-ui.poolMoreSelection.querySelector("summary").addEventListener("click", event => {
-  event.preventDefault(); // Own this anchored popover; generic details animate height.
-  setPoolMoreSelection(event.currentTarget.getAttribute("aria-expanded") !== "true");
-});
-document.addEventListener("click", event => {
-  if (ui.poolMoreSelection.open && !ui.poolMoreSelection.contains(event.target)) setPoolMoreSelection(false);
-});
-ui.poolMoreSelection.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || ui.poolMoreSelection.querySelector("summary").getAttribute("aria-expanded") !== "true") return;
-  event.preventDefault();
-  event.stopPropagation();
-  setPoolMoreSelection(false, { restoreFocus: true });
-});
+for (const menu of document.querySelectorAll(".pool-more-selection")) {
+  const summary = menu.querySelector("summary");
+  const isOpen = () => summary.getAttribute("aria-expanded") === "true";
+  summary.addEventListener("click", event => {
+    event.preventDefault(); // Keep anchored popovers out of the general details height animation.
+    setPoolMoreSelection(!isOpen(), { menu });
+  });
+  document.addEventListener("click", event => {
+    if (isOpen() && !menu.contains(event.target)) setPoolMoreSelection(false, { menu });
+  });
+  menu.addEventListener("focusout", event => {
+    if (isOpen() && event.relatedTarget && !menu.contains(event.relatedTarget)) setPoolMoreSelection(false, { menu });
+  });
+  menu.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !isOpen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setPoolMoreSelection(false, { menu, restoreFocus: true });
+  });
+}
 ui.favoriteSelection.addEventListener("click", openFavoriteSelectionDialog);
 ui.favoriteSelectionForm.addEventListener("submit", saveFavoriteSelection);
 ui.createFavoriteSelectionGroup.addEventListener("click", createFavoriteSelectionGroup);

@@ -601,11 +601,11 @@ class PromptCatalog:
             entries = sorted(entries, key=lambda item: (-int(item.get("post_count") or 0), normalize_text(item.get("title"))))
         totals = {"total": len(entries), "pool_total": len(universe)}
         if selection_state is not None:
-            selected = self._selection_candidates(section, selection_state)
+            selected_ids = {item["id"] for item in self._selection_candidates(section, selection_state)}
             if predicate:
-                eligible_ids = {item["id"] for item in universe}
-                selected = [item for item in selected if item["id"] in eligible_ids]
-            totals["selected_total"] = len(selected)
+                selected_ids.intersection_update(item["id"] for item in universe)
+            totals["selected_total"] = len(selected_ids)
+            totals["matched_selected_total"] = len(selected_ids.intersection(item["id"] for item in entries))
         if ids_only:
             return {"ids": [item["id"] for item in entries], **totals}
         page = max(1, int(page or 1))

@@ -1206,26 +1206,30 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         page = await (await self.client.post("/api/pools/pose/query", json=query)).json()
         result = await (await self.client.post("/api/pools/pose/ids", json=query)).json()
         self.assertEqual([value["id"] for value in page["items"]], [item["id"]])
-        self.assertEqual(result, {"ids": [item["id"]], "total": 1, "pool_total": 3, "selected_total": 2})
+        self.assertEqual(result, {"ids": [item["id"]], "total": 1, "pool_total": 3,
+                                  "selected_total": 2, "matched_selected_total": 1})
+        self.assertEqual(page["matched_selected_total"], result["matched_selected_total"])
         query["selection"] = {"mode": "include", "ids": ["pose:stand"]}
         result = await (await self.client.post("/api/pools/pose/ids", json=query)).json()
-        self.assertEqual((result["ids"], result["selected_total"]), ([], 2))
+        self.assertEqual((result["ids"], result["selected_total"], result["matched_selected_total"]), ([], 2, 0))
 
     async def test_pool_selection_totals_do_not_filter_legacy_list_results(self):
         legacy = await (await self.client.get("/api/pools/pose?q=Standing")).json()
         self.assertEqual((legacy["total"], legacy["pool_total"]), (1, 2))
         self.assertNotIn("selected_total", legacy)
+        self.assertNotIn("matched_selected_total", legacy)
         states = [
-            ({"mode": "include", "ids": ["pose:stand", "pose:sit", "pose:sit", "missing", "clothing:coat"]}, 2),
-            ({"mode": "all", "excluded_ids": ["pose:stand", "pose:stand", "missing", "clothing:coat"]}, 1),
+            ({"mode": "include", "ids": ["pose:stand", "pose:sit", "pose:sit", "missing", "clothing:coat"]}, 2, 1),
+            ({"mode": "all", "excluded_ids": ["pose:stand", "pose:stand", "missing", "clothing:coat"]}, 1, 0),
         ]
-        for state, expected in states:
+        for state, selected_total, matched_selected in states:
             for endpoint in ("query", "ids"):
                 with self.subTest(endpoint=endpoint, state=state):
                     result = await (await self.client.post(f"/api/pools/pose/{endpoint}", json={
                         "q": "Standing", "selection_state": state,
                     })).json()
-                    self.assertEqual((result["total"], result["pool_total"], result["selected_total"]), (1, 2, expected))
+                    self.assertEqual((result["total"], result["pool_total"], result["selected_total"],
+                                      result["matched_selected_total"]), (1, 2, selected_total, matched_selected))
         for body in ({"model_profile": "krea2"}, {"selection_state": []}, {"selection_state": {"ids": "bad"}}):
             for endpoint in ("query", "ids"):
                 with self.subTest(body=body, endpoint=endpoint):

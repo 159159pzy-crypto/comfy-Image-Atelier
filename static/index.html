@@ -14,7 +14,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261127-motif-folders">
+  <link rel="stylesheet" href="/static/styles.css?v=20261204-pool-selection">
   <link rel="stylesheet" href="/static/single-layout.css?v=20261127-prompt-layout">
   <link rel="stylesheet" href="/static/moss-layout.css?v=20261127-model-spacing">
   <link rel="stylesheet" href="/static/single-details.css?v=20261024-motion">
@@ -388,7 +388,7 @@
 
   <aside id="poolDrawer" class="pool-drawer glass" aria-hidden="true" aria-labelledby="poolTitle" inert>
     <header class="drawer-header">
-      <div><span id="poolKicker" class="kicker">PROMPT POOL</span><h2 id="poolTitle">角色池</h2><p id="poolMeta">0 项匹配 · 0 项已选</p><p id="poolModeNote" hidden></p></div>
+      <div><span id="poolKicker" class="kicker">PROMPT POOL</span><h2 id="poolTitle">角色池</h2><p id="poolMeta">匹配 — 项 · 匹配中已选 — 项 · 全池已选 — 项</p><p id="poolModeNote" hidden></p></div>
       <button id="closePool" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button>
     </header>
     <div class="pool-toolbar">
@@ -405,8 +405,13 @@
       <button id="selectFilteredPool" class="button ghost" type="button" title="跨页追加所有匹配词条，保留其他已选词条">选择全部筛选结果</button>
       <button id="clearPool" class="button ghost" type="button">清空已选</button>
       <details id="poolMoreSelection" class="pool-more-selection">
-        <summary class="button ghost">更多选择</summary>
-        <div class="pool-more-content"><button id="selectAllPool" class="button ghost" type="button" aria-describedby="wholePoolHelp">使用整个词库</button><p id="wholePoolHelp">忽略当前筛选，从整个词库随机抽取，今后新增的词条也会自动参与。</p></div>
+        <summary class="button ghost" aria-controls="poolMoreActions" aria-expanded="false">更多选择</summary>
+        <div id="poolMoreActions" class="pool-more-content">
+          <button id="deselectPage" class="button ghost" type="button" disabled>取消本页</button>
+          <button id="deselectFilteredPool" class="button ghost" type="button" title="跨页取消当前筛选范围内的已选词条" disabled>取消匹配项</button>
+          <button id="selectAllPool" class="button ghost" type="button" aria-describedby="wholePoolHelp">使用整个词库</button>
+          <p id="wholePoolHelp">忽略当前筛选，从整个词库随机抽取，今后新增的词条也会自动参与。</p>
+        </div>
       </details>
       <button id="favoriteSelection" class="button ghost" type="button" disabled>收藏本次选择</button>
       </div>
@@ -422,6 +427,7 @@
         <div id="poseConflict" class="conflict-banner" role="alert" hidden></div>
         <div id="poolGrid" class="pool-grid"></div>
         <div id="poolEmpty" class="pool-empty" hidden>没有匹配的提示词</div>
+        <div id="poolSelectionFeedback" class="pool-selection-feedback" role="status" aria-live="polite"></div>
       </section>
     </div>
     <footer class="drawer-footer">
@@ -482,7 +488,14 @@
     </div>
     <div class="pool-actions">
       <div class="pool-selection-actions" role="group" aria-label="选择母题">
-        <button id="kreaMotifAll" type="button" class="button ghost compact">使用全库</button>
+        <details id="kreaMotifMoreSelection" class="pool-more-selection">
+          <summary class="button ghost compact" aria-controls="kreaMotifMoreActions" aria-expanded="false">更多选择</summary>
+          <div id="kreaMotifMoreActions" class="pool-more-content">
+            <button id="kreaMotifDeselectPage" type="button" class="button ghost compact" disabled>取消本页</button>
+            <button id="kreaMotifDeselectMatches" type="button" class="button ghost compact" title="跨页取消当前筛选范围内的已选母题" disabled>取消匹配项</button>
+            <button id="kreaMotifAll" type="button" class="button ghost compact">使用全库</button>
+          </div>
+        </details>
         <button id="kreaMotifSelectMatches" type="button" class="button ghost compact">选择匹配项</button>
         <button id="kreaMotifNone" type="button" class="button ghost compact">清空候选</button>
       </div>
@@ -498,7 +511,7 @@
           <div id="kreaMotifGroupFilter" class="favorite-tree motif-folder-tree" role="tree" aria-label="母题目录"></div>
         </section>
       </nav>
-      <section class="pool-results"><div id="kreaMotifList" class="pool-grid krea-motifs-list"></div></section>
+      <section class="pool-results"><div id="kreaMotifList" class="pool-grid krea-motifs-list"></div><div id="kreaMotifSelectionFeedback" class="pool-selection-feedback" role="status" aria-live="polite"></div></section>
     </div>
     <footer class="drawer-footer">
       <span id="kreaMotifSelectionLabel"></span>
@@ -1055,7 +1068,7 @@
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
   <script src="/static/single-details.js?v=20261127-moss" defer></script>
   <script src="/static/krea-pool.js?v=20261127-moss" defer></script>
-  <script src="/static/krea-cast.js?v=20261127-motif-folders" defer></script>
+  <script src="/static/krea-cast.js?v=20261204-pool-selection" defer></script>
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filters.js?v=20261115-filter-window" defer></script>
@@ -1066,6 +1079,6 @@
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20261127-motif-drawer" defer></script>
+  <script src="/static/app.js?v=20261204-pool-selection" defer></script>
 </body>
 </html>

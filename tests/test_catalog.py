@@ -192,8 +192,25 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(state=state, ids_only=ids_only):
                     result = self.catalog.search("pose", query="no matching result", selection_state=state, ids_only=ids_only)
                     self.assertEqual(result["selected_total"], expected)
+                    self.assertEqual(result["matched_selected_total"], 0)
                     self.assertEqual(result["total"], 0)
                     self.assertEqual(result["pool_total"], 4)
+
+    def test_matched_selected_total_includes_other_pages_and_excludes_unselected_matches(self):
+        states = [
+            {"mode": "include", "ids": ["pose:stand", "pose:point", "pose:point", "pose:fist", "missing"],
+             "excluded_ids": ["pose:point"]},
+            {"mode": "all", "excluded_ids": ["pose:point", "pose:sit", "pose:point", "clothing:coat", "missing"]},
+        ]
+        for state in states:
+            with self.subTest(state=state):
+                query = {"traits": ["hand"], "limit": 1, "selection_state": state}
+                page = self.catalog.search("pose", **query)
+                self.assertEqual(page["items"][0]["id"], "pose:point")
+                self.assertEqual((page["total"], page["matched_selected_total"], page["selected_total"]), (2, 1, 2))
+                selected_matches = self.catalog.search("pose", **query, selection=state, ids_only=True)
+                self.assertEqual(selected_matches["ids"], ["pose:fist"])
+                self.assertEqual(selected_matches["matched_selected_total"], page["matched_selected_total"])
 
     def test_exclusions_override_included_ids_in_the_picker_and_draw(self):
         selection = {"mode": "include", "ids": ["pose:stand", "pose:sit"], "excluded_ids": ["pose:stand"]}
