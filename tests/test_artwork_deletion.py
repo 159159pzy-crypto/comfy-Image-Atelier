@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 import sqlite3
+import stat
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -20,17 +23,20 @@ from test_storage_transactions import FailingConnection
 class ArtworkDeletionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.directory = Path(self.temp.name)
+        temporary_root = Path(self.temp.name)
+        self.image_roots = {kind: temporary_root / kind for kind in ("output", "input", "temp")}
+        self.directory = self.image_roots["output"]
         connect = sqlite3.connect
         with mock.patch("anima_webui.history.sqlite3.connect", side_effect=lambda *a, **kw: connect(*a, factory=FailingConnection, **kw)):
-            self.store = HistoryStore(self.directory / "history.sqlite3")
+            self.store = HistoryStore(temporary_root / "history.sqlite3")
         await self.store.create_batch("test", 20, {"model_profile": "anima"})
         await self.store._call(legacy_management_tables, self.store.connection)
         self.thumbnails = mock.Mock(discard=mock.AsyncMock())
         self.service = ArtworkDeletionService(self.store, self.thumbnails)
         self.patches = [mock.patch("anima_webui.artwork_deletion.image_location.IS_WINDOWS", True),
                         mock.patch("anima_webui.artwork_deletion.image_location.verify_local_comfy"),
-                        mock.patch("anima_webui.artwork_deletion.image_location.comfy_image_directory", return_value=self.directory)]
+                        mock.patch("anima_webui.artwork_deletion.image_location.comfy_image_directory",
+                                   side_effect=lambda stats, kind: self.image_roots[kind])]
         for patch in self.patches:
             patch.start()
 
@@ -48,10 +54,17 @@ class ArtworkDeletionTests(unittest.IsolatedAsyncioTestCase):
         return await self.store._call(lambda: self.store.connection.execute(
             "SELECT COUNT(*) FROM artwork_memberships").fetchone()[0])
 
-    async def image(self, filename="image.png", create=True):
+    async def image(self, filename="image.png", create=True, *, subfolder="", file_type="output"):
+        directory = self.image_roots[file_type] / subfolder
+        directory.mkdir(parents=True, exist_ok=True)
         if create:
-            (self.directory / filename).write_bytes(b"original")
-        image_id = (await add_image(self.store, filename))["id"]
+            (directory / filename).write_bytes(b"original")
+        image_id = (await self.store.add_image(
+            batch_id="test", sequence=1, prompt_id="prompt",
+            image={"filename": filename, "subfolder": subfolder, "type": file_type},
+            positive_prompt="hello", negative_prompt="", sample_seed=1, prompt_seed=2,
+            settings={"workbench": "random", "model_profile": "anima"},
+        ))["id"]
         def favorite():
             with self.store.connection:
                 self.store.connection.execute("INSERT INTO artwork_memberships VALUES('default',?)", (image_id,))
@@ -71,6 +84,94 @@ class ArtworkDeletionTests(unittest.IsolatedAsyncioTestCase):
         repeated = await self.service.delete(image_id)
         self.assertEqual(repeated["results"][0]["code"], "already_missing")
         self.assertEqual((repeated["deleted_count"], repeated["success_count"]), (0, 1))
+
+    async def test_file_delete_removes_only_the_empty_immediate_directory(self):
+        image_id = await self.image(subfolder="album/batch")
+        result = await self.service.delete(image_id, "file")
+        self.assertEqual((result["deleted_count"], result["file_deleted_count"]), (1, 1))
+        self.assertNotIn("warning", result["results"][0])
+        self.assertFalse((self.directory / "album/batch").exists())
+        self.assertTrue((self.directory / "album").is_dir())
+
+    async def test_batch_file_delete_cleans_directory_after_last_original(self):
+        ids = [await self.image(name, subfolder="batch") for name in ("a.png", "b.png")]
+        result = await self.service.delete_many(ids, "file")
+        self.assertEqual((result["deleted_count"], result["file_deleted_count"]), (2, 2))
+        self.assertTrue(all("warning" not in item for item in result["results"]))
+        self.assertFalse((self.directory / "batch").exists())
+
+    async def test_remaining_file_or_empty_subdirectory_preserves_directory(self):
+        for entry in ("file", "directory"):
+            with self.subTest(entry=entry):
+                image_id = await self.image(subfolder=entry)
+                other = self.directory / entry / ".keep"
+                if entry == "file":
+                    other.write_bytes(b"keep")
+                    if os.name == "nt":
+                        subprocess.run(["attrib.exe", "+h", str(other)], check=True, capture_output=True)
+                        self.assertTrue(other.stat().st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN)
+                else:
+                    other.mkdir()
+                result = await self.service.delete(image_id, "file")
+                self.assertTrue(result["results"][0]["record_deleted"])
+                self.assertNotIn("warning", result["results"][0])
+                self.assertTrue(other.exists())
+
+    async def test_file_delete_keeps_each_comfy_image_root_when_empty(self):
+        for file_type in ("output", "input", "temp"):
+            with self.subTest(file_type=file_type):
+                image_id = await self.image(file_type=file_type)
+                result = await self.service.delete(image_id, "file")
+                self.assertTrue(result["results"][0]["file_deleted"])
+                self.assertNotIn("warning", result["results"][0])
+                self.assertEqual(list(self.image_roots[file_type].iterdir()), [])
+
+    async def test_file_delete_keeps_other_configured_root_nested_in_output(self):
+        self.image_roots["input"] = self.directory / "custom-input"
+        image_id = await self.image(subfolder="custom-input")
+        result = await self.service.delete(image_id, "file")
+        self.assertTrue(result["results"][0]["file_deleted"])
+        self.assertNotIn("warning", result["results"][0])
+        self.assertEqual(list(self.image_roots["input"].iterdir()), [])
+
+    async def test_only_successful_file_removal_triggers_directory_cleanup(self):
+        missing = await self.image(create=False, subfolder="missing")
+        record_only = await self.image(create=False, subfolder="record")
+        shared = await self.image(subfolder="shared")
+        other = await self.image(subfolder="shared")
+        with mock.patch.object(Path, "rmdir", autospec=True) as cleanup:
+            missing_result = await self.service.delete(missing, "file")
+            record_result = await self.service.delete(record_only, "record")
+            shared_result = await self.service.delete(shared, "file")
+            cleanup.assert_not_called()
+        self.assertTrue(missing_result["results"][0]["file_missing"])
+        self.assertTrue(record_result["results"][0]["record_deleted"])
+        self.assertEqual(shared_result["results"][0]["shared_ids"], [other])
+        self.assertTrue((self.directory / "missing").is_dir())
+        self.assertTrue((self.directory / "record").is_dir())
+        self.assertTrue((self.directory / "shared/image.png").is_file())
+
+    async def test_batch_keeps_both_cleanup_warnings_and_continues(self):
+        image_id = await self.image(subfolder="locked")
+        later = await self.image(subfolder="later")
+        self.thumbnails.discard.side_effect = [OSError("thumbnail locked"), None]
+        original_rmdir = Path.rmdir
+
+        def rmdir(path):
+            if path == self.directory / "locked":
+                raise PermissionError("directory locked")
+            return original_rmdir(path)
+
+        with mock.patch.object(Path, "rmdir", autospec=True, side_effect=rmdir):
+            result = await self.service.delete_many([image_id, later], "file")
+        self.assertEqual((result["success_count"], result["failed_count"], result["file_deleted_count"]), (2, 0, 2))
+        warning = result["results"][0]["warning"]
+        self.assertRegex(warning, "目录|文件夹")
+        self.assertIn("缩略图", warning)
+        self.assertNotIn("warning", result["results"][1])
+        self.assertEqual((await self.store.list_images())["total"], 0)
+        self.assertEqual(list((self.directory / "locked").iterdir()), [])
+        self.assertFalse((self.directory / "later").exists())
 
     async def test_invalid_id_or_mode_has_no_effect(self):
         image_id = await self.image()
@@ -287,13 +388,15 @@ class ArtworkDeletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.store.get_image(two))["id"], two)
 
     async def test_commit_failure_reports_unlinked_file_and_record_retry_succeeds(self):
-        one, two = await self.image("first.png"), await self.image("untouched.png")
+        one = await self.image("first.png", subfolder="first")
+        two = await self.image("untouched.png")
         await self.store._call(setattr, self.store.connection, "fail_commit", True)
         result = await self.service.delete(one, "file")
         failed = result["results"][0]
         self.assertEqual(failed["code"], "database_error")
         self.assertTrue(failed["file_deleted"])
         self.assertFalse(failed["record_deleted"])
+        self.assertEqual(list((self.directory / "first").iterdir()), [])
         self.assertEqual(result["file_deleted_count"], 1)
         self.assertEqual(await self.memberships(one), ["default"])
         self.assertEqual((await self.store.get_image(two))["id"], two)

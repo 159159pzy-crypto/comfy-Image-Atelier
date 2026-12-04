@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 from pathlib import Path
@@ -48,6 +49,29 @@ def deletion_image_path(directory: Path, record: dict[str, Any]) -> Path:
 def _result(image_id: int, **values: Any) -> dict[str, Any]:
     return {"id": image_id, "record_deleted": False, "file_deleted": False,
             "file_missing": False, "code": "", "error": "", **values}
+
+
+def _remove_empty_image_folder(folder: Path, stats: dict[str, Any], file_type: str) -> str | None:
+    try:
+        root = Path(image_location.comfy_image_directory(stats, file_type)).resolve(strict=True)
+        if folder == root:
+            return None
+        if root not in folder.parents or folder.resolve(strict=True) != folder:
+            return "原图目录路径已变化，已跳过空文件夹清理"
+        # Custom input, output and temp roots may be nested inside one another.
+        for other_type in image_location._FILE_TYPES - {file_type}:
+            other_root = image_location.comfy_image_directory(stats, other_type)
+            if folder == Path(other_root).resolve():
+                return None
+        folder.rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            return "原图和记录已删除，文件夹清理失败，请检查文件夹占用或权限"
+    except (ImageLocationError, RuntimeError, ValueError):
+        return "无法核实原图目录路径，已跳过空文件夹清理"
+    return None
 
 
 class ArtworkDeletionService:
@@ -101,7 +125,8 @@ class ArtworkDeletionService:
             try:
                 await self.thumbnails.discard(result["id"])
             except Exception:
-                result["warning"] = "记录已删除，缩略图缓存清理失败，将在后续维护时重试"
+                warning = "记录已删除，缩略图缓存清理失败，将在后续维护时重试"
+                result["warning"] = f"{result['warning']}。{warning}" if result.get("warning") else warning
 
     async def _run(self, image_id: int, mode: str, stats: dict[str, Any], comfy_url: str) -> dict[str, Any]:
         async with self._lock:
@@ -220,8 +245,6 @@ class ArtworkDeletionService:
             except FileNotFoundError:
                 missing_file = True
             connection.commit()
-            return _result(image_id, record_deleted=True, file_deleted=deleted_file,
-                           file_missing=missing_file, code="deleted")
         except ImageLocationError as error:
             self._rollback()
             return _result(image_id, code=error.code, error=str(error))
@@ -233,3 +256,11 @@ class ArtworkDeletionService:
         except OSError:
             self._rollback()
             return _result(image_id, code="image_delete_failed", error="无法删除原文件，请检查文件占用或目录权限")
+
+        result = _result(image_id, record_deleted=True, file_deleted=deleted_file,
+                         file_missing=missing_file, code="deleted")
+        if deleted_file:
+            warning = _remove_empty_image_folder(confirmed.parent, stats, record.get("file_type") or "output")
+            if warning:
+                result["warning"] = warning
+        return result
