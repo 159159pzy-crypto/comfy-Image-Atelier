@@ -22,7 +22,7 @@ from .http_security import strict_json_loads
 from .lora_triggers import normalize_trigger_words
 from .model_profiles import MODEL_PROFILE_IDS
 from .persistence import StorageProtection
-from .resource_classification import _absolute_path, _path_key, classify_base_model
+from .resource_classification import _absolute_path, _path_key, _trigger_words, classify_base_model
 from .workflow import MAX_LORA_STRENGTH, MIN_LORA_STRENGTH, WorkflowError, normalize_lora_path
 
 
@@ -197,8 +197,10 @@ class LoraLibraryStore(StorageProtection):
 
 
 class LoraLibraryService:
-    def __init__(self, client: Any, store: LoraLibraryStore, trigger_store: Any, catalog: Any):
+    def __init__(self, client: Any, store: LoraLibraryStore, trigger_store: Any, catalog: Any, usage_store: Any = None):
         self.client, self.store, self.trigger_store, self.catalog = client, store, trigger_store, catalog
+        self.usage_store = usage_store
+        self._raw_classifications = self._usage_entries = self._classified = None
         self.jobs: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._item_locks: dict[str, asyncio.Lock] = {}
@@ -235,7 +237,8 @@ class LoraLibraryService:
         for collection in ("manager_items", "items"):
             for item in self._inventory_snapshot.get(collection, []):
                 if item.get("file_path") and _path_key(_absolute_path(item["file_path"])) == identity:
-                    item.update(copy.deepcopy(updates))
+                    item.update({k: copy.deepcopy(v) for k, v in updates.items()
+                                 if k != "sha256" or not item.get("locally_inspected")})
         self._inventory_version += 1
         self._last_synced_at = datetime.now(timezone.utc).isoformat()
 
@@ -251,8 +254,42 @@ class LoraLibraryService:
                    if normalize_lora_path(item["filename"]).casefold() == identity]
         return float(matches[0].get("default_strength", 1)) if len(matches) == 1 else 1.0
 
-    async def available_bindings(self) -> dict[str, Any]:
-        return await self.client.resource_classifications("loras", refresh=True)
+    async def classifications(self, *, refresh: bool = False) -> dict[str, Any]:
+        raw = await self.client.resource_classifications("loras", refresh=refresh)
+        if self.usage_store is None:
+            return raw
+        # Both upstream snapshots and the usage map are replaced on update.
+        if raw is not self._raw_classifications or self._usage_entries is not self.usage_store.entries:
+            await self.usage_store.upgrade_fingerprints(raw.get("items", []), kind="loras")
+            self._classified = self.usage_store.classify_loras(raw)
+            self._raw_classifications, self._usage_entries = raw, self.usage_store.entries
+        return self._classified
+
+    async def available_bindings(self, expected=()) -> dict[str, Any]:
+        inventory = await self.classifications(refresh=True)
+        required = {normalize_lora_path(row["filename"]).casefold() for row in expected if row.get("sha256")}
+        if not required:
+            return inventory
+        items = []
+        for row in inventory["items"]:
+            if normalize_lora_path(row.get("filename") or row["name"]).casefold() in required:
+                row = await self._with_digest(row, required=False)
+            items.append(row)
+        return {**inventory, "items": items}
+
+    async def _with_digest(self, item: dict[str, Any], *, required: bool = True) -> dict[str, Any]:
+        if (item.get("locally_inspected") and item.get("fingerprint")
+                and item.get("classification_status") == "recognized" and not item.get("sha256")):
+            try:
+                digest = await self.client.lora_digest(item["filename"], item["fingerprint"])
+            except ComfyError as error:
+                if required:
+                    raise
+                # Each binding can be diagnosed independently. Frozen history
+                # requires an actual digest, an optional character binding can skip it.
+                return {**item, "digest_error": str(error)}
+            return {**item, "sha256": digest}
+        return item
 
     async def _inventory_index(self, *, refresh: bool = False, allow_cached: bool = False,
                                use_snapshot: bool = False) -> dict[str, dict[str, Any]]:
@@ -262,7 +299,7 @@ class LoraLibraryService:
         # TTL. Previews and metadata writes may reuse known paths; writes validate
         # the target separately before saving.
         try:
-            inventory = await self.client.resource_classifications("loras", refresh=refresh)
+            inventory = await self.classifications(refresh=refresh)
         except ComfyError as error:
             self._offline_error = str(error)
             if not allow_cached or self._inventory_snapshot is None:
@@ -299,6 +336,10 @@ class LoraLibraryService:
                           "preview_url": item.get("preview"), "civitai": {"trainedWords": item.get("trigger_words", [])}}
                          for item in classifications if item.get("file_path")]
         unique_raw = {_path_key(_absolute_path(item["file_path"])): item for item in raw_items}
+        for file in inventory.get("local_files", []):
+            if file.get("file_path"):
+                path = _absolute_path(file["file_path"])
+                unique_raw.setdefault(_path_key(path), {"file_path": path, "filename": file["name"]})
         saved = self.store.data["resources"]
         classified_by_path: dict[str, list[dict[str, Any]]] = defaultdict(list)
         ambiguous_by_relative: dict[str, dict[str, Any]] = {}
@@ -336,8 +377,8 @@ class LoraLibraryService:
             saved_matches = saved_by_path.get(path_key, [])
             resource_id = saved_matches[0][0] if len(saved_matches) == 1 else "lora_" + hashlib.sha256(path_key.encode()).hexdigest()[:24]
             local = saved.get(resource_id, {})
-            words = (raw.get("civitai") or {}).get("trainedWords", [])
-            words, overridden = self.trigger_store.effective(filename, words, profile if profile in MODEL_PROFILE_IDS else "anima")
+            source_words = match.get("trigger_words", []) if match else _trigger_words(raw)
+            words, overridden = self.trigger_store.effective(filename, source_words, profile if profile in MODEL_PROFILE_IDS else "anima")
             preview = str(raw.get("preview_url") or "")
             result.append({"id": resource_id, "name": normalize_lora_path(filename), "filename": filename,
                            "normalized_path": normalize_lora_path(filename), "file_path": path, "root": root,
@@ -346,16 +387,28 @@ class LoraLibraryService:
                            "base_model": str(raw.get("base_model") or "Unknown"), "model_profile": profile,
                            "classification_status": status, "classification_reason": reason,
                            "sha256": sha, "favorite": raw.get("favorite") is True,
-                           "tags": [x for x in raw.get("tags", []) if isinstance(x, str)], "notes": str(raw.get("notes") or ""),
+                           "tags": [x for x in raw["tags"] if isinstance(x, str)] if isinstance(raw.get("tags"), list) else [],
+                           "notes": str(raw.get("notes") or ""),
                            "size": raw.get("file_size") or 0, "modified": raw.get("modified") or 0,
                            "usage_count": raw.get("usage_count") or 0, "has_preview": bool(preview),
                            "preview": f"/api/lora-library/items/{resource_id}/preview" if preview else "", "_preview": preview,
                            "preview_nsfw_level": raw.get("preview_nsfw_level", 0),
-                           "trigger_words": words, "source_trigger_words": (raw.get("civitai") or {}).get("trainedWords", []),
-                           "trigger_override": overridden, "trigger_metadata_available": True,
+                           "trigger_words": words, "source_trigger_words": source_words,
+                           "trigger_override": overridden, "trigger_metadata_available": overridden or (match or {}).get("trigger_metadata_available", True),
                            "default_strength": local.get("default_strength", 1.0), "groupIds": list(local.get("groupIds", [])),
                            "configured": resource_id in saved,
                            "bindings": copy.deepcopy(bindings_by_resource.get(resource_id, []))})
+            if match:
+                result[-1].update({key: match[key] for key in (
+                    "kind", "source", "status", "can_assign", "automatic_source", "automatic_status", "automatic_reason", "manual_fingerprint",
+                    "classification_source", "architecture", "automatic_roles", "manual_roles", "assignable_roles",
+                    "evidence", "roles", "compatible_roles", "incompatible_roles", "fingerprint", "legacy_fingerprint", "locally_inspected", "manager_indexed",
+                    "metadata_source", "declared_base_model", "manager_base_model", "warnings") if key in match})
+                if match.get("locally_inspected"):
+                    result[-1].update({key: match[key] for key in (
+                        "display_name", "base_model", "sha256", "size", "modified", "favorite", "tags", "notes")})
+                    if not match.get("preview"):
+                        result[-1].update(preview="", _preview="", has_preview=False)
         return result
 
     def _current_item(self, item: dict[str, Any], model_profile: str) -> dict[str, Any]:
@@ -506,9 +559,11 @@ class LoraLibraryService:
             # edits and read/modify/write tag merges need a separate current read.
             if not updates or "tags" in values and merge_mode != "replace":
                 metadata_reader = getattr(self.client, "lora_metadata", None)
-                if callable(metadata_reader):
+                if callable(metadata_reader) and item.get("manager_indexed", True):
                     current = await metadata_reader(item["file_path"], sha256=item["sha256"])
                     verified = self._editable_metadata(current)
+                    if item.get("locally_inspected"):
+                        verified.pop("sha256", None)
                     item.update(verified)
                     self._cache_verified_metadata(item["file_path"], verified)
                 else:
@@ -527,12 +582,16 @@ class LoraLibraryService:
             if "default_strength" in values:
                 local_values["default_strength"] = _strength(values["default_strength"])
             if updates:
+                if item.get("manager_indexed") is False:
+                    raise WorkflowError("此文件尚无可写的 LoRA Manager 资料，无法保存星标、标签或备注")
                 try:
                     current = await self.client.update_lora_metadata(item["file_path"], updates)
                 except ComfyMetadataPendingError as error:
                     self._pending_local[resource_id] = {"item": copy.deepcopy(item), "values": local_values, "metadata": updates}
                     raise LoraLibraryPartialError(resource_id, error, readback_pending=True) from error
                 verified = self._editable_metadata(current)
+                if item.get("locally_inspected"):
+                    verified.pop("sha256", None)
                 item.update(verified)
                 self._cache_verified_metadata(item["file_path"], verified)
             if not {"groupIds", "default_strength"}.intersection(values):
@@ -625,10 +684,14 @@ class LoraLibraryService:
             for lora in binding["loras"]:
                 item = inventory.get(lora["id"])
                 if item:
-                    changed = bool(lora.get("sha256") and lora["sha256"] != item["sha256"])
-                    if not changed:
+                    if lora.get("sha256") and not item.get("offline"):
+                        item = await self._with_digest(item, required=False)
+                        inventory[lora["id"]] = item
+                    unverified = bool(lora.get("sha256") and not item["sha256"])
+                    changed = bool(lora.get("sha256") and item["sha256"] and lora["sha256"] != item["sha256"])
+                    if not changed and not unverified:
                         lora["trigger_words"] = item["trigger_words"]
-                    lora["status"] = "changed" if changed else item["classification_status"]
+                    lora["status"] = "unverified" if unverified else "changed" if changed else item["classification_status"]
                     lora["model_profile"] = item["model_profile"]
                 else:
                     lora["status"] = "missing"
@@ -663,6 +726,8 @@ class LoraLibraryService:
                     raise WorkflowError("人物绑定不能包含重复 LoRA")
                 seen.add(resource_id)
                 valid = item is not None and item["classification_status"] == "recognized" and item["model_profile"] == "anima"
+                if valid:
+                    item = await self._with_digest(item, required=rebind or saved_lora is None)
                 changed = bool(saved_lora and item and saved_lora.get("sha256") and saved_lora["sha256"] != item["sha256"])
                 if rebind and not valid:
                     raise WorkflowError("重新绑定需要当前有效且已明确分类的 Anima LoRA")
@@ -714,6 +779,11 @@ class LoraLibraryService:
             incoming.append(copy.deepcopy(value))
         async with self._binding_lock:
             inventory = {item["id"]: item for item in await self.inventory(refresh=True)}
+            existing = {row["id"] for row in self.store.data["bindings"].get(character_id, {}).get("loras", [])}
+            for value in incoming:
+                key = value["id"]
+                if key not in existing and key in inventory:
+                    inventory[key] = await self._with_digest(inventory[key])
 
             def edit(data: dict[str, Any]) -> dict[str, Any]:
                 character = self.character(character_id)

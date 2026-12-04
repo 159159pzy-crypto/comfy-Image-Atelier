@@ -317,7 +317,7 @@
       if (oldFocus && focused !== document.activeElement) ui.loraCatalog.querySelector(`[data-lm-card="${CSS.escape(oldFocus)}"] ${focusKind}`)?.focus({ preventScroll: true });
     }
     ui.loraCatalogEmpty.hidden = state.loading || state.items.length > 0;
-    ui.lmEmptyMessage.textContent = state.offline?"这个视图暂无已保存的缓存。恢复连接后刷新，或返回之前浏览过的视图。":state.error || (state.q || state.folder || state.collection || state.tag.length ? "试试其他关键词，或清除筛选。" : "确认 LoRA Manager 已连接，并将 LoRA 放入 ComfyUI 的模型目录。" );
+    ui.lmEmptyMessage.textContent = state.offline?"这个视图暂无已保存的缓存。恢复连接后刷新，或返回之前浏览过的视图。":state.error || (state.q || state.folder || state.collection || state.tag.length ? "试试其他关键词，或清除筛选。" : "可切换到全部档案检查用途，或在 ComfyUI 的 LoRA 目录添加文件后刷新。" );
     ui.loraCatalogEmpty.querySelector("h3").textContent=state.offline?"暂时无法读取资料库":"这里还没有 LoRA";
     renderSelection(); renderSidebar(); renderTagOptions();
     ui.lmNewGroup.disabled=!writable();ui.lmGroupForm.querySelector('[type="submit"]').disabled=!writable();ui.lmGroupDelete.disabled=!writable();ui.lmGroupDeleteCommit.disabled=!writable();
@@ -368,6 +368,7 @@
     const saving=currentState().pendingMutations.has(identity(item))||mutationBusy.has(identity(item));
     star.classList.toggle("is-favorite",!!item.favorite);star.classList.toggle("is-saving",saving);star.setAttribute("aria-pressed",String(!!item.favorite));star.setAttribute("aria-busy",String(saving));star.setAttribute("aria-label",`${saving?"正在保存收藏":item.pending_local?"收藏状态待确认":item.favorite?"取消收藏":"收藏"} ${title(item)}`);star.disabled=!writable()||saving||!!item.pending_local;
     add.classList.toggle("is-configured",added);add.setAttribute("aria-label",`${added?"移出当前配置":"加入当前配置"} ${title(item)}`);add.title=added?"移出当前配置":allowed?"加入当前配置":"与当前模型不兼容";
+    if(item.manager_indexed===false){star.disabled=true;star.title="星标需要 LoRA Manager 收录此文件";}
     if(add.dataset.added!==String(added)){add.innerHTML=added?icons.minus:icons.plus;add.dataset.added=String(added);}
     add.disabled=!added&&(!allowed||!writable());
     card.querySelector(".lm-card-copy small").textContent=!allowed?`${modelLabelForProfile(item.model_profile)} · 当前不可启用`:item.folder||item.base_model||"根目录";
@@ -625,26 +626,58 @@
     const id=identity(item),added=configured(item),saving=currentState().pendingMutations.has(id)||mutationBusy.has(id);
     return `<div class="lm-detail-quick"><button class="button ${added?"ghost":"primary"} compact" type="button" data-lm-add="${escape(id)}" ${added||usable(item)&&writable()?"":"disabled"}>${added?"移出当前配置":"加入当前配置"}</button><button class="button ghost compact${saving?" is-saving":""}" type="button" data-lm-star="${escape(id)}" aria-pressed="${!!item.favorite}" aria-busy="${saving}" ${writable()&&!saving&&!item.pending_local?"":"disabled"}>${saving?"保存中…":item.pending_local?"待确认":item.favorite?"已收藏":"收藏"}</button></div>`;
   }
+  async function saveDetailUsage(item, roles, row) {
+    if (!requireWritable()) return;
+    const epoch = detailEpoch;
+    const controls = [...row.querySelectorAll("select,button")];
+    const disabled = controls.map(control => control.disabled);
+    controls.forEach(control => { control.disabled = true; });
+    try {
+      const body = { kind: "loras", name: item.name };
+      if (roles !== null) Object.assign(body, { roles, fingerprint: item.fingerprint });
+      else if (item.manual_fingerprint) body.fingerprint = item.manual_fingerprint;
+      await host.request("/api/resource-usages", { method: roles === null ? "DELETE" : "PUT", body: JSON.stringify(body) });
+      controller.invalidate();
+      await Promise.all([controller.load({refresh:true}), host.onInventoryChanged?.()]);
+      if (epoch === detailEpoch) await refreshDetail();
+      notify(roles === null ? "已恢复自动识别" : "LoRA 用途已保存");
+    } catch (error) {
+      if (epoch === detailEpoch) notice(error.message);
+    } finally {
+      controls.forEach((control, index) => { control.disabled = disabled[index]; });
+    }
+  }
   function renderDetail(item,{focus=captureDetailFocus()}={}) {
     const id=identity(item),draft=detailDraft(item),preview=safeImage(item.preview),groups=currentState().groups;
     if(detailEditing){
-      ui.lmDetailBody.innerHTML=`<div class="lm-detail-heading"><div><span class="lm-muted">编辑资料</span><h3>${escape(title(item))}</h3></div></div><form id="lmMetadataForm" class="lm-detail-editor"><label class="field"><span>标签</span><input name="tags" value="${escape(draft.tags)}" placeholder="用逗号分隔"></label><label class="field"><span>备注</span><textarea name="notes" rows="3" placeholder="场景、搭配或使用心得">${escape(draft.notes)}</textarea></label><label class="field"><span>默认权重</span><input name="strength" type="number" min="-100" max="100" step="0.05" value="${escape(draft.strength)}" required><small class="lm-muted">仅用于之后添加，不改变现有配置和绑定。</small></label><fieldset class="lm-read-section"><legend>收藏分组</legend><div class="lm-read-tags">${groups.length?groupChecks(groups,draft.groups):'<span class="lm-muted">暂无分组，可在左侧创建。</span>'}</div></fieldset><label class="field"><span>自动触发词</span><textarea name="triggers" rows="4" placeholder="每行一个触发词">${escape(draft.triggers)}</textarea><small class="lm-muted">留空并保存会禁用自动触发词。</small></label><button id="lmRestoreTriggers" class="lm-text-button" type="button" ${item.trigger_override?"":"disabled"}>${restoreTriggerDraft?"保存时恢复插件原值":"恢复插件原值"}</button><p id="lmMetadataError" class="field-error" role="alert" hidden></p><div class="lm-edit-footer"><button id="lmCancelEdit" class="button ghost compact" type="button">取消</button><button class="button primary compact" type="submit">保存</button></div></form>`;
+      ui.lmDetailBody.innerHTML=`<div class="lm-detail-heading"><div><span class="lm-muted">编辑资料</span><h3>${escape(title(item))}</h3></div></div><form id="lmMetadataForm" class="lm-detail-editor"><label class="field"><span>标签</span><input name="tags" value="${escape(draft.tags)}" placeholder="用逗号分隔"></label><label class="field"><span>备注</span><textarea name="notes" rows="3" placeholder="场景、搭配或使用心得">${escape(draft.notes)}</textarea></label><label class="field"><span>默认权重</span><input name="strength" type="number" min="-100" max="100" step="0.05" value="${escape(draft.strength)}" required><small class="lm-muted">仅用于之后添加，不改变现有配置和绑定。</small></label><fieldset class="lm-read-section"><legend>收藏分组</legend><div class="lm-read-tags">${groups.length?groupChecks(groups,draft.groups):'<span class="lm-muted">暂无分组，可在左侧创建。</span>'}</div></fieldset><label class="field"><span>自动触发词</span><textarea name="triggers" rows="4" placeholder="每行一个触发词">${escape(draft.triggers)}</textarea><small class="lm-muted">留空并保存会禁用自动触发词。</small></label><button id="lmRestoreTriggers" class="lm-text-button" type="button" ${item.trigger_override?"":"disabled"}>${restoreTriggerDraft?"保存时恢复原始触发词":"恢复原始触发词"}</button><p id="lmMetadataError" class="field-error" role="alert" hidden></p><div class="lm-edit-footer"><button id="lmCancelEdit" class="button ghost compact" type="button">取消</button><button class="button primary compact" type="submit">保存</button></div></form>`;
       ui.lmDetailBody.querySelector("#lmMetadataForm").addEventListener("submit",event=>{event.preventDefault();void saveDetail();});
       ui.lmDetailBody.querySelector("#lmCancelEdit").onclick=()=>{detailDrafts.delete(id);restoreTriggerDraft=false;detailEditing=false;renderDetail(item);ui.lmDetailBody.querySelector("#lmEditDetail")?.focus({preventScroll:true});};
-      ui.lmDetailBody.querySelector("#lmRestoreTriggers").onclick=event=>{restoreTriggerDraft=!restoreTriggerDraft;event.currentTarget.textContent=restoreTriggerDraft?"保存时恢复插件原值 · 取消恢复":"恢复插件原值";event.currentTarget.setAttribute("aria-pressed",String(restoreTriggerDraft));};
+      ui.lmDetailBody.querySelector("#lmRestoreTriggers").onclick=event=>{restoreTriggerDraft=!restoreTriggerDraft;event.currentTarget.textContent=restoreTriggerDraft?"保存时恢复原始触发词 · 取消恢复":"恢复原始触发词";event.currentTarget.setAttribute("aria-pressed",String(restoreTriggerDraft));};
     }else{
       const size=Number(item.size||0),modified=Number(item.modified||0),date=modified?new Date(modified<1e12?modified*1000:modified):null;
       ui.lmDetailBody.innerHTML=`<div class="lm-detail-overview"><button class="lm-detail-preview" type="button" ${preview?"":"disabled"} aria-label="放大预览">${preview?`<img src="${escape(preview)}" alt="${escape(title(item))}">`:icons.folder}</button><div class="lm-detail-heading"><h3 id="lmDetailTitle">${escape(title(item))}</h3><button id="lmEditDetail" class="button ghost compact" type="button" ${writable()&&!item.pending_local?"":"disabled"}>编辑</button></div><p class="lm-detail-path" title="${escape(item.filename)}">${escape(item.filename||item.normalized_path)}</p>${detailQuickActions(item)}${!usable(item)?'<p class="lm-muted">当前模型不可启用，仍可查看和整理。</p>':""}<section class="lm-read-section"><h4>标签</h4><div class="lm-read-tags">${(item.tags||[]).length?item.tags.map(tag=>`<span class="lm-read-tag">${escape(tag)}</span>`).join(""):'<span class="lm-muted">暂无标签</span>'}</div></section><section class="lm-read-section"><h4>备注</h4><p class="lm-read-value">${escape(item.notes||"暂无备注")}</p></section><section class="lm-read-section"><h4>默认权重</h4><p class="lm-read-value">${Number(item.default_strength??1)} <small class="lm-muted">用于之后添加</small></p></section><section class="lm-read-section"><h4>自动触发词${item.trigger_override?'<small class="lm-muted"> · 已自定义</small>':""}</h4><p class="lm-read-value">${escape((item.trigger_words||[]).join(", ")||"不自动添加触发词")}</p></section><section class="lm-read-section"><h4>收藏分组</h4><div class="lm-read-tags">${(item.groupIds||[]).length?(item.groupIds||[]).map(groupId=>`<span class="lm-read-tag">${escape(groupPath(groups.find(group=>group.id===groupId)||{name:"分组"},groups))}</span>`).join(""):'<span class="lm-muted">未分组</span>'}</div></section><section class="lm-read-section"><div class="lm-detail-heading"><h4>人物绑定</h4><button id="lmBindFromDetail" class="button ghost compact" type="button" ${item.model_profile==="anima"&&writable()?"":"disabled"}>选择人物</button></div><div class="lm-read-tags">${(item.bindings||[]).map(binding=>`<button class="lm-filter-chip" type="button" data-lm-bound-character="${escape(binding.character_id)}">${escape(binding.name||binding.character_id)}${binding.enabled===false?" · 已停用":""}</button>`).join("")||'<span class="lm-muted">尚未绑定人物</span>'}</div><p class="lm-muted">${item.model_profile==="anima"?"抽中人物时自动启用，绑定可独立调整。":"人物池绑定适用于 Anima。"}</p></section><details class="lm-resource-info"><summary>模型信息</summary><dl><dt>基础模型</dt><dd>${escape(item.base_model||"未识别")}</dd><dt>文件大小</dt><dd>${size?`${(size/1048576).toLocaleString(undefined,{maximumFractionDigits:1})} MB`:"未知"}</dd><dt>修改时间</dt><dd>${date&&!Number.isNaN(date.valueOf())?escape(date.toLocaleString()):"未知"}</dd><dt>根目录</dt><dd>${escape(item.root||"—")}</dd><dt>使用次数</dt><dd>${Number(item.usage_count||0)}</dd></dl></details></div>`;
       ui.lmDetailBody.querySelector("#lmEditDetail").disabled=!writable()||!!item.pending_local||mutationBusy.has(id)||currentState().pendingMutations.has(id);
       ui.lmDetailBody.querySelector("#lmEditDetail").onclick=()=>{detailEditing=true;renderDetail(detailItem);ui.lmDetailBody.querySelector('[name="tags"]')?.focus({preventScroll:true});};
       ui.lmDetailBody.querySelector("#lmBindFromDetail").onclick=()=>void openBinding({lora:detailItem});
+      if (item.kind === "loras" && typeof renderResourceUsageItem === "function") {
+        const info = ui.lmDetailBody.querySelector(".lm-resource-info");
+        info.before(renderResourceUsageItem(item, saveDetailUsage));
+      }
+      if (item.manager_indexed === false) ui.lmDetailBody.querySelector("[data-lm-star]").disabled = true;
       ui.lmDetailBody.querySelector(".lm-detail-preview").onclick=()=>{if(preview)openPreview(preview,title(item));};
     }
     if(item.pending_local){
       ui.lmDetailBody.insertAdjacentHTML("afterbegin",`<section class="lm-inline-confirm"><p>插件资料已保存，整理状态尚待确认。</p><button class="button primary compact" type="button" data-lm-retry-local="${escape(id)}">确认并完成整理</button><button class="lm-text-button" type="button" data-lm-discard-local="${escape(id)}">放弃本地修改</button></section>`);
       ui.lmDetailBody.querySelector('#lmMetadataForm [type="submit"]')?.setAttribute("disabled","");
     }
+    if(detailEditing && item.manager_indexed===false) disableManagerFields();
     ui.lmDetail.dataset.readonly=String(!writable());if(!writable())applyDetailReadonly();restoreDetailFocus(focus);
+  }
+  function disableManagerFields(){
+    ui.lmDetailBody.querySelectorAll('[name="tags"],[name="notes"],[name="groups"]').forEach(control=>{
+      control.disabled=true; control.title="需要 LoRA Manager 收录此文件";
+    });
   }
   function openPreview(src,label){
     if(!ui.lmPreviewDialog){const element=document.createElement("dialog");element.id="lmPreviewDialog";element.className="lm-preview-dialog";element.innerHTML='<button class="icon-button dark" type="button" aria-label="关闭预览">×</button><img>';document.body.append(element);element.querySelector("button").onclick=()=>dialog(element,false);ui.lmPreviewDialog=element;}
@@ -665,6 +698,7 @@
     for(const key of ["tags","notes","strength","triggers"]){const control=form.elements[key];if(control&&control.value!==String(draft[key]))control.value=draft[key];}
     form.querySelectorAll('[name="groups"]').forEach(input=>input.checked=draft.groups.includes(input.value));
     form.querySelectorAll("input,textarea,button").forEach(input=>input.disabled=!writable()||detailSaving);
+    if(saved.manager_indexed===false)disableManagerFields();
     const restore=form.querySelector("#lmRestoreTriggers");if(restore)restore.disabled=!saved.trigger_override||!writable()||detailSaving;
     if(saved.pending_local)form.querySelector('[type="submit"]').disabled=true;
     if(writable())ui.lmDetailBody.querySelector(".lm-readonly-detail")?.remove();else applyDetailReadonly();

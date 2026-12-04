@@ -1,6 +1,6 @@
 import unittest
 
-from anima_webui.resource_classification import classify_base_model, classify_resources
+from anima_webui.resource_classification import classify_base_model, classify_resources, merge_inspected_loras
 
 
 class BaseModelClassificationTests(unittest.TestCase):
@@ -9,6 +9,7 @@ class BaseModelClassificationTests(unittest.TestCase):
             (" Anima ", "anima"), ("ANIMA", "anima"),
             ("Krea 2", "krea2"), ("krea-2", "krea2"),
             ("KREA_2_TURBO", "krea2"), ("Krea2Turbo", "krea2"),
+            ("krea/Krea-2-Turbo", "krea2"),
         ):
             with self.subTest(value=value):
                 self.assertEqual(classify_base_model(value), (expected, "recognized", ""))
@@ -21,6 +22,16 @@ class BaseModelClassificationTests(unittest.TestCase):
         for value in ("Pony", "Flux.1 Krea", "Krea", "AnimaMix", "Anima v1", "krea2-base", "Other"):
             with self.subTest(value=value):
                 self.assertEqual(classify_base_model(value)[:2], (None, "unsupported"))
+
+    def test_manager_cannot_assign_a_role_with_conflicting_local_dimensions(self):
+        local = {"name": "artist.safetensors", "file_path": "/loras/artist.safetensors", "root": "/loras",
+                 "classification_status": "unknown", "incompatible_roles": ["krea2.lora"]}
+        manager = {"file_path": local["file_path"], "base_model": "Krea 2"}
+        rows, _ = merge_inspected_loras([local["name"]], [local], [manager], ["/loras"])
+        self.assertIsNone(rows[0]["model_profile"])
+        self.assertEqual(rows[0]["classification_status"], "unknown")
+        self.assertIn("张量维度冲突", rows[0]["classification_reason"])
+        self.assertTrue(rows[0]["manager_indexed"])
 
 
 class ResourcePathClassificationTests(unittest.TestCase):

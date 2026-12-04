@@ -93,6 +93,8 @@ class MetadataClient(ComfyClient):
             return {"LoraLoader": {"input": {"required": {"lora_name": [[row["file_path"].split("/loras/")[1] for row in self.rows]]}}}}
         if path == "/api/lm/loras/roots":
             return {"success": True, "roots": ["F:/loras"]}
+        if path == "/anima/resources/inspect":
+            raise ComfyError("fixture has no resource inspector")
         if path.startswith("/api/lm/loras/list?"):
             if self.readback_error and self.posts:
                 raise ComfyError("fixture readback offline")

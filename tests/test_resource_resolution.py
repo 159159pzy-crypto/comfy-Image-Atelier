@@ -73,7 +73,8 @@ def test_renamed_models_are_identified_from_headers(tmp_path, kind, tensors, rol
     item = inspect_file(kind, path.name, path)
     assert item["roles"] == roles
     assert item["status"] == "recognized"
-    assert item["fingerprint"].startswith("v1:")
+    assert item["fingerprint"].startswith("v2:")
+    assert item["legacy_fingerprint"].startswith("v1:")
 
 
 def test_wrong_named_model_is_not_recognized_and_malformed_headers_are_bounded(tmp_path):
@@ -131,6 +132,130 @@ def test_catalog_uses_classification_not_canonical_names_and_accepts_upscale_loa
     assert next(row for row in result if row["name"].startswith("anima-base"))["status"] == "unknown"
     assert next(row for row in result if row["name"] == "renamed.safetensors")["roles"] == ["anima.model"]
     assert next(row for row in result if row["name"] == "custom.pth")["roles"] == ["upscale"]
+
+
+def test_manual_lora_compatibility_prefers_file_evidence_and_preserves_raw_inventory(tmp_path):
+    store = ResourceUsageStore(tmp_path / "roles.json")
+    raw = {"items": [{"name": "test.safetensors", "classification_status": "recognized", "model_profile": "anima",
+                      "classification_source": "lora-manager", "fingerprint": "v2:current", "legacy_fingerprint": "stat-v1:old"}]}
+    asyncio.run(store.set_usage("loras", "test.safetensors", ["krea2.lora"], "stat-v1:old"))
+    asyncio.run(store.upgrade_fingerprints(raw["items"], kind="loras"))
+    store = ResourceUsageStore(store.path)
+    item, = store.classify_loras(raw)["items"]
+    assert (item["model_profile"], item["automatic_roles"], item["manual_roles"]) == ("krea2", ["anima.lora"], ["krea2.lora"])
+    assert raw["items"][0]["model_profile"] == "anima"
+    structural = {**raw["items"][0], "structural_status": "recognized", "structural_roles": ["anima.lora"]}
+    item, = store.classify_loras({"items": [structural]})["items"]
+    assert item["assignable_roles"] == ["anima.lora"] and item["manual_roles"] is None
+    item, = store.classify_loras({"items": [{**structural, "structural_status": "invalid"}]})["items"]
+    assert not item["can_assign"] and item["model_profile"] is None and item["classification_status"] == "invalid"
+    raw["items"][0].update(fingerprint="v2:replacement")
+    asyncio.run(store.upgrade_fingerprints(raw["items"], kind="loras"))
+    assert store.classify_loras(raw)["items"][0]["manual_roles"] is None
+
+
+def test_flux2_vae_architecture_is_independent_of_moss_usage(tmp_path):
+    model = tmp_path / "renamed.safetensors"
+    tensors = {"bn.running_mean": [128], "bn.running_var": [128], "post_quant_conv.weight": [32, 32, 1, 1],
+               "decoder.conv_in.weight": [384, 32, 3, 3]}
+    write_model(model, tensors)
+    probe = inspect_file("vaes", model.name, model)
+    store = ResourceUsageStore(tmp_path / "usage.json")
+    asyncio.run(store.set_usage("vaes", model.name, [], probe["fingerprint"]))
+    row, = build_resource_catalog({"vaes": [model.name], "resource_inspection": {"items": [probe]}}, usage_store=store)
+    assert row["architecture"] == "flux2_vae" and row["automatic_roles"] == ["moss_image.vae"]
+    assert row["roles"] == [] and row["manual_roles"] == []
+    assert row["assignable_roles"] == ["moss_image.vae"] and row["evidence"]
+    tensors["post_quant_conv.weight"] = [16, 16, 1, 1]
+    write_model(model, tensors)
+    other = inspect_file("vaes", model.name, model)
+    assert other.get("architecture") != "flux2_vae" and "moss_image.vae" not in other["roles"]
+
+
+@pytest.mark.parametrize("kind,tensors,moss_role,other_role", [
+    ("models", {"layers.0.proj.qkv.weight": [6144, 2048], "text_embedder.blocks.0.qkv.weight": [9216, 3072],
+                "text_embedder.blocks.1.q_norm.weight": [128]}, "moss_image.base", "anima.model"),
+    ("clips", {"model.language_model.embed_tokens.weight": [248320, 3072], "model.language_model.layers.0.linear_attn.A_log": [32],
+               "model.language_model.layers.3.self_attn.q_norm.weight": [256]}, "moss_image.clip", "anima.clip"),
+])
+def test_mismatched_moss_dimensions_exclude_only_proven_roles(tmp_path, kind, tensors, moss_role, other_role):
+    file = tmp_path / "renamed.safetensors"
+    write_model(file, tensors)
+    probe = inspect_file(kind, file.name, file)
+    excluded = {"moss_image.model", "moss_image.base", "moss_image.sft"} if kind == "models" else {moss_role}
+    assert probe["status"] == "unknown" and set(probe["incompatible_roles"]) == excluded
+    assert any("expected" in reason for reason in probe["evidence"])
+    store = ResourceUsageStore(tmp_path / "roles.json")
+    asyncio.run(store.set_usage(kind, file.name, [moss_role], probe["fingerprint"]))
+    def catalog(row):
+        return build_resource_catalog({kind: [file.name], "resource_inspection": {"items": [row]}},
+                                      [{"name": file.name, "model_profile": "moss_image", "classification_status": "recognized"}], store)[0]
+    # Include an old use confirmation and an otherwise positive automatic label.
+    for tagged in (probe, {**probe, "roles": [moss_role], "status": "recognized"}):
+        row = catalog(tagged)
+        assert not row["roles"] and not row["automatic_roles"] and row["manual_roles"] is None
+        assert not excluded.intersection(row["assignable_roles"]) and other_role in row["assignable_roles"]
+        assert not row.get("variant_assignment_only")
+    write_model(file, dict([next(iter(tensors.items()))]))
+    sparse = inspect_file(kind, file.name, file)
+    assert sparse["status"] == "unknown" and sparse["incompatible_roles"] == []
+    assert moss_role in catalog(sparse)["assignable_roles"]
+
+
+def test_frozen_resources_accept_old_fingerprint_only_against_current_file():
+    from anima_webui.resource_resolution import changed_frozen_resources
+    old = {"field": "vae_name", "kind": "vaes", "name": "ae.safetensors", "fingerprint": "v1:legacy"}
+    current = {**old, "fingerprint": "v2:current", "legacy_fingerprint": "v1:legacy"}
+    assert not changed_frozen_resources({"resources": [old]}, {"resources": [current]})
+    replaced = {**current, "fingerprint": "v2:replacement"}
+    assert changed_frozen_resources({"resources": [current]}, {"resources": [replaced]})
+
+
+def test_legacy_confirmation_migration_respects_read_only_and_write_failures(tmp_path, monkeypatch):
+    store = ResourceUsageStore(tmp_path / "roles.json")
+    asyncio.run(store.set_usage("models", "sample.sft", ["anima.model"], "v1:old"))
+    original = store.path.read_bytes()
+    row = {"kind": "models", "name": "sample.sft", "fingerprint": "v2:current", "legacy_fingerprint": "v1:old"}
+    store.read_only_reason = "只读"
+    asyncio.run(store.upgrade_fingerprints([row]))
+    assert store.path.read_bytes() == original and store.lookup("models", "sample.sft", "v2:current") is None
+    store.read_only_reason = None
+    def fail(*_args):
+        raise OSError("read-only volume")
+    monkeypatch.setattr(store, "_write", fail)
+    asyncio.run(store.upgrade_fingerprints([row]))
+    assert store.path.read_bytes() == original and store.entries == ResourceUsageStore(store.path).entries
+    assert store.load_warnings and store.lookup("models", "sample.sft", "v2:current") is None
+
+
+def test_legacy_model_sha_is_verified_only_for_referenced_files(tmp_path):
+    from anima_webui.resource_service import ResourceService, compare_frozen_resources
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    digest = "a" * 64
+    model = {"kind": "models", "name": "model.sft", "fingerprint": "v2:current", "legacy_fingerprint": "v1:old",
+             "roles": [], "status": "unknown", "source": "header"}
+    peer = SimpleNamespace(resource_file_sha256=AsyncMock(return_value=digest),
+                           resource_inventory=AsyncMock(return_value={"models": [model["name"]]}),
+                           resource_classifications=AsyncMock(return_value={"items": []}),
+                           resource_inspection=AsyncMock(return_value={"items": [model], "supported": True}))
+    expected = {"resources": [{"field": "model_name", "kind": "models", "name": "model.sft", "fingerprint": "sha256:" + digest}]}
+    actual = {"resources": [{"field": "model_name", **model}, {**model, "field": "other_model", "name": "other.sft"}]}
+    assert not asyncio.run(compare_frozen_resources(peer, expected, actual))
+    peer.resource_file_sha256.assert_awaited_once_with("models", "model.sft", "v2:current")
+    store = ResourceUsageStore(tmp_path / "roles.json")
+    asyncio.run(store.set_usage("models", "model.sft", ["anima.model"], "sha256:" + digest))
+    service = ResourceService(peer, store)
+    peer.resource_file_sha256.return_value = "b" * 64
+    assert asyncio.run(compare_frozen_resources(peer, expected, actual))
+    assert asyncio.run(service.inventory())["resource_catalog"][0]["manual_roles"] is None
+    peer.resource_file_sha256.return_value = digest
+    assert asyncio.run(service.inventory())["resource_catalog"][0]["manual_roles"] == ["anima.model"]
+    assert ResourceUsageStore(store.path).lookup("models", "model.sft", "v2:current")
+    peer.resource_file_sha256.reset_mock()
+    model["fingerprint"] = "v2:other"
+    assert asyncio.run(service.inventory())["resource_catalog"][0]["manual_roles"] is None
+    peer.resource_file_sha256.assert_not_called()
 
 
 def test_disabled_stages_do_not_report_missing_and_enabled_seed_uses_other_model():

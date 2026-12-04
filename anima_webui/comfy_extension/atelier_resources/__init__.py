@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from .inspector import inspect_inventory, inspect_lora_files
+from .inspector import inspect_inventory, inspect_lora_files, resource_sha256
 from .memory_cleanup import CleanupUnavailable, cleanup_if_idle
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,28 @@ def register_routes() -> None:
     from comfy import model_management
     from server import PromptServer
     from .capabilities import inspect_capabilities, probe_native
+
+    @PromptServer.instance.routes.post("/anima/resources/sha256")
+    @PromptServer.instance.routes.post("/anima/resources/lora-sha256")
+    async def hash_resource(request):
+        lora_only = request.path.endswith("/lora-sha256")
+        fields = {"name", "fingerprint"} if lora_only else {"kind", "name", "fingerprint"}
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeError, RecursionError):
+            return web.json_response({"error": "需要有效的 JSON 对象"}, status=400)
+        if not isinstance(body, dict) or set(body) != fields:
+            return web.json_response({"error": "资源类型、加载名或当前文件指纹无效"}, status=400)
+        try:
+            item = await asyncio.to_thread(resource_sha256, folder_paths, "loras" if lora_only else body["kind"],
+                                           body["name"], body["fingerprint"])
+            if lora_only:
+                item.pop("kind")
+        except KeyError:
+            return web.json_response({"error": "资源文件未注册"}, status=404)
+        except (OSError, ValueError) as error:
+            return web.json_response({"error": str(error)}, status=409)
+        return web.json_response(item)
 
     @PromptServer.instance.routes.post("/anima/memory/cleanup")
     async def cleanup_memory(request):
@@ -60,7 +82,7 @@ def register_routes() -> None:
                     key = "nvidia.vsr" if module == "nvidia" else "nvidia.dlss"
                     if capabilities.get(key, {}).get("status") == "unknown":
                         capabilities[key]["message"] = "正在生成，原生能力验证将在空闲时进行"
-        return web.json_response({"version": 1, "supported": True, "items": items,
+        return web.json_response({"version": 1, "supported": True, "items": items, "lora_detection_version": 1,
                                   "lora_files": lora_files, "capabilities": capabilities})
 
 

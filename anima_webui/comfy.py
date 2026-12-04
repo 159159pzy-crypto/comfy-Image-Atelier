@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 from collections.abc import AsyncIterator, Callable
 from io import BytesIO
 from typing import Any
@@ -11,12 +12,14 @@ from urllib.parse import urlencode, urlparse
 import aiohttp
 from PIL import Image, UnidentifiedImageError
 
-from .resource_classification import classify_resources
+from .resource_classification import classify_resources, merge_inspected_loras
 from .workflow import WorkflowError, normalize_lora_path
 
 
 HISTORY_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 8.0)
 HISTORY_RECOVERY_TIMEOUT = 60.0
+# A cold inspection can verify a multi-gigabyte published model on the peer.
+RESOURCE_INSPECTION_TIMEOUT = aiohttp.ClientTimeout(total=300, sock_connect=5)
 _LORA_PREVIEW_IMAGE_TYPES = {
     "PNG": "image/png",
     "JPEG": "image/jpeg",
@@ -266,23 +269,38 @@ class ComfyClient:
 
             prefix = "checkpoints" if kind == "models" else "loras"
             roots_path = "/api/lm/checkpoints/unet_roots" if kind == "models" else "/api/lm/loras/roots"
+            inspection = await self.resource_inspection(refresh=refresh) if kind == "loras" else {}
+            local_files = inspection.get("lora_files") if inspection.get("lora_detection_version") == 1 else None
+            manager_error = ""
             try:
                 roots_data = await self._json("GET", roots_path)
                 roots = roots_data.get("roots")
                 if roots_data.get("success") is not True or not isinstance(roots, list):
                     raise ComfyError("LoRA Manager 返回了无效的模型根目录")
                 manager_items = await self._manager_inventory(prefix)
-                items = classify_resources(names, manager_items, roots)
+                if isinstance(local_files, list):
+                    items, roots = merge_inspected_loras(names, local_files, manager_items, roots)
+                else:
+                    items = classify_resources(names, manager_items, roots)
             except (ComfyError, ValueError, WorkflowError) as error:
-                raise ComfyError(f"LoRA Manager 分类读取失败: {error}；请确认插件已启用并完成扫描") from error
+                if not isinstance(local_files, list):
+                    raise ComfyError(f"LoRA Manager 分类读取失败: {error}；请确认资源检查扩展或插件可用") from error
+                manager_error = str(error)
+                roots, manager_items = [], []
+                items, roots = merge_inspected_loras(names, local_files, manager_items, roots)
             result = {
                 "items": items,
                 "count": len(items),
-                "source": "lora-manager",
-                "manager_url": f"{self.base_url}/{prefix}",
+                "source": "local" if isinstance(local_files, list) else "lora-manager",
+                "manager_url": "" if manager_error else f"{self.base_url}/{prefix}",
                 "roots": roots,
                 "manager_items": manager_items,
             }
+            if isinstance(local_files, list):
+                result["local_files"] = local_files
+                result["manager_available"] = not manager_error
+                if manager_error:
+                    result["manager_error"] = manager_error
             self._classification_cache[kind] = (loop.time(), result)
             self._classification_generations[kind] += 1
             return result
@@ -293,6 +311,21 @@ class ComfyClient:
 
     async def lora_inventory(self, *, refresh: bool = False) -> dict[str, Any]:
         return await self.resource_classifications("loras", refresh=refresh)
+
+    async def lora_digest(self, name: str, fingerprint: str) -> str:
+        return await self.resource_file_sha256("loras", name, fingerprint)
+
+    async def resource_file_sha256(self, kind: str, name: str, fingerprint: str) -> str:
+        route = "/anima/resources/lora-sha256" if kind == "loras" else "/anima/resources/sha256"
+        payload = {"name": name, "fingerprint": fingerprint}
+        if kind != "loras":
+            payload["kind"] = kind
+        result = await self._json("POST", route, json=payload, timeout=RESOURCE_INSPECTION_TIMEOUT)
+        digest = result.get("sha256")
+        if (result.get("fingerprint") != fingerprint or not isinstance(digest, str)
+                or not re.fullmatch(r"[0-9a-fA-F]{64}", digest)):
+            raise ComfyError("无法核实当前文件摘要，请刷新资源")
+        return digest.lower()
 
     def _cached_lora_sha(self, file_path: str) -> str:
         from .resource_classification import _absolute_path, _path_key
@@ -337,7 +370,8 @@ class ComfyClient:
         for collection in ("manager_items", "items"):
             for item in cached[1].get(collection, []):
                 if item.get("file_path") and _path_key(_absolute_path(item["file_path"])) == identity:
-                    item.update(copy.deepcopy(updates))
+                    item.update({k: copy.deepcopy(v) for k, v in updates.items()
+                                 if k != "sha256" or not item.get("locally_inspected")})
         # Do not extend the strict inventory TTL just because one item changed.
         self._classification_generations["loras"] += 1
 
@@ -549,7 +583,7 @@ class ComfyClient:
                 return cached[1]
             query = "?" + urlencode({"probe": ",".join(selected)}) if selected else ""
             try:
-                result = await self._json("GET", "/anima/resources/inspect" + query)
+                result = await self._json("GET", "/anima/resources/inspect" + query, timeout=RESOURCE_INSPECTION_TIMEOUT)
                 if result.get("version") != 1 or not isinstance(result.get("items"), list) or not isinstance(result.get("capabilities"), dict):
                     raise ComfyError("模型检查扩展返回了无效数据")
                 if urlparse(self.base_url).hostname in {"localhost", "127.0.0.1", "::1"}:

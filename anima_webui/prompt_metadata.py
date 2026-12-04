@@ -177,11 +177,17 @@ def _wardrobe(image: Image.Image) -> dict[str, Any] | None:
 
     # Attach sampler parameters only when the graph independently resolves
     # a unique positive/negative pair matching the Wardrobe record.
-    if graph:
-        try:
-            graph_candidates = parse_comfyui(graph)["candidates"]
-        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
-            graph_candidates = []
+    if graph or "workflow" in image.info:
+        graph_candidates = []
+        for raw in (graph, image.info.get("workflow")):
+            if not raw:
+                continue
+            try:
+                graph_candidates = parse_comfyui(object_json(raw))["candidates"]
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                continue
+            if graph_candidates:
+                break
         by_prompt: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for item in graph_candidates:
             by_prompt.setdefault((item["text"], item["negative"]), []).append(item["parameters"])

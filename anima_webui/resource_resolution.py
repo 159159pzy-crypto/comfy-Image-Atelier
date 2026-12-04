@@ -6,7 +6,7 @@ from typing import Any
 
 from .model_profiles import MODEL_PROFILE_IDS, MOSS_VARIANTS, get_model_profile
 from .comfy_extension.atelier_resources.inspector import MOSS_MODEL_DIGESTS
-from .resource_usage import RESOURCE_ROLES, ResourceUsageStore
+from .resource_usage import RESOURCE_ROLES, ResourceUsageStore, apply_usage
 
 
 def _identity(value: Any) -> str:
@@ -27,6 +27,8 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
                   for item in model_items or inventory.get("model_items", [])}
     result = []
     for kind in RESOURCE_ROLES:
+        if kind == "loras":
+            continue  # LoRA loader rows are merged with their library metadata separately.
         seen = set()
         for raw_name in inventory.get(kind) or []:
             # Combo validation compares the exact loader string on the peer.
@@ -37,21 +39,35 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
                 continue
             seen.add(identity)
             item = {"kind": kind, "name": name, "roles": [], "source": "inventory",
-                    "status": "unknown", "fingerprint": ""}
+                    "status": "unknown", "fingerprint": "", "architecture": None, "evidence": []}
             probe = inspected.get((kind, identity))
             if probe:
                 item.update({key: copy.deepcopy(probe[key]) for key in
-                             ("roles", "source", "status", "fingerprint", "message") if key in probe})
+                             ("roles", "source", "status", "fingerprint", "legacy_fingerprint", "message",
+                              "architecture", "evidence", "structural_status", "structural_roles",
+                              "incompatible_roles") if key in probe})
                 item["roles"] = [role for role in item["roles"] if role in RESOURCE_ROLES[kind]]
+                if probe.get("sha256"):
+                    item["verified_sha256"] = probe["sha256"]
+                if not item["architecture"] and item["source"] in {"header", "local-header"}:
+                    # Older protocol-v1 inspectors returned roles without the family.
+                    if item["roles"] == ["moss_image.vae"]:
+                        item["architecture"] = "flux2_vae"
+                    elif set(item["roles"]) == {"anima.vae", "krea2.vae"}:
+                        item["architecture"] = "wan21_vae"
             metadata = classified.get(identity) if kind == "models" else None
-            verified_variant = MOSS_MODEL_DIGESTS.get(str((metadata or {}).get("sha256", "")).lower())
+            digest = (probe if probe else metadata or {}).get("sha256") or ""
+            verified_variant = MOSS_MODEL_DIGESTS.get(str(digest).lower()) if kind == "models" else None
             if metadata:
                 item.update({key: metadata[key] for key in ("classification_reason", "base_model") if key in metadata})
+                if metadata.get("base_model"):
+                    item["evidence"].append("LoRA Manager: " + str(metadata["base_model"]))
             if item["status"] == "unknown" and metadata:
                 profile = metadata.get("model_profile")
                 status = metadata.get("classification_status")
                 if verified_variant:
-                    item.update(roles=["moss_image.model"], status="recognized", source="manifest-sha256")
+                    item.update(roles=["moss_image.model"], status="recognized", source="manifest-sha256",
+                                architecture="moss_image", evidence=["MOSS SHA-256"])
                 elif profile in MODEL_PROFILE_IDS and status in {None, "recognized"}:
                     item.update(roles=[profile + ".model"], status="recognized", source="lora-manager")
                 elif status == "unsupported":
@@ -63,13 +79,9 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
                 item.update(roles=["upscale"], status="recognized", source="loader")
             if item["roles"] == ["moss_image.model"] and verified_variant:
                 item["roles"].append("moss_image." + verified_variant)
-            unconfirmed_variant = item["roles"] == ["moss_image.model"]
-            if unconfirmed_variant:
+            apply_usage(item, usage_store)
+            if item["automatic_roles"] == ["moss_image.model"]:
                 item["variant_assignment_only"] = True
-            if (item["status"] == "unknown" or unconfirmed_variant) and usage_store:
-                usage = usage_store.lookup(kind, name, item["fingerprint"])
-                if usage and (not unconfirmed_variant or usage["roles"] in (["moss_image.base"], ["moss_image.sft"])):
-                    item.update(roles=usage["roles"], status="recognized", source="manual")
             for variant in MOSS_VARIANTS:
                 if f"moss_image.{variant}" in item["roles"]:
                     item["moss_variant"] = variant
@@ -123,7 +135,9 @@ def changed_frozen_resources(expected: dict[str, Any], actual: dict[str, Any]) -
     for old in expected.get("resources", []):
         current = by_field.get(old["field"], {})
         if (_identity(current.get("name")) != _identity(old["name"]) or
-                old.get("fingerprint") and current.get("fingerprint") != old["fingerprint"]):
+                old.get("fingerprint") and old["fingerprint"] not in
+                (current.get("fingerprint"), current.get("legacy_fingerprint"),
+                 "sha256:" + current["verified_sha256"] if current.get("verified_sha256") else None)):
             issues.append({"module": old["kind"], "field": old["field"], "code": "historical_resource_changed",
                            "message": f"历史文件已改变或不可用：{old['name']}"})
     return issues
@@ -188,7 +202,8 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
         if target:
             _set(effective, field, target["name"])
             selected_resources.append({"field": field, "kind": kind, "name": target["name"],
-                                       "fingerprint": str(target.get("fingerprint") or "")})
+                                       "fingerprint": str(target.get("fingerprint") or ""),
+                                       **{k: target[k] for k in ("legacy_fingerprint", "verified_sha256") if target.get(k)}})
             if current != target["name"]:
                 reason = ("path_normalized" if selected is target else
                           "unknown_compatibility" if selected and selected.get("status") == "unknown" else
@@ -348,7 +363,8 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
                         issue("loras", field, "invalid_lora", f"无法确认启用的 LoRA 文件身份：{name}")
                     else:
                         selected_resources.append({"field": field, "kind": "loras", "name": file["name"],
-                                                   "fingerprint": fingerprint})
+                                                   "fingerprint": fingerprint,
+                                                   **({"legacy_fingerprint": file["legacy_fingerprint"]} if file.get("legacy_fingerprint") else {})})
     spectrum_inputs = None
     if profile_id == "moss_image" and settings.get("spectrum_enabled"):
         from .moss_workflow import spectrum_parameters

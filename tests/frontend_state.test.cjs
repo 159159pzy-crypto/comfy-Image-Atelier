@@ -386,7 +386,8 @@ test('only the latest ownership request can choose the Manager page for the sele
   ctx.request = url => new Promise(resolve => pending.push({ url, resolve }));
   for (const name of ['setLoraManagerUrl', 'loadResourceOwnership']) vm.runInContext(functionSource(name), ctx);
   const models = ctx.loadResourceOwnership({ refresh: true });
-  assert.equal(ctx.ui.openLoraManager.href, 'http://127.0.0.1:8188/checkpoints');
+  assert.equal(ctx.ui.openLoraManager.hidden, true);
+  assert.equal(ctx.ui.openLoraManager.href, undefined);
   ctx.ui.ownershipKind.value = 'loras';
   const loras = ctx.loadResourceOwnership();
   pending[1].resolve({ items: [{ name: 'lora.safetensors' }], manager_url: 'http://127.0.0.1:8188/loras' });

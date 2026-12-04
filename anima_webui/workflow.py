@@ -2769,6 +2769,8 @@ class WorkflowTemplates:
         # them inspect private renderer details.  The v2 graph uses namespaced
         # graphToPrompt ids; v1 keeps the hand-numbered template contract.
         self.is_v2 = _is_v2_api_template(api_template)
+        loader_id = V2_LORA_IDS[0] if self.is_v2 else "2"
+        self.lora_loader_class = api_template[loader_id]["class_type"]
 
     @classmethod
     def load(cls, template_dir: str | Path) -> "WorkflowTemplates":

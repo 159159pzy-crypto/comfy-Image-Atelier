@@ -261,38 +261,58 @@ function resourceResolutionRecordMarkup(record) {
 function resourceUsageRoles(kind) {
   return { models: [["anima.model", "Anima 主模型"], ["krea2.model", "Krea 2 主模型"], ["moss_image.sft", "MOSS-Image SFT"], ["moss_image.base", "MOSS-Image Base"], ["seedvr2.model", "SeedVR2 模型"]],
     clips: [["anima.clip", "Anima 文本编码器"], ["krea2.clip", "Krea 2 文本编码器"], ["moss_image.clip", "MOSS-Image 文本编码器"]],
-    vaes: [["anima.vae", "Anima VAE"], ["krea2.vae", "Krea 2 VAE"], ["moss_image.vae", "MOSS-Image VAE"], ["seedvr2.vae", "SeedVR2 VAE"]],
+    vaes: [["anima.vae", "Anima"], ["krea2.vae", "Krea 2"], ["moss_image.vae", "MOSS-Image"], ["seedvr2.vae", "SeedVR2"]],
+    loras: [["anima.lora", "Anima"], ["krea2.lora", "Krea 2"], ["moss_image.lora", "MOSS-Image"]],
     upscale_models: [["upscale", "像素 / 脸部放大模型"]] }[kind] || [];
 }
-function renderResourceUsageItem(item) {
+function renderResourceUsageItem(item, onSave = saveResourceUsage) {
   const row = document.createElement("article"); row.className = "ownership-row";
   const copy = document.createElement("div"); copy.className = "ownership-row-copy";
   const name = document.createElement("strong"); name.textContent = item.name.replaceAll("\\", "/").split("/").pop();
   const path = document.createElement("small"); path.textContent = item.name; path.title = item.name;
   const reason = document.createElement("small"); reason.className = "ownership-reason";
   const roleLabels = new Map(resourceUsageRoles(item.kind));
-  const mossModel = item.roles?.includes("moss_image.model");
-  const verifiedRoles = (item.roles || []).filter(role => role !== "moss_image.model");
-  reason.textContent = mossModel && !item.moss_variant ? "已识别为 MOSS 主模型，请核实并指定 Base 或 SFT。"
-    : item.status === "recognized" ? `用途：${verifiedRoles.map(role => roleLabels.get(role) || role).join("、")}`
-    : item.status === "unknown" ? (item.fingerprint ? "尚未识别用途；确认模型兼容后可在这里指定。" : "尚未读取文件身份，请刷新资源清单后再指定用途。") : item.status === "invalid" ? "文件已变化，请刷新清单后重新检查用途。" : "不兼容当前支持的模型架构。";
-  copy.append(name, path, reason); row.append(copy);
+  const formatRoles = roles => roles.map(role => role === "moss_image.model" ? "MOSS-Image 主模型" : roleLabels.get(role) || role).join("、");
+  const automatic = item.automatic_roles || item.roles || [];
+  const architecture = { flux2_vae: "FLUX.2 VAE", wan21_vae: "Wan 2.1 VAE", seedvr2_vae: "SeedVR2 VAE",
+    moss_image: "MOSS-Image", anima: "Anima", krea2: "Krea 2", seedvr2: "SeedVR2",
+    qwen35_9b: "Qwen3.5 9B", qwen3vl_4b: "Qwen3-VL 4B", qwen3_06b: "Qwen3 0.6B" }[item.architecture] || item.architecture || "未确定";
+  reason.textContent = `架构：${architecture} · 自动兼容用途：${formatRoles(automatic) || "未确定"}`;
+  copy.append(name, path, reason);
+  const evidence = document.createElement("small");
+  const sources = { header: "文件头", "local-header": "本地文件头", "header-metadata": "文件头元数据",
+    rgthree: "rgthree 元数据", file: "本地文件", "lora-manager": "LoRA Manager",
+    "manifest-sha256": "官方 SHA-256", loader: "加载器", inventory: "加载清单" };
+  const source = item.automatic_source || item.source;
+  evidence.textContent = [...new Set([sources[source] || source, ...(item.evidence || []), item.message,
+    item.automatic_reason || item.classification_reason].filter(Boolean))].join(" · ");
+  if (evidence.textContent) copy.append(evidence);
+  const manual = Array.isArray(item.manual_roles);
+  if (manual || !item.can_assign || item.variant_assignment_only) {
+    const status = document.createElement("small");
+    status.textContent = manual ? `手动用途：${formatRoles(item.manual_roles) || "排除全部用途"}`
+      : item.status === "invalid" ? "文件无效" : ["incompatible", "unsupported"].includes(item.status) ? "与当前支持的架构不兼容"
+      : item.variant_assignment_only ? "请确认 Base 或 SFT 变体" : item.classification_reason || "当前无法核验文件身份";
+    copy.append(status);
+  }
+  row.append(copy);
   const actions = document.createElement("div"); actions.className = "ownership-metadata";
-  const manual = ["manual", "user", "user_assignment", "usage_override"].includes(item.source);
-  if (item.status === "unknown" || manual || mossModel && !item.moss_variant) {
+  if (item.can_assign) {
     const select = document.createElement("select"); select.setAttribute("aria-label", `${name.textContent} 的用途`);
-    const roles = resourceUsageRoles(item.kind).filter(([value]) => !mossModel || value.startsWith("moss_image."));
-    select.append(new Option("选择模型用途", ""), ...roles.map(([value, label]) => new Option(label, value)));
-    if (item.kind === "vaes") select.append(new Option("Anima / Krea 2 共用 VAE", "anima.vae,krea2.vae"));
-    select.value = verifiedRoles.length > 1 ? verifiedRoles.sort().join(",") : verifiedRoles[0] || "";
+    const allowed = new Set(item.assignable_roles);
+    const roles = resourceUsageRoles(item.kind).filter(([value]) => allowed.has(value));
+    select.append(new Option("选择用途", ""), ...roles.map(([value, label]) => new Option(label, value)));
+    if (allowed.has("anima.vae") && allowed.has("krea2.vae")) select.append(new Option("Anima / Krea 2 共用", "anima.vae,krea2.vae"));
+    select.append(new Option("排除全部用途", "exclude"));
+    select.value = manual ? [...item.manual_roles].sort().join(",") || "exclude" : "";
     const save = document.createElement("button"); save.type = "button"; save.className = "button ghost compact"; save.textContent = "保存用途";
     save.disabled = !select.value || !item.fingerprint; select.addEventListener("change", () => { save.disabled = !select.value || !item.fingerprint; });
-    save.addEventListener("click", () => void saveResourceUsage(item, select.value.split(","), row));
+    save.addEventListener("click", () => void onSave(item, select.value === "exclude" ? [] : select.value.split(","), row));
     actions.append(select, save);
   }
-  if (manual || item.status === "invalid") {
-    const remove = document.createElement("button"); remove.type = "button"; remove.className = "button ghost compact"; remove.textContent = "撤销指定";
-    remove.addEventListener("click", () => void saveResourceUsage(item, null, row)); actions.append(remove);
+  if (manual) {
+    const remove = document.createElement("button"); remove.type = "button"; remove.className = "button ghost compact"; remove.textContent = "恢复自动识别";
+    remove.addEventListener("click", () => void onSave(item, null, row)); actions.append(remove);
   }
   row.append(actions); return row;
 }
@@ -300,7 +320,10 @@ async function saveResourceUsage(item, roles, row) {
   const owner = { kind: ui.ownershipKind.value, request: ownershipRequest };
   row.querySelectorAll("button, select").forEach(element => { element.disabled = true; });
   try {
-    await request("/api/resource-usages", { method: roles ? "PUT" : "DELETE", body: JSON.stringify({ kind: item.kind, name: item.name, ...(roles ? { roles, fingerprint: item.fingerprint } : {}) }) });
+    const payload = { kind: item.kind, name: item.name };
+    if (roles !== null) Object.assign(payload, { roles, fingerprint: item.fingerprint });
+    else if (item.manual_fingerprint) payload.fingerprint = item.manual_fingerprint;
+    await request("/api/resource-usages", { method: roles !== null ? "PUT" : "DELETE", body: JSON.stringify(payload) });
     await refreshResourceClassification();
     toast(roles ? "模型用途已保存" : "已撤销指定用途");
   } catch (error) {

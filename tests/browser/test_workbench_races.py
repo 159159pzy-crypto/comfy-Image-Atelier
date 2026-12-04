@@ -151,6 +151,39 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.locator("#importCustom").click()
         await self.expect(self.page.locator("#importDialog")).to_be_visible()
 
+    async def test_local_lora_selection_and_usage_without_manager(self):
+        from test_local_lora_catalog import LocalOnlyPeer
+
+        peer = LocalOnlyPeer(self.root)
+        self.addAsyncCleanup(peer.close)
+        other_resources = self.comfy.resource_classifications
+
+        async def classify(kind, *, refresh=False):
+            if kind == "loras":
+                return await peer.resource_classifications(kind, refresh=refresh)
+            return await other_resources(kind, refresh=refresh)
+
+        self.comfy.resource_classifications = classify
+        await self.page.reload()
+        await self.page.wait_for_function("initialized && loraInventoryLoaded")
+        await self.page.locator(".lora-section > summary").click()
+        await self.page.locator("#addLora").click()
+        await self.page.locator("#lmExpandCompact").click()
+        card = self.page.locator("#lmCatalog .lm-card").filter(has_text="Local artist")
+        add = card.locator(".lm-card-add")
+        await add.click()
+        await self.expect(add).to_have_attribute("aria-label", "移出当前配置 Local artist")
+        await self.expect(card.locator(".lm-card-star")).to_be_disabled()
+        await card.locator(".lm-card-open").click()
+        detail = self.page.locator("#lmDetail")
+        await self.expect(detail).to_contain_text("artist-style")
+        await detail.get_by_role("combobox", name="artist.safetensors 的用途").select_option("exclude")
+        await detail.get_by_role("button", name="保存用途").click()
+        await self.expect(detail).to_contain_text("手动用途：排除全部用途")
+        await detail.get_by_role("button", name="恢复自动识别").click()
+        await self.expect(card.locator(".lm-card-add")).to_be_visible()
+        await self.expect(detail.get_by_role("button", name="恢复自动识别")).to_have_count(0)
+
     async def choose_file(self, name):
         content = {"items": [{"section": "pose", "title": name, "prompt": f"pose {name}", "groups": ["Examples"]}]}
         await self.page.locator("#importFile").set_input_files({"name": name + ".json", "mimeType": "application/json",
@@ -944,38 +977,58 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         values = await self.page.evaluate("({form: ui.clip_name.value, submitted: readSettings().clip_name})")
         self.assertEqual(values, {"form": "custom/clip-b.safetensors", "submitted": "custom/clip-b.safetensors"})
 
+    def use_inspected_resources(self):
+        from test_resource_resolution_api import InspectedComfy
+        peer = InspectedComfy()
+        self.comfy.resource_inventory = peer.resource_inventory
+        self.comfy.resource_inspection = peer.resource_inspection
+        return peer
+
     async def test_resource_unknown_usage_can_be_assigned_and_removed_in_narrow_dialog(self):
-        catalog = await self.resource_fixture([])
-        unknown = {"kind": "clips", "name": "my-models/unknown-encoder.safetensors", "roles": [], "status": "unknown", "source": "inventory", "fingerprint": "test-fingerprint"}
-        catalog.append(unknown)
-        writes = []
-
-        async def usage(route):
-            body = route.request.post_data_json
-            writes.append((route.request.method, body))
-            if route.request.method == "PUT":
-                unknown.update(roles=body["roles"], status="recognized", source="manual")
-            else:
-                unknown.update(roles=[], status="unknown", source="inventory")
-            await route.fulfill(json=unknown)
-
-        await self.page.route("**/api/resource-usages", usage)
+        peer = self.use_inspected_resources()
+        unknown = peer.item("clips", "my-models/unknown-encoder.safetensors", [])
+        peer.inventory["clips"].append(unknown["name"])
+        peer.probes.append(unknown)
         await self.page.locator("#manageResourceOwnership").click()
         await self.page.locator("#ownershipKind").select_option("clips")
         row = self.page.locator(".ownership-row").filter(has_text="unknown-encoder.safetensors")
         await row.locator("select").select_option("anima.clip")
         await row.get_by_role("button", name="保存用途").click()
         await self.expect(row).to_contain_text("用途：Anima 文本编码器")
-        self.assertEqual(writes[0], ("PUT", {"kind": "clips", "name": unknown["name"], "roles": ["anima.clip"], "fingerprint": "test-fingerprint"}))
+        stored = await (await self.context.request.get(self.origin + "/api/resource-usages")).json()
+        self.assertEqual(stored["items"], [{"kind": "clips", "name": unknown["name"], "roles": ["anima.clip"], "fingerprint": unknown["fingerprint"]}])
         await self.page.set_viewport_size({"width": 390, "height": 844})
-        await self.expect(row.get_by_role("button", name="撤销指定")).to_be_visible()
+        await self.expect(row.get_by_role("button", name="恢复自动识别")).to_be_visible()
         width = await self.page.locator("#resourceOwnershipDialog").evaluate("el => ({scroll: el.scrollWidth, client: el.clientWidth})")
         self.assertLessEqual(width["scroll"], width["client"])
         await row.scroll_into_view_if_needed()
         await self.page.screenshot(path=str(APP_DIR / "output" / "playwright" / "resource-usage-narrow.png"))
-        await row.get_by_role("button", name="撤销指定").click()
-        await self.expect(row).to_contain_text("尚未识别用途")
-        self.assertEqual(writes[-1], ("DELETE", {"kind": "clips", "name": unknown["name"]}))
+        await row.get_by_role("button", name="恢复自动识别").click()
+        await self.expect(row).not_to_contain_text("手动用途")
+        stored = await (await self.context.request.get(self.origin + "/api/resource-usages")).json()
+        self.assertEqual(stored["items"], [])
+
+    async def test_recognized_shared_vae_can_be_excluded_then_restored_to_auto(self):
+        peer = self.use_inspected_resources()
+        vae = next(item for item in peer.probes if item["roles"] == ["anima.vae", "krea2.vae"])
+        vae.update(architecture="wan21_vae", evidence=["decoder.middle.0.residual.0.gamma"])
+        await self.page.locator("#manageResourceOwnership").click()
+        await self.page.locator("#ownershipKind").select_option("vaes")
+        row = self.page.locator(".ownership-row").filter(has_text=vae["name"])
+        await self.expect(row).to_contain_text("架构：Wan 2.1 VAE")
+        await row.locator("select").select_option("exclude")
+        await row.get_by_role("button", name="保存用途").click()
+        await self.expect(row).to_contain_text("自动兼容用途：Anima、Krea 2")
+        await self.expect(row).to_contain_text("手动用途：排除全部用途")
+        stored = await (await self.context.request.get(self.origin + "/api/resource-usages")).json()
+        self.assertEqual(stored["items"], [{"kind": "vaes", "name": vae["name"], "roles": [], "fingerprint": vae["fingerprint"]}])
+        await row.get_by_role("button", name="恢复自动识别").click()
+        await self.expect(row).not_to_contain_text("手动用途")
+        await self.expect(row).to_contain_text("自动兼容用途：Anima、Krea 2")
+        payload = await (await self.context.request.get(self.origin + "/api/resources?refresh=1")).json()
+        result = next(item for item in payload["resource_catalog"] if item["name"] == vae["name"])
+        self.assertIsNone(result["manual_roles"])
+        self.assertEqual(result["roles"], vae["roles"])
 
     async def test_import_change_disables_previous_rows_and_keeps_editable_destination(self):
         await self.open_import()

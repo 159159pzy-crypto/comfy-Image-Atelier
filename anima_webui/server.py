@@ -67,8 +67,8 @@ from .model_profiles import (
     profile_public,
 )
 from .launcher import configure_resources
-from .resource_service import ResourceService
-from .resource_resolution import changed_frozen_resources, resources_changed
+from .resource_service import ResourceService, compare_frozen_resources
+from .resource_resolution import resources_changed
 from .resource_usage import ResourceUsageStore
 
 
@@ -370,7 +370,7 @@ def create_app(
     lora_library_store = LoraLibraryStore(storage / "lora_library.json")
     resource_usages = ResourceUsageStore(storage / "resource_usages.json")
     resource_service = ResourceService(client, resource_usages)
-    lora_library = LoraLibraryService(client, lora_library_store, lora_trigger_overrides, catalog)
+    lora_library = LoraLibraryService(client, lora_library_store, lora_trigger_overrides, catalog, resource_usages)
     style_presets = StylePresetStore(
         style_presets_path or storage / "style_presets.json", prompt_rules
     )
@@ -787,7 +787,7 @@ def create_app(
         from .workflow import normalize_lora_path
 
         identity = normalize_lora_path(target).casefold()
-        inventory = await client.lora_inventory()
+        inventory = await lora_library.classifications()
         matches = [
             item
             for item in inventory.get("items") or []
@@ -830,9 +830,7 @@ def create_app(
             model_profile = normalize_model_profile(model_profile)
         except ValueError as error:
             raise WorkflowError(str(error)) from error
-        inventory = await client.resource_classifications(
-            "loras", refresh=_query_bool(request, "refresh")
-        )
+        inventory = await lora_library.classifications(refresh=_query_bool(request, "refresh"))
         inventory_items = inventory.get("items") or []
         public = {
             "items": [],
@@ -933,6 +931,10 @@ def create_app(
         for profile_id in MODEL_PROFILE_IDS:
             profile_models = inventory["profile_models"][profile_id]
             profile_inventory = {**full_inventory, "models": profile_models}
+            if full_inventory.get("resource_inspection", {}).get("supported"):
+                for kind, role in (("clips", "clip"), ("vaes", "vae")):
+                    profile_inventory[kind] = [row["name"] for row in inventory["resource_catalog"]
+                                               if row["kind"] == kind and f"{profile_id}.{role}" in row["roles"]]
             details = profile_public(profile_id, available=profile_inventory)
             profile_model_name = details["model_name"]
             if profile_id == "moss_image":
@@ -969,10 +971,15 @@ def create_app(
         kind = request.query.get("kind", "models")
         if kind not in RESOURCE_KINDS:
             raise WorkflowError("kind 必须是 models 或 loras")
-        classified = await client.resource_classifications(
-            kind, refresh=_query_bool(request, "refresh")
-        )
-        items = classified["items"]
+        refresh = _query_bool(request, "refresh")
+        if kind == "loras":
+            classified = await lora_library.classifications(refresh=refresh)
+            items = classified["items"]
+        else:
+            classified = await resource_service.inventory(refresh=refresh)
+            items = classified["model_items"]
+            if classified.get("classification_error") and not classified.get("resource_inspection", {}).get("supported"):
+                raise ComfyError(classified["classification_error"])
         return web.json_response(
             {
                 "kind": kind,
@@ -988,7 +995,7 @@ def create_app(
 
     async def update_resource_ownership(request: web.Request) -> web.Response:
         return web.json_response(
-            {"error": "本地归属编辑已停用，请在 ComfyUI-Lora-Manager 中修改基础模型分类，然后刷新分类。",
+            {"error": "旧版归属接口已停用。请在“模型用途 / LoRA 分类”中指定用途，或使用 ComfyUI-Lora-Manager 编辑补充信息。",
              "code": "classification_managed_by_lora_manager"},
             status=410,
         )
@@ -1297,8 +1304,8 @@ def create_app(
         # Submission must observe plugin edits/disconnection even when a list
         # request populated the short-lived display cache moments earlier.
         if validate_model:
-            inventory = await client.resource_classifications("models", refresh=refresh)
-            classifications = {item["name"]: item for item in inventory["items"]}
+            inventory = await resource_service.inventory(refresh=refresh)
+            classifications = {item["name"]: item for item in inventory["model_items"]}
             model_names = list(classifications)
             model_owners = {name: item["model_profile"] for name, item in classifications.items()}
             model_name = settings.get("model_name") or model_profile_defaults(profile)["model_name"]
@@ -1315,16 +1322,16 @@ def create_app(
         lora_items = [item for item in stacks if isinstance(item, dict) and item.get("enabled")]
         if not lora_items:
             return
-        lora_inventory = await client.resource_classifications("loras", refresh=refresh)
+        lora_inventory = await lora_library.classifications(refresh=refresh)
         available = {item["name"].casefold(): item for item in lora_inventory["items"]}
         for item in lora_items:
             name = normalize_lora_path(item.get("filename"))
             classified = available.get(name.casefold())
             if classified is None:
                 raise WorkflowError(f"LoRA 不存在于当前 ComfyUI 清单: {name}")
-            if classified.get("model_profile") != profile:
-                reason = classified.get("classification_reason") or f"插件分类为 {classified.get('base_model') or 'Unknown'}"
-                raise WorkflowError(f"LoRA 不适用于 {profile} 档案: {name}；{reason}，请在 LoRA Manager 中检查分类")
+            if classified.get("model_profile") != profile or classified.get("classification_status") not in (None, "recognized"):
+                reason = classified.get("classification_reason") or "请在资源库查看识别依据和当前用途"
+                raise WorkflowError(f"LoRA 不适用于 {profile} 档案: {name}；{reason}")
 
     async def resolve_generation_settings(raw: dict[str, Any], *, refresh: bool = False,
                                           frozen_spectrum: dict | None = None) -> dict[str, Any]:
@@ -1351,7 +1358,7 @@ def create_app(
         except ComfyError as error:
             legacy_issues = [{"type": "inventory", "name": str(error), "label": "资源检查"}]
         modules = {"model": "base", "clip": "base", "vae": "base", "sampler": "base", "scheduler": "base",
-                   "lora": "loras", "input_image": "base", "upscale_model": "pixel_hires",
+                   "lora": "loras", "lora_node": "loras", "input_image": "base", "upscale_model": "pixel_hires",
                    "post_scheduler": "post_sampler", "second_sampler": "post_sampler", "second_scheduler": "post_sampler",
                    "dual_sampler": "base_dual", "dual_scheduler": "base_dual"}
         for issue in legacy_issues:
@@ -1389,22 +1396,27 @@ def create_app(
             return web.json_response(resource_usages.public())
         body = await _json_body(request)
         if request.method == "DELETE":
-            if set(body) != {"kind", "name"}:
+            if set(body) not in ({"kind", "name"}, {"kind", "name", "fingerprint"}):
                 raise WorkflowError("撤销用途需要 kind 和 name")
-            await resource_usages.remove_usage(body["kind"], body["name"])
+            if "fingerprint" in body and not isinstance(body["fingerprint"], str):
+                raise WorkflowError("文件身份必须是字符串")
+            await resource_usages.remove_usage(body["kind"], body["name"], fingerprint=body.get("fingerprint"))
             return web.json_response({"deleted": True})
         if set(body) != {"kind", "name", "roles", "fingerprint"}:
             raise WorkflowError("指定用途需要 kind、name、roles、fingerprint")
-        inventory = await resource_service.inventory(refresh=True)
-        item = next((item for item in inventory["resource_catalog"] if item["kind"] == body["kind"] and item["name"] == body["name"]), None)
+        if body["kind"] == "loras":
+            classified = await lora_library.classifications(refresh=True)
+            candidates = classified["items"]
+        else:
+            inventory = await resource_service.inventory(refresh=True)
+            candidates = inventory["resource_catalog"]
+        item = next((item for item in candidates if item["kind"] == body["kind"] and item["name"] == body["name"]), None)
         if item is None or not item.get("fingerprint") or item["fingerprint"] != body["fingerprint"]:
             raise WorkflowError("模型文件已变化或无法确认身份，请刷新后重试")
-        assigning_variant = item.get("variant_assignment_only") is True
-        if assigning_variant and body["roles"] not in (["moss_image.base"], ["moss_image.sft"]):
-            raise WorkflowError("已识别的 MOSS 主模型仅可确认 Base 或 SFT 变体")
-        if item.get("source") != "manual" and item.get("status") != "unknown" and not assigning_variant:
-            raise WorkflowError("已识别模型的兼容用途不能被手动覆盖")
-        result = await resource_usages.set_usage(body["kind"], body["name"], body["roles"], body["fingerprint"], source_status="unknown")
+        if not item["can_assign"]:
+            raise WorkflowError("当前文件无有效身份、已损坏或具有明确不兼容的架构")
+        result = await resource_usages.set_usage(body["kind"], body["name"], body["roles"], body["fingerprint"],
+                                                assignable_roles=item["assignable_roles"])
         return web.json_response(result)
 
     async def hydrate_single_triggers(settings: dict[str, Any]) -> None:
@@ -1424,7 +1436,7 @@ def create_app(
             return
         lookup = {}
         if any(stack and name in active and name not in restored for name, stack in (("primary", primary), ("secondary", secondary))):
-            inventory = await client.resource_classifications("loras", refresh=True)
+            inventory = await lora_library.classifications(refresh=True)
             lookup = {normalize_lora_path(item.get("filename") or item.get("name")).casefold(): item for item in inventory["items"]}
         profile = settings.get("model_profile", "anima")
         for name, selected, target, key in (("primary", primary, settings, "lora_managed_triggers"), ("secondary", secondary, single, "secondary_managed_triggers")):
@@ -1862,12 +1874,13 @@ def create_app(
             resource_issues = historical_issues(resource_resolution)
         if settings.get("model_profile") == "moss_image":
             recorded = (record.get("bound_resources") or {}).get("resource_resolution") or {}
-            changes = changed_frozen_resources(recorded, frozen_resolution)
+            changes = await compare_frozen_resources(client, recorded, frozen_resolution)
             frozen_resource_issues.extend(historical_issues({"issues": changes}))
         if has_lora_runtime:
             if not frozen_resource_issues:
                 try:
-                    validate_frozen_resources(frozen_resolution["effective_settings"], runtime, await client.resource_classifications("loras", refresh=True))
+                    inventory = await lora_library.available_bindings(runtime.get("applied", []))
+                    validate_frozen_resources(frozen_resolution["effective_settings"], runtime, inventory)
                 except (WorkflowError, ComfyError) as error:
                     frozen_resource_issues = [{"type": "lora", "name": str(error), "label": "历史 LoRA"}]
             manual_settings = copy.deepcopy(settings)

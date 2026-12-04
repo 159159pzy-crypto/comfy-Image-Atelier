@@ -2066,17 +2066,17 @@ function classificationItem(items, filename) {
 }
 function classificationReason(item, fallback) {
   if (item?.model_profile && item.model_profile !== currentProfile()) {
-    return `LoRA Manager 识别为 ${profileLabel(item.model_profile)}，与当前 ${profileLabel(currentProfile())} 档案不匹配`;
+    return `当前用途为 ${profileLabel(item.model_profile)}，与当前 ${profileLabel(currentProfile())} 档案不匹配`;
   }
   return item?.classification_reason || fallback;
 }
 function loraSelectionIssue(filename) {
-  if (!loraInventoryLoaded || loraInventoryProfile !== currentProfile()) return loraInventoryError || "正在读取 LoRA Manager 分类";
+  if (!loraInventoryLoaded || loraInventoryProfile !== currentProfile()) return loraInventoryError || "正在读取资源用途";
   if (loraItem(filename)) return "";
   return classificationReason(classificationItem(loraClassificationItems, filename), "文件不在当前 ComfyUI LoRA 清单中");
 }
 function modelSelectionIssue(filename = ui.model_name?.value || "") {
-  if (!resourcesLoaded || resourceInventoryProfile !== currentProfile()) return resourceError || "正在读取 LoRA Manager 分类";
+  if (!resourcesLoaded || resourceInventoryProfile !== currentProfile()) return resourceError || "正在读取资源用途";
   if (resources.models.includes(filename)) return "";
   if (!normalizedPath(filename).includes("/")) {
     const names = (resources.model_items || []).map((item) => item.name || item.filename);
@@ -2102,7 +2102,7 @@ function generationClassificationIssues(settings = null) {
     if (stages.face_refine?.enabled) activeRoutes.add(single.face_pipeline || "secondary");
   }
   const activeLoras = [...(activeRoutes.has("primary") ? settings?.loras || draft.loras || [] : []), ...(activeRoutes.has("secondary") ? single?.loras_secondary || [] : [])];
-  if (!loraInventoryLoaded || loraInventoryProfile !== currentProfile()) issues.push(loraInventoryError || "正在读取 LoRA Manager 分类");
+  if (!loraInventoryLoaded || loraInventoryProfile !== currentProfile()) issues.push(loraInventoryError || "正在读取资源用途");
   else for (const item of activeLoras) {
     if (!item.enabled) continue;
     const reason = loraSelectionIssue(item.filename);
@@ -2453,7 +2453,7 @@ async function resetLoraTriggers() {
     renderLoraCatalog();
     schedulePersist();
     motionDialog(ui.loraTriggerDialog, false);
-    toast("已恢复 LoRA Manager 原始触发词");
+    toast("已恢复资源原始触发词");
   } catch (error) {
     if (!currentEditor()) return;
     reconcileLoraTriggers(edited.enabled ? [edited] : []);
@@ -6550,36 +6550,10 @@ function setLoraManagerUrl(value) {
 }
 function renderResourceOwnership() {
   const query = ui.ownershipSearch.value.trim().toLocaleLowerCase();
-  const filtered = ownershipItems.filter((item) => `${item.name || ""} ${item.folder || ""} ${item.basename || ""} ${item.base_model || ""} ${item.classification_reason || ""}`.toLocaleLowerCase().includes(query));
-  const catalog = ui.ownershipKind.value !== "loras";
-  ui.ownershipSummary.textContent = catalog
-    ? `${ownershipItems.length} 项资源 · ${ownershipItems.filter(item => item.status === "unknown").length} 项待指定用途`
-    : `${ownershipItems.length} 项 LoRA · 分类来自 LoRA Manager`;
-  ui.ownershipList.replaceChildren(...filtered.map((item) => {
-    if (catalog && typeof renderResourceUsageItem === "function") return renderResourceUsageItem(item);
-    const row = document.createElement("article");
-    row.className = "ownership-row";
-    const copy = document.createElement("div");
-    copy.className = "ownership-row-copy";
-    const name = document.createElement("strong");
-    name.textContent = item.basename || item.name;
-    const folder = document.createElement("small");
-    folder.textContent = item.name;
-    folder.title = item.name;
-    const reason = document.createElement("small");
-    reason.className = "ownership-reason";
-    reason.textContent = item.classification_reason || (item.model_profile ? "已识别" : "请在 LoRA Manager 中补全 base_model");
-    copy.append(name, folder, reason);
-    const metadata = document.createElement("div");
-    metadata.className = "ownership-metadata";
-    const baseModel = document.createElement("span");
-    baseModel.textContent = `base_model：${item.base_model || "未提供"}`;
-    const mode = document.createElement("strong");
-    mode.textContent = `模式：${item.model_profile ? profileLabel(item.model_profile) : "不可用"}`;
-    metadata.append(baseModel, mode);
-    row.append(copy, metadata);
-    return row;
-  }));
+  const filtered = ownershipItems.filter((item) => [item.name, item.architecture, item.base_model, item.classification_reason]
+    .filter(Boolean).join(" ").toLocaleLowerCase().includes(query));
+  ui.ownershipSummary.textContent = `${ownershipItems.length} 项资源 · ${ownershipItems.filter(item => Array.isArray(item.manual_roles)).length} 项已手动指定`;
+  ui.ownershipList.replaceChildren(...filtered.map(item => renderResourceUsageItem(item)));
   if (!filtered.length) ui.ownershipList.innerHTML = '<div class="inline-empty">没有匹配的资源。</div>';
 }
 async function loadResourceOwnership({ refresh = false } = {}) {
@@ -6588,7 +6562,6 @@ async function loadResourceOwnership({ refresh = false } = {}) {
   ownershipItems = [];
   ui.openLoraManager.hidden = true;
   ui.openLoraManager.removeAttribute("href");
-  if (["models", "loras"].includes(kind)) setLoraManagerUrl(`${String(config.comfy_url || "").replace(/\/+$/, "")}/${kind === "models" ? "checkpoints" : "loras"}`);
   ui.ownershipError.hidden = true;
   ui.ownershipSummary.textContent = "正在读取资源清单…";
   ui.ownershipList.replaceChildren();

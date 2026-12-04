@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
 from test_prompt_reverse import VisionComfy, source_image  # noqa: E402
-from test_prompt_image_metadata import image_bytes  # noqa: E402
+from test_prompt_image_metadata import graph, image_bytes  # noqa: E402
 from test_prompt_tagger import TaggerComfy, write_model  # noqa: E402
 from anima_webui.prompt_processing import OUTPUT_NODE  # noqa: E402
 from anima_webui.server import MANAGER_KEY  # noqa: E402
@@ -106,6 +106,32 @@ class ReverseMetadataBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#singleNegative")).to_have_value("")
         await self.page.locator("#reverseNegativeUndo").click()
         await self.expect(self.page.locator("#singleNegative")).to_have_value("keep my negative prompt")
+
+    async def test_selecting_metadata_branch_displays_only_its_lora_rows(self):
+        data = {}
+        for suffix, name in (("A", "ink-A"), ("B", "paper-B")):
+            data.update(graph(positive=f"garden {suffix}", suffix=suffix))
+            identity = "power" + suffix
+            data[identity] = {"class_type": "Power Lora Loader (rgthree)", "inputs": {
+                "model": ["model" + suffix, 0], "clip": ["model" + suffix, 1],
+                "lora_1": {"on": True, "lora": name, "strength": 0.75, "strengthTwo": 0},
+                "lora_2": {"on": False, "lora": name + "-off", "strength": -1}}}
+            data["sampler" + suffix]["inputs"]["model"] = [identity, 0]
+            data["single:positive" + suffix]["inputs"]["clip"] = [identity, 1]
+        await self.page.locator("#reverseInputUpload").set_input_files({
+            "name": "two-branches.png", "mimeType": "image/png", "buffer": image_bytes({"prompt": data})})
+        selector = self.page.locator("#reverseCandidate")
+        await self.expect(selector).to_be_visible()
+        rows = self.page.locator("#reverseParameters li")
+        await self.expect(rows).to_have_count(0)
+        for index, name in ((1, "ink-A"), (2, "paper-B")):
+            await selector.select_option(index=index)
+            if index == 1:
+                await self.page.locator("#reverseDetails > summary").click()
+            await self.expect(rows).to_have_text([f"{name} · 已应用 · Model 0.75 · CLIP 0",
+                                                  f"{name}-off · 已禁用 · Model -1 · CLIP -1"])
+        self.assertEqual(await self.page.evaluate("readSettings()"), self.generation_settings)
+        self.assertEqual(self.comfy.submissions, [])
 
     async def test_appending_hybrid_results_keeps_each_prose_paragraph(self):
         await self.upload_metadata()

@@ -160,6 +160,22 @@ function promptReverseParameterLabel(key) {
 function promptReverseRenderParameters(parameters, targetId = "reverseParameters") {
   const rows = [], seen = new Set(), labels = new Set();
   for (const [key, value] of Object.entries(parameters || {})) {
+    if (key === "loras" && Array.isArray(parameters.lora_entries)) continue;
+    if (key === "lora_entries" && Array.isArray(value)) {
+      const row = document.createElement("tr"), heading = document.createElement("th"), cell = document.createElement("td");
+      heading.setAttribute("scope", "row"); heading.textContent = "LoRA";
+      const list = document.createElement("ol");
+      for (const entry of value) {
+        if (!entry || typeof entry.name !== "string") continue;
+        const item = document.createElement("li");
+        const state = !entry.enabled ? "已禁用" : entry.applied ? "已应用" : "已启用，此分支未生效";
+        item.textContent = `${entry.name} · ${state} · Model ${entry.strength_model} · CLIP ${entry.strength_clip}`;
+        if (entry.source_node != null) item.title = `${entry.source_type || "LoRA"} · 节点 ${entry.source_node}`;
+        list.append(item);
+      }
+      cell.append(list); row.append(heading, cell); rows.push(row);
+      continue;
+    }
     const label = targetId === "reverseRecognition" && key.toLowerCase() === "seed" ? "反推种子" : promptReverseParameterLabel(key), encoded = JSON.stringify(value);
     const signature = JSON.stringify([label, encoded]);
     if (seen.has(signature)) continue;

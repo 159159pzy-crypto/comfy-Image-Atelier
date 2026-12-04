@@ -360,6 +360,22 @@ test('parameter table uses Chinese labels, deduplicates equal aliases and keeps 
   assert.equal(rows[6].children[0].textContent, 'unknown'); assert.equal(rows[6].children[1].textContent, 'kept');
 });
 
+test('LoRA metadata rows show flags and separate strengths with literal filenames', async () => {
+  const { ctx, elements } = setup(); await tick();
+  const name = '<img src=x onerror=alert(1)>';
+  ctx.promptReverseRenderParameters({ loras: { __value__: [] }, lora_entries: [
+    { name, enabled: true, applied: true, strength_model: 0, strength_clip: -1, source_node: '12', source_type: 'Loader' },
+    { name: 'off', enabled: false, applied: false, strength_model: .5, strength_clip: .5 },
+    { name: 'zero', enabled: true, applied: false, strength_model: 0, strength_clip: 0 },
+  ] });
+  const rows = elements.reverseParameters.options;
+  assert.equal(rows.length, 1);
+  const items = rows[0].children[1].children[0].children;
+  assert.deepEqual(items.map(x => x.textContent), [name + ' · 已应用 · Model 0 · CLIP -1',
+    'off · 已禁用 · Model 0.5 · CLIP 0.5', 'zero · 已启用，此分支未生效 · Model 0 · CLIP 0']);
+  assert.equal(items[0].title, 'Loader · 节点 12');
+});
+
 test('oversized positive, negative and appended results cannot corrupt generation fields', async () => {
   const { ctx, configure, elements } = setup(); await tick(); const draft = configure();
   ctx.promptReverseApplyResult(draft, metadata({ text: 'x'.repeat(20001), negative: 'y'.repeat(20001) }));

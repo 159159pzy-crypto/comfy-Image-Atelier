@@ -303,6 +303,8 @@ def parse_image(image: Image.Image) -> dict[str, Any]:
         attempts.append(("NovelAI", lambda: novelai(info)))
     if "prompt" in info:
         attempts.append(("ComfyUI", lambda: parse_comfyui(object_json(info["prompt"]))))
+    if "workflow" in info:
+        attempts.append(("ComfyUI Workflow", lambda: parse_comfyui(object_json(info["workflow"]))))
     if "Comment" in info:
         attempts.append(("Fooocus-MRE", lambda: fooocus(object_json(info["Comment"]))))
     if "comment" in info:
@@ -331,6 +333,7 @@ def parse_image(image: Image.Image) -> dict[str, Any]:
                 return parsed
             if parsed.get("parameters") and not partial["parameters"]:
                 partial = parsed
+            warnings.extend(parsed.get("warnings", []))
         except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, ET.ParseError):
             warnings.append(f"{label} 元数据未能完整解析")
     try:

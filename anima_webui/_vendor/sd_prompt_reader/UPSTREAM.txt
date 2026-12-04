@@ -24,5 +24,8 @@ Local changes:
 - Keep missing values absent and reject malformed records independently.
 - Follow KJNodes VRAM_Debug passthrough ports independently; memory counters
   do not alias image, model, conditioning, or scalar inputs.
+- Read API prompts and UI workflows through the same branch-local parser,
+  including scoped subgraph connections and native, rgthree, and LoRA Manager
+  widgets. These adapters read JSON using the Python standard library.
 
 Native Anima metadata and storage are implemented outside this package.

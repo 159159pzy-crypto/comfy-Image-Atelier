@@ -23,7 +23,6 @@ def test_header_cache_uses_file_identity_and_returns_isolated_results(tmp_path, 
         calls.append(file)
         return original(file)
     monkeypatch.setattr(inspector, "read_header", counted)
-    inspector._FILE_CACHE.clear()
     first = inspector.inspect_inventory(folders)
     first[0]["roles"].append("wrong")
     assert inspector.inspect_inventory(folders)[0]["roles"] == []
@@ -49,7 +48,8 @@ def test_lora_identity_uses_registered_files_without_reading_or_classifying_weig
     before = inspector.inspect_lora_files(folders)
     assert categories == ["loras"]
     assert before[0]["name"] == "nested/lora.pt"
-    assert before[0]["status"] == "available" and "roles" not in before[0]
+    assert before[0]["status"] == "available" and before[0]["classification_status"] == "unknown"
+    assert before[0]["legacy_fingerprint"].startswith("stat-v1:")
     path.write_bytes(b"replaced same named LoRA")
     assert inspector.inspect_lora_files(folders)[0]["fingerprint"] != before[0]["fingerprint"]
     path.unlink()

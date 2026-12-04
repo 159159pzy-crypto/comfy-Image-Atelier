@@ -39,6 +39,8 @@ def recheck_local_headers(items: list[dict[str, Any]], directories: Any) -> None
                 local = inspect_file(item["kind"], item["name"], candidate)
             except (OSError, ValueError):
                 continue
-            if local["fingerprint"] == item["fingerprint"] and local["status"] == "recognized":
-                item.update(roles=local["roles"], status="recognized", source="local-header")
+            if item["fingerprint"] in (local["fingerprint"], local.get("legacy_fingerprint")) and local["status"] == "recognized":
+                item.update({key: local[key] for key in ("roles", "status", "architecture", "evidence",
+                             "structural_status", "structural_roles", "incompatible_roles") if key in local})
+                item["source"] = "local-header"
                 break

@@ -282,7 +282,8 @@ def active_lora_pipelines(settings: dict[str, Any]) -> frozenset[str]:
     return frozenset(pipelines)
 
 
-def single_resource_issues(settings: dict[str, Any], resources: dict[str, Any]) -> list[dict[str, str]]:
+def single_resource_issues(settings: dict[str, Any], resources: dict[str, Any], *,
+                          lora_loader: str = "Lora Loader (LoraManager)") -> list[dict[str, str]]:
     """Report enabled single-only nodes/options missing from live inventories."""
     if settings.get("workbench") != "single":
         return []
@@ -290,9 +291,9 @@ def single_resource_issues(settings: dict[str, Any], resources: dict[str, Any]) 
     issues: list[dict[str, str]] = []
     advertised = resources.get("node_types")
     node_types = set(advertised) if isinstance(advertised, list) else None
-    required = {"UNETLoader", "CLIPLoader", "VAELoader", "CLIPTextEncode", "Lora Loader (LoraManager)", "SaveImage"}
-    if settings.get("model_profile") == "moss_image":
-        required.discard("Lora Loader (LoraManager)")
+    required = {"UNETLoader", "CLIPLoader", "VAELoader", "CLIPTextEncode", "SaveImage"}
+    if settings.get("model_profile") != "moss_image":
+        required.add(lora_loader)
     v3 = settings.get("pipeline_version", 2) >= 3
     if v3:
         from .pipeline_v3 import needs_main_encode, required_node_classes

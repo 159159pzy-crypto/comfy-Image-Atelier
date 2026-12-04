@@ -72,7 +72,9 @@ def resource_problem(item: dict[str, Any] | None, expected: dict[str, Any]) -> t
         return "incompatible", "LoRA 不适用于 Anima 人物池"
     expected_hash = str(expected.get("sha256") or "").casefold()
     actual_hash = str(item.get("sha256") or "").casefold()
-    if expected_hash and actual_hash and expected_hash != actual_hash:
+    if expected_hash and not actual_hash:
+        return "unverified", "无法核实历史 LoRA 的文件摘要"
+    if expected_hash and expected_hash != actual_hash:
         return "changed", "LoRA 文件内容已变化，请重新确认绑定"
     return None
 

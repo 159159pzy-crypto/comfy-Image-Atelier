@@ -37,7 +37,9 @@ class MossResourceTests(unittest.IsolatedAsyncioTestCase):
                 "decoder.conv_in.weight": [384, 32, 3, 3]}.items()}
             raw = json.dumps(header).encode()
             path.write_bytes(len(raw).to_bytes(8, "little") + raw)
-            probe = {**inspect_file("vaes", name, path), "roles": [], "status": "incompatible"}
+            current = {**inspect_file("vaes", name, path), "roles": [], "status": "incompatible"}
+            self.assertEqual(pending_local_headers([current]), [])
+            probe = {**current, "fingerprint": current["legacy_fingerprint"]}
             mismatch = {**probe, "fingerprint": "v1:different-machine"}
             probes = pending_local_headers([probe, mismatch])
             recheck_local_headers(probes, [{"name": "vae", "folders": [folder]}])

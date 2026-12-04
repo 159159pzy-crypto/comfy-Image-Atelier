@@ -121,7 +121,7 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["effective_settings"]["vae_name"], settings["vae_name"])
         self.assertFalse(any(item["field"] in {"clip_name", "vae_name"} for item in result["replacements"]))
 
-    async def test_manual_usage_requires_current_fingerprint_and_cannot_override_recognized(self):
+    async def test_manual_usage_requires_current_fingerprint_and_rejects_proven_conflicts(self):
         unknown = self.comfy.item("clips", "unknown.safetensors", [])
         self.comfy.inventory["clips"] = [unknown["name"]]
         self.comfy.probes.append(unknown)
@@ -138,6 +138,84 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
         forbidden = await self.client.put("/api/resource-usages", json={
             "kind": "models", "name": recognized["name"], "fingerprint": recognized["fingerprint"], "roles": ["krea2.model"]})
         self.assertEqual(forbidden.status, 400)
+
+    async def test_recognized_shared_vae_can_be_restricted_excluded_and_restored(self):
+        vae = self.comfy.probes[3]
+        profile_vae = DEFAULT_SETTINGS["vae_name"]
+        self.comfy.inventory["vaes"][0] = profile_vae
+        vae["name"] = profile_vae
+        vae.update(architecture="wan21_vae", evidence=["decoder.middle.0.residual.0.gamma"])
+        identity = {key: vae[key] for key in ("kind", "name", "fingerprint")}
+        async def row():
+            payload = await (await self.client.get("/api/resources?refresh=1")).json()
+            return next(item for item in payload["resource_catalog"] if item["name"] == vae["name"])
+        for roles in (["krea2.vae"], []):
+            response = await self.client.put("/api/resource-usages", json={**identity, "roles": roles})
+            self.assertEqual(response.status, 200, await response.text())
+            item = await row()
+            self.assertEqual(item["architecture"], "wan21_vae")
+            self.assertEqual(item["automatic_roles"], ["anima.vae", "krea2.vae"])
+            self.assertEqual(item["manual_roles"], roles)
+            profiles = (await (await self.client.get("/api/resources")).json())["model_profiles"]
+            self.assertFalse(profiles["anima"]["available"]["vae"])
+            self.assertEqual(profiles["krea2"]["available"]["vae"], bool(roles))
+            self.assertFalse((await self.resolve(self.settings()))["ready"])
+        restored = await self.client.delete("/api/resource-usages", json={"kind": "vaes", "name": vae["name"]})
+        self.assertEqual(restored.status, 200)
+        self.assertIsNone((await row())["manual_roles"])
+        self.assertTrue((await self.resolve(self.settings()))["ready"])
+        await self.client.put("/api/resource-usages", json={**identity, "roles": []})
+        vae["fingerprint"] = "v2:replacement"
+        self.assertIsNone((await row())["manual_roles"])
+        stale = await self.client.put("/api/resource-usages", json={**identity, "roles": []})
+        self.assertEqual(stale.status, 400)
+        vae["status"] = "invalid"
+        rejected = await self.client.put("/api/resource-usages",
+                                         json={**identity, "fingerprint": vae["fingerprint"], "roles": ["anima.vae"]})
+        self.assertEqual(rejected.status, 400)
+
+    async def test_indexed_model_label_can_be_corrected_without_rewriting_auto_detection(self):
+        model = self.comfy.probes[0]
+        model.update(roles=[], status="unknown")
+        self.comfy.base_models[model["name"]] = "Krea 2 Turbo"
+        identity = {key: model[key] for key in ("kind", "name", "fingerprint")}
+        response = await self.client.put("/api/resource-usages", json={**identity, "roles": ["anima.model"]})
+        self.assertEqual(response.status, 200, await response.text())
+        ownership = await (await self.client.get("/api/resource-ownership?kind=models")).json()
+        row = next(item for item in ownership["items"] if item["name"] == model["name"])
+        self.assertEqual((row["model_profile"], row["automatic_roles"], row["manual_roles"]),
+                         ("anima", ["krea2.model"], ["anima.model"]))
+        self.assertTrue((await self.resolve(self.settings()))["ready"])
+        stale = await self.client.delete("/api/resource-usages", json={**identity, "fingerprint": "old-file"})
+        self.assertEqual(stale.status, 400)
+        restored = await self.client.delete("/api/resource-usages", json=identity)
+        self.assertEqual(restored.status, 200)
+        self.assertFalse((await self.resolve(self.settings()))["ready"])
+
+    async def test_preflight_requires_only_the_submitted_templates_lora_node(self):
+        loader = self.manager.templates.lora_loader_class
+        self.comfy.inventory["node_types"].remove(loader)
+        for workbench in ("random", "single"):
+            with self.subTest(workbench=workbench):
+                settings = self.settings(workbench=workbench, loras=[])
+                graph = self.manager.templates.submission(settings, 1, 2, "test-graph", "client", 1)["prompt"]
+                self.assertIn(loader, {node["class_type"] for node in graph.values()})
+                result = await self.resolve(settings)
+                self.assertTrue(any(loader in issue["message"] for issue in result["issues"]))
+                native = await self.resolve({"workbench": workbench, "model_profile": "moss_image",
+                                            "pipeline_version": 5, "spectrum_enabled": False})
+                self.assertFalse(any(loader in issue["message"] for issue in native["issues"]))
+
+    async def test_healthy_inspector_supplies_model_inventory_when_manager_is_offline(self):
+        from anima_webui.comfy import ComfyError
+        async def offline(kind, *, refresh=False):
+            raise ComfyError("Manager 离线")
+        self.comfy.resource_classifications = offline
+        payload = await (await self.client.get("/api/resources?model_profile=anima")).json()
+        self.assertEqual(payload["source"], "local-inspection")
+        self.assertIn("custom-anima.safetensors", payload["models"])
+        self.assertIn("离线", payload["manager_warning"])
+        self.assertNotIn("classification_error", payload)
 
     async def test_all_history_modes_resolve_missing_models_without_rewriting_original(self):
         settings = self.settings(random_background=True)

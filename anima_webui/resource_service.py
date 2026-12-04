@@ -6,7 +6,37 @@ from typing import Any
 
 from .comfy import ComfyError
 from .model_profiles import MODEL_PROFILE_IDS
-from .resource_resolution import build_resource_catalog, resolve_resources
+from .resource_resolution import build_resource_catalog, changed_frozen_resources, resolve_resources
+
+
+async def _verify_old_digests(client: Any, expected: list[dict], actual: list[dict]) -> list[dict]:
+    """Request hashes only for files referenced by a SHA-only legacy confirmation."""
+    def key(row):
+        return row.get("kind"), str(row.get("name", "")).replace("\\", "/").casefold()
+
+    needed = {key(row) for row in expected if str(row.get("fingerprint", "")).startswith("sha256:")}
+    if not needed:
+        return actual
+    verified = []
+    digest_for = getattr(client, "resource_file_sha256", None)
+    for row in actual:
+        fingerprint = row.get("fingerprint", "")
+        if key(row) in needed and fingerprint.startswith("v2:") and row.get("status") != "invalid":
+            digest = row.get("verified_sha256") or row.get("sha256")
+            if not digest and digest_for:
+                try:
+                    digest = await digest_for(row["kind"], row["name"], fingerprint)
+                except ComfyError:
+                    digest = None
+            if digest:
+                row = {**row, "verified_sha256": digest.lower()}
+        verified.append(row)
+    return verified
+
+
+async def compare_frozen_resources(client: Any, expected: dict, actual: dict) -> list[dict]:
+    rows = await _verify_old_digests(client, expected.get("resources", []), actual.get("resources", []))
+    return changed_frozen_resources(expected, {"resources": rows})
 
 
 class ResourceService:
@@ -35,6 +65,15 @@ class ResourceService:
                 inventory["resource_inspection"] = await inspection(refresh=refresh, **({"modules": modules} if modules else {}))
             except ComfyError as error:
                 inventory["resource_inspection"] = {"supported": False, "version": 1, "items": [], "error": str(error)}
+        scanned = inventory.get("resource_inspection", {})
+        if self.usage_store and scanned.get("items"):
+            legacy = self.usage_store.legacy_entries
+            if legacy and not self.usage_store.read_only_reason:
+                rows = await _verify_old_digests(self.client, list(legacy.values()), scanned["items"])
+                await self.usage_store.upgrade_fingerprints(rows)
+        if classification_error and scanned.get("supported"):
+            inventory["source"] = "local-inspection"
+            inventory["manager_warning"] = inventory.pop("classification_error")
         inventory["resource_catalog"] = build_resource_catalog(inventory, classified["items"], self.usage_store)
         inventory["capabilities"] = inventory.get("resource_inspection", {}).get("capabilities", {})
         lora_files = inventory.get("resource_inspection", {}).get("lora_files")
@@ -43,6 +82,23 @@ class ResourceService:
         # Compatibility is an architectural fact, independent of which model
         # happens to be the recommended download in a profile.
         catalog = inventory["resource_catalog"]
+        indexed = {row["name"].replace("\\", "/").casefold(): row for row in classified["items"]}
+        model_items = []
+        for resource in catalog:
+            if resource["kind"] != "models":
+                continue
+            name = resource["name"]
+            metadata = indexed.get(name.replace("\\", "/").casefold(), {})
+            profile = next((p for p in MODEL_PROFILE_IDS if p + ".model" in resource["roles"]), None)
+            uses_index = resource["source"] in {"lora-manager", "inventory"} and bool(metadata)
+            model_item = {**metadata, **resource, "filename": metadata.get("filename", name), "model_profile": profile,
+                          "classification_source": resource["source"], "classification_status": resource["status"]}
+            if uses_index:
+                model_item.update({key: metadata[key] for key in ("classification_source", "classification_status") if key in metadata})
+            if resource["source"] == "manual":
+                model_item["classification_reason"] = "已手动指定用途" if resource["roles"] else "已手动排除全部用途"
+            model_items.append(model_item)
+        inventory["model_items"] = model_items
         inventory["profile_models"] = {
             profile: [item["name"] for item in catalog if f"{profile}.model" in item.get("roles", [])]
             for profile in MODEL_PROFILE_IDS

@@ -22,7 +22,8 @@ from .five_pool import append_loras, compile_selection, has_empty_snapshot
 from .prompt_rules import PromptRuleStore
 from .prompt_pools import PromptPoolStore
 from .model_profiles import get_model_profile, uses_moss_tag_pool
-from .resource_resolution import changed_frozen_resources, merge_resource_replacements, resources_changed
+from .resource_resolution import merge_resource_replacements, resources_changed
+from .resource_service import compare_frozen_resources
 from .lora_binding import (append_trigger_words, binding_policy, manual_settings,
                            resolve_character_loras, runtime_snapshot, validate_frozen_resources)
 from .prompt_jobs import PromptJobStore
@@ -376,7 +377,8 @@ class BatchManager:
             resources = inventory if inventory is not None else await resource_inventory()
             issues.extend(
                 self._resource_inventory_issues(
-                    settings, resources, legacy_requested=legacy_requested
+                    settings, resources, legacy_requested=legacy_requested,
+                    lora_loader=getattr(self.templates, "lora_loader_class", None),
                 )
             )
         return issues
@@ -387,6 +389,7 @@ class BatchManager:
         resources: dict[str, Any],
         *,
         legacy_requested: bool = False,
+        lora_loader: str | None = None,
     ) -> list[dict[str, str]]:
         """Validate only resources used by the selected pipeline graph.
 
@@ -592,9 +595,14 @@ class BatchManager:
                 issues.append({"type": "pipeline_node", "name": node_name, "label": label})
         if single:
             from .single_workbench import single_resource_issues
-            issues.extend(single_resource_issues(settings, resources))
+            issues.extend(single_resource_issues(settings, resources, lora_loader=lora_loader or "Lora Loader (LoraManager)"))
         else:
             from .sampling import random_sampling_resource_issues
+            if lora_loader and settings.get("model_profile") != "moss_image":
+                advertised = resources.get("node_types")
+                if (isinstance(advertised, list) and lora_loader not in advertised
+                        or isinstance(nodes, dict) and nodes.get(lora_loader) is False and not isinstance(advertised, list)):
+                    issues.append({"type": "lora_node", "name": lora_loader, "label": "LoRA 加载节点"})
             issues.extend(random_sampling_resource_issues(settings, resources))
         return issues
 
@@ -942,7 +950,7 @@ class BatchManager:
                 frozen = (regeneration or {}).get("frozen_spectrum")
                 resolved = await self.resource_resolver(settings, refresh=True, **({"frozen_spectrum": frozen} if frozen is not None else {}))
                 if settings["model_profile"] == "moss_image" and (regeneration or {}).get("mode") in {"replay", "prompt_variant"}:
-                    resolved["issues"].extend(changed_frozen_resources(resource_resolution or {}, resolved))
+                    resolved["issues"].extend(await compare_frozen_resources(self.comfy, resource_resolution or {}, resolved))
                 if resolved["issues"]:
                     raise WorkflowError("；".join(item["message"] for item in resolved["issues"]))
                 settings = resolved["effective_settings"]
@@ -1194,13 +1202,15 @@ class BatchManager:
             await asyncio.sleep(0)
         return self.snapshot()
 
-    async def _binding_inventory(self) -> dict[str, Any]:
+    async def _binding_inventory(self, expected=()) -> dict[str, Any]:
+        if self.lora_library is not None and hasattr(self.lora_library, "available_bindings"):
+            return await self.lora_library.available_bindings(expected)
         classify = getattr(self.comfy, "resource_classifications", None)
         if classify is None:
             raise ComfyError("无法核验人物 LoRA 的模型归属")
         inventory = await classify("loras", refresh=True)
         if not isinstance(inventory, dict) or not isinstance(inventory.get("items"), list):
-            raise ComfyError("LoRA Manager 返回了无效分类清单")
+            raise ComfyError("LoRA 资源分类清单无效")
         return inventory
 
     async def _prepare_character_loras(self, settings: dict[str, Any], resolved: dict[str, Any],
@@ -1213,7 +1223,7 @@ class BatchManager:
         if historical and policy != "current":
             # Unlike a new binding, every enabled historical resource is
             # required. Recheck at execution, since this task may have queued.
-            validate_frozen_resources(settings, historical, await self._binding_inventory())
+            validate_frozen_resources(settings, historical, await self._binding_inventory(historical.get("applied", [])))
             historical["effective_loras"] = copy.deepcopy(settings["loras"])
             if policy == "preserve_character":
                 resolved = append_trigger_words(resolved, historical.get("automatic_trigger_words", []))
@@ -1221,8 +1231,9 @@ class BatchManager:
         if snapshot is None:
             return settings, resolved, {}
         characters = resolved.get("selected", {}).get("character", [])
-        has_bindings = any((snapshot.get("bindings") or {}).get(item.get("id"), {}).get("loras") for item in characters)
-        inventory = await self._binding_inventory() if has_bindings else {"items": []}
+        bound = [row for item in characters for row in
+                 (snapshot.get("bindings") or {}).get(item.get("id"), {}).get("loras", []) if row.get("enabled", True)]
+        inventory = await self._binding_inventory(bound) if bound else {"items": []}
         effective, runtime = resolve_character_loras(settings, resolved.get("selected", {}), snapshot, inventory)
         return effective, append_trigger_words(resolved, runtime["automatic_trigger_words"]), runtime
 
@@ -1287,11 +1298,9 @@ class BatchManager:
                 frozen = (regeneration or {}).get("frozen_spectrum")
                 if self.resource_resolver is not None:
                     frozen_check = await self.resource_resolver(settings, refresh=True, **({"frozen_spectrum": frozen} if frozen is not None else {}))
-                    identities = {item["field"]: (item["name"], item["fingerprint"])
-                                  for item in (resource_resolution or {}).get("resources", []) if item.get("fingerprint")}
-                    current_identities = {item["field"]: (item["name"], item.get("fingerprint", ""))
-                                          for item in frozen_check.get("resources", [])}
-                    if frozen_check["issues"] or frozen_check["replacements"] or any(current_identities.get(key) != identity for key, identity in identities.items()):
+                    frozen_files = {"resources": [item for item in (resource_resolution or {}).get("resources", [])
+                                                  if item.get("fingerprint")]}
+                    if frozen_check["issues"] or frozen_check["replacements"] or await compare_frozen_resources(self.comfy, frozen_files, frozen_check):
                         detail = "；".join(item["message"] for item in frozen_check["issues"])
                         raise WorkflowError("入队后资源已变化，请重新提交任务：" + (detail or "已冻结的模型不可用或文件已变化"))
                     spectrum_inputs = frozen_check.get("spectrum_inputs")

@@ -660,7 +660,7 @@
   <dialog id="resourceOwnershipDialog" class="resource-ownership-dialog">
     <form method="dialog" class="resource-ownership-form">
       <div class="dialog-heading"><div><span class="kicker">MODEL RESOURCES</span><h2>模型用途 / LoRA 分类</h2></div><button id="closeResourceOwnership" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button></div>
-      <p class="field-hint">模型按用途选择；尚未识别的文件可在确认兼容后指定用途。已识别为不兼容的文件不能用于当前流程。LoRA 分类仍由 LoRA Manager 管理。</p>
+      <p class="field-hint">查看文件架构和自动兼容用途，在可选范围内指定用途或排除此文件。恢复自动识别会清除该文件的手动设置。</p>
       <div class="ownership-actions"><a id="openLoraManager" class="button ghost compact" target="_blank" rel="noopener noreferrer" hidden>打开 LoRA Manager</a><button id="refreshResourceClassification" class="button ghost compact" type="button">刷新分类</button></div>
       <div class="ownership-toolbar">
         <label class="field"><span>资源类型</span><select id="ownershipKind"><option value="models">主模型 / 修复模型</option><option value="clips">文本编码器 / CLIP</option><option value="vaes">VAE</option><option value="upscale_models">放大模型</option><option value="loras">LoRA</option></select></label>
@@ -873,7 +873,7 @@
       <div class="dialog-heading"><div><span class="kicker">LORA TRIGGERS</span><h2 id="loraTriggerTitle">编辑触发词</h2></div><button id="closeLoraTriggers" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button></div>
       <input id="loraTriggerFilename" type="hidden">
       <label class="field"><span>有效触发词</span><textarea id="loraTriggerWords" rows="6" maxlength="20000" placeholder="每行或逗号分隔；留空表示禁用自动触发词"></textarea></label>
-      <div class="lora-source-triggers"><span>LoRA Manager 原始值</span><p id="loraSourceTriggerWords">无</p></div>
+      <div class="lora-source-triggers"><span>资源原始触发词</span><p id="loraSourceTriggerWords">无</p></div>
       <p class="import-hint">触发词保持原始大小写和下划线；保存后会立即更新当前额外提示词。</p>
       <div class="dialog-actions"><button id="resetLoraTriggers" class="button ghost" type="button">恢复原始值</button><span></span><button id="cancelLoraTriggers" class="button ghost" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
     </form>
