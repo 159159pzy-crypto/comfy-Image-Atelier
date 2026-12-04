@@ -212,6 +212,10 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         last = (await self.app[HISTORY_KEY].list_images())["items"][0]
         self.assertEqual(last["sample_seed"], saved["sample_seed"])
         self.assertEqual(last["single_runtime"]["effective_positive"], saved["single_runtime"]["effective_positive"])
+        for payload, image in zip(self.comfy.submissions, (saved, last)):
+            [save] = [node for node in payload["prompt"].values() if node["class_type"] == "SaveImage"]
+            self.assertRegex(save["inputs"]["filename_prefix"],
+                             rf"^AnimaSingle/\d{{4}}-\d{{2}}-\d{{2}}/{image['batch_id']}/\d{{6}}-s{image['sample_seed']}$")
 
     async def test_anima_hybrid_keeps_the_prose_boundary_through_normalization_and_generation(self):
         prose = 'Near the window, Original_Tag is printed on her badge. She holds her head high under warm light.'

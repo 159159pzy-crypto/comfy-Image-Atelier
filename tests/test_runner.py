@@ -2,6 +2,7 @@ import asyncio
 import tempfile
 import unittest
 import uuid
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -212,26 +213,57 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def test_generates_exact_count_sequentially(self):
-        await self.manager.start({**DEFAULT_SETTINGS, "count": 3})
-        result = await self.manager.wait()
+        with patch("anima_webui.runner.datetime") as clock, patch(
+            "anima_webui.runner.secrets.randbelow", side_effect=[99, 1, 88, 2, 77, 3],
+        ):
+            clock.now.side_effect = [
+                datetime(2026, 12, 4, 14, 32, 5, 100000),
+                datetime(2026, 12, 4, 14, 32, 5, 900000),
+                datetime(2026, 12, 4, 14, 32, 20),
+            ]
+            await self.manager.start({**DEFAULT_SETTINGS, "count": 3})
+            result = await self.manager.wait()
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["completed"], 3)
         self.assertEqual([item["sequence"] for item in self.comfy.submissions], [1, 2, 3])
-        self.assertTrue(all(item["filename_prefix"].endswith("/image") for item in self.comfy.submissions))
+        folder = f"AnimaRandom/2026-12-04/{result['id']}"
+        prefixes = [item["filename_prefix"] for item in self.comfy.submissions]
+        self.assertEqual(prefixes, [f"{folder}/143205-s99", f"{folder}/143206-s88", f"{folder}/143220-s77"])
+        self.assertEqual(prefixes, sorted(prefixes))
         self.assertEqual((await self.history.list_images())["total"], 3)
+
+    async def test_filename_clock_rolls_over_at_midnight_when_wall_clock_moves_back(self):
+        with patch("anima_webui.runner.datetime") as clock:
+            clock.now.side_effect = [datetime(2026, 12, 4, 23, 59, 59), datetime(2026, 12, 4, 23, 59, 58)]
+            await self.manager.start({**DEFAULT_SETTINGS, "count": 2}, seeds={"sample_seed": 0, "prompt_seed": 1})
+            batch = await self.manager.wait()
+        self.assertEqual(batch["status"], "completed")
+        self.assertEqual([item["filename_prefix"] for item in self.comfy.submissions], [
+            f"AnimaRandom/2026-12-04/{batch['id']}/235959-s0",
+            f"AnimaRandom/2026-12-05/{batch['id']}/000000-s0",
+        ])
 
     async def test_v3_each_image_and_replay_get_fresh_execution_identity_with_fixed_seeds(self):
         settings = {**DEFAULT_SETTINGS, "count": 2}
         seeds = {"sample_seed": 123456, "prompt_seed": 98765}
-        with patch("anima_webui.runner.secrets.randbelow", side_effect=AssertionError("sampling seeds must stay fixed")):
+        with patch("anima_webui.runner.datetime") as clock, patch(
+            "anima_webui.runner.secrets.randbelow", side_effect=AssertionError("sampling seeds must stay fixed"),
+        ):
+            clock.now.return_value = datetime(2026, 12, 4, 14, 32, 5)
             await self.manager.start(settings, seeds=seeds)
-            await self.manager.wait()
+            original = await self.manager.wait()
             await self.manager.start({**settings, "count": 1}, seeds=seeds, regeneration={
                 "mode": "replay", "frozen_positive_prompt": "same frozen prompt",
                 "frozen_negative_prompt": "same frozen negative", "fixed_selection": {},
             })
-            await self.manager.wait()
+            replay = await self.manager.wait()
         submitted = self.comfy.submissions
+        self.assertNotEqual(original["id"], replay["id"])
+        self.assertEqual([item["filename_prefix"] for item in submitted], [
+            f"AnimaRandom/2026-12-04/{original['id']}/143205-s123456",
+            f"AnimaRandom/2026-12-04/{original['id']}/143206-s123456",
+            f"AnimaRandom/2026-12-04/{replay['id']}/143205-s123456",
+        ])
         contexts = [item["extra_data"]["extra_pnginfo"]["anima_random_webui"]["execution_context"] for item in submitted]
         self.assertEqual(len({item["execution_id"] for item in contexts}), 3)
         self.assertEqual(len({item["execution_nonce"] for item in contexts}), 3)

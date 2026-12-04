@@ -7,7 +7,7 @@ import secrets
 import uuid
 import hashlib
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from .comfy import ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyResultUnavailable, extract_images, extract_positive_prompt
@@ -1291,6 +1291,8 @@ class BatchManager:
                     prompt_settings = {**settings, "lora_managed_triggers": natural_fields["lora_managed_triggers"]}
             single_runtime = await self._prepare_single_runtime(settings, regeneration) if settings.get("workbench") == "single" else None
             draw_session = self._new_draw_session(settings, seeds=seeds, regeneration=regeneration)
+            output_root = "AnimaSingle" if settings["workbench"] == "single" else "AnimaRandom"
+            last_filename_time: datetime | None = None
             for sequence in range(1, settings["count"] + 1):
                 if self.stop_requested:
                     break
@@ -1317,8 +1319,6 @@ class BatchManager:
                     if regeneration and regeneration.get("mode") == "prompt_variant"
                     else secrets.randbelow(2**31)
                 )
-                date_folder = datetime.now().strftime("%Y-%m-%d")
-                prefix = f"{'AnimaSingle' if settings.get('workbench') == 'single' else 'AnimaRandom'}/{date_folder}/{batch_id}/image"
                 if cast_sources is not None:
                     resolved = krea_cast.resolve(prompt_settings, prompt_seed, cast_sources, draw_session, regeneration, rules=rules)
                 elif regeneration:
@@ -1398,6 +1398,11 @@ class BatchManager:
                     }
                     if selected.get("krea_cast"):
                         selected["krea_cast"][0]["final_prompt"] = full_prompt
+                filename_time = datetime.now().replace(microsecond=0)
+                if last_filename_time is not None and filename_time <= last_filename_time:
+                    filename_time = last_filename_time + timedelta(seconds=1)
+                last_filename_time = filename_time
+                prefix = f"{output_root}/{filename_time:%Y-%m-%d}/{batch_id}/{filename_time:%H%M%S}-s{sample_seed}"
                 submission_args = (
                     effective_settings, sample_seed, prompt_seed, prefix, self.client_id, sequence
                 )
