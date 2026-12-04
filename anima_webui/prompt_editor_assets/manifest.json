@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "version": "2026-12-01+tagcomplete.2706e306.1",
-  "entry_count": 339757,
+  "version": "2026-12-01+tagcomplete.2706e306.2",
+  "entry_count": 343222,
   "ffdkj_count": 339981,
   "tagcomplete_count": 140782,
   "source_union_count": 343076,
@@ -26,8 +26,8 @@
       "license": "MIT"
     }
   ],
-  "sqlite_bytes": 54202368,
-  "sqlite_sha256": "a89c7189405dd1116156d6c51a9d0dd6ee2464936621c788f70e50d908d59176",
-  "compressed_bytes": 29770389,
-  "compressed_sha256": "ed5422f86f4bc941c96c963194cce611bfc578a671235f8008e37fb554de2b65"
+  "sqlite_bytes": 54898688,
+  "sqlite_sha256": "0f9798886944452c963c290ae37829ab260811dedebdc5badaf4f6c7efd5a4b9",
+  "compressed_bytes": 30168104,
+  "compressed_sha256": "93a6bb7f1fc3b5e85573c440301f88ddcbfd0d4bca1856de9b32c4c4902ec15b"
 }

@@ -91,16 +91,21 @@ def build(cache, output):
     output.mkdir(parents=True, exist_ok=True)
     ff_path, tc_path = [fetch(s, cache) for s in SOURCES]
     with closing(sqlite3.connect(ff_path.resolve().as_uri() + "?mode=ro", uri=True)) as ff:
-        tags = {r[0]: Tag(*r) for r in ff.execute("SELECT name,cn_name,category,post_count FROM tags")}
+        rows = ff.execute("SELECT name,cn_name,category,post_count FROM tags")
+        tags = {r[0]: Tag(*r) for r in rows if r[0].strip()}
     ff_count, tc_count = len(tags), 0
     with tc_path.open(encoding="utf-8-sig", newline="") as fp:
         for name, cat, count, aliases in csv.reader(fp, strict=True):
             tc_count += 1
+            if not name.strip():
+                continue
             old = tags.get(name, Tag(name, "", int(cat), int(count)))
-            tags[name] = Tag(name, old.zh, old.category, old.count, tuple(aliases.split(",")))
+            unique_aliases = dict.fromkeys(a for a in aliases.split(",") if a.strip() and a != name)
+            tags[name] = Tag(name, old.zh, old.category, old.count, tuple(unique_aliases))
     union_count = len(tags)
     for name, spelling in ANIMA_NAMES.items():
-        if t := tags.get(name):
+        t = tags.get(name)
+        if t and spelling != name and spelling not in t.aliases:
             tags[name] = Tag(name, t.zh, t.category, t.count, (*t.aliases, spelling))
     for t in controls():
         tags.setdefault(t.name, t)
@@ -122,7 +127,7 @@ def build(cache, output):
                 CREATE TABLE buckets(prefix TEXT PRIMARY KEY,ids BLOB NOT NULL) WITHOUT ROWID;
                 CREATE TABLE refined(prefix TEXT PRIMARY KEY) WITHOUT ROWID;
             """)
-            ordered = sorted((t for raw in tags.values() if (t := raw.clean())), key=lambda t: (-t.count, t.name))
+            ordered = sorted(tags.values(), key=lambda t: (-t.count, t.name))
             entry_count = len(ordered)
             for tag_id, t in enumerate(ordered, start=1):
                 db.execute("INSERT INTO tags VALUES (?,?,?,?,?,?,?)",
@@ -157,7 +162,7 @@ def build(cache, output):
             shutil.copyfile(fetch(src, cache, license=True), staging / src["license_file"])
             fields = {k: src[k] for k in ("name","revision","url","source_file","sha256","license_file")}
             sources.append({**fields, "license": "MIT"})
-        manifest = {"schema_version": 1, "version": "2026-12-01+tagcomplete.2706e306.1",
+        manifest = {"schema_version": 1, "version": "2026-12-01+tagcomplete.2706e306.2",
                     "entry_count": entry_count, "ffdkj_count": ff_count, "tagcomplete_count": tc_count,
                     "source_union_count": union_count, "source_added_count": union_count - ff_count,
                     "sources": sources, "sqlite_bytes": index.stat().st_size, "sqlite_sha256": sha256(index),

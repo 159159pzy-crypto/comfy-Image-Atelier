@@ -42,6 +42,68 @@ class PromptEditorBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(field).to_have_value("blue eyes")
         return field
 
+    async def test_candidates_show_dictionary_counts_on_the_right(self):
+        await self.page.locator("#singleWorkbenchTab").click()
+        await self.page.set_viewport_size({"width": 400, "height": 800})
+        field = self.page.locator("#single_positive_prompt")
+        await field.fill("samus")
+        options = self.popup.get_by_role("option")
+        first = options.first
+        await self.expect(first).to_contain_text("samus_aran")
+        await self.expect(first).to_contain_text("萨姆斯")
+        await self.expect(first.locator(".prompt-editor-count")).to_have_text("8.4K")
+        await self.expect(first.locator(".prompt-editor-count")).to_have_attribute("title", "词典记录使用 8,354 次")
+        await self.expect(first).to_have_accessible_description("词典记录使用 8,354 次")
+        await self.expect(options.filter(has_text="dark_samus").locator(".prompt-editor-count")).to_have_text("307")
+        boxes = await options.locator(".prompt-editor-count").evaluate_all(
+            "els => els.map(el => el.getBoundingClientRect().right)"
+        )
+        self.assertGreater(len(boxes), 1)
+        self.assertLessEqual(max(boxes) - min(boxes), 1)
+        await self.popup.screenshot(path=fixture.APP_DIR / "output/playwright/prompt-editor-samus-counts.png")
+        await field.press("Tab")
+        await self.expect(field).to_have_value("samus aran")
+
+        await field.fill("nekomimi")
+        await self.expect(first).to_contain_text("别名 nekomimi")
+        await self.expect(first).to_contain_text("猫耳")
+        await self.expect(first.locator(".prompt-editor-count")).to_have_text("424.4K")
+        count_box = await first.locator(".prompt-editor-count").bounding_box()
+        for label in ("cat_ears", "别名 nekomimi", "猫耳"):
+            box = await first.get_by_text(label, exact=True).bounding_box()
+            self.assertLessEqual(box["x"] + box["width"], count_box["x"])
+
+        await field.blur()
+        directory = self.root / "data/prompt-editor"
+        (directory / "settings.json").write_text('{"show_chinese":false}', encoding="utf-8")
+        async with self.page.expect_response(lambda r: "/api/prompt-editor/settings" in r.url):
+            await field.focus()
+        await field.fill("score_7")
+        await self.expect(first).to_contain_text("score_7")
+        await self.expect(first).not_to_contain_text("评分")
+        await self.expect(first.locator(".prompt-editor-count")).to_have_text("0")
+
+        name = "atelierx_" + "long_tag_" * 12 + "end"
+        alias = "atelierx_large_count"
+        custom = directory / "custom"
+        custom.mkdir(exist_ok=True)
+        (custom / "counts.json").write_text(json.dumps([
+            {"tag": name, "aliases": [alias], "count": 2**63 - 1}
+        ]), encoding="utf-8")
+        (directory / "dictionaries.json").write_text(json.dumps({
+            "schema_version": 1, "dictionaries": [{"file": "custom/counts.json", "kind": "tags"}]
+        }), encoding="utf-8")
+        await self.page.set_viewport_size({"width": 320, "height": 800})
+        await field.fill(alias)
+        await self.expect(first.get_by_text(name, exact=True)).to_be_visible()
+        count = first.locator(".prompt-editor-count")
+        await self.expect(count).to_have_text("9223372036854.8M")
+        await self.expect(first).to_have_accessible_description("词典记录使用 9,223,372,036,854,775,807 次")
+        name_box = await first.get_by_text(name, exact=True).bounding_box()
+        count_box = await count.bounding_box()
+        self.assertLessEqual(name_box["x"] + name_box["width"], count_box["x"])
+        self.assertLessEqual(count_box["x"] + count_box["width"], 320)
+
     async def test_editors_preserve_text_focus_and_drafts(self):
         page = self.page
         await page.locator("details:has(#quality_prompt) > summary").click()

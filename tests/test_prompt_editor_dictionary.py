@@ -29,7 +29,7 @@ def test_pinned_full_dictionary_offline(tmp_path, monkeypatch):
     assert info["ffdkj_count"] == 339981
     assert info["source_added_count"] == 3095
     assert info["source_union_count"] == 343076
-    assert info["entry_count"] > 300000
+    assert info["entry_count"] == info["source_union_count"] + 146
     for src in info["sources"]:
         assert "Permission is hereby granted" in (ASSETS / src["license_file"]).read_text("utf-8")
     with (ASSETS / "tags.sqlite.gz").open("rb") as source:
@@ -55,6 +55,12 @@ def test_pinned_full_dictionary_offline(tmp_path, monkeypatch):
     assert (rare["name"], rare["zh"], rare["category"], rare["count"]) == (
         "red-eyed_tree_frog", "红眼树蛙", 0, 10,
     )
+    for partial, name, count in (("dick_gray", "dick_grayson", 1138),
+                                 ("naked_mol", "naked_mole_rat", 16),
+                                 ("samus", "samus_aran", 8354)):
+        result = editor.search(partial)[0]
+        assert (result["name"], result["count"], result["count_exact"]) == (name, count, str(count))
+        assert editor.accept(name)
 
 
 def test_custom_aliases_and_translation_removal(tmp_path):
@@ -140,17 +146,39 @@ def test_shared_alias_translation_updates_each_target_and_rolls_back(tmp_path):
 def test_general_creation_filter_and_custom_alias_safety(tmp_path):
     for term in ("grape", "landscape", "葡萄", "晴朗天空", "classic", "canal", "glass", "分析图"):
         assert suitable(term)
-    for term in ("nsfw_picture", "explicit_scene_(series)", "色情作品", "adult_only", "gory_scene"):
+    for term in ("nsfw_picture", "explicit_scene_(series)", "色情作品", "adult_only", "gory_scene",
+                 "dick_grayson_(explicit)", "naked_mole_rat_gory_scene"):
         assert not suitable(term)
     editor = PromptEditorDictionary(tmp_path)
     publish(editor, [("filter.json", "tags", [
-        {"tag": "atelierx_sun", "zh": "阳光", "aliases": ["daylightatelier", "nsfw_alias"]},
-        {"tag": "atelierx_fog", "zh": "色情作品"},
+        {"tag": "atelierx_sun", "zh": "阳光", "aliases": ["daylightatelier", "nsfw_alias", "atelieralias_nsfw"]},
+        {"tag": "atelierx_fog", "zh": "色情作品", "count": 999},
+        {"tag": "atelierx_rain", "count": 1},
     ])])
-    assert [r["name"] for r in editor.search("atelierx")] == ["atelierx_sun"]
+    assert [r["name"] for r in editor.search("atelierx", limit=2)] == ["atelierx_rain", "atelierx_sun"]
     assert editor.search("daylightatelier")[0]["name"] == "atelierx_sun"
     assert not editor.search("nsfw") and not editor.accept("atelierx_fog")
+    assert editor.search("atelieralias") == []
     assert editor.search("grape") and editor.search("天空")
+
+
+def test_local_filter_applies_to_bundled_and_previous_usage(tmp_path):
+    editor = PromptEditorDictionary(tmp_path)
+    blocked = "guro"
+    with closing(editor._open()) as db:
+        assert db.execute("SELECT 1 FROM tags WHERE name=?", (blocked,)).fetchone()
+    publish(editor, [("overlay.json", "tags", [
+        {"tag": blocked, "zh": "测试占位", "aliases": ["atelier_old_alias"]},
+        {"tag": "atelier_local", "count": 9223372036854775807},
+    ])])
+    assert editor.accept("atelier_local")
+    with closing(sqlite3.connect(editor.root / "usage.sqlite")) as db, db:
+        db.execute("INSERT INTO usage VALUES (?,0,?,20)", (blocked, date.today().isoformat()))
+    for query in (blocked, "atelier_old_alias", "测试占位"):
+        assert blocked not in {row["name"] for row in editor.search(query, limit=30)}
+    assert not editor.accept(blocked)
+    local = editor.search("atelier_local")[0]
+    assert local["count_exact"] == "9223372036854775807"
 
 
 def test_usage_ranking_threshold_expiry_limit_and_polarity(tmp_path):
@@ -166,6 +194,7 @@ def test_usage_ranking_threshold_expiry_limit_and_polarity(tmp_path):
     assert names() == ["atelierx_a"]
     assert editor.accept("atelierx_b")
     assert names() == ["atelierx_b"] and names(True) == ["atelierx_a"]
+    assert editor.search("atelierx", limit=1)[0]["count"] == 3
     assert not editor.accept("missing-from-every-dictionary")
     restarted = PromptEditorDictionary(tmp_path)
     assert restarted.search("atelierx", limit=1)[0]["name"] == "atelierx_b"

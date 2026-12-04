@@ -210,11 +210,13 @@ Base 和 SFT 的五池顺序相同，依次为质量、评分、元信息、年�
 
 在单图台、随机台、词条编辑、提示词助手或反推结果的提示词框中输入英文、中文或别名，可在光标旁查看候选。用 ↑、↓ 选择，Tab 或 Enter 插入，Esc 关闭，也可以点击候选。输入中文时先用输入法完成选字。标签字段中确认候选会替换光标所在的标签并保留已有权重。正文中只替换命中的词或短语，Ctrl+Z 可撤销一次插入。
 
+候选右侧显示标签在词典中的引用数。输入 `samus` 时，`samus_aran` 右侧的 `8.4K` 表示约 8,400 次，悬停可查看完整的 8,354 次。两个上游都有的标签采用 ffdkj 引用数，仅 TagComplete 收录的标签采用其引用数。本机近期的选词记录也会影响候选排序。
+
 Anima 默认开启。在支持权重的标签字段中，Ctrl+↑ 或 Ctrl+↓ 每次调整 0.1。MOSS-Image 默认在随机台标签模式及明确的标签结果中提供候选。Krea 2 可在启动器的「设置 → 提示词编辑增强」手动启用。所有查词都在本机进行。
 
 在同一设置区可调整候选数量、中文释义、别名搜索和权重步长。导入标签 CSV 使用 `标准名,分类,引用数,别名`，多个别名用英文逗号分隔，并用一对双引号包住整个别名单元格。翻译 CSV 使用 `英文标签或别名,中文释义`。两者都支持 UTF-8 和 UTF-8 BOM。移除自定义翻译后会重新显示上一份翻译。备份工作台数据时带上 `prompt-editor` 目录，可以一并保存设置、自定义字典和本地用词记录。
 
-内置字典随软件发行。启动器显示当前版本、实际词条数和上游来源。两个上游的版本和文件摘要可在[字典清单](../anima_webui/prompt_editor_assets/manifest.json)中查阅，许可原文见 [ffdkj](../anima_webui/prompt_editor_assets/LICENSE-ffdkj.txt) 和 [TagComplete](../anima_webui/prompt_editor_assets/LICENSE-TagComplete.txt)。
+内置字典随软件发行。启动器显示的 343,222 个词条包括两份上游合并后的 343,076 个标签，另有 146 个 Anima 专用控制词。工作台在本机筛选适合展示的候选，再按设置的数量列出。上游版本、文件摘要与许可见[字典清单](../anima_webui/prompt_editor_assets/manifest.json)、[ffdkj 许可](../anima_webui/prompt_editor_assets/LICENSE-ffdkj.txt)和 [TagComplete 许可](../anima_webui/prompt_editor_assets/LICENSE-TagComplete.txt)。
 
 ### 基础规范与 AI 重写
 

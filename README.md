@@ -32,7 +32,7 @@ Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 与 A
 
 ## 1.8.5 · 离线提示词编辑
 
-在原有提示词框输入 `蓝眼` 或英文别名，用 ↑、↓ 选词，再按 Tab 或 Enter 插入标准英文标签。内置字典包含 339,757 个标签。Anima 默认开启，MOSS-Image 在标签模式提供候选，Krea 2 可在启动器「设置 → 提示词编辑增强」中开启。[离线标签补全指南](docs/guide.md#离线标签补全)
+在原有提示词框输入 `蓝眼` 或英文别名，用 ↑、↓ 选词，再按 Tab 或 Enter 插入标准英文标签。内置字典收录 343,222 个词条，候选右侧显示词典引用数。Anima 默认开启，MOSS-Image 在标签模式提供候选，Krea 2 可在启动器「设置 → 提示词编辑增强」中开启。[离线标签补全指南](docs/guide.md#离线标签补全)
 
 1.8.5 的源码可按[源码运行指南](docs/guide.md#源码运行)使用。页面上的 Windows 下载链接指向 GitHub 最近一次正式发布的版本。
 

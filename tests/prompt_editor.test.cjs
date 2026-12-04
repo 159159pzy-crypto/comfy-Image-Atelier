@@ -1,6 +1,15 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { querySpans, weightEdit, matchingRange, compatibleEncoder, tagLeafAt, completionRange } = require("../static/prompt-editor.js");
+const { querySpans, weightEdit, matchingRange, compatibleEncoder, tagLeafAt, completionRange, formatTagCount } = require("../static/prompt-editor.js");
+
+test("dictionary counts stay exact below a thousand and use compact units above", () => {
+  const counts = [0, 26, 999, 1000, 4900, 8354, 999949, 999950, 1000000, 1500000, 1000000000];
+  assert.deepEqual(counts.map(count => formatTagCount({count}).compact),
+    ["0", "26", "999", "1K", "4.9K", "8.4K", "999.9K", "1M", "1M", "1.5M", "1000M"]);
+  const exact = "9223372036854775807";
+  assert.deepEqual(formatTagCount({count: Number(exact), count_exact: exact}),
+    {compact: "9223372036854.8M", full: "9,223,372,036,854,775,807"});
+});
 
 function atCaret(source) {
   const caret = source.indexOf("¦");

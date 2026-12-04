@@ -7,6 +7,19 @@
   const chinese = /\p{Script=Han}/u;
   const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh", { granularity: "word" }) : null;
 
+  function formatTagCount(result) {
+    const value = BigInt(result.count_exact ?? result.count);
+    const full = value.toLocaleString("zh-CN");
+    if (value < 1000n) return { compact: String(value), full };
+    // 999,950 rounds up to 1M at one decimal place.
+    const millions = value >= 999_950n;
+    const unit = millions ? 1_000_000n : 1000n;
+    const tenths = (value * 10n + unit / 2n) / unit;
+    const decimal = tenths % 10n;
+    const compact = String(tenths / 10n) + (decimal ? "." + decimal : "") + (millions ? "M" : "K");
+    return { compact, full };
+  }
+
   function trimSpan(text, start, end) {
     while (start < end && /\s/u.test(text[start])) start++;
     while (end > start && /\s/u.test(text[end - 1])) end--;
@@ -239,7 +252,7 @@
       : selected.split("/").at(-1) === "qwen_3_06b_base.safetensors";
   }
 
-  const publicApi = { findLeaf, querySpans, weightEdit, matchingRange, compatibleEncoder, tagLeafAt, completionRange };
+  const publicApi = { findLeaf, querySpans, weightEdit, matchingRange, compatibleEncoder, tagLeafAt, completionRange, formatTagCount };
   if (typeof module !== "undefined" && module.exports) module.exports = publicApi;
   if (typeof document === "undefined") return;
   const fieldIds = new Set([
@@ -419,11 +432,19 @@
       const option = document.createElement("div"), name = document.createElement("span");
       option.id = "promptEditorOption-" + index; option.dataset.index = index; option.className = "prompt-editor-option";
       option.setAttribute("role", "option"); name.textContent = result.name; option.append(name);
+      const count = document.createElement("small");
+      const { compact, full } = formatTagCount(result);
+      count.className = "prompt-editor-count";
+      count.textContent = compact;
+      count.title = "词典记录使用 " + full + " 次";
+      count.setAttribute("aria-hidden", "true");
+      option.setAttribute("aria-description", count.title);
+      option.append(count);
       if (result.alias) {
         const alias = document.createElement("small"); alias.textContent = "别名 " + result.alias; option.append(alias);
       }
       if (prefs.show_chinese && result.zh) {
-        const meaning = document.createElement("small"); meaning.className = "prompt-editor-meaning"; meaning.textContent = result.zh; option.append(meaning);
+        const meaning = document.createElement("small"); meaning.textContent = result.zh; option.append(meaning);
       }
       return option;
     }));

@@ -14,7 +14,7 @@ import unicodedata
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
-from functools import cached_property
+from functools import cached_property, lru_cache
 from itertools import islice
 from pathlib import Path
 
@@ -22,11 +22,13 @@ from pathlib import Path
 ASSETS = Path(__file__).with_name("prompt_editor_assets")
 WORD_START = re.compile(r"(?<=[\W_])(?=[^\W_])")
 HAN = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
-# Apply the same editorial exclusions to canonical labels, translations and aliases.
-# Bound English words explicitly so e.g. grape, canal, classic and glass remain searchable.
+# Local display checks apply to complete dictionary labels, including aliases.
+NEUTRAL_PHRASES = re.compile(
+    r"(?<![a-z0-9])(?:dick_grayson|moby[_-]dick|naked[_-]mole[_-]rat|censored_text)(?![a-z0-9])"
+)
 EXCLUDED_EN = re.compile(
     r"(?<![a-z0-9])(?:"
-    r"nsfw|r-?18g?|adult.only|explicit|questionable|sex(?:ual(?:ized|ly|ity)?|y|ing|toy|work(?:er)?s?)?|"
+    r"r-?18g?|adult.only|explicit|questionable|sex(?:ual(?:ized|ly|ity)?|y|ing|toy|work(?:er)?s?)?|"
     r"aftersex|groupsex|intercourse|coitus|copulation|hentai|porn(?:o|ographic|ography|star)?|erotic(?:a)?|"
     r"fetish(?:ism)?|bdsm|bondage|shibari|kinbaku|dominatrix|sadomasochism|masochism|"
     r"nude|nudes|nudity|naked|nakedness|undress(?:ing|ed)?|exhibitionis[mt]|voyeur(?:ism)?|"
@@ -71,8 +73,11 @@ def normalized(value: str) -> str:
     return "_".join(unicodedata.normalize("NFKC", value).casefold().strip().split())
 
 
+@lru_cache(maxsize=8192)
 def suitable(value: str) -> bool:
-    return not (EXCLUDED_EN.search(normalized(value)) or EXCLUDED_ZH.search(value))
+    # A neutral phrase can be part of a longer label. Check its modifiers too.
+    label = NEUTRAL_PHRASES.sub(" ", normalized(value))
+    return "nsfw" not in label and not (EXCLUDED_EN.search(label) or EXCLUDED_ZH.search(label))
 
 
 def starts(text: str, chinese: bool = False):
@@ -93,12 +98,13 @@ class Tag:
     aliases: tuple[str, ...] = ()
     anima_only: bool = False
 
-    def clean(self):
+    def for_display(self):
         if not self.name or not suitable(self.name) or not suitable(self.zh):
             return None
-        return replace(self, aliases=tuple(dict.fromkeys(
+        aliases = tuple(dict.fromkeys(
             a for a in self.aliases if a and a != self.name and suitable(a)
-        )))
+        ))
+        return self if aliases == self.aliases else replace(self, aliases=aliases)
 
     def keys(self, refined=()):
         keys = set()
@@ -140,9 +146,9 @@ def unpack_ids(blob: bytes):
             shift += 7
 
 
-def row_tag(row) -> Tag:
+def display_tag_from_row(row) -> Tag | None:
     name, zh, category, count, aliases, anima_only = row
-    return Tag(name, zh, category, count, tuple(json.loads(aliases)), bool(anima_only))
+    return Tag(name, zh, category, count, tuple(json.loads(aliases)), bool(anima_only)).for_display()
 
 
 COLUMNS = "name,zh,category,count,aliases,anima_only"
@@ -246,16 +252,22 @@ class PromptEditorDictionary:
                 raise ValueError("自定义字典路径无效")
             for row in json.loads(path.read_text("utf-8-sig")):
                 name, zh = normalized(row["tag"]), row.get("zh") or ""
-                if not name or not suitable(name) or not suitable(zh):
+                if not name:
                     continue
                 if item["kind"] == "translations":
-                    translations.append((order, name, zh))
+                    if zh and suitable(name) and suitable(zh):
+                        translations.append((order, name, zh))
                     continue
-                tag = collection.get(name) or self._builtin_tag(db, name) or Tag(name, "", 0, 0)
+                tag = collection.get(name) or self._builtin_tag(db, name, default=Tag(name, "", 0, 0))
+                if tag is None:
+                    continue
                 aliases = [normalized(a) for a in (row.get("aliases") or ())]
-                collection[name] = Tag(name, zh or tag.zh, int(row.get("category", tag.category)),
-                                       max(0, int(row.get("count", tag.count))),
-                                       (*tag.aliases, *aliases), tag.anima_only).clean()
+                merged = Tag(name, zh or tag.zh, int(row.get("category", tag.category)),
+                             max(0, int(row.get("count", tag.count))),
+                             (*tag.aliases, *aliases), tag.anima_only).for_display()
+                if merged is None:
+                    continue
+                collection[name] = merged
                 if zh:
                     zh_order[name] = order
         # Resolve translations against the complete vocabulary, including tag files
@@ -276,7 +288,7 @@ class PromptEditorDictionary:
                 targets = (collection.get(canonical) or self._builtin_tag(db, canonical)
                            for canonical in reverse.get(name, ()))
             for target in targets:
-                if target and zh and order >= zh_order.get(target.name, -1):
+                if target and order >= zh_order.get(target.name, -1):
                     collection[target.name] = replace(target, zh=zh)
                     zh_order[target.name] = order
         return collection
@@ -303,9 +315,11 @@ class PromptEditorDictionary:
         self._custom_revision = revision
 
     @staticmethod
-    def _builtin_tag(db, name):
+    def _builtin_tag(db, name, default=None):
         row = db.execute(f"SELECT {COLUMNS} FROM tags WHERE name=?", (name,)).fetchone()
-        return row_tag(row) if row else None
+        # Only a missing tag can start a new custom entry. An existing hidden tag
+        # stays hidden when a dictionary supplies a translation or alias for it.
+        return display_tag_from_row(row) if row else default
 
     @staticmethod
     def _stream(db, key):
@@ -316,7 +330,9 @@ class PromptEditorDictionary:
         while batch := tuple(islice(ids, 64)):
             marks = ",".join("?" for _ in batch)
             rows = db.execute(f"SELECT {COLUMNS} FROM tags WHERE id IN ({marks}) ORDER BY id", batch)
-            yield from (row_tag(r) for r in rows)
+            for row in rows:
+                if tag := display_tag_from_row(row):
+                    yield tag
 
     def _uses(self, negative):
         path = self.root / "usage.sqlite"
@@ -335,7 +351,7 @@ class PromptEditorDictionary:
         query = normalized(query)
         if query.startswith("@"):
             artist, query = True, query[1:]
-        if not query or len(query) > 256 or not suitable(query):
+        if not query or len(query) > 256:
             return []
         limit = max(1, min(30, int(limit)))
         with self._lock, closing(self._open()) as db:
@@ -377,7 +393,8 @@ class PromptEditorDictionary:
             ordered = sorted(found.values(), key=lambda r: (-(r[0].count+1)*(r[2]+1), -r[0].count, r[0].name))
             return [
                 {"name": tag.name, "insert_text": insertion(tag, model), "zh": tag.zh if show_chinese else "",
-                 "category": tag.category, "count": tag.count, "alias": match if kind == "alias" else "",
+                 "category": tag.category, "count": tag.count, "count_exact": str(tag.count),
+                 "alias": match if kind == "alias" else "",
                  "matched": match if kind != "zh" or show_chinese else "", "match_type": kind}
                 for tag, (kind, match), _ in ordered[:limit]
             ]
