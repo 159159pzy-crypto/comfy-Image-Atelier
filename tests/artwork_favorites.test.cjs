@@ -344,4 +344,9 @@ test('batch delete toolbar action appears before clear and is unavailable withou
   button.handlers.get('click')(); assert.equal(opens, 1);
   h.state.busy = true; h.ctx.artworkRenderToolbar(); assert.equal(button.disabled, true);
   h.state.busy = false; h.ctx.historyDetailWritable = () => false; h.ctx.artworkRenderToolbar(); assert.equal(button.disabled, true);
+  const exportButton = document.getElementById('artworkBatchExport');
+  assert.equal(exportButton.disabled, false, 'read-only history still allows export');
+  assert.equal(document.getElementById('artworkSelect').disabled, false);
+  h.ctx.config = { storage_status: { history: { available: false } } }; h.ctx.artworkRenderToolbar();
+  assert.equal(exportButton.disabled, true);
 });

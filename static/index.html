@@ -21,7 +21,8 @@
   <link rel="stylesheet" href="/static/history-detail.css?v=20261120-sharp-detail">
   <link rel="stylesheet" href="/static/history-filters.css?v=20261115-filter-window">
   <link rel="stylesheet" href="/static/character-classification.css?v=20261111-local-classification">
-  <link rel="stylesheet" href="/static/artwork-favorites.css?v=20261029-favorites-motion">
+  <link rel="stylesheet" href="/static/artwork-favorites.css?v=20261204-download-icon">
+  <link rel="stylesheet" href="/static/artwork-exports.css?v=20261204-download-icon">
   <link rel="stylesheet" href="/static/lora-manager.css?v=20261107-remove-pool-lora-entry">
   <link rel="stylesheet" href="/static/pool-browser.css?v=20261107-binding">
   <link rel="stylesheet" href="/static/style-preset-manager.css?v=20261112-presets-jitter">
@@ -911,6 +912,19 @@
     </form>
   </dialog>
 
+  <dialog id="exportBatchDialog" class="compact-dialog" aria-labelledby="exportBatchTitle">
+    <form id="exportBatchForm">
+      <div class="dialog-heading"><h2 id="exportBatchTitle">导出</h2><button id="exportBatchClose" class="icon-button dark" type="button" aria-label="关闭导出设置">×</button></div>
+      <p id="exportBatchSummary"></p>
+      <fieldset class="export-mode-list">
+        <legend class="sr-only">导出模式</legend>
+        <label><input type="radio" name="exportMode" value="original" checked><span><strong>原图导出</strong><small>保留原文件格式和已有元数据</small></span></label>
+        <label><input type="radio" name="exportMode" value="clean"><span><strong>抹除元数据导出</strong><small>清除静态 PNG、JPEG 和 WebP 文件内的生成信息和附加数据</small></span></label>
+      </fieldset>
+      <p id="exportBatchError" class="field-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="exportBatchCancel" class="button ghost" type="button">取消</button><button id="exportBatchConfirm" class="button primary" type="submit">开始导出</button></div>
+    </form>
+  </dialog>
   <dialog id="detailDialog" class="detail-dialog history-host" aria-label="作品">
     <header class="history-host-header">
       <h2 id="historyDetailTitle" tabindex="-1">作品详情</h2>
@@ -924,8 +938,19 @@
       </figure>
       <div class="detail-copy">
         <header class="detail-header">
-          <div><span id="detailMeta" class="kicker"></span></div>
-          <button id="detailFavorite" class="artwork-star" type="button" aria-label="选择收藏夹" aria-haspopup="dialog" aria-expanded="false"></button>
+          <div><span id="detailMeta" class="kicker"></span><p id="detailExportStatus" class="export-detail-status" role="status" hidden></p></div>
+          <div class="export-detail-tools">
+            <div id="detailDownloadControl">
+              <button id="detailDownload" class="artwork-icon-button" type="button" title="下载" aria-label="下载" aria-expanded="false" aria-controls="detailDownloadMenu">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+              </button>
+              <div id="detailDownloadMenu" class="export-detail-menu" role="group" aria-label="选择下载模式" hidden>
+                <button id="detailDownloadOriginal" type="button" class="history-action-row">原图导出</button>
+                <button id="detailDownloadClean" type="button" class="history-action-row">抹除元数据导出</button>
+              </div>
+            </div>
+            <button id="detailFavorite" class="artwork-icon-button artwork-star" type="button" aria-label="选择收藏夹" aria-haspopup="dialog" aria-expanded="false"></button>
+          </div>
         </header>
         <div id="detailScroll" class="detail-scroll">
         <div id="detailMain" class="detail-main">
@@ -1072,13 +1097,14 @@
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filters.js?v=20261115-filter-window" defer></script>
-  <script src="/static/artwork-favorites.js?v=20261114-thumbnail-recovery" defer></script>
+  <script src="/static/artwork-favorites.js?v=20261204-download-icon" defer></script>
+  <script src="/static/artwork-exports.js?v=20261204-download-icon" defer></script>
   <script src="/static/detail-actions.js?v=20261027-history-polish" defer></script>
   <script src="/static/lora-manager.js?v=20261127-moss" defer></script>
   <script src="/static/pool-browser.js?v=20261107-binding" defer></script>
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20261204-pool-selection" defer></script>
+  <script src="/static/app.js?v=20261204-export" defer></script>
 </body>
 </html>

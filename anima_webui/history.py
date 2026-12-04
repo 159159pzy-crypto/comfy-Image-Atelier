@@ -696,6 +696,18 @@ class HistoryStore(StorageProtection):
     async def get_image(self, image_id: int) -> dict[str, Any]:
         return await self._call(self._get_image, image_id)
 
+    async def get_image_file(self, image_id: int) -> dict[str, Any]:
+        """Read the /view locator without loading generation settings or prompt snapshots."""
+        return await self._call(self._get_image_file, image_id)
+
+    def _get_image_file(self, image_id: int) -> dict[str, Any]:
+        row = self.connection.execute(
+            "SELECT id, filename, subfolder, file_type FROM images WHERE id = ?", (image_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(image_id)
+        return dict(row)
+
     def _get_image(self, image_id: int) -> dict[str, Any]:
         row = self.connection.execute(
             "SELECT images.*, batches.total AS batch_total FROM images JOIN batches ON batches.id = images.batch_id WHERE images.id = ?",

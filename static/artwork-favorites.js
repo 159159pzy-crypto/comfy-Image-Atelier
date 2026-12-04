@@ -59,7 +59,7 @@ function decorateArtworkCard(article, record, mainButton = null) {
   artworkRememberRecord(record); mainButton ||= article.querySelector(".image-card-open") || article.querySelector("button");
   let star = article.querySelector(".artwork-star");
   if (!star) {
-    star = artworkButton("", "artwork-star artwork-card-star", event => {
+    star = artworkButton("", "artwork-icon-button artwork-star artwork-card-star", event => {
       event.stopPropagation(); openArtworkMembership(article.record, star);
     });
     star.setAttribute("aria-haspopup", "dialog"); star.setAttribute("aria-expanded", "false");
@@ -144,10 +144,11 @@ function artworkBuildToolbar() {
   const summary = artworkNode("span", "artwork-selection-summary"); summary.id = "artworkSelectionSummary"; summary.setAttribute("role", "status");
   const add = artworkButton("加入收藏夹", "artwork-action artwork-action-primary", () => artworkBatchMembership("add")); add.id = "artworkBatchAdd";
   const remove = artworkButton("移出此夹", "artwork-action", () => artworkBatchMembership("remove")); remove.id = "artworkBatchRemove";
+  const archive = artworkButton("导出", "artwork-action", () => ArtworkExports.openBatch()); archive.id = "artworkBatchExport";
   const destroy = artworkButton("删除", "artwork-action artwork-action-danger", () => openHistoryBatchDelete()); destroy.id = "artworkBatchDelete";
   const clear = artworkButton("清空", "artwork-action", () => { if (!artworkFavoritesState.busy) { artworkFavoritesState.selected.clear(); artworkRenderCards(); artworkRenderToolbar(); } }); clear.id = "artworkClear";
   const select = artworkButton("选择", "artwork-action", () => artworkSetSelecting(!artworkFavoritesState.selecting)); select.id = "artworkSelect";
-  actions.append(summary, add, remove, destroy, clear, select);
+  actions.append(summary, add, remove, archive, destroy, clear, select);
   const layout = artworkNode("div", "artwork-toolbar-layout"); layout.id = "artworkToolbarLayout";
   layout.append(browser, actions); root.append(layout);
 }
@@ -274,10 +275,12 @@ function artworkRenderToolbar() {
   const deleting = typeof historyDetailState !== "undefined" && historyDetailState.busy && historyDetailState.batch;
   add.textContent = state.busy && !deleting ? "正在保存…" : state.targets.size ? `加入 ${state.targets.size} 个收藏夹` : "加入收藏夹";
   const remove = artworkElement("artworkBatchRemove"); remove.hidden = !state.selecting || !active; remove.disabled = state.busy || !state.selected.size || !artworkWritable();
+  const historyAvailable = typeof config === "undefined" || config?.storage_status?.history?.available !== false;
+  const archive = artworkElement("artworkBatchExport"); archive.hidden = !state.selecting; archive.disabled = state.busy || !state.selected.size || !historyAvailable;
   const destroy = artworkElement("artworkBatchDelete"); destroy.hidden = !state.selecting; destroy.disabled = state.busy || !state.selected.size || !artworkWritable();
   destroy.textContent = deleting ? "正在删除…" : "删除";
   const clear = artworkElement("artworkClear"); clear.hidden = !state.selecting; clear.disabled = state.busy || !state.selected.size;
-  const select = artworkElement("artworkSelect"); select.textContent = state.selecting ? "取消" : "选择"; select.disabled = state.busy || !artworkWritable();
+  const select = artworkElement("artworkSelect"); select.textContent = state.selecting ? "取消" : "选择"; select.disabled = state.busy || !historyAvailable;
   artworkElement("artworkManage").disabled = state.busy || !artworkWritable();
   root.classList.toggle("is-selecting", state.selecting);
   artworkLayoutToolbar(before);

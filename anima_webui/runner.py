@@ -7,6 +7,7 @@ import secrets
 import uuid
 import hashlib
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -157,11 +158,13 @@ class BatchManager:
         if self.state and self.state.get("memory_release") == "pending":
             raise BatchConflict("正在清缓存与垃圾回收，请稍后再试")
 
-    async def begin_idle_shutdown(self) -> None:
+    async def begin_idle_shutdown(self, export_busy: Callable[[], bool] | None = None) -> None:
         """Reserve an idle manager for a launcher update without a start race."""
         async with self._start_lock:
             if self.shutting_down:
                 return
+            if export_busy and export_busy():
+                raise BatchConflict("图片正在准备、打包或下载，请在导出结束后重试")
             if self.active() or self.queue:
                 raise BatchConflict("还有任务正在运行或等待，请先完成或停止任务")
             self.shutting_down = True

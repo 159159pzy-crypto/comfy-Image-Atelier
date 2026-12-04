@@ -40,6 +40,15 @@ class ComfyTransportError(ComfyError):
     """A failed connection/read, distinct from a reported execution failure."""
 
 
+class ComfyImageReadError(ComfyError):
+    """An original-image transfer failed with a reason suitable for export results."""
+
+    def __init__(self, reason: str, *, retryable: bool):
+        super().__init__(reason)
+        self.reason = reason
+        self.retryable = retryable
+
+
 class ComfyHTTPError(ComfyError):
     def __init__(self, message: str, status: int):
         super().__init__(message)
@@ -912,10 +921,7 @@ class ComfyClient:
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def image_bytes(self, image: dict[str, Any], *, max_bytes: int | None = None) -> tuple[bytes, str]:
-        """Read an original, optionally bounding the thumbnail source while downloading."""
-        if max_bytes is not None and max_bytes < 1:
-            raise ValueError("max_bytes must be positive")
+    def _image_url(self, image: dict[str, Any]) -> str:
         query = urlencode(
             {
                 "filename": image["filename"],
@@ -923,9 +929,54 @@ class ComfyClient:
                 "type": image.get("file_type") or image.get("type") or "output",
             }
         )
+        return f"{self.base_url}/view?{query}"
+
+    async def stream_image(self, image: dict[str, Any], *, max_bytes: int, timeout: float) -> AsyncIterator[bytes]:
+        """Read one complete ordinary /view entity, without preview parameters or redirects."""
+        if max_bytes < 1 or timeout <= 0:
+            raise ValueError("image transfer limits must be positive")
+        session = await self._get_session()
+        limit = f"{max_bytes // (1024 * 1024)} MiB" if max_bytes % (1024 * 1024) == 0 else f"{max_bytes} 字节"
+        try:
+            async with session.get(
+                self._image_url(image), headers={"Accept-Encoding": "identity"}, allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as response:
+                if response.status != 200 or "Content-Range" in response.headers:
+                    status = response.status
+                    reason = "ComfyUI 找不到原图" if status == 404 else f"ComfyUI 未返回完整原图（HTTP {status}）"
+                    raise ComfyImageReadError(reason, retryable=status in (408, 425, 429) or status >= 500)
+                if response.content_type in {"text/html", "application/json", "application/problem+json"}:
+                    raise ComfyImageReadError("ComfyUI 返回了网页或错误信息", retryable=True)
+                # The payload reader checks HTTP framing even for compressed transfers.
+                # Compare the on-disk byte count with Content-Length only for identity.
+                encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+                if encoding not in {"identity", "gzip", "deflate", "br", "zstd"}:
+                    raise ComfyImageReadError("ComfyUI 使用了无法读取的传输编码", retryable=False)
+                declared = response.content_length if encoding == "identity" else None
+                size_error = f"原图超过单图上限（{limit}）"
+                if declared is not None and declared > max_bytes:
+                    raise ComfyImageReadError(size_error, retryable=False)
+                total = 0
+                async for chunk in response.content.iter_chunked(128 * 1024):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ComfyImageReadError(size_error, retryable=False)
+                    yield chunk
+                if not total or (declared is not None and total != declared):
+                    raise ComfyImageReadError("ComfyUI 原图数据为空或读取不完整", retryable=True)
+        except asyncio.TimeoutError as error:
+            raise ComfyImageReadError(f"读取 ComfyUI 原图超过 {timeout:g} 秒", retryable=True) from error
+        except aiohttp.ClientError as error:
+            raise ComfyImageReadError("ComfyUI 连接中断或原图未传输完整", retryable=True) from error
+
+    async def image_bytes(self, image: dict[str, Any], *, max_bytes: int | None = None) -> tuple[bytes, str]:
+        """Read an original, optionally bounding the thumbnail source while downloading."""
+        if max_bytes is not None and max_bytes < 1:
+            raise ValueError("max_bytes must be positive")
         session = await self._get_session()
         try:
-            async with session.get(f"{self.base_url}/view?{query}") as response:
+            async with session.get(self._image_url(image)) as response:
                 if response.status >= 400:
                     raise ComfyError(f"读取图片失败: HTTP {response.status}")
                 if max_bytes is None:

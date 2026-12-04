@@ -29,8 +29,8 @@
 .artwork-toolbar.is-selecting .artwork-toolbar-layout { flex-wrap: wrap; }
 .artwork-toolbar.is-selecting .artwork-browser { flex-basis: 100%; }
 .artwork-toolbar.is-selecting .artwork-selection-actions { margin-left: auto; flex-wrap: wrap; }
-.artwork-star { display: inline-flex; justify-content: center; align-items: center; width: 44px; height: 44px; min-width: 44px; flex: 0 0 44px; padding: 11px; border: 0; border-radius: 50%; color: var(--text-tertiary); background: transparent; cursor: pointer; touch-action: manipulation; }
-.artwork-star svg { display: block; width: 22px; height: 22px; fill: transparent; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; transition: fill 140ms ease, color 140ms ease; }
+.artwork-icon-button { display: inline-flex; justify-content: center; align-items: center; width: 44px; height: 44px; min-width: 44px; flex: 0 0 44px; padding: 11px; border: 0; border-radius: 50%; color: var(--text-tertiary); background: transparent; cursor: pointer; touch-action: manipulation; }
+.artwork-icon-button svg { display: block; width: 22px; height: 22px; fill: transparent; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; transition: fill 140ms ease, color 140ms ease; }
 .artwork-star.is-favorite { color: var(--favorite); }
 .artwork-star.is-favorite svg { fill: currentColor; }
 .image-card { position: relative; }
@@ -78,11 +78,11 @@
 .artwork-mini-action { padding: 0 7px; white-space: nowrap; }
 .artwork-delete-confirm { width: 100%; padding: 2px 10px 8px 44px; text-align: right; }
 .artwork-delete-confirm p { font-size: 12px; line-height: 1.6; color: var(--text-secondary); text-align: left; margin: 0 0 2px; }
-.artwork-popover button:disabled, .artwork-toolbar button:disabled, .artwork-star:disabled { opacity: .45; cursor: not-allowed; }
-.artwork-folder-toggle:active:not(:disabled), .artwork-folder-chip:active:not(:disabled), .artwork-action:active:not(:disabled), .artwork-star:active:not(:disabled), .artwork-manage:active:not(:disabled), .artwork-membership-row:active:not(:disabled), .artwork-mini-action:active:not(:disabled) { transform: scale(.97); }
-.artwork-star, .artwork-action, .artwork-folder-chip, .artwork-membership-row, .artwork-manage { transition: background-color 140ms ease, color 140ms ease, transform 90ms ease; }
+.artwork-popover button:disabled, .artwork-toolbar button:disabled, .artwork-icon-button:disabled { opacity: .45; cursor: not-allowed; }
+.artwork-folder-toggle:active:not(:disabled), .artwork-folder-chip:active:not(:disabled), .artwork-action:active:not(:disabled), .artwork-icon-button:active:not(:disabled), .artwork-manage:active:not(:disabled), .artwork-membership-row:active:not(:disabled), .artwork-mini-action:active:not(:disabled) { transform: scale(.97); }
+.artwork-icon-button, .artwork-action, .artwork-folder-chip, .artwork-membership-row, .artwork-manage { transition: background-color 140ms ease, color 140ms ease, transform 90ms ease; }
 @media (hover:hover) and (pointer:fine) {
-  .artwork-star:hover:not(:disabled), .artwork-folder-toggle:hover:not(:disabled), .artwork-folder-chip:hover:not(:disabled), .artwork-action:hover:not(:disabled), .artwork-manage:hover:not(:disabled), .artwork-popover-close:hover, .artwork-membership-row:hover:not(:disabled), .artwork-mini-action:hover:not(:disabled), .artwork-drag-handle:hover:not(:disabled), .artwork-folder-delete:hover:not(:disabled) { background: var(--surface-pressed); }
+  .artwork-icon-button:hover:not(:disabled), .artwork-folder-toggle:hover:not(:disabled), .artwork-folder-chip:hover:not(:disabled), .artwork-action:hover:not(:disabled), .artwork-manage:hover:not(:disabled), .artwork-popover-close:hover, .artwork-membership-row:hover:not(:disabled), .artwork-mini-action:hover:not(:disabled), .artwork-drag-handle:hover:not(:disabled), .artwork-folder-delete:hover:not(:disabled) { background: var(--surface-pressed); }
 }
 @media (max-width: 720px) {
   .history-source-control { gap: 6px; }
@@ -101,8 +101,8 @@
   .artwork-toolbar:not(.is-selecting) .artwork-browser { max-width: calc(100% - 58px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .artwork-star, .artwork-star svg, .artwork-folder-toggle::after, .artwork-folder-chip, .artwork-action, .artwork-manage, .artwork-membership-row, .artwork-selection-mark, .artwork-selection-check, .image-card.is-artwork-selecting, .image-card::before { transition: none; }
-  .artwork-star:active, .artwork-folder-toggle:active, .artwork-folder-chip:active, .artwork-action:active, .artwork-manage:active, .artwork-membership-row:active, .artwork-mini-action:active { transform: none; }
+  .artwork-icon-button, .artwork-icon-button svg, .artwork-folder-toggle::after, .artwork-folder-chip, .artwork-action, .artwork-manage, .artwork-membership-row, .artwork-selection-mark, .artwork-selection-check, .image-card.is-artwork-selecting, .image-card::before { transition: none; }
+  .artwork-icon-button:active, .artwork-folder-toggle:active, .artwork-folder-chip:active, .artwork-action:active, .artwork-manage:active, .artwork-membership-row:active, .artwork-mini-action:active { transform: none; }
   .image-card.is-artwork-selecting:has(.image-card-open:active), .image-card .artwork-selection-mark, .artwork-selection-check { transform: none; }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

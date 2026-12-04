@@ -7,10 +7,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from anima_webui.http_security import MAX_JSON_DEPTH, strict_json_loads
-from anima_webui.server import COMFY_KEY, HISTORY_KEY, MANAGER_KEY, create_app
+from anima_webui.server import ARTWORK_EXPORTS_KEY, COMFY_KEY, HISTORY_KEY, MANAGER_KEY, create_app
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 
 
@@ -330,6 +331,62 @@ class ServerSecurityTests(unittest.IsolatedAsyncioTestCase):
             manager.task.cancel()
             await asyncio.gather(manager.task, return_exceptions=True)
             manager.task = None
+
+    async def test_launcher_shutdown_blocks_export_preparation_and_transfer_then_accepts_idle(self):
+        history = self.app[HISTORY_KEY]
+        await history.create_batch("export-shutdown", 1, {})
+        image = await history.add_image(
+            batch_id="export-shutdown", sequence=1, prompt_id="idle", image={"filename": "idle.png"},
+            positive_prompt="", negative_prompt="", sample_seed=1, prompt_seed=1, settings={},
+        )
+        started, release = asyncio.Event(), asyncio.Event()
+        async def stream(record, **kwargs):
+            started.set()
+            await release.wait()
+            yield b"\x89PNG\r\n\x1a\noriginal image bytes"
+        self.app[COMFY_KEY].stream_image = stream
+        try:
+            created = await self.client.post("/api/exports", json={
+                "kind": "single", "mode": "original", "image_ids": [image["id"]],
+            })
+            self.assertEqual(created.status, 202)
+            task = await created.json()
+            await asyncio.wait_for(started.wait(), 3)
+            blocked = await self.client.post("/api/launcher-shutdown", json={"token": "test-token"})
+            self.assertEqual(blocked.status, 409)
+            self.assertFalse(self.app[MANAGER_KEY].shutting_down)
+        finally:
+            release.set()
+        async with asyncio.timeout(5):
+            while task["status"] != "ready":
+                task = await (await self.client.get(f"/api/exports/{task['id']}")).json()
+                self.assertNotEqual(task["status"], "failed", task)
+                await asyncio.sleep(0.01)
+        sending, resume = asyncio.Event(), asyncio.Event()
+        write = web.StreamResponse.write
+        async def slow_attachment(response, chunk):
+            if "Content-Disposition" in response.headers:
+                sending.set()
+                await resume.wait()
+            await write(response, chunk)
+        with mock.patch.object(web.StreamResponse, "write", slow_attachment):
+            delivery = await self.client.get(task["download_url"])
+            try:
+                await asyncio.wait_for(sending.wait(), 3)
+                busy = await self.client.post("/api/launcher-shutdown", json={"token": "test-token"})
+                self.assertEqual(busy.status, 409)
+                self.assertFalse(self.app[MANAGER_KEY].shutting_down)
+            finally:
+                delivery.close()
+                resume.set()
+            async with asyncio.timeout(3):
+                while self.app[ARTWORK_EXPORTS_KEY].busy():
+                    await asyncio.sleep(0.01)
+        with mock.patch("anima_webui.server.os._exit") as exit_process:
+            stopped = await self.client.post("/api/launcher-shutdown", json={"token": "test-token"})
+            self.assertEqual(stopped.status, 200)
+            await asyncio.sleep(0.55)
+            exit_process.assert_called_once_with(0)
 
     async def test_launcher_shutdown_releases_resources_once_before_exit(self):
         comfy, history = self.app[COMFY_KEY], self.app[HISTORY_KEY]

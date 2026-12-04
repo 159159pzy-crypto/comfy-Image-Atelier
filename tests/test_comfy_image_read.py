@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import unittest
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from anima_webui.comfy import ComfyClient, ComfyError
+from anima_webui.comfy import ComfyClient, ComfyError, ComfyImageReadError
 
 
 class BoundedImageReadTests(unittest.IsolatedAsyncioTestCase):
@@ -23,6 +24,24 @@ class BoundedImageReadTests(unittest.IsolatedAsyncioTestCase):
                 return web.Response(body=self.body, content_type="image/webp")
             if self.mode == "error":
                 return web.Response(status=404)
+            if self.mode == "retry":
+                return web.Response(status=503, text="private upstream diagnostics")
+            if self.mode == "gzip":
+                return web.Response(body=gzip.compress(self.body), headers={"Content-Encoding": "gzip"})
+            if self.mode == "encoding":
+                return web.Response(body=self.body, headers={"Content-Encoding": "unknown"})
+            if self.mode == "redirect":
+                raise web.HTTPFound("/private")
+            if self.mode == "partial":
+                return web.Response(status=206, body=self.body[:10])
+            if self.mode == "empty":
+                return web.Response(body=b"")
+            if self.mode == "truncated":
+                response = web.StreamResponse(headers={"Content-Length": "100"})
+                await response.prepare(request)
+                await response.write(b"incomplete")
+                request.transport.close()
+                return response
             headers = {"Content-Type": "image/png"}
             if self.mode == "declared":
                 headers["Content-Length"] = "1000000"
@@ -70,6 +89,37 @@ class BoundedImageReadTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ComfyError, "大小限制"):
             await self.client.image_bytes(self.record, max_bytes=32)
         self.assertEqual((await self.client.image_bytes(self.record))[0], self.body)
+
+    async def exported(self, limit=4096, timeout=2):
+        return b"".join([chunk async for chunk in self.client.stream_image(
+            self.record, max_bytes=limit, timeout=timeout
+        )])
+
+    async def test_export_stream_preserves_view_entity_and_temp_source(self):
+        self.record["file_type"] = "temp"
+        for self.mode in ("normal", "gzip"):
+            self.assertEqual(await self.exported(limit=len(self.body)), self.body)
+        self.assertEqual(self.queries, [{"filename": "作品 #1.png", "subfolder": "output folder", "type": "temp"}] * 2)
+
+    async def test_export_limit_is_checked_before_and_during_body_read(self):
+        for self.mode in ("declared", "chunked", "gzip"):
+            with self.subTest(mode=self.mode), self.assertRaisesRegex(ComfyImageReadError, "32 字节") as error:
+                await self.exported(limit=32)
+            self.assertFalse(error.exception.retryable)
+
+    async def test_export_rejects_incomplete_responses_and_classifies_failures(self):
+        for self.mode, retryable in (("redirect", False), ("partial", False), ("error", False),
+                                     ("encoding", False), ("retry", True), ("empty", True), ("truncated", True)):
+            with self.subTest(mode=self.mode), self.assertRaises(ComfyImageReadError) as error:
+                await self.exported()
+            self.assertEqual(error.exception.retryable, retryable)
+            self.assertNotIn("private", error.exception.reason)
+
+    async def test_export_timeout_covers_slow_body(self):
+        self.mode = "slow"
+        with self.assertRaisesRegex(ComfyImageReadError, "超过") as error:
+            await self.exported(timeout=0.05)
+        self.assertTrue(error.exception.retryable)
 
     async def test_http_errors_remain_comfy_errors(self):
         self.mode = "error"

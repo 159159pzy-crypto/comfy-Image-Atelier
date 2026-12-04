@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import webbrowser
+from contextlib import AsyncExitStack
 from email.utils import formatdate
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from aiohttp.web_protocol import RequestPayloadError
 
 from .comfy import ComfyClient, ComfyError
 from .artwork_deletion import ArtworkDeletionService
+from .artwork_exports import ArtworkExportService, register_export_routes
 from .imported_images import ImportedImageService
 from .catalog import CatalogError, CharacterReviewRequired, PromptCatalog, SECTIONS, resolve_history_selection
 from .persistence import StorageReadOnlyError
@@ -96,6 +98,7 @@ PROMPT_IMAGES_KEY: web.AppKey[Any] = web.AppKey("prompt_images", object)
 THUMBNAILS_KEY: web.AppKey[Any] = web.AppKey("thumbnails", object)
 IMPORTED_IMAGES_KEY: web.AppKey[Any] = web.AppKey("imported_images", object)
 ARTWORK_DELETION_KEY: web.AppKey[Any] = web.AppKey("artwork_deletion", object)
+ARTWORK_EXPORTS_KEY = web.AppKey("artwork_exports", ArtworkExportService)
 RESOURCE_USAGE_KEY: web.AppKey[Any] = web.AppKey("resource_usage", object)
 ALLOWED_HOSTNAMES_KEY: web.AppKey[frozenset[str]] = web.AppKey(
     "allowed_hostnames", frozenset
@@ -393,6 +396,7 @@ def create_app(
     imported_images = ImportedImageService(history, input_images, prompt_images, client)
     manager.imported_images = imported_images
     artwork_deletion = ArtworkDeletionService(history, thumbnails)
+    exports = ArtworkExportService(storage, history, client, manager)
 
     startup_warnings = [
         *catalog.load_warnings,
@@ -410,6 +414,7 @@ def create_app(
 
     app = web.Application(middlewares=[error_middleware, local_only_middleware], client_max_size=MAX_IMAGE_BYTES + 1024 * 1024)
     register_krea_motif_routes(app, krea_motifs, _json_body)
+    register_export_routes(app, exports, _json_body)
     normalized_trusted_hostnames = {
         hostname
         for value in trusted_hostnames or set()
@@ -435,6 +440,7 @@ def create_app(
     app[THUMBNAILS_KEY] = thumbnails
     app[IMPORTED_IMAGES_KEY] = imported_images
     app[ARTWORK_DELETION_KEY] = artwork_deletion
+    app[ARTWORK_EXPORTS_KEY] = exports
     app[RESOURCE_USAGE_KEY] = resource_usages
     cleanup_task: asyncio.Task[None] | None = None
     shutdown_exit_handle: asyncio.TimerHandle | None = None
@@ -2234,7 +2240,7 @@ def create_app(
             raise web.HTTPForbidden()
         # Check idleness under the same lock as start; a launcher-side probe
         # alone races with requests that are still validating resources.
-        await manager.begin_idle_shutdown()
+        await manager.begin_idle_shutdown(exports.busy)
         try:
             await cleanup(app)
         except Exception:
@@ -2381,34 +2387,23 @@ def create_app(
             logger.warning("%s 收藏一致性恢复尚未完成: %s", profile, failure["error"])
         await imported_images.start(manager)
         style_preset_covers.start()
+        await exports.start()
+
+    async def close_client() -> None:
+        close = getattr(client, "close", None)
+        if close:
+            result = close()
+            if asyncio.iscoroutine(result):
+                await result
 
     async def cleanup_resources() -> None:
-        try:
-            try:
-                try:
-                    try:
-                        try:
-                            await style_preset_covers.close()
-                        finally:
-                            await lora_library.close()
-                    finally:
-                        await imported_images.prompt_cache.stop()
-                finally:
-                    await manager.shutdown()
-            finally:
-                await imported_images.close()
-        finally:
-            try:
-                await thumbnails.close()
-            finally:
-                try:
-                    close = getattr(client, "close", None)
-                    if close:
-                        result = close()
-                        if asyncio.iscoroutine(result):
-                            await result
-                finally:
-                    await history.close()
+        # Drain services before their HTTP client and history database, even if
+        # one cleanup fails. AsyncExitStack runs callbacks in reverse order.
+        async with AsyncExitStack() as stack:
+            for close in (history.close, close_client, thumbnails.close, imported_images.close,
+                          manager.shutdown, imported_images.prompt_cache.stop, lora_library.close,
+                          style_preset_covers.close, exports.close):
+                stack.push_async_callback(close)
 
     async def cleanup(_: web.Application) -> None:
         nonlocal cleanup_task

@@ -1,0 +1,11 @@
+.export-mode-list { display: grid; gap: 8px; border: 0; padding: 0; margin: 12px 0; }
+.export-mode-list label { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--separator); border-radius: var(--r-sm); cursor: pointer; }
+.export-mode-list label:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.export-mode-list input { width: auto; margin: 0; accent-color: var(--accent); }
+.export-mode-list strong, .export-mode-list small { display: block; }
+.export-mode-list small { margin-top: 4px; color: var(--text-secondary); line-height: 1.5; }
+.export-detail-tools { display: flex; flex: none; align-items: center; gap: 8px; }
+#detailDownloadControl { position: relative; }
+.export-detail-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 4; min-width: 150px; padding: 4px; background: var(--chrome-solid); border: 1px solid var(--separator); border-radius: var(--r-sm); box-shadow: var(--shadow-lg); }
+.export-detail-status { margin: 4px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.export-detail-status.is-error { color: var(--danger); }

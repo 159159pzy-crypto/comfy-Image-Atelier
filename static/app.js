@@ -2961,6 +2961,7 @@ function prepareDetailImage(record, sourceImage) {
 
 function renderDetail(record, sourceImage = null) {
   if (typeof renderArtworkDetail === "function") renderArtworkDetail(record);
+  if (typeof ArtworkExports !== "undefined") ArtworkExports.showRecord(record);
   resetRevealImageFile();
   prepareDetailImage(record, sourceImage);
   ui.detailImage.alt = record.filename ? `生成结果：${record.filename}` : "生成结果";
@@ -7779,6 +7780,7 @@ async function initialize() {
     if (typeof initializeSingleWorkbench === "function") await initializeSingleWorkbench({ legacyRestored: Boolean(restored) });
     if (typeof initializeHistoryDetail === "function") initializeHistoryDetail();
     if (typeof initializeArtworkFavorites === "function") initializeArtworkFavorites();
+    if (typeof ArtworkExports !== "undefined") ArtworkExports.initialize();
     if (typeof historyFiltersInit === "function") historyFiltersInit();
     initializeLoraManager();
     if (typeof StudioMotion !== "undefined") {
