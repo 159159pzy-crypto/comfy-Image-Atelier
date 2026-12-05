@@ -107,6 +107,7 @@ class SinglePoolCatalogTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(prompt).to_have_value("Original text, looking outside")
         await card.locator(".item-edit").click()
         await page.locator("#customPrompt").fill("looking through glass")
+        await self.expect(page.locator("#promptEditorSuggestions [role=option]").first).to_be_visible()
         async with page.expect_response(lambda response: response.request.method == "PUT" and
                                         "/api/custom-prompts/" in response.url) as saved:
             await page.locator("#customForm button[type=submit]").click()

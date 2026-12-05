@@ -238,27 +238,24 @@ class PreviewOwnershipTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_next_image_and_failed_batch_clear_prior_frame_ownership(self):
         gates = [asyncio.Event(), asyncio.Event()]
+        waiting_for_history = [asyncio.Event(), asyncio.Event()]
 
         class GatedComfy(FakeComfy):
             async def wait_for_history(inner, prompt_id, **kwargs):
-                await gates[len(inner.submissions) - 1].wait()
+                index = len(inner.submissions) - 1
+                waiting_for_history[index].set()
+                await gates[index].wait()
                 return await super().wait_for_history(prompt_id, **kwargs)
 
         comfy = GatedComfy()
         comfy.error_at = 2
         self.manager.comfy = comfy
         await self.manager.start({**DEFAULT_SETTINGS, "count": 2})
-        for _ in range(100):
-            if self.manager.state.get("prompt_id") == "prompt-1":
-                break
-            await asyncio.sleep(.005)
+        await asyncio.wait_for(waiting_for_history[0].wait(), 10)
         self.manager._consume_progress(frame())
         self.assertIsNotNone(self.manager.preview)
         gates[0].set()
-        for _ in range(100):
-            if self.manager.state.get("prompt_id") == "prompt-2":
-                break
-            await asyncio.sleep(.005)
+        await asyncio.wait_for(waiting_for_history[1].wait(), 10)
         self.assertEqual(self.manager.state["prompt_id"], "prompt-2")
         self.assertIsNone(self.manager.preview)
         self.assertNotIn("preview_id", self.manager.state)

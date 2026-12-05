@@ -234,16 +234,19 @@ class ArtworkExportBrowserTests(unittest.IsolatedAsyncioTestCase):
         await other.clock.install()
         await other.goto(self.origin)
         await other.wait_for_function("initialized")
-        # The owner is still polling. Reloading it discards that page's download intent.
+        # The old document can poll until the replacement document commits.
         reloaded = False
 
-        def observe_reload(request):
+        def observe_navigation(frame):
             nonlocal reloaded
-            if request.is_navigation_request() and request.frame == self.page.main_frame:
+            if frame == self.page.main_frame:
                 reloaded = True
+
+        def observe_reload(request):
             if reloaded:
                 observe_request(request)
 
+        self.page.on("framenavigated", observe_navigation)
         self.page.on("request", observe_reload)
         await self.page.reload()
         await self.page.wait_for_function("initialized")

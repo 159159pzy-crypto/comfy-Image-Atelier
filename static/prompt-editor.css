@@ -4,7 +4,7 @@
   z-index: 100;
   box-sizing: border-box;
   width: min(320px, calc(100vw - 16px));
-  max-height: min(280px, 40vh);
+  max-height: min(280px, 40vh, var(--prompt-editor-available-height, 100vh));
   margin: 0;
   padding: 4px;
   overflow: auto;

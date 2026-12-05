@@ -400,9 +400,17 @@
     const left = field.left + active.clientLeft + caret.left - origin.left - active.scrollLeft;
     const top = field.top + active.clientTop + caret.top - origin.top - active.scrollTop;
     const below = Math.min(field.bottom, top + (parseFloat(style.lineHeight) || caret.height)) + 4;
-    const bottom = window.innerHeight - 6;
+    let popupTop = 6, popupBottom = window.innerHeight - 6;
+    const actions = active.closest("dialog[open]")?.querySelector(".dialog-actions")?.getBoundingClientRect();
+    // The popover sits above the dialog in the top layer, so leave its action row clear.
+    if (actions?.height && actions.bottom > popupTop && actions.top < popupBottom) {
+      if (field.top >= actions.bottom || actions.top <= popupTop + 4) popupTop = actions.bottom + 4;
+      else popupBottom = actions.top - 4;
+    }
+    list.style.setProperty("--prompt-editor-available-height", Math.max(0, popupBottom - popupTop) + "px");
+    const height = list.offsetHeight;
     list.style.left = Math.max(6, Math.min(left, window.innerWidth - list.offsetWidth - 6)) + "px";
-    list.style.top = Math.max(6, below + list.offsetHeight <= bottom ? below : Math.min(top - list.offsetHeight - 4, bottom - list.offsetHeight)) + "px";
+    list.style.top = Math.max(popupTop, below + height <= popupBottom ? below : Math.min(top - height - 4, popupBottom - height)) + "px";
   }
   function choose(index, scroll = true) {
     selected = index;

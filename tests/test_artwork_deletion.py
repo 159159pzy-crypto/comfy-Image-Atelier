@@ -23,7 +23,7 @@ from test_storage_transactions import FailingConnection
 class ArtworkDeletionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        temporary_root = Path(self.temp.name)
+        temporary_root = Path(self.temp.name).resolve()
         self.image_roots = {kind: temporary_root / kind for kind in ("output", "input", "temp")}
         self.directory = self.image_roots["output"]
         connect = sqlite3.connect
