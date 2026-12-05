@@ -289,19 +289,32 @@ class PromptCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(unknown.exists())
 
     async def test_scheduler_honors_startup_grace_and_close_drains(self):
-        self.cache.startup_delay = .08
-        self.cache.interval = .5
-        with patch.object(self.cache, "run", AsyncMock()) as run:
+        self.cache.startup_delay = 37
+        grace_started, grace_finished, ran = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def wait_for_grace(delay):
+            self.assertEqual(delay, self.cache.startup_delay)
+            grace_started.set()
+            await grace_finished.wait()
+
+        scheduler_asyncio = SimpleNamespace(**vars(asyncio))
+        scheduler_asyncio.sleep = wait_for_grace
+        with patch("anima_webui.prompt_image_cache.asyncio", scheduler_asyncio), \
+                patch.object(self.cache, "run", AsyncMock(side_effect=ran.set)) as run:
             self.cache.start()
+            task = self.cache._task
+            await asyncio.wait_for(grace_started.wait(), 5)
             self.cache.wake()
-            await asyncio.sleep(.02)
             run.assert_not_awaited()
-            await asyncio.sleep(.09)
+            grace_finished.set()
+            await asyncio.wait_for(ran.wait(), 5)
             self.assertEqual(run.await_count, 1)
+            ran.clear()
             self.cache.wake()
-            await asyncio.sleep(.02)
+            await asyncio.wait_for(ran.wait(), 5)
             self.assertEqual(run.await_count, 2)
             await self.cache.close()
+            self.assertTrue(task.done())
             self.assertIsNone(self.cache._task)
 
     async def test_partial_unlink_accounts_for_freed_bytes_without_evicting_next_asset(self):
