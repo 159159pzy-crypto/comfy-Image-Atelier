@@ -121,7 +121,7 @@ def preset_settings(
     """
     if not isinstance(value, dict):
         raise WorkflowError("风格预设 settings 必须是对象")
-    unknown = set(value) - set(DEFAULT_SETTINGS) - MOSS_FIELDS
+    unknown = set(value) - set(DEFAULT_SETTINGS) - MOSS_FIELDS - {"krea_prompt_pool"}
     if unknown:
         raise WorkflowError(f"风格预设包含未知参数: {', '.join(sorted(unknown))}")
     flags = normalize_include(include)

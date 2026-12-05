@@ -14,9 +14,8 @@ from anima_webui.catalog import PromptCatalog
 from anima_webui.comfy import ComfyError
 from anima_webui.custom_prompts import CustomPromptStore
 from anima_webui.favorites import FavoritesExtensionStore, FavoritesService
-from anima_webui.persistence import StorageReadOnlyError, backup_for_migration
+from anima_webui.persistence import StorageReadOnlyError
 from anima_webui.pool_lifecycle import PoolLifecycleError, PoolLifecycleService
-from anima_webui.prompt_pools import PromptPoolStore
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 
 
@@ -24,16 +23,14 @@ def make_world(root, tools=None, comfy=None):
     tools = tools or _write_fake_tools(root)
     catalog = PromptCatalog(APP_DIR, tools)
     custom = CustomPromptStore(root / "custom.json", catalog)
-    prompts = PromptPoolStore(root / "prompts.json")
     extension = FavoritesExtensionStore(root / "favorites.json")
     comfy = comfy or FakeComfy()
     favorites = {
         "anima": FavoritesService(comfy, catalog, extension),
-        "krea2": FavoritesService(comfy, catalog, extension, "krea2"),
     }
-    lifecycle = PoolLifecycleService(root, custom, prompts, favorites)
+    lifecycle = PoolLifecycleService(root, custom, favorites)
     return SimpleNamespace(root=root, tools=tools, comfy=comfy, catalog=catalog, custom=custom,
-                           prompts=prompts, extension=extension, favorites=favorites, lifecycle=lifecycle)
+                           extension=extension, favorites=favorites, lifecycle=lifecycle)
 
 
 @pytest.fixture
@@ -235,101 +232,6 @@ def test_started_transaction_finishes_despite_repeated_cancellation(world):
     asyncio.run(run())
 
 
-def test_krea_migration_reuses_matching_source_restores_missing_and_preserves_aliases(world):
-    async def run():
-        source = await world.prompts.ensure_item("krea2", "Existing text", title="Source title")
-        await world.extension.save({"groups": [{"id": "default", "name": "Default"}], "items": [
-            {"id": "favorite_one", "title": "Alias one", "text": "EXISTING TEXT", "groupIds": ["default"]},
-            {"id": "favorite_two", "nickname": "Alias two", "customContent": "Existing text", "groupIds": ["default"]},
-            {"id": "favorite_three", "title": "Restored alias", "text": "Missing text", "groupIds": ["default"]},
-        ]}, "krea2", "prompt")
-        with patch.object(world.comfy, "favorites", side_effect=AssertionError("Krea accessed Comfy")):
-            await world.lifecycle.reconcile("krea2", "prompt")
-        items = world.extension.get("krea2", "prompt")["items"]
-        assert [item["id"] for item in items] == ["favorite_one", "favorite_two", "favorite_three"]
-        assert items[0]["source_item_id"] == items[1]["source_item_id"] == source["id"]
-        assert items[0]["title"] == "Alias one" and items[1]["nickname"] == "Alias two"
-        assert len(world.prompts.all_items("krea2")) == 2
-        assert items[2]["title"] == "Restored alias"
-        assert len(list(world.root.glob("*.bak"))) >= 2
-        await world.lifecycle.reconcile("krea2", "prompt")
-        assert world.extension.get("krea2", "prompt")["items"] == items
-    asyncio.run(run())
-
-
-def test_krea_edit_delete_keep_identity_and_favorite_groups_without_comfy(world):
-    async def run():
-        with patch.object(world.comfy, "favorites", side_effect=AssertionError("Krea accessed Comfy")):
-            saved = await save(world, "krea2", "prompt")
-            source_id = saved["source_item_id"]
-            edited = await world.lifecycle.source("krea2", "prompt", "update_item", "krea2", source_id, "new scene", title="New")
-            assert edited["id"] == source_id
-            item = world.extension.get("krea2", "prompt")["items"][0]
-            assert item["id"] == saved["item_id"] and item["source_item_id"] == source_id
-            assert item["text"] == "new scene" and item["title"] == "New"
-            await world.lifecycle.source("krea2", "prompt", "delete_item", "krea2", source_id)
-            after = world.extension.get("krea2", "prompt")
-            assert after["items"] == [] and len(after["groups"]) == 1
-    asyncio.run(run())
-
-
-def test_krea_extension_write_failure_keeps_pool_unchanged(world):
-    async def run():
-        saved = await save(world, "krea2", "prompt")
-        before_pool, before_favorites = world.prompts.path.read_bytes(), world.extension.path.read_bytes()
-        with patch.object(world.extension, "_write_text", side_effect=OSError("favorites unavailable")):
-            with pytest.raises(PoolLifecycleError):
-                await world.lifecycle.source("krea2", "prompt", "delete_item", "krea2", saved["source_item_id"])
-        assert world.prompts.path.read_bytes() == before_pool
-        assert world.extension.path.read_bytes() == before_favorites
-        assert not world.lifecycle._journal("krea2").exists()
-    asyncio.run(run())
-
-
-def test_krea_replace_and_clear_remove_only_deleted_source_favorites(world):
-    async def run():
-        kept = await save(world, "krea2", "prompt", title="Keep", text="Keep text")
-        await save(world, "krea2", "prompt", title="Remove", text="Remove text")
-        result = await world.lifecycle.source("krea2", "prompt", "import_items", "krea2", ["Keep text"], mode="replace")
-        assert result["valid_ids"] == [kept["source_item_id"]]
-        records = world.extension.get("krea2", "prompt")["items"]
-        assert [item["id"] for item in records] == [kept["item_id"]]
-        await world.lifecycle.source("krea2", "prompt", "clear", "krea2")
-        assert world.extension.get("krea2", "prompt")["items"] == []
-        assert len(world.extension.get("krea2", "prompt")["groups"]) == 1
-    asyncio.run(run())
-
-
-def test_expression_and_krea_transactions_do_not_overwrite_shared_file(world):
-    async def run():
-        with patch.object(world.comfy, "favorites", side_effect=AssertionError("Local favorites accessed Comfy")):
-            expression, krea = await asyncio.gather(save(world, "anima", "expression", text="smile"), save(world, "krea2", "prompt", text="A scene"))
-        restored = FavoritesExtensionStore(world.extension.path)
-        assert restored.get("anima", "expression")["items"][0]["id"] == expression["item_id"]
-        assert restored.get("krea2", "prompt")["items"][0]["source_item_id"] == krea["source_item_id"]
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("method", ["source", "save_text", "reconcile"])
-def test_missing_krea_source_cannot_erase_existing_linked_favorites(world, method):
-    async def run():
-        saved = await save(world, "krea2", "prompt")
-        world.prompts.path.unlink()
-        restored = make_world(world.root, world.tools, world.comfy)
-        before = restored.extension.path.read_bytes()
-        with pytest.raises(PoolLifecycleError):
-            if method == "source":
-                await restored.lifecycle.source("krea2", "prompt", "create_item", "krea2", "Unrelated")
-            elif method == "save_text":
-                await save(restored, "krea2", "prompt", text="Unrelated")
-            else:
-                await restored.lifecycle.reconcile("krea2", "prompt")
-        assert restored.extension.path.read_bytes() == before
-        assert restored.extension.get("krea2", "prompt")["items"][0]["id"] == saved["item_id"]
-        assert not restored.prompts.path.exists()
-    asyncio.run(run())
-
-
 def test_invalid_source_is_never_used_to_clean_favorites(world):
     async def run():
         await save(world)
@@ -373,7 +275,7 @@ def test_lossy_source_is_never_used_to_clean_favorites(world, damage):
 
 def test_extension_write_then_raise_is_confirmed_from_disk_before_source_commit(world):
     async def run():
-        saved = await save(world, "krea2", "prompt")
+        saved = await save(world, section="expression")
         write, calls = world.extension._write_text, 0
         def write_then_raise(text):
             nonlocal calls
@@ -382,16 +284,15 @@ def test_extension_write_then_raise_is_confirmed_from_disk_before_source_commit(
             if calls == 1:
                 raise OSError("write succeeded but its caller failed")
         with patch.object(world.extension, "_write_text", side_effect=write_then_raise):
-            result = await world.lifecycle.source("krea2", "prompt", "update_item", "krea2",
-                                                    saved["source_item_id"], "confirmed durable text")
+            result = await world.lifecycle.source("anima", "expression", "update", saved["item_id"],
+                                                  {"prompt": "confirmed durable text"})
         assert result["favoritesSync"]["state"] == "complete"
-        memory = world.extension.get("krea2", "prompt")
-        durable = FavoritesExtensionStore(world.extension.path).get("krea2", "prompt")
+        memory = world.extension.get("anima", "expression")
+        durable = FavoritesExtensionStore(world.extension.path).get("anima", "expression")
         assert memory == durable
-        assert durable["items"][0]["text"] == "confirmed durable text"
-        assert world.prompts.all_items("krea2") == PromptPoolStore(world.prompts.path).all_items("krea2")
-        assert world.prompts.all_items("krea2")[0]["text"] == durable["items"][0]["text"]
-        assert not world.lifecycle._journal("krea2").exists()
+        assert durable["items"][0]["customContent"] == "confirmed durable text"
+        assert world.custom.list("expression")[0]["prompt"] == durable["items"][0]["customContent"]
+        assert not world.lifecycle._journal("anima").exists()
     asyncio.run(run())
 
 
@@ -415,51 +316,24 @@ def test_existing_builtin_favorite_allows_first_custom_source_save(world):
     asyncio.run(run())
 
 
-def test_legacy_krea_snapshot_without_any_source_file_is_restored_and_linked(world):
-    async def run():
-        assert not world.prompts.path.exists()
-        await world.extension.save({"groups": [], "items": [{
-            "id": "favorite_legacy", "title": "Keep this alias", "nickname": "Personal name",
-            "text": "A scene preserved only in favorites", "groupIds": ["default"],
-        }]}, "krea2", "prompt")
-        await world.lifecycle.reconcile("krea2", "prompt")
-        assert world.prompts.path.exists()
-        sources = world.prompts.all_items("krea2")
-        assert len(sources) == 1 and sources[0]["text"] == "A scene preserved only in favorites"
-        saved = world.extension.get("krea2", "prompt")["items"][0]
-        assert saved["id"] == "favorite_legacy" and saved["source_item_id"] == sources[0]["id"]
-        assert saved["title"] == "Keep this alias" and saved["nickname"] == "Personal name"
-        assert saved["groupIds"] == ["default"]
-        assert FavoritesExtensionStore(world.extension.path).get("krea2", "prompt")["items"][0] == saved
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("profile,section", [("anima", "pose"), ("krea2", "prompt")])
-def test_external_source_change_is_rejected_before_touching_favorites(world, profile, section):
+def test_external_source_change_is_rejected_before_touching_favorites(world):
+    profile, section = "anima", "pose"
     async def run():
         saved = await save(world, profile, section)
-        store = world.custom if profile == "anima" else world.prompts
+        store = world.custom
         digest = store.disk_digest
         assert digest == hashlib.sha256(store.path.read_bytes()).hexdigest()
-        before = (copy.deepcopy(world.comfy.favorites_data) if profile == "anima"
-                  else world.extension.path.read_bytes())
+        before = copy.deepcopy(world.comfy.favorites_data)
         document = json.loads(store.path.read_text(encoding="utf-8"))
-        if profile == "anima":
-            document["items"][0]["prompt"] = "External change"
-        else:
-            document["profiles"]["krea2"]["items"][0]["text"] = "External change"
+        document["items"][0]["prompt"] = "External change"
         store.path.write_text(json.dumps(document), encoding="utf-8")
         external = store.path.read_bytes()
         assert hashlib.sha256(external).hexdigest() != digest
         with pytest.raises(PoolLifecycleError) as failure:
-            if profile == "anima":
-                await world.lifecycle.source(profile, section, "update", saved["item_id"], {"prompt": "rejected local change"})
-            else:
-                await world.lifecycle.source(profile, section, "update_item", profile,
-                                             saved["source_item_id"], "rejected local change")
+            await world.lifecycle.source(profile, section, "update", saved["item_id"], {"prompt": "rejected local change"})
         assert failure.value.payload["code"] == "favorite_source_changed"
         assert store.path.read_bytes() == external and store.disk_digest == digest
-        after = world.comfy.favorites_data if profile == "anima" else world.extension.path.read_bytes()
+        after = world.comfy.favorites_data
         assert after == before
         assert not world.lifecycle._journal(profile).exists()
     asyncio.run(run())
@@ -591,34 +465,6 @@ def test_initial_journal_write_then_raise_cleans_undo_record_without_replaying(w
         restarted = make_world(world.root, world.tools, world.comfy)
         await restarted.lifecycle.reconcile("anima", "pose")
         assert restarted.custom.list("pose")[0]["prompt"] == "old text"
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("failed_backup", [1, 2])
-def test_krea_migration_backup_failure_preserves_both_stores(world, failed_backup):
-    async def run():
-        await world.prompts.ensure_item("krea2", "Existing source")
-        await world.extension.save({"groups": [], "items": [{
-            "id": "favorite_legacy", "text": "Restore this missing source", "title": "Keep alias", "groupIds": ["default"],
-        }]}, "krea2", "prompt")
-        source_before, favorite_before = world.prompts.path.read_bytes(), world.extension.path.read_bytes()
-        source_items, favorite_items = world.prompts.all_items("krea2"), world.extension.get("krea2", "prompt")
-        calls = 0
-        def fail_selected_backup(path, version):
-            nonlocal calls
-            calls += 1
-            if calls == failed_backup:
-                raise OSError("backup failed")
-            return backup_for_migration(path, version)
-        with patch("anima_webui.pool_lifecycle.backup_for_migration", side_effect=fail_selected_backup):
-            with pytest.raises(PoolLifecycleError) as failure:
-                await world.lifecycle.reconcile("krea2", "prompt")
-        assert failure.value.payload["code"] == "favorite_sync_prepare_failed"
-        assert world.prompts.path.read_bytes() == source_before
-        assert world.extension.path.read_bytes() == favorite_before
-        assert world.prompts.all_items("krea2") == source_items
-        assert world.extension.get("krea2", "prompt") == favorite_items
-        assert not world.lifecycle._journal("krea2").exists()
     asyncio.run(run())
 
 

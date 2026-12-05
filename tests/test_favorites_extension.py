@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 import pytest
 
-from anima_webui.catalog import CatalogError
 from anima_webui.favorites import FavoritesExtensionStore, FavoritesService
 from anima_webui.persistence import StorageReadOnlyError
 
@@ -103,7 +102,7 @@ def test_unreadable_extension_does_not_overwrite_source(tmp_path):
 ])
 def test_invalid_extension_never_drops_records_or_becomes_writable_after_restart(tmp_path, section):
     path = tmp_path / "favorites.json"
-    original = json.dumps({"version": 2, "profiles": {"krea2": {"prompt": section}}}).encode()
+    original = json.dumps({"version": 2, "profiles": {"anima": {"expression": section}}}).encode()
     path.write_bytes(original)
     for _ in range(2):
         store = FavoritesExtensionStore(path)
@@ -111,13 +110,13 @@ def test_invalid_extension_never_drops_records_or_becomes_writable_after_restart
         assert store.storage_status()["read_only"]
         assert path.read_bytes() == original
         with pytest.raises(StorageReadOnlyError):
-            asyncio.run(store.save({"groups": [], "items": []}, "krea2", "prompt"))
+            asyncio.run(store.save({"groups": [], "items": []}))
     assert path.with_name(path.name + ".v3.bak").read_bytes() == original
 
 
 def test_over_capacity_extension_is_protected_without_truncating(tmp_path):
     path = tmp_path / "favorites.json"
-    original = json.dumps({"version": 2, "profiles": {"krea2": {"prompt": {
+    original = json.dumps({"version": 2, "profiles": {"anima": {"expression": {
         "groups": [], "items": [{"id": f"favorite_{index}"} for index in range(3)],
     }}}}).encode()
     path.write_bytes(original)
@@ -146,13 +145,10 @@ def test_v2_migration_preserves_legacy_aliases_groups_and_source_links(tmp_path)
     assert store.source_trusted is True and store.load_state == "loaded"
     assert path.with_name(path.name + ".v3.bak").read_bytes() == before
     assert json.loads(path.read_text(encoding="utf-8"))["version"] == 3
-    legacy, linked = store.get("krea2", "prompt")["items"]
-    assert legacy["id"] == "favorite_legacy" and legacy["title"] == "My alias"
-    assert legacy["groupIds"] == ["scene"] and "source_item_id" not in legacy
-    assert linked["source_item_id"] == "prompt_lake"
+    assert json.loads(path.read_text(encoding="utf-8"))["profiles"]["krea2"] == original["profiles"]["krea2"]
     assert store.value["items"][0]["nickname"] == "Keep"
     restored = FavoritesExtensionStore(path)
-    assert restored.get("krea2", "prompt") == store.get("krea2", "prompt")
+    assert restored.value == store.value
     assert len(list(tmp_path.glob("*.bak"))) == 1
 
 
@@ -172,88 +168,25 @@ def test_missing_and_unreadable_sources_are_not_trusted(tmp_path):
 @pytest.mark.parametrize("source_id", [None, "", [], 17])
 def test_invalid_source_link_is_not_silently_trusted(tmp_path, source_id):
     path = tmp_path / "favorite_extensions.json"
-    path.write_text(json.dumps({"version": 3, "profiles": {"krea2": {"prompt": {
+    path.write_text(json.dumps({"version": 3, "profiles": {"anima": {"expression": {
         "groups": [], "items": [{"id": "favorite_one", "source_item_id": source_id}],
     }}}}), encoding="utf-8")
     store = FavoritesExtensionStore(path)
     assert not store.source_trusted and store.load_state == "invalid"
-    assert store.get("krea2", "prompt")["items"] == []
+    assert store.value["items"] == []
     assert path.with_name(path.name + ".v3.bak").exists()
     assert path.exists() and store.storage_status()["read_only"]
 
 
-def test_source_link_roundtrip_survives_other_profile_save(tmp_path):
+def test_retired_profile_data_survives_an_expression_save_without_interpretation(tmp_path):
     async def run():
         path = tmp_path / "favorite_extensions.json"
+        retired = {"prompt": {"groups": [], "items": [{"id": "favorite_one", "source_item_id": "prompt_one"}]}}
+        path.write_text(json.dumps({"version": 3, "profiles": {"krea2": retired}}), encoding="utf-8")
         store = FavoritesExtensionStore(path)
-        await store.save({"groups": [], "items": [{"id": "favorite_one", "source_item_id": "prompt_one"}]}, "krea2", "prompt")
         await store.save({"groups": [], "items": [{"id": "custom:smile", "nickname": "Smile"}]})
         restored = FavoritesExtensionStore(path)
         assert restored.source_trusted and restored.load_state == "loaded"
-        assert restored.get("krea2", "prompt")["items"][0]["source_item_id"] == "prompt_one"
+        assert json.loads(path.read_text(encoding="utf-8"))["profiles"]["krea2"] == retired
         assert restored.value["items"][0]["nickname"] == "Smile"
-    asyncio.run(run())
-
-
-def test_krea_merge_uses_source_identity_and_retains_individual_aliases():
-    current = {"groups": [], "items": [
-        {"id": "favorite_first", "source_item_id": "source_one", "text": "Same text",
-         "title": "First alias", "groupIds": ["first"]},
-        {"id": "favorite_second", "source_item_id": "source_one", "text": "Same text",
-         "title": "Second alias", "groupIds": ["second"]},
-    ]}
-    sources = [
-        {"id": "source_one", "text": "Same text", "title": "Source"},
-        {"id": "source_two", "text": "Same text", "title": "Different source"},
-    ]
-    created, updated = FavoritesService._merge_prompt_snapshots(current, sources, ["added"])
-    assert (created, updated) == (1, 1)
-    assert len(current["items"]) == 3
-    assert current["items"][0]["id"] == "favorite_first"
-    assert current["items"][0]["title"] == "First alias"
-    assert current["items"][0]["groupIds"] == ["first", "added"]
-    assert current["items"][1]["id"] == "favorite_second"
-    assert current["items"][1]["title"] == "Second alias"
-    assert current["items"][1]["groupIds"] == ["second"]
-    assert current["items"][2]["source_item_id"] == "source_two"
-
-
-def test_krea_cancel_by_source_removes_all_links_and_retains_groups(tmp_path):
-    async def run():
-        store = FavoritesExtensionStore(tmp_path / "favorites.json")
-        service = FavoritesService(None, None, store, "krea2")
-        groups = [{"id": "default", "name": "Default"}, {"id": "leaf", "name": "Leaf", "parentId": "default"}]
-        await store.save({"groups": groups, "items": [
-            {"id": "favorite_a", "source_item_id": "source_one", "groupIds": ["leaf"]},
-            {"id": "favorite_b", "source_item_id": "source_one", "groupIds": ["default"]},
-            {"id": "favorite_c", "source_item_id": "source_two", "groupIds": ["default"]},
-        ]}, "krea2", "prompt")
-        result = await service.update_item("prompt", {"source_item_id": "source_one", "favorite": False})
-        assert result["removedCount"] == 2
-        assert [item["id"] for item in result["items"]] == ["favorite_c"]
-        assert {group["id"] for group in result["groups"]} == {"default", "leaf"}
-        repeated = await service.update_item("prompt", {"source_item_id": "source_one", "favorite": False})
-        assert repeated["removedCount"] == 0
-        before = store.path.read_bytes()
-        for payload in (
-            {"source_item_id": "source_two", "favorite": True},
-            {"source_item_id": "source_two", "id": "favorite_c", "favorite": False},
-            {"source_item_id": "", "favorite": False},
-        ):
-            with pytest.raises(CatalogError):
-                await service.update_item("prompt", payload)
-        assert store.path.read_bytes() == before
-    asyncio.run(run())
-
-
-def test_krea_cancel_by_favorite_id_keeps_other_aliases(tmp_path):
-    async def run():
-        store = FavoritesExtensionStore(tmp_path / "favorites.json")
-        service = FavoritesService(None, None, store, "krea2")
-        await store.save({"groups": [], "items": [
-            {"id": "favorite_a", "source_item_id": "source_one", "groupIds": ["default"]},
-            {"id": "favorite_b", "source_item_id": "source_one", "groupIds": ["default"]},
-        ]}, "krea2", "prompt")
-        result = await service.update_item("prompt", {"id": "favorite_a", "favorite": False})
-        assert [item["id"] for item in result["items"]] == ["favorite_b"]
     asyncio.run(run())

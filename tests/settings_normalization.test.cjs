@@ -106,14 +106,21 @@ test('inactive workbench profiles discard obsolete pool policies in nested sourc
     krea_prompt_pool: { enabled: true, ids: ['krea'], excluded_ids: [], draw: 'obsolete' } },
     profileDrafts: { krea2: { kreaPromptPoolMode: 'bag', kreaPromptPoolAvoid: 3, kreaPromptPoolSelection: ['krea'],
       sourceSettings: { pools: { pose: selection } } } } };
-  const saved = { version: 1, mode: 'random', profile: 'anima', drafts: { random: { krea2: draft }, single: {} } };
+  const moss = { favoriteSource: 'krea2', settings: { single: { positive_prompt: 'Old prose.' } },
+    poolText: { single_positive_prompt: [{ start: 0, source: 'krea2', section: 'prompt', id: 'old', text: 'Old prose.' }] } };
+  const saved = { version: 1, mode: 'random', profile: 'anima', drafts: { random: { krea2: draft }, single: { moss_image: moss } } };
   const h = startup(saved);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-pool-text.js'), 'utf8'), h.ctx);
   h.ctx.SECTIONS = ['pose'];
   h.ctx.singleWorkbenchSwitch = () => {};
   await h.ctx.initializeSingleWorkbench();
   const migrated = h.state.drafts.random.krea2;
   assert.doesNotMatch(JSON.stringify(migrated), /"draw"|kreaPromptPoolMode|kreaPromptPoolAvoid/);
   assert.deepEqual(clone(migrated.settings.pools.pose.excluded_ids), ['skip']);
-  assert.deepEqual(clone(migrated.settings.krea_prompt_pool.ids), ['krea']);
+  assert.doesNotMatch(JSON.stringify(migrated), /kreaPromptPool|krea_prompt_pool/);
   assert.equal(migrated.settings.krea_cast.outfit_mode, 'original');
+  const restored = h.state.drafts.single.moss_image;
+  assert.equal(restored.favoriteSource, 'motif');
+  assert.equal(restored.settings.single.positive_prompt, 'Old prose.');
+  assert.deepEqual(clone(restored.poolText), {});
 });

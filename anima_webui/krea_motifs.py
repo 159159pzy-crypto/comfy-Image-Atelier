@@ -16,8 +16,7 @@ from typing import Any
 from .async_utils import serialized_mutation
 from .http_security import strict_json_loads
 from .persistence import StorageProtection, backup_for_migration
-from .pool_entries import normalize_group_names, normalize_prompt_entry
-from .prompt_pools import MAX_GROUPS, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, MAX_PROMPTS
+from .pool_entries import MAX_GROUPS, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, MAX_PROMPTS, normalize_group_names, normalize_prompt_entry
 from .workflow import WorkflowError
 
 
@@ -405,15 +404,28 @@ class KreaMotifStore(StorageProtection):
                 result["source_note"] = entry["source_note"]
         return result
 
+    def groups(self) -> list[dict[str, Any]]:
+        return copy.deepcopy(self._state["groups"])
+
     def list(self, query: str = "") -> dict[str, Any]:
         query = query.strip().casefold()
         items = self._state["items"]
         if query:
             items = [r for r in items if any(query in r[k].casefold() for k in ("title", "text", "author"))]
-        return {"items": [self._public_item(r) for r in items], "groups": copy.deepcopy(self._state["groups"]), "count": len(items)}
+        return {"items": [self._public_item(r) for r in items], "groups": self.groups(), "count": len(items)}
 
     @serialized_mutation
     async def save_item(self, fields: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
+        return await self._save_item(fields, item_id)
+
+    @serialized_mutation
+    async def favorite_text(self, fields: dict[str, Any]) -> dict[str, Any]:
+        _check_fields(fields, {"title", "text", "group_ids"})
+        return await self._save_item({**fields, "favorite": True}, favorite_by_text=True)
+
+    async def _save_item(
+        self, fields: dict[str, Any], item_id: str | None = None, *, favorite_by_text: bool = False,
+    ) -> dict[str, Any]:
         self.ensure_writable()
         _check_fields(fields, ITEM_FIELDS)
         items = self._state["items"]
@@ -423,8 +435,6 @@ class KreaMotifStore(StorageProtection):
             if previous is None:
                 raise KeyError(item_id)
             previous = {k: v for k, v in previous.items() if k != "id"}
-        elif len(items) >= MAX_PROMPTS:
-            raise WorkflowError(f"母题库最多支持 {MAX_PROMPTS} 条")
         merged = {**previous, **fields}
         try:
             values = _item_fields(merged, {g["id"] for g in self._state["groups"]})
@@ -433,9 +443,19 @@ class KreaMotifStore(StorageProtection):
             if isinstance(title, str) and title.strip():
                 raise WorkflowError(f"母题「{title[:200]}」：{error}") from error
             raise
-        if any(r["id"] != item_id and r["text"].casefold() == values["text"].casefold() for r in items):
-            raise WorkflowError("母题库中已有相同正文")
-        item = {"id": item_id or f"motif_{uuid.uuid4().hex}", **values}
+        text_key = values["text"].casefold()
+        existing = next((r for r in items if r["id"] != item_id and r["text"].casefold() == text_key), None)
+        if existing:
+            if not favorite_by_text:
+                raise WorkflowError("母题库中已有相同正文")
+            if existing["favorite"]:
+                return self._public_item(existing)
+            item_id = existing["id"]
+            item = {**existing, "favorite": True}
+        else:
+            if item_id is None and len(items) >= MAX_PROMPTS:
+                raise WorkflowError(f"母题库最多支持 {MAX_PROMPTS} 条")
+            item = {"id": item_id or f"motif_{uuid.uuid4().hex}", **values}
         updated = [item if r["id"] == item_id else r for r in items] if item_id else [*items, item]
         await self._save(items=updated)
         return self._public_item(item)

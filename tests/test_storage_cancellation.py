@@ -11,7 +11,6 @@ from unittest.mock import patch
 from anima_webui.custom_prompts import CustomPromptStore
 from anima_webui.favorites import FavoritesExtensionStore
 from anima_webui.lora_triggers import LoraTriggerOverrideStore
-from anima_webui.prompt_pools import PromptPoolStore
 from anima_webui.prompt_rules import PromptRuleStore
 from anima_webui.resource_profiles import ResourceProfileStore
 from anima_webui.style_presets import StylePresetStore
@@ -31,7 +30,6 @@ FACTORIES = {
     "triggers": LoraTriggerOverrideStore,
     "rules": PromptRuleStore,
     "resources": ResourceProfileStore,
-    "pools": PromptPoolStore,
     "favorites": FavoritesExtensionStore,
 }
 
@@ -55,8 +53,6 @@ def mutate(name, store, value):
         return store.create({"from": value, "to": f"new-{value}"})
     if name == "resources":
         return store.assign("models", f"{value}.safetensors", "anima")
-    if name == "pools":
-        return store.create_item("krea2", value)
     return store.save({"items": [{"id": value, "name": value}], "groups": []})
 
 
@@ -115,15 +111,15 @@ class StorageCancellationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelled_lock_waiter_does_not_modify_store(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = PromptPoolStore(Path(directory) / "store.json")
+            store = StylePresetStore(Path(directory) / "store.json")
             async with store._lock:
-                waiting = asyncio.create_task(store.create_item("krea2", "cancelled"))
+                waiting = asyncio.create_task(mutate("styles", store, "cancelled"))
                 await asyncio.sleep(0)
                 waiting.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await waiting
-            await store.create_item("krea2", "kept")
-            self.assertEqual(store.resolve("krea2"), ["kept"])
+            await mutate("styles", store, "kept")
+            self.assertEqual([item["name"] for item in store.items], ["kept"])
 
     async def test_write_failures_restore_memory_and_do_not_leak_into_later_saves(self):
         for name, factory in FACTORIES.items():

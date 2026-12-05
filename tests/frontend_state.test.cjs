@@ -57,8 +57,7 @@ test('generation omits inactive fixed drafts while retaining pools and count', (
   ctx.canonicalArtists = x => x;
   ctx.currentProfile = () => 'anima';
   ctx.readUpscalerControls = () => ({});
-  ctx.readKreaPoolSelection = () => ({ ids: [] });
-  const fields = ['count','female_count','male_count','character_detail','manual_artist','quality_prompt','extra_prompt','negative_prompt','width','height','steps','cfg','sampler_name','scheduler','model_name','base_mode','krea_prompt_pool_enabled'];
+  const fields = ['count','female_count','male_count','character_detail','manual_artist','quality_prompt','extra_prompt','negative_prompt','width','height','steps','cfg','sampler_name','scheduler','model_name','base_mode'];
   ctx.ui = Object.fromEntries(fields.map(x => [x, { value: '1', checked: false }]));
   ctx.ui.count.value = '7';
   ctx.draft = { modes: { character: 'pool', clothing: 'off', pose: 'fixed' }, fixed: { character: 'hidden identity', clothing: 'hidden coat', pose: 'standing' }, counts: {}, pools: { pose: { ids: ['pose:one'] } }, loras: [] };
@@ -85,8 +84,7 @@ test('random zero-negative defaults off and survives complete settings serializa
   ctx.saveCurrentProfileDraft = () => {};
   ctx.currentProfile = () => 'anima';
   ctx.readUpscalerControls = () => ({});
-  ctx.readKreaPoolSelection = () => ({ ids: [] });
-  const fields = ['count','female_count','male_count','character_detail','manual_artist','quality_prompt','extra_prompt','negative_prompt','zero_negative','width','height','steps','cfg','sampler_name','scheduler','model_name','base_mode','krea_prompt_pool_enabled'];
+  const fields = ['count','female_count','male_count','character_detail','manual_artist','quality_prompt','extra_prompt','negative_prompt','zero_negative','width','height','steps','cfg','sampler_name','scheduler','model_name','base_mode'];
   ctx.ui = Object.fromEntries(fields.map(key => [key, { value: '1', checked: false }]));
   ctx.ui.negative_prompt.value = 'saved negative text';
   ctx.draft = { modes: {}, fixed: {}, counts: {}, pools: {}, loras: [] };
@@ -553,7 +551,7 @@ test('legacy v4 drafts migrate inactive model profiles into the random workbench
   assert.equal(migrated.krea2.settings.workbench, 'random');
   assert.equal(migrated.krea2.settings.extra_prompt, 'old Krea prose');
   assert.equal(migrated.krea2.settings.count, 13);
-  assert.deepEqual(migrated.krea2.settings.krea_prompt_pool.ids, ['saved']);
+  assert.doesNotMatch(JSON.stringify(migrated.krea2), /kreaPromptPool|krea_prompt_pool/);
   assert.equal(migrated.anima.settings.random_pose, true);
   assert.equal(migrated.anima.settings.fixed_pose, '');
   assert.equal(migrated.anima.profileDrafts.anima.fixed.pose, 'inactive');
@@ -1073,7 +1071,7 @@ test('fullscreen restores focus after native close rendering without stealing a 
   frames.shift()(); frames.shift()(); assert.equal(focuses, 1);
 });
 
-test('old Krea and Anima draw fields are omitted while candidate selections survive normalization and draft restore', () => {
+test('retired Krea fields are omitted while Anima candidates survive normalization and draft restore', () => {
   const ctx = context();
   ctx.canonicalArtists = value => value;
   ctx.defaultLorasForProfile = () => [];
@@ -1082,7 +1080,7 @@ test('old Krea and Anima draw fields are omitted while candidate selections surv
     pose: { mode: 'all', ids: [], excluded_ids: [] } };
   const krea = { enabled: true, ids: ['chosen'], excluded_ids: ['skip'], draw: { mode: 'uniform', avoid_recent: 2 } };
   const settings = ctx.normalizeSettings({ pools: partial, krea_prompt_pool: krea });
-  assert.deepEqual(plain(settings.krea_prompt_pool), { enabled: true, ids: ['chosen'], excluded_ids: ['skip'] });
+  assert.equal(settings.krea_prompt_pool, undefined);
   ctx.restoreProfileDraft('anima', settings, { preferStored: false });
   assert.deepEqual(plain(ctx.draft.pools.character), { mode: 'include', ids: ['eligible'], excluded_ids: ['excluded'] });
   for (const pool of Object.values(ctx.draft.pools)) assert.equal('draw' in pool, false);

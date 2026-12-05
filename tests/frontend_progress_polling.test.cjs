@@ -129,7 +129,7 @@ test('slow startup resources do not delay polling or visibility recovery', async
     loadStoredView() {}, loadStoredDraft: () => true,
     ui: { appError: {}, draftStatus: {} }, initialized: false,
     loadResources: () => resources.promise,
-    loadKreaPromptPool: async () => {}, loadHistory: async () => {},
+    loadHistory: async () => {},
     loadLoraInventory: async () => {}, loadArtistFavorites: async () => {}, loadStylePresets: async () => {},
     refreshConnection: async () => { connectionChecks++; },
     reply: url => response(url === '/api/config' ? { defaults: {}, warnings: [] } : { batch: batch('krea-batch', ++progress) }),

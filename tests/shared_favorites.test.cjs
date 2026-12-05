@@ -20,7 +20,7 @@ function context(extra = {}) {
     localStorage: { setItem() {} }, ...extra,
   });
   vm.runInContext(source, sandbox);
-  vm.runInContext('for (const section of SECTIONS) sharedFavoritesState.reconciled.set(`anima:${section}`, true); sharedFavoritesState.reconciled.set("krea2:prompt", true);', sandbox);
+  vm.runInContext('for (const section of SECTIONS) sharedFavoritesState.reconciled.set(`anima:${section}`, true);', sandbox);
   return { ctx: sandbox, elements, messages, persists: () => persists, profile: value => profile = value, run: code => vm.runInContext(code, sandbox) };
 }
 function appFunction(name) {
@@ -28,46 +28,11 @@ function appFunction(name) {
   if (app.slice(start - 6, start) === "async ") start -= 6;
   return app.slice(start, app.indexOf("\n}", start) + 2);
 }
-function favoriteElement() {
-  return { value: "", disabled: false, listeners: {}, children: [], dataset: {},
-    addEventListener(type, listener) { this.listeners[type] = listener; },
-    replaceChildren(...children) { this.children = children; }, append(...children) { this.children.push(...children); },
-    setAttribute() {}, toggleAttribute() {}, querySelector() { return this.tabs ||= favoriteElement(); } };
-}
-function renderedFavorite(model, section, extra) {
-  const nodes = {};
-  const fixture = context({
-    document: { getElementById: id => nodes[id] ||= favoriteElement(), createElement: favoriteElement, querySelectorAll: () => [] },
-    Option: function(label, value) { this.text = label; this.value = value; }, ...extra,
-  });
-  fixture.profile(model);
-  const item = { id: "favorite-one", name: "artist-or-character-name", title: "雨夜收藏", text: "rain at night", groupIds: ["default"] };
-  item.favorite_key = ["character", "artist"].includes(section) ? item.name : item.id;
-  fixture.ctx.favoriteItem = item;
-  fixture.ctx.promptTarget = { value: "Keep my prompt unchanged", selectionStart: 5, selectionEnd: 14,
-    setRangeText(text, start, end) { this.value = this.value.slice(0, start) + text + this.value.slice(end); },
-    closest: () => null, focus() {}, dispatchEvent() {} };
-  fixture.run(`sharedFavoritesView().section=${JSON.stringify(section)}; sharedFavoritesState.data={groups:[{id:"default",name:"Default"}],items:[favoriteItem]}; sharedFavoritesState.items=[favoriteItem]; sharedFavoritesState.targets.single=promptTarget`);
-  fixture.ctx.sharedFavoritesRender();
-  return { ...fixture, item, remove: nodes.singleFavoriteList.children[0].children[1] };
-}
 test("selected text wins over full field and whitespace-only content is rejected", () => {
   const { ctx } = context();
   assert.equal(ctx.sharedFavoriteSource({ value: "red, blue sky, green", selectionStart: 5, selectionEnd: 13 }), "blue sky");
   assert.equal(ctx.sharedFavoriteSource({ value: "  full prompt  ", selectionStart: 2, selectionEnd: 2 }), "full prompt");
   assert.equal(ctx.sharedFavoriteSource({ value: "  ", selectionStart: 0, selectionEnd: 0 }), "");
-});
-test("manual insert replaces selection at latest field and dispatches input for draft saving", () => {
-  const { ctx, run, profile, persists } = context();
-  const target = { value: "start end", selectionStart: 6, selectionEnd: 9, events: [], closest: () => null,
-    setRangeText(text, start, end) { this.value = this.value.slice(0, start) + text + this.value.slice(end); },
-    focus() { this.focused = true; }, dispatchEvent(event) { this.events.push(event.type); } };
-  ctx.target = target; run('sharedFavoritesState.targets.single = target');
-  ctx.sharedFavoriteInsert("sunset", "single");
-  assert.equal(target.value, "start sunset"); assert.deepEqual(target.events, ["input"]); assert.equal(persists(), 1);
-  profile("krea2"); target.value = "A scene"; target.selectionStart = target.selectionEnd = 7;
-  ctx.sharedFavoriteInsert("Golden light.", "single");
-  assert.equal(target.value, "A scene\nGolden light.");
 });
 test("unvisited workbenches default to main single prompt or random extra prompt", () => {
   const { ctx, elements } = context();
@@ -77,41 +42,8 @@ test("unvisited workbenches default to main single prompt or random extra prompt
 });
 test("favorites URLs always carry the explicit model including group deletion queries", () => {
   const { ctx } = context();
-  assert.equal(ctx.sharedFavoriteUrl("prompt", "/text", "krea2"), "/api/favorites/prompt/text?model_profile=krea2");
+  assert.equal(ctx.sharedFavoriteUrl("pose", "/text", "anima"), "/api/favorites/pose/text?model_profile=anima");
   assert.equal(ctx.sharedFavoriteUrl("pose", "/groups/id?deleteItems=false", "anima"), "/api/favorites/pose/groups/id?deleteItems=false&model_profile=anima");
-});
-test("late favorites responses cannot populate a different model or section", async () => {
-  const pending = [];
-  const { ctx, run, profile } = context({ request: url => new Promise(resolve => pending.push({ url, resolve })) });
-  run('sharedFavoritesState.ready=true; sharedFavoritesState.profile="anima"; sharedFavoritesStatus=()=>{}; sharedFavoritesRender=()=>{}');
-  const old = ctx.sharedFavoritesLoad();
-  profile("krea2"); run('sharedFavoritesState.profile="krea2"; sharedFavoritesState.epoch++');
-  const fresh = ctx.sharedFavoritesLoad();
-  pending[1].resolve({ items: [{ id: "k", text: "Krea scene", groupIds: ["default"] }], groups: [{ id: "default" }] });
-  await fresh;
-  pending[0].resolve({ items: [{ id: "anima", groupIds: ["default"] }] }); await old;
-  assert.equal(run("sharedFavoritesState.items[0].id"), "k");
-  profile("anima"); run('sharedFavoritesState.profile="anima"; sharedFavoritesState.epoch++; sharedFavoritesView().section="pose"');
-  const pose = ctx.sharedFavoritesLoad();
-  run('sharedFavoritesView().section="expression"');
-  pending[2].resolve({ items: [{ id: "stale" }], groups: [] }); await pose;
-  assert.equal(run("sharedFavoritesState.items[0].id"), "k");
-  assert.equal(pending.length, 3, "stale favorites must not start stale pool reads");
-});
-test("per-model group choices survive loading renders and are validated only after data arrives", () => {
-  const { ctx, run, profile } = context();
-  ctx.document.getElementById = () => null;
-  run('sharedFavoritesStatus=()=>{}; sharedFavoritesView().groups.character="anima-group"');
-  ctx.sharedFavoritesRender(); assert.equal(run("sharedFavoritesView().groups.character"), "anima-group");
-  profile("krea2"); run('sharedFavoritesView().groups.prompt="krea-group"');
-  ctx.sharedFavoritesRender(); assert.equal(run("sharedFavoritesView().groups.prompt"), "krea-group");
-  profile("anima"); assert.equal(run("sharedFavoritesView().groups.character"), "anima-group");
-  run('sharedFavoritesState.data={groups:[{id:"default"}],items:[]}');
-  ctx.sharedFavoritesRender(); assert.equal(run("sharedFavoritesView().groups.character"), "__all__");
-});
-test("group filtering includes descendants without looping on malformed cycles", () => {
-  const { ctx } = context();
-  assert.deepEqual([...ctx.sharedFavoriteGroupIds({ groups: [{ id: "b", parentId: "a" }, { id: "c", parentId: "b" }, { id: "a", parentId: "c" }] }, "a")], ["a", "b", "c"]);
 });
 test("saving a favorite sends title subtitle text and groups without selecting a random candidate", async () => {
   const calls = [];
@@ -128,6 +60,24 @@ test("saving a favorite sends title subtitle text and groups without selecting a
   assert.deepEqual(calls[0].body, { title: "Sky", subtitle: "Clear weather", text: "blue sky", groupIds: ["default"] });
   assert.equal(run("sharedFavoritesState.editor"), null);
 });
+test("Krea and MOSS save selected text in the motif library even without a group", async () => {
+  for (const model of ["krea2", "moss_image"]) {
+    const calls = [], changes = [];
+    const { ctx, elements, run, profile } = context({
+      singleWorkbenchActive: () => true,
+      request: async (path, options) => { calls.push([path, JSON.parse(options.body)]); return { id: "saved" }; },
+    });
+    profile(model);
+    elements.mossFavoriteSource = { value: "motif" };
+    elements.sharedFavoriteText = { value: " A new scene. " };
+    elements.sharedFavoriteName = { value: "Scene" };
+    ctx.sharedFavoritesChanged = change => changes.push(plain(change));
+    run('sharedFavoritesState.editor={profile:"krea2",section:"motif",data:{groups:[]},busy:false}; sharedFavoriteValidate=()=>{}');
+    await ctx.sharedFavoriteSave({ preventDefault() {} });
+    assert.deepEqual(calls, [["/api/krea-motifs/favorite-text", { title: "Scene", text: "A new scene.", group_ids: [] }]]);
+    assert.deepEqual(changes, [{ model_profile: "krea2", section: "motif", updatedItemIds: ["saved"] }]);
+  }
+});
 test("AI metadata follows full source text but never a partial selection", () => {
   const calls = [];
   const target = { id: "rewriteResult", value: "Golden sunset", selectionStart: 0, selectionEnd: 0 };
@@ -143,7 +93,32 @@ test("AI metadata follows full source text but never a partial selection", () =>
   assert.equal(calls[1][2], target);
 });
 
-test("Krea saving is protected by both pool and favorite storage, then releases the pool guard for Anima", () => {
+test("creating a motif group uses the motif directory and blocks save until the group is selected", async () => {
+  const calls = [], renders = [];
+  let finish;
+  const { ctx, elements, profile, run } = context({ request: async (path, options) => {
+    calls.push([path, options?.method || "GET"]);
+    return options ? new Promise(resolve => finish = resolve) : { groups: [] };
+  } });
+  profile("krea2");
+  elements.sharedFavoriteGroups = { replaceChildren() {} };
+  elements.sharedFavoriteNewGroup = { value: "Scenes" };
+  ctx.sharedFavoriteValidate = () => {};
+  ctx.sharedFavoriteRenderChecks = (groups, selected) => renders.push([plain(groups), plain(selected)]);
+  ctx.sharedFavoritesChanged = () => {};
+  const editor = run('sharedFavoritesState.editor={profile:"krea2",section:"motif",request:0,busy:false}');
+  await ctx.sharedFavoriteEditorGroups(editor);
+  const creating = ctx.sharedFavoriteCreateGroup();
+  await ctx.sharedFavoriteSave({ preventDefault() {} });
+  await ctx.sharedFavoriteCreateGroup();
+  const group = { id: "g", name: "Scenes", parentId: null };
+  finish(group); await creating;
+  assert.deepEqual(calls, [["/api/krea-motifs/groups", "GET"], ["/api/krea-motifs/groups", "POST"]]);
+  assert.deepEqual(renders, [[[], []], [[group], ["g"]]]);
+  assert.equal(editor.groupBusy, false);
+});
+
+test("motif favorites and groups use motif storage protection, then release it for Anima", () => {
   let checks = 0;
   const { ctx, elements, run } = context({ protectStorageControls: () => checks++ });
   function guarded() {
@@ -152,10 +127,12 @@ test("Krea saving is protected by both pool and favorite storage, then releases 
   }
   elements.sharedFavoriteSave = guarded(); elements.sharedFavoriteCreateGroup = guarded();
   elements.sharedFavoriteText = { value: "Scene" };
-  run('sharedFavoritesState.editor={profile:"krea2",section:"prompt",data:{groups:[]},busy:false}');
+  elements.sharedFavoriteName = { value: "Title" };
+  run('sharedFavoritesState.editor={profile:"krea2",section:"motif",data:{groups:[]},busy:false}');
   ctx.sharedFavoriteValidate();
-  assert.equal(elements.sharedFavoriteSave.attrs["data-storage-write"], "prompt_pools");
-  assert.ok("data-favorite-extension-write" in elements.sharedFavoriteSave.attrs);
+  assert.equal(elements.sharedFavoriteSave.attrs["data-storage-write"], "krea_motifs");
+  assert.equal(elements.sharedFavoriteCreateGroup.attrs["data-storage-write"], "krea_motifs");
+  assert.ok(!("data-favorite-extension-write" in elements.sharedFavoriteSave.attrs));
   run('sharedFavoritesState.editor.profile="anima"; sharedFavoritesState.editor.section="pose"');
   ctx.sharedFavoriteValidate();
   assert.ok(!("data-storage-write" in elements.sharedFavoriteSave.attrs));
@@ -163,106 +140,18 @@ test("Krea saving is protected by both pool and favorite storage, then releases 
   assert.equal(checks, 2);
 });
 
-test("single-only initialization and compact chips keep insert and unfavorite actions separate", async () => {
-  const nodes = {}, calls = [], inserted = [];
-  const { ctx, run } = context({
-    document: { getElementById(id) { assert.ok(!id.startsWith("random"), "removed random favorite nodes must never be accessed"); return nodes[id] ||= favoriteElement(); },
-      createElement: favoriteElement, querySelectorAll: () => [] },
-    window: { addEventListener() {} }, localStorage: { getItem() { return null; }, setItem() {} },
-    Option: function(label, value) { this.text = label; this.value = value; },
-    confirm: () => true,
-    request: async (url, options) => { calls.push({ url, body: JSON.parse(options.body) }); },
-  });
-  ctx.inserted = inserted;
-  run('sharedFavoritesResetModel=()=>{}; sharedFavoriteInsert=(text)=>inserted.push(text)');
-  ctx.initializeSharedFavorites();
-  run('sharedFavoritesState.data={groups:[{id:"default",name:"Default"}],items:[{id:"pose1",groupIds:["default"]}]}; sharedFavoritesView().section="pose"; sharedFavoritesState.items=[{id:"pose1",favorite_key:"pose1",title:"Standing",text:"standing in rain"}]');
-  ctx.sharedFavoritesRender();
-  const chip = nodes.singleFavoriteList.children[0];
-  assert.deepEqual(chip.children.map(button => button.textContent), ["Standing", "♥"]);
-  chip.children[0].listeners.click();
-  assert.deepEqual(inserted, ["standing in rain"]);
-  await chip.children[1].listeners.click();
-  assert.deepEqual(inserted, ["standing in rain"]);
-  assert.deepEqual(calls[0].body, { id: "pose1", favorite: false });
-});
-
-for (const [model, section] of [
-  ...["character", "clothing", "pose", "background", "expression", "artist"].map(section => ["anima", section]),
-  ["krea2", "prompt"],
-]) {
-  test(`${model}/${section} unfavorite confirms first, prevents duplicate writes and allows retry after failure`, async () => {
-    const prompts = [], pending = [];
-    let accepted = false, remove;
-    const fixture = renderedFavorite(model, section, {
-      confirm: message => { prompts.push({ message, disabled: remove.disabled }); return accepted; },
-      request: (url, options) => new Promise((resolve, reject) => pending.push({ url, options, resolve, reject })),
-    });
-    remove = fixture.remove;
-    const unchanged = () => {
-      assert.equal(fixture.ctx.promptTarget.value, "Keep my prompt unchanged");
-      assert.equal(fixture.ctx.promptTarget.selectionStart, 5);
-      assert.equal(fixture.ctx.promptTarget.selectionEnd, 14);
-      assert.equal(fixture.persists(), 0);
-      assert.equal(fixture.run("sharedFavoritesState.items.length"), 1);
-    };
-
-    await remove.listeners.click();
-    assert.equal(prompts.length, 1);
-    assert.match(prompts[0].message, /取消收藏.*雨夜收藏/);
-    assert.equal(prompts[0].disabled, false, "confirmation must happen before disabling the chip");
-    assert.equal(remove.disabled, false);
-    assert.equal(pending.length, 0, "cancel must not make a mutation request");
-    assert.deepEqual(fixture.messages, []);
-    unchanged();
-
-    accepted = true;
-    const first = remove.listeners.click();
-    assert.equal(prompts.length, 2);
-    assert.equal(prompts[1].disabled, false);
-    assert.equal(remove.disabled, true);
-    assert.equal(pending.length, 1);
-    assert.equal(pending[0].url, `/api/favorites/${section}/item?model_profile=${model}`);
-    assert.equal(pending[0].options.method, "PUT");
-    assert.deepEqual(JSON.parse(pending[0].options.body), {
-      ...(section === "artist" ? { name: fixture.item.name } : { id: fixture.item.id }), favorite: false,
-    });
-    await remove.listeners.click();
-    assert.equal(prompts.length, 2, "a pending write must not ask again");
-    assert.equal(pending.length, 1, "a pending write must not send duplicate requests");
-    unchanged();
-
-    pending[0].reject(new Error("收藏服务暂时不可用"));
-    await first;
-    assert.deepEqual(fixture.messages, ["收藏服务暂时不可用"]);
-    assert.equal(remove.disabled, false, "failure must leave the chip available for retry");
-    unchanged();
-
-    const retry = remove.listeners.click();
-    assert.equal(prompts.length, 3);
-    assert.equal(pending.length, 2);
-    assert.equal(remove.disabled, true);
-    assert.equal(pending[1].url, pending[0].url);
-    assert.deepEqual(pending[1].options, pending[0].options);
-    pending[1].resolve({ items: [] });
-    await retry;
-    assert.equal(fixture.messages.length, 1);
-    unchanged();
-  });
-}
-
 test("request wrapper scopes legacy favorites writes and broadcasts original model/section", async () => {
   const calls = [], notices = [];
-  const { ctx, profile, run } = context({
-    fetch: async (url, options) => { calls.push({ url, options }); return { ok: true, json: async () => ({ model_profile: "krea2" }) }; },
+  const { ctx, run } = context({
+    fetch: async (url, options) => { calls.push({ url, options }); return { ok: true, json: async () => ({ model_profile: "anima" }) }; },
     singleWorkbenchFavoritesChanged: message => notices.push(plain(message)),
   });
   const start = app.indexOf("async function request(path, options = {})");
   const end = app.indexOf("\n}", start) + 2;
-  run(app.slice(start, end)); profile("krea2");
-  await ctx.request("/api/favorites/prompt/item", { method: "PUT", body: "{}" });
-  assert.equal(calls[0].url, "/api/favorites/prompt/item?model_profile=krea2");
-  assert.deepEqual(notices, [{ model_profile: "krea2", section: "prompt" }]);
+  run(app.slice(start, end));
+  await ctx.request("/api/favorites/pose/item", { method: "PUT", body: "{}" });
+  assert.equal(calls[0].url, "/api/favorites/pose/item?model_profile=anima");
+  assert.deepEqual(notices, [{ model_profile: "anima", section: "pose" }]);
 });
 test("editor group requests reject responses from its previous category", async () => {
   const pending = [], rendered = [];
@@ -324,39 +213,40 @@ test("source deletion invalidates pending readers and prunes every saved draft o
   const pool = () => ({ mode: "all", ids: ["gone", "keep"], excluded_ids: ["gone", "other"] });
   const { ctx, run, persists } = context({
     ui: { poolGrid: {} }, activeSection: "pose", draft: { pools: { pose: pool() }, fixed: { pose: "unchanged" }, modes: { pose: "fixed" } },
-    profileDrafts: { anima: { pools: { pose: pool() } }, krea2: { kreaPromptPoolSelection: ["gone"] } },
+    profileDrafts: { anima: { pools: { pose: pool() } }, krea2: { krea_cast: { motif_pool: pool() } } },
     singleWorkbenchState: { drafts: { random: { anima: { settings: { pools: { pose: pool() } }, profileDrafts: { anima: { pools: { pose: pool() } } } } }, single: {} } },
     poolRequest: 1, favoritesRequest: 1, customGroupsRequest: 1, poolSelectionOperation: {}, poolResultContext: "old",
     favoritesData: { items: ["old"] }, favoritesAvailable: true, poolSelectionStats: new Map([["pose", {}]]), poseItemCache: new Map([["gone", {}], ["keep", {}]]),
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
     localStorage: { setItem: (key, value) => notices.push(JSON.parse(value)) },
   });
-  run('sharedFavoritesView().section="pose"; sharedFavoritesState.ready=true; sharedFavoritesRender=()=>{}; sharedFavoritesState.items=[{id:"gone"}]');
+  run('sharedFavoritesView().section="pose"; sharedFavoritesState.ready=true');
   ctx.poolSourceChanged({ model_profile: "anima", section: "pose", deletedItemIds: ["gone"], updatedItemIds: ["keep"] });
   assert.deepEqual(plain(ctx.draft.pools.pose), { mode: "all", ids: ["keep"], excluded_ids: ["other"] });
   assert.deepEqual(plain(ctx.profileDrafts.anima.pools.pose.ids), ["keep"]);
   assert.deepEqual(plain(ctx.singleWorkbenchState.drafts.random.anima.settings.pools.pose.ids), ["keep"]);
   assert.deepEqual(plain(ctx.singleWorkbenchState.drafts.random.anima.profileDrafts.anima.pools.pose.ids), ["keep"]);
-  assert.deepEqual(plain(ctx.profileDrafts.krea2.kreaPromptPoolSelection), ["gone"]);
+  assert.deepEqual(plain(ctx.profileDrafts.krea2.krea_cast.motif_pool), pool());
   assert.equal(ctx.draft.fixed.pose, "unchanged"); assert.equal(ctx.draft.modes.pose, "fixed");
   assert.equal(ctx.poolRequest, 2); assert.equal(ctx.favoritesRequest, 2); assert.equal(ctx.customGroupsRequest, 2);
   assert.equal(ctx.poolSelectionOperation, null); assert.equal(ctx.poolResultContext, ""); assert.equal(ctx.ui.poolGrid.inert, true);
   assert.equal(ctx.poseItemCache.size, 0); assert.equal(ctx.poolSelectionStats.size, 0);
-  assert.deepEqual(plain(run("sharedFavoritesState.items")), []);
   assert.equal(notices.length, 1); assert.deepEqual(notices[0].deletedItemIds, ["gone"]); assert.equal(timers.length, 1); assert.equal(persists(), 1);
 });
 
-test("cross-tab changes cancel old favorite reads without rebroadcasting or mutating current prompt text", async () => {
-  let resolve; const writes = [];
+test("cross-tab notifications refresh the active source without rebroadcasting or changing prompt text", () => {
+  const writes = [], timers = [];
   const { ctx, run } = context({
-    request: () => new Promise(done => resolve = done), setTimeout: () => 1, clearTimeout() {},
-    localStorage: { setItem: (...args) => writes.push(args) }, ui: { poolGrid: {} },
+    localStorage: { setItem: (...args) => writes.push(args) }, setTimeout: fn => timers.push(fn),
+    ui: { poolGrid: {} }, poolRequest: 8,
   });
-  run('sharedFavoritesState.ready=true; sharedFavoritesState.profile="anima"; sharedFavoritesView().section="pose"; sharedFavoritesRender=()=>{}; sharedFavoritesStatus=()=>{}');
-  const pending = ctx.sharedFavoritesLoad();
-  ctx.sharedFavoritesChanged({ model_profile: "anima", section: "pose", deletedItemIds: ["deleted"] }, false);
-  resolve({ items: [{ id: "deleted", groupIds: ["default"] }], groups: [] }); await pending;
-  assert.deepEqual(plain(run("sharedFavoritesState.items")), []); assert.equal(writes.length, 0);
+  ctx.target = { value: "my own text" };
+  run('sharedFavoritesState.ready=true; sharedFavoritesState.targets.single=target');
+  ctx.sharedFavoritesChanged({ model_profile: "anima", section: "pose" }, false);
+  assert.equal(ctx.target.value, "my own text");
+  assert.equal(ctx.poolRequest, 9);
+  assert.equal(timers.length, 1);
+  assert.equal(writes.length, 0);
 });
 
 test("first-open reconciliation runs once per model and section and never emits a broadcast loop", async () => {
@@ -371,30 +261,27 @@ test("first-open reconciliation runs once per model and section and never emits 
 
 test("read refresh failures expose a read-only retry without replaying a mutation", async () => {
   let reads = 0, writes = 0;
-  const { ctx, elements, run, profile } = context({ request: async () => { writes++; }, loadKreaPromptPool: async () => { reads++; } });
+  const { ctx, elements, run, profile } = context({ request: async () => { writes++; }, loadKreaMotifs: async () => { if (++reads === 1) throw new Error("offline"); } });
   profile("krea2");
-  run('sharedFavoritesState.ready=true; sharedFavoritesState.profile="krea2"; sharedFavoritesLoad=async()=>{ throw new Error("offline"); }');
+  run('sharedFavoritesState.ready=true; sharedFavoritesState.profile="krea2"');
   await ctx.refreshPoolLifecycle();
   assert.equal(run("sharedFavoritesState.refreshFailed"), true); assert.equal(elements.poolRefreshNotice.hidden, false);
-  run("sharedFavoritesLoad=async()=>{}"); await ctx.refreshPoolLifecycle();
+  await ctx.refreshPoolLifecycle();
   assert.equal(elements.poolRefreshNotice.hidden, true); assert.equal(reads, 2); assert.equal(writes, 0);
 });
 
-test("lifecycle retry stays read-only before reconciliation while an explicit first open still reconciles", async () => {
+test("motif refresh has no favorite reconciliation writes", async () => {
   const calls = [];
   const { ctx, run, profile } = context({
     request: async (url, options) => { calls.push({ url, method: options?.method || "GET" }); return { items: [], groups: [] }; },
-    loadKreaPromptPool: async () => {},
+    loadKreaMotifs: async () => calls.push({ method: "GET" }),
   });
   profile("krea2");
-  run('sharedFavoritesState.ready=true; sharedFavoritesState.profile="krea2"; sharedFavoritesState.reconciled.clear(); sharedFavoritesRender=()=>{}; sharedFavoritesStatus=()=>{}');
+  run('sharedFavoritesState.ready=true; sharedFavoritesState.profile="krea2"; sharedFavoritesState.reconciled.clear()');
   await ctx.refreshPoolLifecycle(); await ctx.refreshPoolLifecycle();
   assert.deepEqual(calls.map(call => call.method), ["GET", "GET"]);
-  assert.equal(run('sharedFavoritesState.reconciled.has("krea2:prompt")'), false);
-  await ctx.sharedFavoritesLoad();
-  assert.deepEqual(calls.map(call => call.method), ["GET", "GET", "POST", "GET"]);
-  assert.equal(calls[2].url, "/api/favorites/prompt/reconcile?model_profile=krea2");
-  assert.equal(run('sharedFavoritesState.reconciled.get("krea2:prompt")'), true);
+  await ctx.ensurePoolReconciled("krea2", "motif");
+  assert.deepEqual(calls.map(call => call.method), ["GET", "GET"]);
 });
 
 test("partly committed saves preserve editor text and report recovery without automatically repeating writes", async () => {
@@ -407,23 +294,6 @@ test("partly committed saves preserve editor text and report recovery without au
   await ctx.sharedFavoriteSave({ preventDefault() {} });
   assert.match(elements.sharedFavoriteError.textContent, /源词条已提交/); assert.match(elements.sharedFavoriteError.textContent, /不要重复提交/); assert.match(elements.sharedFavoriteError.textContent, /恢复存储/);
   assert.equal(elements.sharedFavoriteText.value, "sunset"); assert.ok(run("sharedFavoritesState.editor")); assert.equal(writes, 1);
-});
-
-test("the shared Krea panel removes one favorite ID while preserving another alias of the same source", async () => {
-  const calls = [], fixture = renderedFavorite("krea2", "prompt", { confirm: () => true, request: async (url, options) => calls.push({ url, body: JSON.parse(options.body) }) });
-  const first = { ...fixture.item, source_item_id: "stable-source" };
-  const second = { ...first, id: "favorite-two", favorite_key: "favorite-two", title: "另一个别名" };
-  fixture.ctx.sameSourceFavorites = [first, second];
-  fixture.run('sharedFavoritesState.data.items=sameSourceFavorites; sharedFavoritesState.items=sameSourceFavorites');
-  fixture.ctx.sharedFavoritesRender();
-  const list = fixture.ctx.document.getElementById("singleFavoriteList");
-  assert.equal(list.children.length, 2);
-  await list.children[0].children[1].listeners.click();
-  assert.equal(calls.length, 1); assert.deepEqual(calls[0].body, { id: first.id, favorite: false });
-  fixture.ctx.remainingFavorites = [second];
-  fixture.run('sharedFavoritesState.data.items=remainingFavorites; sharedFavoritesState.items=remainingFavorites');
-  fixture.ctx.sharedFavoritesRender();
-  assert.equal(list.children.length, 1); assert.equal(list.children[0].children[0].textContent, "另一个别名");
 });
 
 test("Anima source cards cancel all linked favorites by source ID while adding remains item-ID based", async () => {

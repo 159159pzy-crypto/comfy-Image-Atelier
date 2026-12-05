@@ -258,7 +258,7 @@
   const fieldIds = new Set([
     "single_positive_prompt", "singleNegative", "single_prefix", "single_suffix", "manual_artist",
     "quality_prompt", "extra_prompt", "negative_prompt", "face_positive_prompt", "face_negative_prompt",
-    "customPrompt", "kreaPromptItemText", "kreaMotifText", "sharedFavoriteText",
+    "customPrompt", "kreaMotifText", "sharedFavoriteText",
     "rewriteSource", "rewriteResult", "reverseResult", "reverseNegative",
   ]);
   // The face processor's separate text path keeps only cond/pooled, dropping
@@ -280,7 +280,7 @@
       || field.id === "sharedFavoriteText" && sharedFavoritesState.editor?.profile === "anima";
     if (profile === "moss_image") {
       if (!tagResult && !tagPool) return null;
-      if (field.id === "kreaMotifText" || field.id === "kreaPromptItemText" || field.dataset.fixed?.startsWith("krea-")) return null;
+      if (field.id === "kreaMotifText" || field.dataset.fixed?.startsWith("krea-")) return null;
       if (field.id === "sharedFavoriteText" && sharedFavoritesState.editor?.profile !== "anima") return null;
     }
     let mode = profile === "anima" ? "mixed" : "prose";

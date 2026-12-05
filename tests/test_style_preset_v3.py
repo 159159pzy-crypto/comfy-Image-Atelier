@@ -77,7 +77,7 @@ def test_resolve_preserves_body_pool_ai_devices_and_reports_only_explicit_versio
             "denoise": .23, "resize_mode": "stretch", "weight_dtype": "fp8_e5m2",
             "vae_decode": {"tiled": False}, "dual": {"half_precision": False},
             "prompt_processing": {"expand": {"enabled": True, "llm_service": "local"}}},
-            krea_prompt_pool={"enabled": True, "ids": ["keep"]},
+            krea_cast={"version": 2, "enabled": False, "motif_mode": "fixed", "motif_fixed": "Keep this scene"},
             upscalers={"seedvr2": {"weight_dtype": "fp8_e4m3fn", "encode": {"tile_size": 768}},
                        "nvidia": {"dlss": {"gpu_gen": "RTX 40"}}, "dlss": {"gpu_gen": "RTX 50"},
                        "face_refine": {"offload_models_to_cpu": False}, "latent": {"half_precision": False}})
@@ -87,7 +87,7 @@ def test_resolve_preserves_body_pool_ai_devices_and_reports_only_explicit_versio
         value = resolved["settings"]
         assert value["cfg"] == 2
         assert value["width"] == current["width"]
-        assert value["krea_prompt_pool"] == current["krea_prompt_pool"]
+        assert value["krea_cast"] == current["krea_cast"]
         for key in ("positive_prompt", "prefix", "suffix", "denoise", "resize_mode", "input_image_id", "prompt_processing"):
             assert value["single"][key] == current["single"][key]
         for path in DEVICE_PATHS:

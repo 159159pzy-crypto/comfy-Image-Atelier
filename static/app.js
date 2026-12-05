@@ -68,45 +68,6 @@ const ui = Object.fromEntries(
     "peopleTotal",
     "dimensionList",
     "animaPromptPoolControls",
-    "krea_prompt_pool_enabled",
-    "kreaPromptPoolFile",
-    "kreaPromptPoolText",
-    "kreaPromptImportFormat",
-    "kreaPromptImportMode",
-    "kreaPromptImportDialog",
-    "kreaPromptImportForm",
-    "kreaPromptImportClose",
-    "kreaPromptImportCancel",
-    "kreaPromptImportPreviewButton",
-    "kreaPromptImportHint",
-    "kreaPromptImportSummary",
-    "kreaPromptImportRows",
-    "kreaPromptImportCommit",
-    "kreaPromptPoolList",
-    "kreaPoolDrawer",
-    "kreaPoolBackdrop",
-    "closeKreaPool",
-    "confirmKreaPool",
-    "kreaPoolMeta",
-    "kreaPoolSearch",
-    "kreaPoolSelectedOnly",
-    "kreaPoolSelectPage",
-    "kreaPoolSelectAll",
-    "kreaPoolDeleteSelection",
-    "kreaPoolAddItem",
-    "kreaPoolOpenImport",
-    "kreaPoolPrev",
-    "kreaPoolNext",
-    "kreaPoolPageLabel",
-    "clearKreaPoolSelection",
-    "kreaPoolSelectionLabel",
-    "kreaPromptItemDialog",
-    "kreaPromptItemForm",
-    "kreaPromptItemTitle",
-    "kreaPromptItemText",
-    "kreaPromptItemClose",
-    "kreaPromptItemCancel",
-    "kreaPromptItemDelete",
     "poolOverview",
     "character_detail",
     "manual_artist",
@@ -509,17 +470,6 @@ let draft = { modes: {}, counts: {}, fixed: {}, pools: {}, loras: [], managedTri
 let profileDrafts = {};
 let profileResources = {};
 let activeProfileId = "anima";
-let kreaPromptPool = { model_profile: "krea2", items: [], count: 0, page: 1, pages: 0 };
-let kreaPromptPoolSelection = [];
-let kreaPromptPoolExcluded = [];
-let kreaPoolPage = 1;
-let kreaPoolPages = 0;
-let kreaPoolQueryCount = 0;
-let kreaPoolTotalCount = 0;
-let kreaPoolSearchTimer = null;
-let editingKreaPromptItem = null;
-let kreaImportPreview = null;
-let kreaImportRequest = 0;
 let activeSection = "character";
 let poolPage = 1;
 let poolPages = 1;
@@ -573,7 +523,6 @@ let resourceError = "";
 let resourcesLoaded = false;
 let loraInventoryRequest = 0;
 let loraInventoryProfile = "";
-let kreaPromptPoolRequest = 0;
 let customGroupsRequest = 0;
 let importPreview = null;
 const importReadGate = StudioRequestState.createReadGate();
@@ -613,6 +562,15 @@ function defaultView() {
   };
 }
 let poolViews = Object.fromEntries(SECTIONS.map((section) => [section, defaultView()]));
+const singleCatalogViews = new Map();
+let suspendedCatalog = null;
+function singleCatalogView() {
+  const key = SinglePoolUI.profile() + ":" + activeSection;
+  if (!singleCatalogViews.has(key)) {
+    singleCatalogViews.set(key, { view: defaultView(), collapsedFavorites: new Set(), collapsedCustom: new Set(), customInitialized: false });
+  }
+  return singleCatalogViews.get(key);
+}
 
 async function request(path, options = {}) {
   const favoriteSection = path.match(/^\/api\/favorites\/([^/?]+)/)?.[1];
@@ -679,7 +637,6 @@ const STORAGE_CONTROLS = {
   custom_prompts: '#customForm button[type="submit"], #deleteCustom, #customGroupForm button[type="submit"], #deleteCustomGroup, #commitImport, [data-storage-write="custom_prompts"], [data-favorite-custom-write]',
   lora_triggers: '#loraTriggerForm button[type="submit"], #resetLoraTriggers',
   prompt_rules: '#promptRuleForm button[type="submit"], #deletePromptRule, .prompt-rule-actions input',
-  prompt_pools: '#kreaPromptItemForm button[type="submit"], #kreaPromptItemDelete, #kreaPoolDeleteSelection, #kreaPromptImportCommit, .krea-prompt-remove, [data-storage-write="prompt_pools"]',
   favorite_extensions: '[data-favorite-extension-write]',
   krea_motifs: '#kreaMotifSave, #kreaMotifCommit, #kreaMotifGroupForm button[type="submit"], #kreaMotifGroupRemove, [data-storage-write="krea_motifs"]',
 };
@@ -845,6 +802,7 @@ function undoPromptNormalization() {
   for (const change of undo.changes) {
     if (!change.element || change.element.value !== change.after) continue;
     change.element.value = change.before;
+    if (mode === "single" && typeof SinglePoolText !== "undefined") SinglePoolText.changed(change.element);
     if (mode === "random") {
       if (draft.promptPreviews) delete draft.promptPreviews[change.field];
       applyPromptField(change.field, change.before);
@@ -902,8 +860,10 @@ async function normalizePromptFields(fields, { apply = true, recordUndo = true, 
       const owner = captured[field];
       const currentValue = owner?.element?.value ?? (field.startsWith("fixed_") ? draft.fixed[field.slice(6)] : undefined);
       if (!owner || owner.revision !== promptNormalizationRequests.get(field) || currentValue !== owner.value) continue;
-      if (elements[field]) owner.element.value = value;
-      else applyPromptField(field, value);
+      if (elements[field]) {
+        owner.element.value = value;
+        if (single && typeof SinglePoolText !== "undefined") SinglePoolText.changed(owner.element);
+      } else applyPromptField(field, value);
       if (randomPreview) {
         draft.promptPreviews ??= {};
         if (owner.source === value) delete draft.promptPreviews[field];
@@ -935,9 +895,10 @@ function defaultPools() {
 }
 // Browser drafts can contain inactive profiles and nested copies of their original settings.
 function discardLegacyPoolField(key, value) {
-  if (key === "kreaPromptPoolMode" || key === "kreaPromptPoolAvoid") return undefined;
+  if (key === "krea_prompt_pool" || key.startsWith("kreaPromptPool")) return undefined;
+  if (key === "favoriteSource" && value === "krea2") return "motif";
+  if (key === "poolText" && globalThis.SinglePoolText) return SinglePoolText.migrateSaved(value);
   if (!value || typeof value !== "object") return value;
-  if (key === "krea_prompt_pool") delete value.draw;
   if (key === "pools" || key === "krea_cast") {
     const sections = key === "pools" ? SECTIONS : ["character_pool", "clothing_pool", "motif_pool"];
     for (const section of sections) {
@@ -960,6 +921,7 @@ function normalizeAnimaPools(pools) {
 function currentView() {
   const picker = characterPickerSession();
   if (picker) return picker.view;
+  if (globalThis.SinglePoolUI?.current(activeSection)) return singleCatalogView().view;
   return poolViews[activeSection] || (poolViews[activeSection] = defaultView());
 }
 function characterPickerSession() {
@@ -969,18 +931,25 @@ function poolBrowserProfile() {
   return characterPickerSession()?.profile || currentProfile(activeSection);
 }
 function poolBrowserSelection(section = activeSection) {
+  if (globalThis.SinglePoolUI?.current(section) && !characterPickerSession())
+    return { mode: "include", ids: [...SinglePoolUI.ids()], excluded_ids: [] };
   return characterPickerSession()?.selection || (typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(section) ? draft.krea_cast[`${section}_pool`] : draft.pools[section]);
 }
 function persistPoolView() {
-  if (!characterPickerSession()) schedulePersist();
+  if (!characterPickerSession() && !globalThis.SinglePoolUI?.active()) schedulePersist();
 }
 function poolBrowserCount() {
   const picker = characterPickerSession();
+  if (!picker && globalThis.SinglePoolUI?.current(activeSection)) return SinglePoolUI.ids().length;
   return picker ? picker.selectedTotal ?? picker.selection.ids.length : selectedCount(activeSection);
 }
 function poolCollapsedGroups(kind) {
   const picker = characterPickerSession();
   if (picker) return kind === "favorite" ? picker.collapsedFavorites : picker.collapsedCustom;
+  if (globalThis.SinglePoolUI?.current(activeSection)) {
+    const state = singleCatalogView();
+    return kind === "favorite" ? state.collapsedFavorites : state.collapsedCustom;
+  }
   return (kind === "favorite" ? collapsedFavoriteGroups : collapsedCustomGroups)[activeSection];
 }
 
@@ -1099,9 +1068,12 @@ function profileStateFrom(settings) {
   };
 }
 function currentProfile(catalogSection = null) {
+  if (catalogSection && globalThis.SinglePoolUI?.current(catalogSection)) {
+    return catalogSection === "motif" ? "krea2" : "anima";
+  }
   if (catalogSection && typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(catalogSection)) return "anima";
   const profile = normalizeProfileId(activeProfileId || ui.model_profile?.value || defaults?.model_profile || "anima");
-  if (profile === "moss_image" && catalogSection) return catalogSection === "prompt" ? "krea2" : "anima";
+  if (profile === "moss_image" && catalogSection) return catalogSection === "motif" ? "krea2" : "anima";
   return profile;
 }
 function saveCurrentProfileDraft() {
@@ -1109,9 +1081,6 @@ function saveCurrentProfileDraft() {
   profileDrafts[currentProfile()] = {
     ...clone(profileDraftFromDraft()),
     ...(["krea2", "moss_image"].includes(currentProfile()) && draft.krea_cast ? { krea_cast: clone(draft.krea_cast) } : {}),
-    kreaPromptPoolEnabled: Boolean(currentProfile() === "krea2" && ui.krea_prompt_pool_enabled?.checked),
-    kreaPromptPoolSelection: [...kreaPromptPoolSelection],
-    kreaPromptPoolExcluded: [...kreaPromptPoolExcluded],
     extra_prompt: ui.extra_prompt?.value || "",
     ...profileSamplingState(),
   };
@@ -1164,9 +1133,6 @@ function restoreProfileDraft(profile, settings = {}, { preferStored = true } = {
     pipeline_version: (preferStored ? stored?.pipeline_version : undefined) ?? settings.pipeline_version ?? 2,
     sourceSettings: copyPoolSettings((preferStored ? stored?.sourceSettings : null) || settings.sourceSettings || settings),
     ...clone(profileDraftFromDraft()),
-    kreaPromptPoolEnabled: Boolean((preferStored ? stored?.kreaPromptPoolEnabled : undefined) ?? settings.krea_prompt_pool?.enabled),
-    kreaPromptPoolExcluded: [...((preferStored ? stored?.kreaPromptPoolExcluded : null) || settings.krea_prompt_pool?.excluded_ids || [])],
-    kreaPromptPoolSelection: [...((preferStored ? stored?.kreaPromptPoolSelection : null) || settings.krea_prompt_pool?.ids || [])],
     extra_prompt: (preferStored ? stored?.extra_prompt : undefined) ?? settings.extra_prompt ?? "",
     model_name: (preferStored ? stored?.model_name : undefined) ?? (sourceProfile === targetProfile ? settings.model_name : null) ?? profileConfig(profile).model_name ?? "",
     clip_name: (preferStored ? stored?.clip_name : undefined) ?? (sourceProfile === targetProfile ? settings.clip_name : null) ?? profileConfig(profile).clip_name ?? "",
@@ -1200,9 +1166,6 @@ function switchProfileDraft(nextProfile, { applyDefaults = true } = {}) {
     ui.extra_prompt.value = source.extra_prompt || "";
   }
   const selectedState = profileDrafts[next] || profileSettingsDefaults(next);
-  kreaPromptPoolExcluded = [...(selectedState.kreaPromptPoolExcluded || [])];
-  kreaPromptPoolSelection = [...(selectedState.kreaPromptPoolSelection || [])];
-  ui.krea_prompt_pool_enabled.checked = Boolean(selectedState.kreaPromptPoolEnabled);
   pipelineContractState.version = Number(selectedState.pipeline_version ?? 2);
   pipelineContractState.source = clone(selectedState.sourceSettings || selectedState);
   ensureSelectValue(ui.model_name, selectedState.model_name || profileConfig(next).model_name || "");
@@ -1226,7 +1189,7 @@ function switchProfileDraft(nextProfile, { applyDefaults = true } = {}) {
   renderDimensions({ immediate: true });
   renderLoras();
   updatePoolOverview();
-  renderKreaPromptPool();
+  renderRandomPoolControls();
   updateRepairControls();
   schedulePersist();
 }
@@ -1238,12 +1201,6 @@ function normalizeSettings(raw) {
   const settingsProfile = normalizeProfileId(raw?.model_profile ?? defaults?.model_profile ?? "anima");
   merged.model_name = String(raw?.model_name ?? (settingsProfile === merged.model_profile ? defaults?.model_name : null) ?? profileConfig(merged.model_profile).model_name ?? "");
   for (const key of ["clip_name", "vae_name"]) merged[key] = String(raw?.[key] ?? (settingsProfile === merged.model_profile ? defaults?.[key] : null) ?? profileConfig(merged.model_profile)[key] ?? "");
-  const kreaRaw = raw?.krea_prompt_pool || defaults?.krea_prompt_pool || {};
-  merged.krea_prompt_pool = {
-    enabled: Boolean(kreaRaw.enabled),
-    excluded_ids: Array.isArray(kreaRaw.excluded_ids) ? [...new Set(kreaRaw.excluded_ids.map(String))] : [],
-    ids: Array.isArray(kreaRaw.ids) ? [...new Set(kreaRaw.ids.map((value) => String(value)))] : [],
-  };
   merged.base_mode = raw?.base_mode === "dual_sampler"
     ? "dual_sampler"
     : raw?.base_mode === "normal"
@@ -1398,8 +1355,9 @@ function invalidateResourceInventories() {
 
 function applySettings(raw, { useProfileDraft = false, preservePromptProcessing = false, preservePoolDraft = false, promptPreviews = null } = {}) {
   const keptPreviews = preservePoolDraft ? draft.promptPreviews : null;
-  const keptPools = preservePoolDraft ? clone({ krea_cast: draft.krea_cast, modes: draft.modes, counts: draft.counts, fixed: draft.fixed, pools: draft.pools,
-    kreaEnabled: ui.krea_prompt_pool_enabled.checked, kreaIds: kreaPromptPoolSelection, kreaExcluded: kreaPromptPoolExcluded }) : null;
+  const keptPools = preservePoolDraft ? clone({
+    krea_cast: draft.krea_cast, modes: draft.modes, counts: draft.counts, fixed: draft.fixed, pools: draft.pools,
+  }) : null;
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
   invalidatePromptNormalization();
   const settings = normalizeSettings(raw || defaults || {});
@@ -1415,9 +1373,6 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   clearNormalizationUndo();
   if (ui.promptRuleDialog?.open) { clearPromptRuleEditor(); void loadPromptRules(); }
   if (typeof sharedFavoritesResetModel === "function") sharedFavoritesResetModel();
-  ui.krea_prompt_pool_enabled.checked = Boolean(settings.krea_prompt_pool?.enabled);
-  kreaPromptPoolExcluded = [...(settings.krea_prompt_pool?.excluded_ids || [])];
-  kreaPromptPoolSelection = [...(settings.krea_prompt_pool?.ids || [])];
   ensureSelectValue(ui.model_name, settings.model_name);
   for (const key of ["clip_name", "vae_name"]) if (ui[key]) ensureSelectValue(ui[key], settings[key]);
   ensureSelectValue(ui.base_mode, settings.base_mode);
@@ -1439,20 +1394,9 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
       draft[key] = clone(keptPools[key]);
       profileDrafts[settings.model_profile][key] = clone(keptPools[key]);
     }
-    ui.krea_prompt_pool_enabled.checked = keptPools.kreaEnabled;
-    kreaPromptPoolExcluded = [...keptPools.kreaExcluded];
-    profileDrafts[settings.model_profile].kreaPromptPoolExcluded = [...keptPools.kreaExcluded];
-    kreaPromptPoolSelection = [...keptPools.kreaIds];
-    profileDrafts[settings.model_profile].kreaPromptPoolEnabled = keptPools.kreaEnabled;
-    profileDrafts[settings.model_profile].kreaPromptPoolSelection = [...keptPools.kreaIds];
   }
   if (typeof refreshPoolSelectionTotals === "function") void refreshPoolSelectionTotals();
   const storedProfileState = profileDrafts[settings.model_profile];
-  if (useProfileDraft && storedProfileState) {
-    ui.krea_prompt_pool_enabled.checked = Boolean(storedProfileState.kreaPromptPoolEnabled);
-    kreaPromptPoolExcluded = [...(storedProfileState.kreaPromptPoolExcluded || [])];
-    kreaPromptPoolSelection = [...(storedProfileState.kreaPromptPoolSelection || [])];
-  }
   const storedExtraPrompt = useProfileDraft ? storedProfileState?.extra_prompt : null;
   if (typeof storedExtraPrompt === "string") ui.extra_prompt.value = storedExtraPrompt;
   else if (typeof settings.extra_prompt === "string") ui.extra_prompt.value = settings.extra_prompt;
@@ -1466,7 +1410,7 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   }
   renderDimensions({ immediate: true });
   renderLoras();
-  renderKreaPromptPool();
+  renderRandomPoolControls();
   updatePeopleTotal();
   updatePoolOverview();
   updateRepairControls();
@@ -1499,11 +1443,6 @@ function readSettings() {
     model_profile: currentProfile(), model_name: ui.model_name.value,
     clip_name: ui.clip_name?.value ?? pipelineContractState.source.clip_name,
     vae_name: ui.vae_name?.value ?? pipelineContractState.source.vae_name,
-    krea_prompt_pool: {
-      enabled: currentProfile() === "krea2" && ui.krea_prompt_pool_enabled.checked,
-      ids: currentProfile() === "krea2" ? [...(readKreaPoolSelection().ids || [])] : [],
-      excluded_ids: currentProfile() === "krea2" ? [...kreaPromptPoolExcluded] : [],
-    },
     base_mode: ui.base_mode.value === "dual_sampler" ? "dual_sampler" : "normal",
     dual: typeof readRandomDualSettings === "function" ? readRandomDualSettings() : null,
     pools: normalizeAnimaPools(draft.pools), loras: clone(draft.loras), lora_managed_triggers: clone(draft.managedTriggers || []),
@@ -1516,7 +1455,6 @@ function readSettings() {
   }
   if ((currentProfile() === "krea2" || currentProfile() === "moss_image" && typeof kreaCastActive === "function" && kreaCastActive()) && draft.krea_cast) {
     settings.krea_cast = kreaCastSettings(draft.krea_cast);
-    if (settings.krea_cast.enabled) settings.krea_prompt_pool.enabled = false;
   } else {
     delete settings.krea_cast;
   }
@@ -1897,6 +1835,10 @@ function updatePeopleTotal() {
   const total = Number(ui.female_count.value || 0) + Number(ui.male_count.value || 0);
   ui.peopleTotal.textContent = total ? `共 ${total} 人` : "不限人数";
 }
+function renderRandomPoolControls() {
+  ui.animaPromptPoolControls.hidden = currentProfile() === "krea2" || kreaCastActive();
+  renderKreaCast();
+}
 function updatePoolOverview() {
   if (typeof kreaCastActive === "function" && kreaCastActive()) {
     renderKreaCast();
@@ -1904,9 +1846,7 @@ function updatePoolOverview() {
     ui.poolOverview.textContent = draft.krea_cast.character_mode !== "off" ? `${people} 人 / 张` : draft.krea_cast.motif_mode === "off" ? "全部关闭" : "仅母题";
     return;
   }
-  ui.poolOverview.textContent = currentProfile() === "krea2"
-    ? `${kreaPromptPool.count || 0} 项词条 · ${typeof kreaSelectedCount === "function" ? kreaSelectedCount() : kreaPromptPoolSelection.length} 项已选`
-    : `${SECTIONS.reduce((sum, section) => sum + selectedCount(section), 0)} 项已选`;
+  ui.poolOverview.textContent = currentProfile() === "krea2" ? "" : `${SECTIONS.reduce((sum, section) => sum + selectedCount(section), 0)} 项已选`;
 }
 
 function normalizedPath(value) {
@@ -1915,6 +1855,7 @@ function normalizedPath(value) {
     .toLowerCase();
 }
 function updateFavoriteSelectionButton() {
+  if (globalThis.SinglePoolUI?.current(activeSection)) return;
   const count = selectedCount(activeSection);
   ui.favoriteSelection.textContent = count ? `收藏本次选择 · ${count}` : "收藏本次选择";
   ui.favoriteSelection.disabled = !favoritesAvailable || count === 0;
@@ -4297,6 +4238,7 @@ function setPoolItemsSelected(selection, ids, checked) {
 function selectionHas(section, id) {
   const picker = characterPickerSession();
   if (picker) return picker.alreadyBound.has(id) || picker.selection.ids.includes(id);
+  if (globalThis.SinglePoolUI?.current(section)) return SinglePoolUI.has(id);
   const selection = poolBrowserSelection(section);
   return !selection.excluded_ids.includes(id) && (selection.mode === "all" || selection.ids.includes(id));
 }
@@ -4306,6 +4248,21 @@ function toggleSelection(section, id, checked) {
   if (picker) {
     try { picker.toggle(id, checked); } catch (error) { toast(error.message); renderPoolItems(); return; }
     return poolSelectionChanged();
+  }
+  if (globalThis.SinglePoolUI?.current(section)) {
+    const item = poolItems.find(entry => entry.id === id);
+    if (!item || SinglePoolUI.has(id) === checked) return;
+    SinglePoolUI.toggle(id, item.prompt || "");
+    poolResultContext = poolSelectionContext();
+    if (currentView().selectedOnly) return loadPool({ preserveView: true });
+    for (const row of ui.poolGrid.children) {
+      if (row.dataset.itemId !== id) continue;
+      const selected = SinglePoolUI.has(id);
+      row.classList.toggle("selected", selected);
+      row.querySelector("label input").checked = selected;
+    }
+    updatePoolSelectionControls();
+    return;
   }
   return changeGenerationPoolItems([id], checked);
 }
@@ -4322,10 +4279,10 @@ function invalidatePoolContext() {
     ui.selectFilteredPool.disabled = false;
     ui.selectFilteredPool.textContent = "选择全部筛选结果";
   }
-  if (typeof invalidateKreaPoolSelection === "function") invalidateKreaPoolSelection();
 }
 function poolSelectionContext() {
-  return JSON.stringify({ session: characterPickerSession()?.id || "generation", profile: currentProfile(), section: activeSection, query: poolQueryBody(), selectedOnly: currentView().selectedOnly, selection: poolBrowserSelection() });
+  const session = characterPickerSession()?.id || (globalThis.SinglePoolUI?.current(activeSection) ? "single" : "generation");
+  return JSON.stringify({ session, profile: currentProfile(), section: activeSection, query: poolQueryBody(), selectedOnly: currentView().selectedOnly, selection: poolBrowserSelection() });
 }
 function poolSelectionQuery() {
   const selection = clone(poolBrowserSelection());
@@ -4339,6 +4296,13 @@ function updatePoolSelectionControls() {
   ui.selectFilteredPool.disabled = busy || (current && poolQueryStats?.total === 0);
   ui.selectFilteredPool.textContent = busy && poolSelectionOperation.checked ? "正在选择…" : "选择全部筛选结果";
   const picker = characterPickerSession();
+  if (!picker && globalThis.SinglePoolUI?.current(activeSection)) {
+    ui.poolModeNote.hidden = true;
+    const selected = SinglePoolUI.ids().length;
+    ui.poolSelectionLabel.textContent = `已使用 ${selected} 项`;
+    ui.poolMeta.textContent = `${poolQueryStats?.total ?? "—"} 项匹配 · ${selected} 项已使用`;
+    return;
+  }
   ui.deselectPage.disabled = Boolean(picker) || busy || !current || !poolItems.some(item => selectionHas(activeSection, item.id));
   ui.deselectFilteredPool.disabled = Boolean(picker) || busy || !current || !poolQueryStats?.matched_selected_total;
   const all = poolBrowserSelection()?.mode === "all";
@@ -4426,6 +4390,7 @@ function renderPoolSelectionOverview() {
   if (cast) updateGenerationAvailability();
 }
 async function selectFilteredPool(checked = true) {
+  if (globalThis.SinglePoolUI?.current(activeSection)) return;
   const picker = characterPickerSession();
   if (picker && (!checked || picker.selectionMode === "single")) return;
   if (poolSelectionOperation || poolBrowserProfile() !== "anima") return;
@@ -4489,7 +4454,7 @@ function setPoolMoreSelection(open, { menu = ui.poolMoreSelection, immediate = f
 }
 
 function useEntirePool() {
-  if (characterPickerSession()) return;
+  if (characterPickerSession() || globalThis.SinglePoolUI?.current(activeSection)) return;
   setPoolMoreSelection(false, { immediate: true, restoreFocus: true });
   const current = poolResultContext === poolSelectionContext();
   Object.assign(poolBrowserSelection(), { mode: "all", ids: [], excluded_ids: [] });
@@ -4498,6 +4463,7 @@ function useEntirePool() {
   return poolSelectionChanged({ preserveView: current, knownTotal });
 }
 function clearPoolSelection() {
+  if (globalThis.SinglePoolUI?.current(activeSection)) return;
   const picker = characterPickerSession();
   if (picker) { picker.clear(); return poolSelectionChanged(); }
   const current = poolResultContext === poolSelectionContext();
@@ -4545,11 +4511,12 @@ async function loadFavorites(section = activeSection, { throwOnError = false } =
 async function loadCustomGroups(section = activeSection, { throwOnError = false } = {}) {
   const requestedProfile = poolBrowserProfile();
   const requestId = ++customGroupsRequest;
+  if (section === "artist" || requestedProfile !== "anima") { customGroups = []; return; }
   try {
     const payload = await request(`/api/custom-groups/${section}?model_profile=${encodeURIComponent(requestedProfile)}`);
     if (requestId !== customGroupsRequest || requestedProfile !== poolBrowserProfile() || section !== activeSection) return;
     customGroups = payload.groups || [];
-    const picker = characterPickerSession();
+    const picker = characterPickerSession() || (globalThis.SinglePoolUI?.current(section) ? singleCatalogView() : null);
     if (picker ? !picker.customInitialized : !customTreeInitialized.has(section)) {
       const collapsed = new Set(customGroups.filter((group) => group.kind !== "group").map((group) => group.id));
       if (picker) { picker.collapsedCustom = collapsed; picker.customInitialized = true; }
@@ -4682,12 +4649,23 @@ function confirmPoolSelection() {
   if (!session) { closePool(); return; }
   if (!session.closed && !ui.confirmPool.disabled) session.finish(session.result());
 }
-async function openPool(section) {
+async function openPool(section, { immediate = false, focusTarget = ui.poolSearch } = {}) {
   if (typeof invalidateCustomImport === "function") invalidateCustomImport();
   if (characterPickerSession()) return;
+  const single = globalThis.SinglePoolUI?.current(section);
+  if (single && !suspendedCatalog) {
+    suspendedCatalog = { activeSection, poolPage, poolPages, poolItems, poolFacets, poolQueryStats, favoritesData, favoritesAvailable, customGroups };
+  }
   invalidatePoolContext();
   const revision = poolContextRevision;
   activeSection = section;
+  ui.poolDrawer.dataset.section = section;
+  if (single) {
+    poolItems = []; poolFacets = {}; customGroups = [];
+    favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false;
+    ui.poolGrid.replaceChildren(); ui.poolSidebar.replaceChildren();
+    ui.poseConflict.hidden = true;
+  }
   poolResultContext = "";
   poolQueryStats = null;
   setPoolMoreSelection(false, { immediate: true });
@@ -4699,8 +4677,8 @@ async function openPool(section) {
   ui.poolDrawer.classList.add("open");
   ui.poolDrawer.setAttribute("aria-hidden", "false");
   ui.drawerBackdrop.classList.remove("closing");
-  animatePoolSurface(ui.poolDrawer, ui.drawerBackdrop, true);
-  ui.poolTitle.textContent = `${SECTION_META[section].label}池`;
+  animatePoolSurface(ui.poolDrawer, ui.drawerBackdrop, true, immediate);
+  ui.poolTitle.textContent = `${section === "artist" ? "画师" : SECTION_META[section].label}池`;
   const reviewCharacters = typeof document !== "undefined" ? document.getElementById("reviewPoolCharacters") : null;
   if (reviewCharacters) reviewCharacters.hidden = section !== "character";
   ui.poolKicker.textContent = "PROMPT POOL";
@@ -4708,45 +4686,58 @@ async function openPool(section) {
   ui.poolSort.value = view.sort;
   ui.poolLanguage.value = view.language;
   ui.selectedOnly.checked = view.selectedOnly;
-  ui.poolSearch.focus({ preventScroll: true });
+  focusTarget.focus({ preventScroll: true });
   updatePoolSelectionControls();
   if (typeof ensurePoolReconciled === "function") {
     try { await ensurePoolReconciled(poolBrowserProfile(), section); }
-    catch (error) { toast(poolMutationError(error, { model_profile: currentProfile(activeSection), section })); return; }
+    catch (error) {
+      if (revision === poolContextRevision && section === activeSection) toast(poolMutationError(error, { model_profile: currentProfile(section), section }));
+      return;
+    }
   }
+  if (revision !== poolContextRevision || section !== activeSection) return;
   await Promise.all([loadFavorites(section), loadCustomGroups(section)]);
   if (revision !== poolContextRevision || section !== activeSection) return;
   await loadPool();
-  schedulePersist();
+  if (!single) schedulePersist();
 }
-function animatePoolSurface(drawer, backdrop, open) {
+function animatePoolSurface(drawer, backdrop, open, immediate = false) {
   if (typeof StudioMotion === "undefined") { backdrop.hidden = !open; return; }
   // Drawer CSS starts offscreen without [hidden]; seed its first presence once.
   if (!drawer.dataset.motionState) drawer.hidden = true;
-  StudioMotion.presence(drawer, open, StudioMotion.drawerMotion(drawer));
-  StudioMotion.presence(backdrop, open, { from: { opacity: 0 }, manageInert: false });
+  StudioMotion.presence(drawer, open, { ...StudioMotion.drawerMotion(drawer), immediate });
+  StudioMotion.presence(backdrop, open, { from: { opacity: 0 }, manageInert: false, immediate });
 }
-function hideDrawerBackdrop() {
-  animatePoolSurface(ui.poolDrawer, ui.drawerBackdrop, false);
+function hideDrawerBackdrop(immediate = false) {
+  animatePoolSurface(ui.poolDrawer, ui.drawerBackdrop, false, immediate);
 }
 
-function closePool() {
+function closePool({ switchingSection = false } = {}) {
   if (typeof invalidateCustomImport === "function") invalidateCustomImport();
   const picker = characterPickerSession();
   if (picker) { picker.finish(null); return; }
+  const single = Boolean(suspendedCatalog);
+  ++favoritesRequest; ++customGroupsRequest;
   invalidatePoolContext();
   setPoolMoreSelection(false, { immediate: true });
   currentView().scrollTop = ui.poolGrid.scrollTop;
   setPoolSidebarOpen(false);
   ui.poolDrawer.classList.remove("open");
   ui.poolDrawer.setAttribute("inert", "");
-  const focusTarget = drawerTrigger && document.contains(drawerTrigger)
-    ? drawerTrigger : ui.dimensionList.querySelector(`[data-manage="${activeSection}"]`) || ui.model_profile;
-  focusTarget?.focus({ preventScroll: true });
+  if (!single) {
+    const focusTarget = drawerTrigger && document.contains(drawerTrigger)
+      ? drawerTrigger : ui.dimensionList.querySelector(`[data-manage="${activeSection}"]`) || ui.model_profile;
+    focusTarget?.focus({ preventScroll: true });
+  }
   ui.poolDrawer.setAttribute("aria-hidden", "true");
-  hideDrawerBackdrop();
+  hideDrawerBackdrop(switchingSection);
   drawerTrigger = null;
-  schedulePersist();
+  if (single) {
+    ({ activeSection, poolPage, poolPages, poolItems, poolFacets, poolQueryStats, favoritesData, favoritesAvailable, customGroups } = suspendedCatalog);
+    suspendedCatalog = null;
+    poolResultContext = "";
+    if (!switchingSection) SinglePoolUI.surfaceClosed();
+  } else schedulePersist();
 }
 function setPoolSidebarOpen(open, options = {}) {
   const { immediate = false, sidebar = ui.poolSidebar, toggle = ui.togglePoolSidebar, label = "分类导航" } = options;
@@ -4779,14 +4770,12 @@ function setPoolSidebarOpen(open, options = {}) {
   });
 }
 
-function readKreaPoolSelection() {
-  return { ids: [...kreaPromptPoolSelection] };
-}
 function poolQueryBody() {
   const view = currentView();
+  const singleCast = globalThis.SinglePoolUI?.current(activeSection) && SinglePoolUI.profile() === "krea2" && ["character", "clothing"].includes(activeSection);
   return {
     model_profile: poolBrowserProfile(),
-    ...(typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(activeSection) && !characterPickerSession() ? { krea_cast: true } : {}),
+    ...(singleCast || (typeof kreaCastUsesCatalog === "function" && kreaCastUsesCatalog(activeSection) && !characterPickerSession()) ? { krea_cast: true } : {}),
     page: poolPage,
     limit: 48,
     q: view.query,
@@ -4803,10 +4792,7 @@ function poolQueryBody() {
 }
 async function loadPool({ throwOnError = false, preserveView = false, overviewCurrent = false } = {}) {
   const requestedProfile = poolBrowserProfile();
-  if (requestedProfile === "krea2") {
-    await loadKreaPromptPool({ throwOnError });
-    return;
-  }
+  if (requestedProfile !== "anima") return;
   invalidatePoolContext();
   poolResultContext = "";
   const requestedSection = activeSection;
@@ -4818,7 +4804,7 @@ async function loadPool({ throwOnError = false, preserveView = false, overviewCu
   const current = () => requestId === poolRequest && requestedProfile === poolBrowserProfile() && context === poolSelectionContext();
   updatePoolSelectionControls();
   try {
-    const data = await request(`/api/pools/${requestedSection}/query`, {
+    const data = requestedSection === "artist" && globalThis.SinglePoolUI?.current("artist") ? queryArtistFavorites(view) : await request(`/api/pools/${requestedSection}/query`, {
       method: "POST", body: JSON.stringify(body),
     });
     if (!current()) return;
@@ -4836,7 +4822,7 @@ async function loadPool({ throwOnError = false, preserveView = false, overviewCu
       picker.remember(poolItems);
       picker.poolTotal = Number(data.pool_total || 0);
       picker.selectedTotal = Number.isFinite(data.selected_total) ? data.selected_total : null;
-    } else {
+    } else if (!globalThis.SinglePoolUI?.current(requestedSection)) {
       if (Number.isFinite(data.selected_total)) cachePoolSelectedTotal(requestedSection, data.selected_total);
       if (Number.isFinite(data.pool_total) && !body.krea_cast) config.catalog.counts[requestedSection] = data.pool_total;
     }
@@ -4852,7 +4838,7 @@ async function loadPool({ throwOnError = false, preserveView = false, overviewCu
     }
     renderPoolItems();
     if (preserveView) ui.poolGrid.scrollTop = scrollTop;
-    if (!picker && previousCount !== data.selected_total) renderPoolSelectionOverview();
+    if (!picker && !globalThis.SinglePoolUI?.current(requestedSection) && previousCount !== data.selected_total) renderPoolSelectionOverview();
     requestAnimationFrame(() => {
       if (!preserveView && requestId === poolRequest && view.scrollTop && poolPage === 1) {
         ui.poolGrid.scrollTop = view.scrollTop;
@@ -4953,12 +4939,12 @@ function customGroupPath(group) {
   return names.join(" / ");
 }
 function persistFavoriteTree() {
-  if (characterPickerSession()) return;
+  if (characterPickerSession() || globalThis.SinglePoolUI?.current(activeSection)) return;
   const value = Object.fromEntries(SECTIONS.map((section) => [section, [...collapsedFavoriteGroups[section]]]));
   localStorage.setItem(GROUP_TREE_KEY, JSON.stringify(value));
 }
 function persistCustomTree() {
-  if (characterPickerSession()) return;
+  if (characterPickerSession() || globalThis.SinglePoolUI?.current(activeSection)) return;
   const value = Object.fromEntries(SECTIONS.map((section) => [section, [...collapsedCustomGroups[section]]]));
   localStorage.setItem(CUSTOM_GROUP_TREE_KEY, JSON.stringify(value));
 }
@@ -5122,7 +5108,9 @@ function renderFavoriteTree(container, view) {
   allRow.setAttribute("role", "treeitem");
   allRow.setAttribute("aria-level", "1");
   allRow.tabIndex = view.filters.collection ? -1 : 0;
-  allRow.innerHTML = `<span class="tree-spacer" aria-hidden="true"></span><button type="button" class="group-select"><span>全部${escapeHtml(SECTION_META[activeSection].label)}</span><small>${config.catalog?.counts?.[activeSection] || ""}</small></button><span></span>`;
+  const sectionLabel = activeSection === "artist" ? "画师" : SECTION_META[activeSection].label;
+  const poolCount = activeSection === "artist" ? (favoritesData.items || []).length : config.catalog?.counts?.[activeSection];
+  allRow.innerHTML = `<span class="tree-spacer" aria-hidden="true"></span><button type="button" class="group-select"><span>全部${escapeHtml(sectionLabel)}</span><small>${poolCount || ""}</small></button><span></span>`;
   allRow.querySelector(".group-select").addEventListener("click", () => {
     view.filters.collection = "";
     poolPage = 1;
@@ -5325,6 +5313,7 @@ function renderPoolSidebar() {
   const collectionBody = collections.lastElementChild;
   renderFavoriteTree(collectionBody, view);
   nav.append(collections);
+  if (activeSection === "artist") { ui.poolSidebar.replaceChildren(nav); return; }
   const customSection = document.createElement("section");
   customSection.className = "facet-section custom-group-section";
   customSection.innerHTML = `<div class="facet-heading"><h3>自定义分组</h3><button type="button" title="新建自定义分组" aria-label="新建自定义分组">+</button></div><div></div>`;
@@ -5347,6 +5336,7 @@ function renderPoolSidebar() {
 }
 
 function displayTitle(item) {
+  if (item.section === "artist") return item.nickname || item.prompt;
   const lang = currentView().language;
   // 角色条目:title 是罗马字原名,title_zh 来自内置译名表(未收录时为空)。
   if (item.section === "character") {
@@ -5385,6 +5375,7 @@ function itemBadges(item) {
 }
 function renderPoolItems() {
   const picker = characterPickerSession();
+  const single = !picker && globalThis.SinglePoolUI?.current(activeSection);
   const favMap = favoriteMap();
   ui.poolEmpty.hidden = poolItems.length > 0;
   ui.poolGrid.replaceChildren(
@@ -5405,6 +5396,14 @@ function renderPoolItems() {
       article
         .querySelector("label input")
         .addEventListener("change", (event) => toggleSelection(activeSection, item.id, event.target.checked));
+      if (single) {
+        const input = article.querySelector("label input");
+        input.disabled = !selected && !item.prompt?.trim();
+        if (input.disabled) article.title = "此词条没有可插入的提示词";
+        article.addEventListener("click", event => {
+          if (!event.target.closest("label, button, input, .item-tools") && !input.disabled) input.click();
+        });
+      }
       if (picker) {
         article.querySelector(".item-tools").hidden = true;
         if (picker.selectionMode === "single") {
@@ -5439,7 +5438,7 @@ function renderPoolItems() {
 }
 
 function updatePoseConflict() {
-  if (activeSection !== "pose") {
+  if (activeSection !== "pose" || globalThis.SinglePoolUI?.current(activeSection)) {
     ui.poseConflict.hidden = true;
     return;
   }
@@ -5478,11 +5477,11 @@ async function toggleFavorite(item, favorite) {
   try {
     favoritesData = await requestFavorites(`/api/favorites/${activeSection}/item`, {
       method: "PUT",
-      body: JSON.stringify({ ...(favorite ? { id: item.id } : { source_item_id: item.id }), favorite }),
+      body: JSON.stringify({ ...(activeSection === "artist" ? { name: item.name } : favorite ? { id: item.id } : { source_item_id: item.id }), favorite }),
     });
     favoritesAvailable = true;
     const resetCollection = reconcileFavoriteCollection();
-    if (resetCollection || (!favorite && currentView().filters.collection)) await loadPool();
+    if (activeSection === "artist" || resetCollection || (!favorite && currentView().filters.collection)) await loadPool();
     else {
       renderPoolItems();
       renderPoolSidebar();
@@ -5620,14 +5619,14 @@ async function saveFavorite(event) {
     favoritesData = await requestFavorites(`/api/favorites/${activeSection}/item`, {
       method: "PUT",
       body: JSON.stringify({
-        id: editingFavoriteItem.id,
+        ...(activeSection === "artist" ? { name: editingFavoriteItem.name } : { id: editingFavoriteItem.id }),
         favorite: true,
         groupIds,
         nickname: ui.favoriteNickname.value,
       }),
     });
     motionDialog(ui.favoriteDialog, false);
-    if (reconcileFavoriteCollection()) await loadPool();
+    if (reconcileFavoriteCollection() || activeSection === "artist") await loadPool();
     else {
       renderPoolItems();
       renderPoolSidebar();
@@ -5642,7 +5641,7 @@ async function removeFavorite() {
   try {
     favoritesData = await requestFavorites(`/api/favorites/${activeSection}/item`, {
       method: "PUT",
-      body: JSON.stringify({ source_item_id: editingFavoriteItem.id, favorite: false }),
+      body: JSON.stringify({ ...(activeSection === "artist" ? { name: editingFavoriteItem.name } : { source_item_id: editingFavoriteItem.id }), favorite: false }),
     });
     motionDialog(ui.favoriteDialog, false);
     reconcileFavoriteCollection();
@@ -5661,7 +5660,7 @@ function openGroupDialog(group = null) {
   ui.groupNameField.hidden = Boolean(group?.isSystem);
   ui.groupName.required = !group?.isSystem;
   ui.deleteGroup.hidden = !group || group.isSystem;
-  ui.importChildGroup.hidden = !group;
+  ui.importChildGroup.hidden = !group || activeSection === "artist";
   ui.saveGroupButton.hidden = Boolean(group?.isSystem);
   motionDialog(ui.groupDialog, true);
 }
@@ -5737,7 +5736,7 @@ async function importFavoriteChild(event) {
       `/api/favorites/${activeSection}/groups/${encodeURIComponent(childGroupParent.id)}/children/import`,
       { method: "POST", body: JSON.stringify({ customGroupId: selectedChildSource }) },
     );
-    collapsedFavoriteGroups[activeSection].delete(childGroupParent.id);
+    poolCollapsedGroups("favorite").delete(childGroupParent.id);
     persistFavoriteTree();
     motionDialog(ui.childGroupDialog, false);
     renderPoolSidebar();
@@ -5821,9 +5820,7 @@ async function confirmGroupDelete(event) {
       favoritesData = payload;
       if ((payload.deletedGroupIds || []).includes(currentView().filters.collection))
         currentView().filters.collection = "";
-      collapsedFavoriteGroups[activeSection] = new Set(
-        [...collapsedFavoriteGroups[activeSection]].filter((id) => !(payload.deletedGroupIds || []).includes(id)),
-      );
+      for (const id of payload.deletedGroupIds || []) poolCollapsedGroups("favorite").delete(id);
       persistFavoriteTree();
       toast(
         deleteItems
@@ -5845,9 +5842,7 @@ async function confirmGroupDelete(event) {
       deletedIds.forEach((id) => poseItemCache.delete(id));
       const removedGroups = new Set(payload.deletedGroupIds || [group.id]);
       if (removedGroups.has(currentView().filters.customGroup)) currentView().filters.customGroup = "";
-      collapsedCustomGroups[activeSection] = new Set(
-        [...collapsedCustomGroups[activeSection]].filter((id) => !removedGroups.has(id)),
-      );
+      for (const id of removedGroups) poolCollapsedGroups("custom").delete(id);
       persistCustomTree();
       schedulePersist();
       toast(
@@ -5879,6 +5874,7 @@ function deleteFavoriteGroup() {
 }
 
 function selectCurrentPage(checked) {
+  if (globalThis.SinglePoolUI?.current(activeSection)) return;
   if (poolResultContext !== poolSelectionContext() || poolSelectionOperation) return;
   const picker = characterPickerSession();
   if (picker) {
@@ -6046,7 +6042,7 @@ function openCustom(item = null) {
     }),
   );
   if (!leafGroups.length)
-    ui.customGroupChecks.innerHTML = `<div class="inline-empty">尚未创建自定义分组，可在随机池侧栏新建。</div>`;
+    ui.customGroupChecks.innerHTML = `<div class="inline-empty">尚未创建自定义分组，可在词池侧栏新建。</div>`;
   ui.deleteCustom.hidden = !item;
   motionDialog(ui.customDialog, true);
   if (typeof setupCustomCharacter === "function") setupCustomCharacter(item);
@@ -6055,6 +6051,7 @@ async function saveCustom(event) {
   event.preventDefault();
   if (customWriteBusy) return;
   const context = { model_profile: currentProfile(activeSection), section: activeSection }, session = customEditorSession, previousId = editingCustom?.id;
+  const single = Boolean(globalThis.SinglePoolUI?.active());
   customWriteBusy = true;
   try {
     let classified = null;
@@ -6086,12 +6083,12 @@ async function saveCustom(event) {
     const item = previousId
       ? await request(`/api/custom-prompts/${previousId}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "PUT", body: JSON.stringify(payload) })
       : await request("/api/custom-prompts", { method: "POST", body: JSON.stringify(payload) });
-    if (session === customEditorSession && context.model_profile === currentProfile(activeSection) && context.section === activeSection && !selectionHas(activeSection, item.id)) toggleSelection(activeSection, item.id, true);
+    if (!single && !globalThis.SinglePoolUI?.active() && session === customEditorSession && context.model_profile === currentProfile(activeSection) && context.section === activeSection && !selectionHas(activeSection, item.id)) toggleSelection(activeSection, item.id, true);
     if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, ...item, updatedItemIds: item.updatedItemIds || [item.id] });
     if (session !== customEditorSession || context.model_profile !== currentProfile(activeSection) || context.section !== activeSection) return;
     motionDialog(ui.customDialog, false);
     if (typeof refreshCharacterReview === "function") void refreshCharacterReview();
-    toast(previousId ? "自定义项及关联收藏已更新" : "自定义项已加入随机池");
+    toast(previousId ? "自定义项及关联收藏已更新" : single ? "已保存自定义项" : "自定义项已加入随机池");
   } catch (error) {
     const message = typeof poolMutationError === "function" ? poolMutationError(error, context) : error.message;
     if (session === customEditorSession) {
@@ -7110,6 +7107,24 @@ function artistName(value) {
   else if (name.toLowerCase().startsWith("by ")) name = name.slice(3).trim();
   return name;
 }
+function queryArtistFavorites(view) {
+  const artists = (favoritesData.items || []).filter(item => item.name && item.groupIds?.length);
+  const selected = new Set(SinglePoolUI.ids());
+  const groups = view.filters.collection ? favoriteDescendantIds(view.filters.collection) : null;
+  const query = view.query.trim().toLocaleLowerCase();
+  const matches = artists.filter(item => (!groups || item.groupIds.some(id => groups.has(id))) &&
+    [item.name, "@" + item.name, item.nickname || ""].some(value => value.toLocaleLowerCase().includes(query)));
+  const visible = view.selectedOnly ? matches.filter(item => selected.has(item.name)) : matches;
+  const pages = Math.max(1, Math.ceil(visible.length / 48)), page = Math.min(Math.max(1, poolPage), pages);
+  return {
+    total: visible.length, pool_total: artists.length, page, pages,
+    selected_total: artists.filter(item => selected.has(item.name)).length,
+    matched_selected_total: matches.filter(item => selected.has(item.name)).length,
+    items: visible.slice((page - 1) * 48, page * 48).map(item => ({
+      ...item, id: item.name, section: "artist", favorite_key: item.name, prompt: "@" + item.name, builtin: true,
+    })),
+  };
+}
 function artistTokensFrom(value) {
   const values = String(value || "")
     .replaceAll("\r", ",")
@@ -7517,6 +7532,7 @@ ui.clearFilters.addEventListener("click", () => {
   const language = currentView().language;
   const picker = characterPickerSession();
   if (picker) picker.view = { ...defaultView(), language };
+  else if (globalThis.SinglePoolUI?.current(activeSection)) singleCatalogView().view = { ...defaultView(), language };
   else poolViews[activeSection] = { ...defaultView(), language };
   ui.poolSearch.value = "";
   ui.poolSort.value = "";
@@ -7637,7 +7653,6 @@ ui.closeResourceOwnershipFooter.addEventListener("click", () => motionDialog(ui.
 ui.ownershipKind.addEventListener("change", loadResourceOwnership);
 ui.ownershipSearch.addEventListener("input", renderResourceOwnership);
 ui.refreshResourceClassification.addEventListener("click", refreshResourceClassification);
-initializeKreaPromptPool();
 if (typeof initializeKreaCast === "function") initializeKreaCast();
 for (const control of [
   ui.pixel_hires_enabled, ui.pixel_hires_model_name, ui.pixel_hires_percent, ui.pixel_hires_upscale_method, ui.dlss_enabled,
@@ -7758,8 +7773,7 @@ document.querySelectorAll(".mobile-tabs button[data-mobile-view]").forEach((butt
 );
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || document.querySelector("dialog:modal")) return;
-  if (ui.kreaPoolDrawer.classList.contains("open")) closeKreaPromptPool();
-  else if (ui.poolDrawer.classList.contains("open")) closePool();
+  if (ui.poolDrawer.classList.contains("open")) closePool();
 });
 
 async function initialize() {
@@ -7807,7 +7821,6 @@ async function initialize() {
   });
   await Promise.allSettled([
     loadResources(),
-    loadKreaPromptPool(),
     refreshConnection(),
     pollBatch(),
     loadHistory(1),

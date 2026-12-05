@@ -92,6 +92,46 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(modes.get_by_text("按配置整组重抽", exact=True)).to_be_visible()
         await self.expect(modes.locator('[value="content_redraw"]')).to_be_disabled()
 
+    async def test_retired_krea_history_shows_reroll_reason_and_keeps_frozen_actions_available(self):
+        inventory = await self.comfy.resource_inventory()
+        inventory["models"].append("krea2_turbo_int8_convrot.safetensors")
+
+        async def installed_krea():
+            return inventory
+
+        self.comfy.resource_inventory = installed_krea
+        settings = {"workbench": "random", "model_profile": "krea2", "extra_prompt": "Authored.",
+                    "krea_prompt_pool": {"enabled": True, "ids": ["old-card"]}}
+        history = self.app[HISTORY_KEY]
+        await history.create_batch("retired-prose", 1, settings)
+        saved_prompt = "Waves under moonlight.\nAuthored."
+        record = await history.add_image(
+            batch_id="retired-prose", sequence=1, prompt_id="retired", image={"filename": "random.png"},
+            sample_seed=75, prompt_seed=17, positive_prompt=saved_prompt, negative_prompt="", settings=settings,
+            resolved_selection={"krea_prompt_pool": [{"id": "old-card", "text": "Waves under moonlight."}]},
+        )
+        self.cards["legacy"] = self.page.locator(f'#gallery .image-card[data-record-id="{record["id"]}"]')
+        await self.show_gallery()
+        await self.open_card("legacy")
+        await self.expect(self.dialog.locator("#detailPositive")).to_have_value(saved_prompt)
+        await self.dialog.get_by_role("button", name="原样复现", exact=True).click()
+        await self.expect(self.dialog.locator("#confirmReplay")).to_be_enabled()
+        await self.dialog.locator("#closeReplayDrawer").click()
+
+        await self.dialog.locator("#variantButton").click()
+        modes = self.dialog.locator("#variantModes")
+        confirm = self.dialog.locator("#confirmVariant")
+        status = self.dialog.locator("#variantStatus")
+        await modes.get_by_text("按配置整组重抽", exact=True).click()
+        await self.expect(modes.locator('[value="settings_reroll"]')).to_be_checked()
+        await self.expect(status).to_be_visible()
+        await self.expect(status).to_contain_text("独立自然语言提示词池已停用")
+        await self.expect(confirm).to_be_disabled()
+        await modes.get_by_text("同提示词换种子", exact=True).click()
+        await self.expect(modes.locator('[value="prompt_variant"]')).to_be_checked()
+        await self.expect(confirm).to_be_enabled()
+        await self.expect(status).not_to_contain_text("已停用")
+
     async def observe_frames(self, opener):
         await opener.evaluate("""button => {
             button.addEventListener("click", () => {

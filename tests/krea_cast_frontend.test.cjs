@@ -14,6 +14,14 @@ function setup() {
   vm.runInContext(source, env);
   return {env, draft, view: vm.runInContext("kreaCastView", env)};
 }
+test("single motif insertion removes slots, keeps sentence punctuation and preserves prose paragraphs", () => {
+  const {env} = setup();
+  assert.equal(env.singleKreaMotifText("A lake.\n\nThe sun rises."), "A lake.\n\nThe sun rises.");
+  assert.equal(env.singleKreaMotifText("{{cast}}\n\nA lake at {{aspect}} dusk.\n\nThe sun rises."), "A lake at dusk.\n\nThe sun rises.");
+  assert.equal(env.singleKreaMotifText("A lake {{name}}."), "A lake.");
+  assert.equal(env.singleKreaMotifText("{{cast}}\n\n{{outfit:upper}}!"), "");
+  assert.equal(env.singleKreaMotifText("{{character}}看见{{name}}。"), "看见。");
+});
 test("Krea random drafts upgrade to three cards and keep independent candidate selections", () => {
   const {env} = setup();
   const defaults = env.kreaCastSettings({enabled: false});

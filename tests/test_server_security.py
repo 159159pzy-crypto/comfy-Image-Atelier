@@ -82,16 +82,16 @@ class ServerSecurityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_other_local_port_cannot_modify_data(self):
         response = await self.client.post(
-            "/api/prompt-pools/items",
-            data=json.dumps({"model_profile": "krea2", "text": "cross-origin insertion"}),
+            "/api/krea-motifs/items",
+            data=json.dumps({"title": "New scene", "text": "cross-origin insertion"}),
             headers={
                 "Origin": f"http://127.0.0.1:{self.client.port + 1}",
                 "Content-Type": "text/plain",
             },
         )
         self.assertEqual(response.status, 403)
-        pool = await (await self.client.get("/api/prompt-pools?model_profile=krea2")).json()
-        self.assertEqual(pool["total"], 0)
+        pool = await (await self.client.get("/api/krea-motifs")).json()
+        self.assertFalse(any(item["text"] == "cross-origin insertion" for item in pool["items"]))
 
     async def test_host_and_origin_must_be_strict_authorities(self):
         invalid_headers = [
@@ -147,8 +147,8 @@ class ServerSecurityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_non_json_content_type_is_rejected(self):
         response = await self.client.post(
-            "/api/prompt-pools/items",
-            data=json.dumps({"model_profile": "krea2", "text": "plain form"}),
+            "/api/krea-motifs/items",
+            data=json.dumps({"title": "New scene", "text": "plain form"}),
             headers={"Content-Type": "text/plain"},
         )
         self.assertEqual(response.status, 415)
@@ -420,11 +420,11 @@ class ServerSecurityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unexpected_error_is_logged_without_exposing_exception(self):
         with mock.patch(
-            "anima_webui.server.PromptPoolStore.list",
+            "anima_webui.krea_motifs.KreaMotifStore.list",
             side_effect=RuntimeError("sensitive private storage path"),
         ):
             with self.assertLogs("anima_webui.server", level="ERROR"):
-                response = await self.client.get("/api/prompt-pools?model_profile=krea2")
+                response = await self.client.get("/api/krea-motifs")
         self.assertEqual(response.status, 500)
         self.assertIn("error", await response.json())
         self.assertNotIn("sensitive", await response.text())

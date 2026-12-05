@@ -22,7 +22,6 @@ from .catalog import CatalogError, SECTIONS
 from .comfy import ComfyError
 from .favorites import FAVORITES_EXTENSION_VERSION, _extension_section, favorite_key, sync_source_fields
 from .model_profiles import ModelProfileError, normalize_model_profile
-from .persistence import backup_for_migration
 
 
 class PoolLifecycleError(RuntimeError):
@@ -71,14 +70,11 @@ def _copy_store(store: Any) -> Any:
 
 
 class PoolLifecycleService:
-    def __init__(self, directory: Path, custom: Any, prompts: Any, favorites: dict[str, Any]):
+    def __init__(self, directory: Path, custom: Any, favorites: dict[str, Any]):
         self.directory = Path(directory)
-        self.custom, self.prompts, self.favorites = custom, prompts, favorites
+        self.custom, self.favorites = custom, favorites
         self.extension = favorites["anima"].expression_store
         self._lock = asyncio.Lock()
-
-    def _source(self, profile: str) -> Any:
-        return self.prompts if profile == "krea2" else self.custom
 
     def _journal(self, profile: str) -> Path:
         return self.directory / f"favorites-lifecycle-{profile}.json"
@@ -86,10 +82,9 @@ class PoolLifecycleService:
     @asynccontextmanager
     async def _participants(self):
         # Same direction as save_text: favorites -> source -> extension. The
-        # shared extension lock protects Anima expression and Krea simultaneously.
+        # expression extension is locked for the duration of the transaction.
         async with AsyncExitStack() as stack:
-            for lock in (self.favorites["anima"]._lock, self.favorites["krea2"]._lock,
-                         self.custom._lock, self.prompts._lock, self.extension._lock):
+            for lock in (self.favorites["anima"]._lock, self.custom._lock, self.extension._lock):
                 await stack.enter_async_context(lock)
             yield
 
@@ -106,7 +101,6 @@ class PoolLifecycleService:
     @staticmethod
     def _check_missing_source(source: Any, saved: dict[str, Any]) -> None:
         referenced = any(
-            bool(item.get("source_item_id")) if section == "prompt" else
             bool(item.get("isCustom") and favorite_key(section, item).startswith("custom:"))
             for section, value in saved.items() for item in value["items"]
         )
@@ -119,16 +113,16 @@ class PoolLifecycleService:
             profile = normalize_model_profile(profile)
         except ModelProfileError as error:
             raise CatalogError(str(error)) from error
-        if profile not in {"anima", "krea2"} or (profile == "krea2" and section != "prompt") or (profile == "anima" and section not in SECTIONS):
+        if profile != "anima" or section not in SECTIONS:
             raise CatalogError("模型与收藏分类不匹配")
         return profile
 
-    def _source_text(self, store: Any, profile: str) -> str:
-        return (store._serialize(store.items, store.groups) if profile == "krea2"
-                else store._serialize(store.groups, store.items, store.source_completeness))
+    @staticmethod
+    def _source_text(store: Any) -> str:
+        return store._serialize(store.groups, store.items, store.source_completeness)
 
     async def _check_completeness(self, profile: str, section: str, source: Any, planned: Any) -> None:
-        if profile != "anima" or source.source_completeness == "complete":
+        if source.source_completeness == "complete":
             return
         # A newly missing file could be a fresh installation OR a lost five-pool
         # source. Verify every upstream reference before declaring it complete.
@@ -136,7 +130,7 @@ class PoolLifecycleService:
         # that already depends on upstream can perform the complete check.
         sections = ["expression"] if section == "expression" else list(SECTIONS)
         saved = await self._read_favorites(profile, sections)
-        sources = self._source_items(source, profile)
+        sources = self._source_items(source)
         for category, value in saved.items():
             for item in value["items"]:
                 key = favorite_key(category, item)
@@ -146,16 +140,17 @@ class PoolLifecycleService:
         if section != "expression":
             planned.source_completeness = "complete"
 
-    def _source_items(self, store: Any, profile: str) -> dict[str, dict[str, Any]]:
-        return {item["id"]: item for item in (store.all_items(profile) if profile == "krea2" else store.list())}
+    @staticmethod
+    def _source_items(store: Any) -> dict[str, dict[str, Any]]:
+        return {item["id"]: item for item in store.list()}
 
     async def _read_favorites(self, profile: str, sections: list[str]) -> dict[str, Any]:
         service = self.favorites[profile]
-        if any(section in {"prompt", "expression"} for section in sections):
+        if "expression" in sections:
             self._trusted(self.extension)
         try:
             result = {}
-            if any(section in {"prompt", "expression"} for section in sections) and self.extension.path.exists():
+            if "expression" in sections and self.extension.path.exists():
                 # Verify durable state, including an os.replace that completed
                 # before its caller raised. Memory alone cannot confirm rollback.
                 payload = json.loads(await asyncio.to_thread(self.extension.path.read_text, encoding="utf-8"))
@@ -164,19 +159,22 @@ class PoolLifecycleService:
                     raise ValueError("收藏补充文件格式无效")
                 profiles = {}
                 for model, values in payload["profiles"].items():
+                    if model == "krea2":
+                        profiles[model] = values  # Preserve retired favorites in the shared file.
+                        continue
                     if model not in self.favorites or not isinstance(values, dict):
                         raise ValueError("收藏档案格式无效")
                     profiles[model] = {}
                     for name, value in values.items():
-                        if name not in ({"prompt"} if model == "krea2" else {"expression"}):
+                        if name != "expression":
                             raise ValueError("收藏档案分类无效")
                         profiles[model][name] = _extension_section(value, name)
                 self.extension.profiles = profiles
-            remote = await service.comfy.favorites() if any(s not in {"prompt", "expression"} for s in sections) else {}
+            remote = await service.comfy.favorites() if any(s != "expression" for s in sections) else {}
             if not isinstance(remote, dict):
                 raise ValueError("远端收藏格式无效")
             for section in sections:
-                if section in {"prompt", "expression"}:
+                if section == "expression":
                     result[section] = self.extension.get(profile, section)
                 else:
                     # This snapshot may be written back as a whole section.
@@ -187,7 +185,7 @@ class PoolLifecycleService:
             raise PoolLifecycleError(f"收藏服务不可用，词池未修改：{error}") from error
 
     async def _write_favorites(self, profile: str, section: str, value: dict[str, Any]) -> None:
-        if section in {"expression", "prompt"}:
+        if section == "expression":
             profiles = copy.deepcopy(self.extension.profiles)
             profiles.setdefault(profile, {})[section] = copy.deepcopy(value)
             await asyncio.to_thread(self.extension._write_text, self.extension._serialize(profiles))
@@ -212,7 +210,7 @@ class PoolLifecycleService:
         path = self._journal(profile)
         if not path.exists():
             return
-        source = self._source(profile)
+        source = self.custom
         journal = {}
         committed = False
         try:
@@ -250,7 +248,7 @@ class PoolLifecycleService:
                         raise ValueError("收藏恢复写入未确认")
             # A previous process may have committed the source before losing its
             # response. Reload only when disk and this process disagree.
-            if committed and _digest(self._source_text(source, profile).encode()) != journal["after_hash"]:
+            if committed and _digest(self._source_text(source).encode()) != journal["after_hash"]:
                 source.reload()
                 if source.migration_pending:
                     # Recovery hashes refer to the original source bytes on disk.
@@ -267,12 +265,12 @@ class PoolLifecycleService:
                                      recovery_required=True, operation_id=journal.get("id", "") if isinstance(journal, dict) else "") from error
 
     async def _commit(self, profile: str, planned: Any, before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
-        source = self._source(profile)
-        old_items, new_items = self._source_items(source, profile), self._source_items(planned, profile)
+        source = self.custom
+        old_items, new_items = self._source_items(source), self._source_items(planned)
         deleted = [key for key in old_items if key not in new_items]
         updated = [key for key in new_items if old_items.get(key) != new_items[key]]
-        text = self._source_text(planned, profile)
-        changed_source = self._source_text(source, profile) != text
+        text = self._source_text(planned)
+        changed_source = self._source_text(source) != text
         changes = {section: self._patches(section, before[section], value) for section, value in after.items()}
         changes = {section: patches for section, patches in changes.items() if patches}
         stats = {"state": "complete", "updatedCount": sum(p["after"] is not None for ps in changes.values() for p in ps),
@@ -284,9 +282,6 @@ class PoolLifecycleService:
             disk_before = _read(source.path)
             if _digest(disk_before) != getattr(source, "disk_digest", _digest(disk_before)):
                 raise PoolLifecycleError("源词库已被外部修改，请重新加载后重试", code="favorite_source_changed")
-            if profile == "krea2" and any(not item.get("source_item_id") for item in before.get("prompt", {}).get("items", [])):
-                await asyncio.to_thread(backup_for_migration, source.path, 4)
-                await asyncio.to_thread(backup_for_migration, self.extension.path, 3)
             journal = {"version": 1, "id": uuid.uuid4().hex, "profile": profile,
                        "before_hash": _digest(disk_before),
                        "after_hash": _digest(text.encode("utf-8")) if changed_source else _digest(disk_before),
@@ -318,9 +313,8 @@ class PoolLifecycleService:
             if changed_source:
                 await asyncio.to_thread(source._write_text, text)
                 source.items, source.groups = copy.deepcopy(planned.items), copy.deepcopy(planned.groups)
-                if profile == "anima":
-                    source.source_completeness = planned.source_completeness
-                    source.catalog.set_custom_items(source.items)
+                source.source_completeness = planned.source_completeness
+                source.catalog.set_custom_items(source.items)
                 source.load_trusted = True
                 source.load_state = "loaded"
             await asyncio.to_thread(self._journal(profile).unlink)
@@ -331,41 +325,27 @@ class PoolLifecycleService:
             raise PoolLifecycleError(f"操作未提交，词池与收藏已恢复：{error}", code="favorite_sync_failed") from error
         return {"updatedItemIds": updated, "deletedItemIds": deleted, "favoritesSync": stats}
 
-    async def _migrate_krea(self, planned: Any, saved: dict[str, Any]) -> bool:
-        legacy = False
-        for entry in saved["items"]:
-            if entry.get("source_item_id"):
-                continue
-            legacy = True
-            text = entry.get("text", entry.get("customContent"))
-            if not isinstance(text, str) or not text.strip():
-                raise CatalogError("旧 Krea 收藏正文无效，关联迁移已停止")
-            source = await planned.ensure_item("krea2", text, title=entry.get("title") or entry.get("nickname"),
-                                               subtitle=entry.get("subtitle", ""), weight=entry.get("weight", 1))
-            sync_source_fields(entry, source, prompt=True)
-        return legacy
-
-    def _sync(self, profile: str, source: Any, planned: Any, saved: dict[str, Any], *, reconcile: bool = False) -> None:
-        old, new = self._source_items(source, profile), self._source_items(planned, profile)
+    def _sync(self, source: Any, planned: Any, saved: dict[str, Any], *, reconcile: bool = False) -> None:
+        old, new = self._source_items(source), self._source_items(planned)
         for section, value in saved.items():
             retained = []
             for entry in value["items"]:
-                key = entry.get("source_item_id") if profile == "krea2" else favorite_key(section, entry)
-                owned = bool(key) if profile == "krea2" else entry.get("isCustom") and str(key).startswith("custom:")
+                key = favorite_key(section, entry)
+                owned = entry.get("isCustom") and str(key).startswith("custom:")
                 if not owned:
                     retained.append(entry)
                     continue
                 item = new.get(key)
-                if item is None or (profile == "anima" and item["section"] != section):
+                if item is None or item["section"] != section:
                     continue
-                sync_source_fields(entry, item, None if reconcile else old.get(key), prompt=profile == "krea2")
+                sync_source_fields(entry, item, None if reconcile else old.get(key))
                 retained.append(entry)
             value["items"] = retained
 
     async def _plan_favorite(self, profile: str, planned: Any, saved: dict[str, Any], section: str, payload: dict[str, Any]) -> dict[str, Any]:
         service = copy.copy(self.favorites[profile])
         service._lock = asyncio.Lock()
-        service.catalog = planned.catalog if profile == "anima" else self.custom.catalog
+        service.catalog = planned.catalog
         service.expression_store = _copy_store(self.extension)
 
         async def read(_section):
@@ -375,39 +355,30 @@ class PoolLifecycleService:
             saved[_section] = copy.deepcopy(value)
 
         service._read_payload, service._save_section = read, write
-        return await service.save_text(section, payload, planned if profile == "anima" else None,
-                                       planned if profile == "krea2" else None)
+        return await service.save_text(section, payload, planned)
 
     @serialized_mutation
     async def source(self, profile: str, section: str, method: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
         profile = self._validate(profile, section)
         async with self._participants():
             await self._recover(profile)
-            source = self._source(profile)
+            source = self.custom
             self._trusted(source)
             planned = _copy_store(source)
             await self._check_completeness(profile, section, source, planned)
-            before: dict[str, Any] = {}
-            after: dict[str, Any] = {}
-            if profile == "krea2":
-                before = await self._read_favorites(profile, [section])
-                self._check_missing_source(source, before)
-                after = copy.deepcopy(before)
-                await self._migrate_krea(planned, after[section])
             result = await getattr(planned, method)(*args, **kwargs)
             if result is False:
                 raise KeyError(args[0] if args else "")
             if not isinstance(result, dict):
                 result = {"deleted": bool(result)}
-            if profile == "anima":
-                old, new = self._source_items(source, profile), self._source_items(planned, profile)
-                sections = {item["section"] for key, item in old.items() if new.get(key) != item}
-                sections.update(new[key]["section"] for key in old if key in new and new[key] != old[key])
-                sections.add(section)
-                before = await self._read_favorites(profile, sorted(sections))
-                self._check_missing_source(source, before)
-                after = copy.deepcopy(before)
-            self._sync(profile, source, planned, after)
+            old, new = self._source_items(source), self._source_items(planned)
+            sections = {item["section"] for key, item in old.items() if new.get(key) != item}
+            sections.update(new[key]["section"] for key in old if key in new and new[key] != old[key])
+            sections.add(section)
+            before = await self._read_favorites(profile, sorted(sections))
+            self._check_missing_source(source, before)
+            after = copy.deepcopy(before)
+            self._sync(source, planned, after)
             meta = await self._commit(profile, planned, before, after)
             return {**result, "model_profile": profile, "section": section, **meta}
 
@@ -416,22 +387,20 @@ class PoolLifecycleService:
         profile = self._validate(profile, section)
         async with self._participants():
             await self._recover(profile)
-            source = self._source(profile)
+            source = self.custom
             self._trusted(source)
             planned = _copy_store(source)
             await self._check_completeness(profile, section, source, planned)
             before = await self._read_favorites(profile, [section])
             self._check_missing_source(source, before)
             after = copy.deepcopy(before)
-            if profile == "krea2":
-                await self._migrate_krea(planned, after[section])
             result = await self._plan_favorite(profile, planned, after, section, payload)
             meta = await self._commit(profile, planned, before, after)
             return {**result, "section": section, **meta}
 
     async def _reconcile_locked(self, profile: str, section: str) -> dict[str, Any]:
         await self._recover(profile)
-        source = self._source(profile)
+        source = self.custom
         self._trusted(source)
         before = await self._read_favorites(profile, [section])
         # Missing source files are not evidence of deletion. An entirely new
@@ -439,10 +408,7 @@ class PoolLifecycleService:
         self._check_missing_source(source, before)
         planned, after = _copy_store(source), copy.deepcopy(before)
         await self._check_completeness(profile, section, source, planned)
-        if profile == "krea2":
-            if any(not item.get("source_item_id") for item in after[section]["items"]):
-                await self._migrate_krea(planned, after[section])
-        self._sync(profile, source, planned, after, reconcile=True)
+        self._sync(source, planned, after, reconcile=True)
         meta = await self._commit(profile, planned, before, after)
         return {"model_profile": profile, "section": section, **meta}
 
@@ -459,10 +425,7 @@ class PoolLifecycleService:
         service._section(section)
         async with self._participants():
             await self._recover(profile)
-            if profile == "krea2":
-                await self._reconcile_locked(profile, section)
-            else:
-                await self._read_favorites(profile, [section])
+            await self._read_favorites(profile, [section])
         # The coordinator still excludes source mutations; let the existing
         # service acquire its own locks for ordinary favorite-only writes.
         return await getattr(service, method)(section, *args, **kwargs)
@@ -489,7 +452,3 @@ class PoolLifecycleService:
     async def ensure_ready(self, profile: str) -> None:
         if self._journal(profile).exists():
             await self.recover(profile)
-        if profile == "krea2":
-            current = self.extension.get(profile, "prompt")
-            if any(not item.get("source_item_id") for item in current["items"]):
-                await self.reconcile(profile, "prompt")

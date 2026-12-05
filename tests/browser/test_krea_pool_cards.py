@@ -26,6 +26,60 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
         await self.card(axis).locator(f'[data-mode="{value}"]').click()
 
     @_fixture.empty_motif_fixture
+    async def test_single_motif_cards_across_krea_and_moss(self):
+        scene = "At dusk.\n\nThe garden glows."
+        for title, text in [("Scene", "{{cast}}\n\n" + scene), ("Slot only", "{{cast}}")]:
+            result = await self.context.request.post(self.origin + "/api/krea-motifs/items",
+                                                     data={"title": title, "text": text, "weight": 3})
+            self.assertTrue(result.ok, await result.text())
+
+        page = self.page
+        await page.locator("#singleWorkbenchTab").click()
+        body = page.locator("#single_positive_prompt")
+        nav = page.locator(".single-pool-navigation")
+        motif = page.locator("#kreaMotifList article").filter(has_text="The garden glows.")
+        empty = page.locator("#kreaMotifList article").filter(has_text="Slot only")
+        prose = "Pale leaves.\n\nClouds gather."
+        for profile in ("krea2", "moss_image"):
+            await self.switch_profile(profile)
+            await body.fill(prose)
+            await body.press("Control+End")
+            await page.locator("#singleFavoriteOpen").click()
+            expected = {"character", "clothing", "motif"}
+            if profile == "moss_image":
+                expected.update(("pose", "background", "expression", "artist"))
+            self.assertEqual(set(await nav.locator("button").evaluate_all(
+                "buttons => buttons.map(button => button.dataset.poolSection)")), expected)
+            await nav.locator('[data-pool-section="motif"]').click()
+            await self.expect(empty.get_by_role("checkbox")).to_be_disabled()
+            await self.expect(empty).to_contain_text("没有可插入的正文")
+            await self.expect(page.locator("#kreaMotifSelectMatches")).to_be_hidden()
+            await motif.locator("label").click()
+            await self.expect(body).to_have_value(prose + "\n" + scene)
+            await self.expect(motif.get_by_role("checkbox")).to_be_checked()
+            await motif.get_by_role("button", name="编辑").click()
+            await self.expect(page.locator("#kreaMotifWeight")).to_be_hidden()
+            await page.locator("#kreaMotifEditor [data-motif-close]").first.click()
+            await page.mouse.click(page.viewport_size["width"] - 4, 480)
+            await self.expect(page.locator("#kreaMotifsDialog")).to_be_hidden()
+            await page.locator("#singleFavoriteOpen").click()
+            await self.expect(motif.get_by_role("checkbox")).to_be_checked()
+            if profile == "krea2":
+                await motif.get_by_role("checkbox").uncheck()
+                await self.expect(body).to_have_value(prose)
+            else:
+                page.once("dialog", lambda dialog: dialog.accept())
+                async with page.expect_response(lambda r: "/api/krea-motifs/items/" in r.url and
+                                                r.request.method == "DELETE"):
+                    await motif.get_by_role("button", name="删除", exact=True).click()
+                await self.expect(motif).to_have_count(0)
+                await self.expect(body).to_have_value(prose + "\n" + scene)
+            await page.keyboard.press("Escape")
+            await self.expect(page.locator("#kreaMotifsDialog")).to_be_hidden()
+        await self.expect(page.locator("#kreaPoolDrawer, #openKreaPromptPool")).to_have_count(0)
+        self.assertFalse(any(path.startswith("/api/prompt-pools") for _, path in self.requests))
+
+    @_fixture.empty_motif_fixture
     async def test_card_dependencies_and_saved_text(self):
         await self.resource_fixture([])
         await self.switch_profile("krea2")
@@ -93,7 +147,7 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(settings["character_fixed"], names)
             self.assertEqual(settings["clothing_fixed"], "blue jacket")
             self.assertEqual(settings["motif_mode"], "off")
-            self.assertFalse(posts[-1]["krea_prompt_pool"]["enabled"])
+            self.assertNotIn("krea_prompt_pool", posts[-1])
 
     async def test_inventory_refresh_preserves_prose_through_real_card_submission(self):
         await self.resource_fixture([])

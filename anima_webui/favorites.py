@@ -19,7 +19,7 @@ from .persistence import StorageProtection, StorageReadOnlyError, backup_for_mig
 MAX_GROUPS = 128
 MAX_ITEMS = 50000
 FAVORITES_EXTENSION_VERSION = 3
-FAVORITE_SECTIONS = (*SECTIONS, "artist", "prompt")
+FAVORITE_SECTIONS = (*SECTIONS, "artist")
 
 
 class FavoriteSavePendingError(RuntimeError):
@@ -157,32 +157,22 @@ def _extension_section(value: Any, section: str) -> dict[str, Any]:
         memberships = item.get("groupIds", [])
         if not isinstance(memberships, list) or any(not isinstance(key, str) or key not in valid_groups for key in memberships):
             raise ValueError("收藏条目包含无效分组")
-        if "source_item_id" in item and (
-            section != "prompt" or not isinstance(item["source_item_id"], str)
-            or not item["source_item_id"].strip()
-            or item["source_item_id"] != item["source_item_id"].strip()
-        ):
+        if "source_item_id" in item:
             raise ValueError("收藏来源关联无效")
     return normalize_section(value)
 
 
 def sync_source_fields(
     saved: dict[str, Any], item: dict[str, Any], old_item: dict[str, Any] | None = None,
-    *, prompt: bool = False,
 ) -> None:
     """Update a source reference without replacing a user's alias or memberships."""
     title = str(item.get("title") or "")
     old_title = str(old_item.get("title") or "") if old_item is not None else None
-    for field in (("title", "nickname") if prompt else ("nickname",)):
-        if not saved.get(field) or (old_title is not None and saved[field] == old_title):
-            saved[field] = title
+    if not saved.get("nickname") or (old_title is not None and saved["nickname"] == old_title):
+        saved["nickname"] = title
     saved["subtitle"] = str(item.get("subtitle") or "")
     text = str(item.get("prompt", item.get("text", "")) or "")
     saved["customContent"] = text
-    if prompt:
-        saved["weight"] = item.get("weight", 1)
-        saved["text"] = text
-        saved["source_item_id"] = str(item["id"])
 
 
 def _children_by_parent(groups: list[dict[str, Any]]) -> dict[str | None, list[dict[str, Any]]]:
@@ -266,11 +256,14 @@ class FavoritesExtensionStore(StorageProtection):
                 normalized: dict[str, dict[str, Any]] = {}
                 for profile, sections in profiles.items():
                     profile = normalize_model_profile(profile)
+                    if profile == "krea2":
+                        normalized[profile] = sections  # Keep retired data intact on expression updates.
+                        continue
                     if not isinstance(sections, dict):
                         raise ValueError("收藏分类格式无效")
                     normalized[profile] = {}
                     for section, value in sections.items():
-                        if section not in ({"expression"} if profile == "anima" else {"prompt"}):
+                        if profile != "anima" or section != "expression":
                             raise ValueError("收藏档案包含不支持的分类")
                         normalized[profile][section] = _extension_section(value, section)
                 self.profiles = normalized
@@ -310,6 +303,8 @@ class FavoritesExtensionStore(StorageProtection):
 
     @serialized_mutation
     async def save(self, value: dict[str, Any], model_profile: str = "anima", section: str = "expression") -> None:
+        if (model_profile, section) != ("anima", "expression"):
+            raise CatalogError("此存储仅支持 Anima 表情收藏")
         self.ensure_writable()
         profiles = copy.deepcopy(self.profiles)
         try:
@@ -350,19 +345,17 @@ class FavoritesService:
 
     def _section(self, section: str) -> str:
         section = _section(section)
-        if (self.model_profile == "krea2") != (section == "prompt"):
+        if self.model_profile != "anima":
             raise CatalogError(f"{self.model_profile} 不支持收藏分类 {section}")
         return section
 
     async def _read_payload(self, section: str) -> dict[str, Any]:
-        if section in {"expression", "prompt"} and self.expression_store is not None:
+        if section == "expression" and self.expression_store is not None:
             return {section: self.expression_store.get(self.model_profile, section)}
-        if section == "prompt":
-            raise CatalogError("自然语言收藏存储不可用")
         return await self.comfy.favorites()
 
     async def _save_section(self, section: str, value: dict[str, Any]) -> None:
-        if section in {"expression", "prompt"} and self.expression_store is not None:
+        if section == "expression" and self.expression_store is not None:
             await self.expression_store.save(value, self.model_profile, section)
         else:
             await self.comfy.save_favorites({section: value})
@@ -395,8 +388,6 @@ class FavoritesService:
             if "source_item_id" in payload:
                 raise CatalogError("画师收藏不支持 source_item_id")
             return await self._update_artist(payload)
-        if section == "prompt":
-            return await self._update_prompt_item(payload)
         if "source_item_id" in payload:
             source_id = payload["source_item_id"]
             if "id" in payload or not isinstance(source_id, str) or not source_id.strip():
@@ -463,14 +454,12 @@ class FavoritesService:
         return await self.get(section)
 
     @_locked
-    async def save_text(self, section: str, payload: dict[str, Any], custom_prompts: Any = None, prompt_pools: Any = None) -> dict[str, Any]:
+    async def save_text(self, section: str, payload: dict[str, Any], custom_prompts: Any = None) -> dict[str, Any]:
         """Save one text selection; repeat requests never create duplicate words."""
         section = self._section(section)
         if section == "artist":
             raise CatalogError("请将文本收藏到角色、服装、姿势、背景或表情分类")
         allowed = {"title", "subtitle", "text", "groupIds"}
-        if section == "prompt":
-            allowed.add("weight")
         if set(payload) - allowed:
             raise CatalogError("文本收藏包含未知字段")
         title = payload.get("title")
@@ -492,118 +481,42 @@ class FavoritesService:
         valid_groups = {group["id"] for group in current["groups"]}
         if any(group not in valid_groups for group in groups):
             raise CatalogError("收藏分组不存在，请刷新后重试")
-        if section in {"expression", "prompt"} and self.expression_store is not None:
+        if section == "expression" and self.expression_store is not None:
             self.expression_store.ensure_writable()
 
-        created = False
-        if section == "prompt":
-            if prompt_pools is None:
-                raise CatalogError("自然语言提示词池不可用")
+        if custom_prompts is None:
+            raise CatalogError("自定义提示词存储不可用")
+        if len(current["items"]) >= MAX_ITEMS:
             source = next(
-                (item for item in prompt_pools.all_items(self.model_profile)
-                 if str(item.get("text", item.get("prompt", ""))).strip().casefold() == text.casefold()),
+                (item for item in custom_prompts.list(section) if item["prompt"].strip().casefold() == text.casefold()),
                 None,
             )
-            existing = next(
-                (item for item in current["items"]
-                 if source is not None and item.get("source_item_id") == source["id"]),
-                None,
-            )
-            if existing is None:
-                if len(current["items"]) >= MAX_ITEMS:
-                    raise CatalogError("收藏条目数量已达到上限")
-            source = await prompt_pools.ensure_item(self.model_profile, text, title=title, subtitle=subtitle,
-                                                    weight=payload.get("weight", 1))
-            if existing is None:
-                item_id = f"favorite_{uuid.uuid4().hex}"
-                existing = {"id": item_id, "name": item_id, "isCustom": True, "groupIds": []}
-                source_text = str(source.get("prompt", source.get("text", text)))
-                existing.update(title=title, nickname=title, subtitle=subtitle, text=source_text,
-                                customContent=source_text, source_item_id=source["id"])
-                current["items"].append(existing)
-                created = True
-            item_id = existing["id"]
-            existing["weight"] = source.get("weight", 1)
-            existing["groupIds"] = list(dict.fromkeys([*existing["groupIds"], *groups]))
-            try:
-                await self._save_section(section, current)
-                result = await self.get(section)
-            except (ComfyError, StorageReadOnlyError, OSError, TimeoutError) as error:
-                raise FavoriteSavePendingError(source["id"], error) from error
-            return {**result, "item_id": item_id, "source_item_id": source["id"], "created": created}
+            if source is None or not any(favorite_key(section, entry) == source["id"] for entry in current["items"]):
+                raise CatalogError("收藏条目数量已达到上限")
+        # The source item must be durable before its favorite references it.
+        item, created = await custom_prompts.create_or_reuse(
+            {"section": section, "title": title, "subtitle": subtitle, "prompt": text}
+        )
+        item_id = item["id"]
+        existing = next((entry for entry in current["items"] if favorite_key(section, entry) == item_id), None)
+        merged_groups = list(dict.fromkeys([*(existing.get("groupIds", []) if existing else []), *groups]))
+        saved = self._favorite_record(section, item, merged_groups, title)
+        if existing is None:
+            current["items"].append(saved)
         else:
-            if custom_prompts is None:
-                raise CatalogError("自定义提示词存储不可用")
-            if len(current["items"]) >= MAX_ITEMS:
-                source = next(
-                    (item for item in custom_prompts.list(section) if item["prompt"].strip().casefold() == text.casefold()),
-                    None,
-                )
-                if source is None or not any(favorite_key(section, entry) == source["id"] for entry in current["items"]):
-                    raise CatalogError("收藏条目数量已达到上限")
-            # The source item must be durable before its favorite references it.
-            item, created = await custom_prompts.create_or_reuse(
-                {"section": section, "title": title, "subtitle": subtitle, "prompt": text}
-            )
-            item_id = item["id"]
-            existing = next((entry for entry in current["items"] if favorite_key(section, entry) == item_id), None)
-            merged_groups = list(dict.fromkeys([*(existing.get("groupIds", []) if existing else []), *groups]))
-            saved = self._favorite_record(section, item, merged_groups, title)
-            if existing is None:
-                current["items"].append(saved)
-            else:
-                existing["groupIds"] = merged_groups
-            try:
-                await self._save_section(section, current)
-                result = await self.get(section)
-            except (ComfyError, StorageReadOnlyError, OSError, TimeoutError) as error:
-                # Do not compensate by deleting the source: an upstream timeout
-                # may mean the favorite was committed but its reply was lost.
-                raise FavoriteSavePendingError(item_id, error) from error
-            return {**result, "item_id": item_id, "created": created}
-
-    async def _update_prompt_item(self, payload: dict[str, Any]) -> dict[str, Any]:
-        data = await self._read_payload("prompt")
-        current = normalize_section(data.get("prompt"))
-        enabled = payload.get("favorite", True)
-        if not isinstance(enabled, bool):
-            raise CatalogError("favorite 必须是布尔值")
-        if "source_item_id" in payload:
-            source_id = payload["source_item_id"]
-            if "id" in payload or not isinstance(source_id, str) or not source_id.strip():
-                raise CatalogError("source_item_id 必须是非空字符串，且不能同时指定收藏 id")
-            if enabled or set(payload) - {"source_item_id", "favorite"}:
-                raise CatalogError("source_item_id 仅用于取消该来源的全部收藏")
-            source_id = source_id.strip()
-            before_count = len(current["items"])
-            current["items"] = [item for item in current["items"] if item.get("source_item_id") != source_id]
-            removed_count = before_count - len(current["items"])
-            if removed_count:
-                await self._save_section("prompt", current)
-            return {**(await self.get("prompt")), "removedCount": removed_count,
-                    "source_item_id": source_id}
-        item_id = str(payload.get("id") or "").strip()
-        item = next((entry for entry in current["items"] if entry.get("id") == item_id), None)
-        if item is None:
-            raise KeyError(item_id)
-        old_groups = list(item.get("groupIds") or [])
-        if enabled:
-            item["groupIds"] = self._validated_group_ids(current, payload.get("groupIds", old_groups), True)
-            if "nickname" in payload or "title" in payload:
-                title = payload.get("title", payload.get("nickname"))
-                if not isinstance(title, str) or not title.strip() or len(title.strip()) > 200:
-                    raise CatalogError("收藏名称需要 1-200 个字符")
-                item["title"] = item["nickname"] = title.strip()
-        else:
-            current["items"].remove(item)
-        if enabled:
-            self._prune_empty_affected_children(current, old_groups)
-        await self._save_section("prompt", current)
-        return await self.get("prompt")
+            existing["groupIds"] = merged_groups
+        try:
+            await self._save_section(section, current)
+            result = await self.get(section)
+        except (ComfyError, StorageReadOnlyError, OSError, TimeoutError) as error:
+            # Do not compensate by deleting the source: an upstream timeout
+            # may mean the favorite was committed but its reply was lost.
+            raise FavoriteSavePendingError(item_id, error) from error
+        return {**result, "item_id": item_id, "created": created}
 
     @_locked
     async def update_selection(
-        self, section: str, selection: Any, group_ids: Any, prompt_pools: Any = None
+        self, section: str, selection: Any, group_ids: Any
     ) -> dict[str, Any]:
         section = self._section(section)
         if not isinstance(selection, dict):
@@ -625,9 +538,7 @@ class FavoritesService:
         if invalid_groups:
             raise CatalogError(f"收藏分组不存在: {', '.join(invalid_groups)}")
 
-        if section == "prompt" and prompt_pools is None:
-            raise CatalogError("自然语言提示词池不可用")
-        catalog_items = prompt_pools.all_items(self.model_profile) if section == "prompt" else self.catalog.all_items(section)
+        catalog_items = self.catalog.all_items(section)
         by_id = {str(item.get("id")): item for item in catalog_items}
         if mode == "include":
             raw_ids = selection.get("ids")
@@ -654,14 +565,6 @@ class FavoritesService:
             raise CatalogError(f"选择中包含当前词池不存在的词条: {', '.join(invalid_ids[:5])}")
         if not selected_ids:
             raise CatalogError("本次选择没有可收藏的词条")
-
-        if section == "prompt":
-            created_count, updated_count = self._merge_prompt_snapshots(
-                current, [by_id[item_id] for item_id in selected_ids], selected_groups
-            )
-            await self._save_section(section, current)
-            return {**(await self.get(section)), "selectedCount": len(selected_ids),
-                    "createdCount": created_count, "updatedCount": updated_count, "groupIds": selected_groups}
 
         existing_by_key = {
             favorite_key(section, item): item for item in current["items"]
@@ -739,10 +642,6 @@ class FavoritesService:
             "sourceCustomGroupId": source_id,
         }
         current["groups"].append(group)
-        if section == "prompt":
-            self._merge_prompt_snapshots(current, source_items, [group["id"]])
-            await self._save_section(section, current)
-            return {"group": group, **(await self.get(section))}
         for source_item in source_items:
             catalog_item = self.catalog.get(str(source_item.get("id") or ""))
             if catalog_item is None or catalog_item.get("section") != section:
@@ -761,42 +660,6 @@ class FavoritesService:
                 )
         await self._save_section(section, current)
         return {"group": group, **(await self.get(section))}
-
-    @staticmethod
-    def _merge_prompt_snapshots(current: dict[str, Any], sources: list[dict[str, Any]], groups: list[str]) -> tuple[int, int]:
-        """Attach source references while preserving existing favorite identities and aliases."""
-        by_source: dict[str, dict[str, Any]] = {}
-        for item in current["items"]:
-            source_id = str(item.get("source_item_id") or "")
-            if source_id:
-                by_source.setdefault(source_id, item)
-        created = updated = 0
-        for source in sources:
-            source_id = str(source.get("id") or "").strip()
-            if not source_id:
-                raise CatalogError("自然语言收藏缺少来源条目")
-            text = str(source.get("prompt", source.get("text", ""))).strip()
-            if not text:
-                raise CatalogError("自然语言收藏正文不能为空")
-            existing = by_source.get(source_id)
-            if existing is None:
-                if len(current["items"]) >= MAX_ITEMS:
-                    raise CatalogError("收藏条目数量已达到上限")
-                item_id = f"favorite_{uuid.uuid4().hex}"
-                title = str(source.get("title") or text[:80])
-                existing = {"id": item_id, "name": item_id, "isCustom": True, "title": title,
-                            "nickname": title, "subtitle": str(source.get("subtitle") or ""),
-                            "text": text, "customContent": text, "groupIds": list(groups),
-                            "source_item_id": source_id, "weight": source.get("weight", 1)}
-                current["items"].append(existing)
-                by_source[source_id] = existing
-                created += 1
-            else:
-                merged = list(dict.fromkeys([*(existing.get("groupIds") or []), *groups]))
-                if merged != existing.get("groupIds"):
-                    existing["groupIds"] = merged
-                    updated += 1
-        return created, updated
 
     @_locked
     async def update_group(self, section: str, group_id: str, payload: dict[str, Any]) -> dict[str, Any]:

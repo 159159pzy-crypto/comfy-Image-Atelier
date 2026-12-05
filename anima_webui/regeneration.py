@@ -3,35 +3,27 @@ from __future__ import annotations
 
 from typing import Any
 
-from .krea_draw import EMPTY_POOL, eligible_records
 from .model_profiles import MODEL_PROFILE_IDS
-from .workflow import WorkflowError, migrate_settings
+from .workflow import migrate_settings
 
 
 def is_krea_random(settings: dict[str, Any]) -> bool:
     if settings.get("model_profile") not in MODEL_PROFILE_IDS:
-        settings = migrate_settings(settings)
+        settings = migrate_settings({key: value for key, value in settings.items() if key != "krea_prompt_pool"})
     if settings.get("workbench", "random") != "random":
         return False
     return (settings.get("model_profile") == "krea2" or
             settings.get("model_profile") == "moss_image" and settings.get("prompt_source") == "krea_cards")
 
 
-def uses_frozen_prompt(regeneration: dict[str, Any] | None) -> bool:
-    return (regeneration or {}).get('mode') in {'replay', 'prompt_variant'}
-
-
-def prompt_source_issues(settings: dict[str, Any], pools: Any,
-                         regeneration: dict[str, Any] | None = None) -> list[dict[str, str]]:
-    if (uses_frozen_prompt(regeneration) or settings.get('workbench') == 'single'
-            or settings.get('model_profile') != 'krea2'):
-        return []
-    selection = settings.get('krea_prompt_pool') or {}
-    if selection.get('enabled'):
-        try:
-            if pools is None:
-                raise WorkflowError(EMPTY_POOL)
-            eligible_records(pools, selection)
-        except WorkflowError as error:
-            return [{'type': 'prompt_pool', 'label': 'Krea 2 提示词池', 'name': str(error)}]
-    return []
+def retired_pool_in_history(settings: dict[str, Any], selection: Any) -> bool:
+    """Frozen replay retains the old selection even when its execution settings are upgraded."""
+    if not is_krea_random(settings) or settings.get("model_profile") == "moss_image":
+        return False
+    cast = settings.get("krea_cast")
+    if isinstance(cast, dict) and cast.get("enabled"):
+        return False
+    pool = settings.get("krea_prompt_pool")
+    if isinstance(pool, dict):
+        return bool(pool.get("enabled"))
+    return isinstance(selection, dict) and isinstance(selection.get("krea_prompt_pool"), list)

@@ -107,7 +107,6 @@ DEFAULT_SETTINGS = {
         for section in PROMPT_SECTIONS
     },
     # Classic Krea 2 draws natural-language entries from its profile's prompt pool.
-    "krea_prompt_pool": {"enabled": False, "ids": [], "excluded_ids": []},
     "krea_cast": {
         "enabled": False, "people_count": 1, "outfit_mode": "pool",
         **{key: {"mode": "all", "ids": [], "excluded_ids": []}
@@ -870,7 +869,7 @@ def _krea_ids(ids: Any, *, path: str) -> list[str]:
     if not isinstance(ids, list):
         raise WorkflowError(f"{path} 必须是数组")
     if len(ids) > 50000:
-        raise WorkflowError("krea_prompt_pool 条目过多")
+        raise WorkflowError(f"{path} 条目过多")
     normalized: list[str] = []
     seen: set[str] = set()
     for index, item in enumerate(ids):
@@ -882,19 +881,7 @@ def _krea_ids(ids: Any, *, path: str) -> list[str]:
     return normalized
 
 
-def validate_krea_prompt_pool(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise WorkflowError("krea_prompt_pool 必须是对象")
-    unknown = set(value) - {"enabled", "ids", "excluded_ids", "draw"}
-    if unknown:
-        raise WorkflowError(f"未知 krea_prompt_pool 参数: {', '.join(sorted(unknown))}")
-    enabled = _boolean("krea_prompt_pool.enabled", value.get("enabled", False))
-    _validate_legacy_draw(value.get("draw"), path="krea_prompt_pool.draw")
-    return {
-        "enabled": enabled,
-        "ids": _krea_ids(value.get("ids", []), path="krea_prompt_pool.ids"),
-        "excluded_ids": _krea_ids(value.get("excluded_ids", []), path="krea_prompt_pool.excluded_ids"),
-    }
+RETIRED_KREA_POOL = "独立自然语言提示词池已停用，无法按旧候选重抽。请使用人物、服装或母题重新配置。"
 
 
 def validate_krea_cast(value: Any) -> dict[str, Any]:
@@ -960,6 +947,9 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         source = copy.deepcopy(overrides)
     else:
         raise WorkflowError("设置必须是对象")
+    old_pool = source.pop("krea_prompt_pool", {})
+    if not isinstance(old_pool, dict):
+        raise WorkflowError("旧提示词池配置必须是对象")
     allowed = set(DEFAULT_SETTINGS) | _LEGACY_SETTING_KEYS | MOSS_FIELDS
     unknown = set(source) - allowed
     if unknown:
@@ -992,6 +982,9 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         raise WorkflowError("generation_mode 必须是 txt2img 或 img2img")
     if workbench == "random" and generation_mode != "txt2img":
         raise WorkflowError("随机工作台仅支持文生图")
+    if (old_pool.get("enabled") and profile_id == "krea2" and workbench == "random"
+            and not (isinstance(source.get("krea_cast"), dict) and source["krea_cast"].get("enabled"))):
+        raise WorkflowError(RETIRED_KREA_POOL)
     result["workbench"] = workbench
     result["generation_mode"] = generation_mode
     raw_single = source.get("single", {})
@@ -1327,9 +1320,6 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
             "excluded_ids": list(dict.fromkeys(_text(f"{section} 排除条目", value) for value in excluded_ids)),
         }
     settings["pools"] = normalized_pools
-    settings["krea_prompt_pool"] = validate_krea_prompt_pool(
-        settings.get("krea_prompt_pool", DEFAULT_SETTINGS["krea_prompt_pool"])
-    )
     settings["krea_cast"] = validate_krea_cast(settings["krea_cast"])
     if settings["krea_cast"]["enabled"] and (settings["workbench"] != "random" or profile_id not in {"krea2", "moss_image"}):
         raise WorkflowError("人物、服装与母题抽选仅适用于 Krea 2 随机台或 MOSS 三卡")

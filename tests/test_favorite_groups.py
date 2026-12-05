@@ -60,15 +60,13 @@ class FavoriteNormalizationTests(unittest.TestCase):
 
     def test_legacy_source_sync_preserves_unknown_alias_and_favorite_identity(self):
         saved = {"id": "favorite_kept", "name": "favorite_kept", "title": "Legacy title",
-                 "nickname": "Legacy alias", "groupIds": ["private"], "text": "old"}
-        sync_source_fields(saved, {"id": "prompt_source", "title": "Current", "text": "new"}, prompt=True)
+                 "nickname": "Legacy alias", "groupIds": ["private"], "customContent": "old"}
+        sync_source_fields(saved, {"id": "custom:source", "title": "Current", "prompt": "new"})
         self.assertEqual(saved["id"], "favorite_kept")
         self.assertEqual(saved["name"], "favorite_kept")
         self.assertEqual(saved["title"], "Legacy title")
         self.assertEqual(saved["nickname"], "Legacy alias")
-        self.assertEqual(saved["source_item_id"], "prompt_source")
-        self.assertEqual(saved["text"], saved["customContent"])
-        self.assertEqual(saved["text"], "new")
+        self.assertEqual(saved["customContent"], "new")
         self.assertEqual(saved["groupIds"], ["private"])
 
     def test_legacy_groups_and_corrupt_hierarchy_are_repaired_without_data_loss(self):
@@ -462,18 +460,18 @@ class FavoriteTargetApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.app[CUSTOM_PROMPTS_KEY].list("pose")[0]["id"], source_id)
 
     async def test_krea_cancel_single_favorite_preserves_child_group(self):
-        prefix = "/api/favorites/prompt"
-        query = "?model_profile=krea2"
-        parent = await (await self.client.post(prefix + "/groups" + query, json={"name": "Parent"})).json()
-        leaf = await (await self.client.post(prefix + "/groups" + query,
-                                           json={"name": "Leaf", "parentId": parent["group"]["id"]})).json()
-        saved = await (await self.client.post(prefix + "/text" + query,
-                                            json={"title": "One", "text": "A quiet scene", "groupIds": [leaf["group"]["id"]]})).json()
-        response = await self.client.put(prefix + "/item" + query, json={"id": saved["item_id"], "favorite": False})
+        prefix = "/api/krea-motifs"
+        parent = await (await self.client.post(prefix + "/groups", json={"name": "Parent"})).json()
+        leaf = await (await self.client.post(prefix + "/groups", json={"name": "Leaf", "parentId": parent["id"]})).json()
+        saved = await (await self.client.post(prefix + "/favorite-text",
+                           json={"title": "One", "text": "A quiet scene", "group_ids": [leaf["id"]]})).json()
+        response = await self.client.patch(prefix + "/items/" + saved["id"], json={"favorite": False})
         result = await response.json()
         self.assertEqual(response.status, 200, result)
-        self.assertEqual(result["items"], [])
-        self.assertEqual({group["id"] for group in result["groups"]}, {group["id"] for group in saved["groups"]})
+        self.assertFalse(result["favorite"])
+        self.assertEqual(result["group_ids"], [leaf["id"]])
+        folders = await (await self.client.get(prefix + "/groups")).json()
+        self.assertIn(leaf, folders["groups"])
 
 
 class SlowComfy(FakeComfy):

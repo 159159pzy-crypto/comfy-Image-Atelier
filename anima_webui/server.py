@@ -7,7 +7,6 @@ import hmac
 import ipaddress
 import json
 import logging
-import secrets
 import os
 import sys
 import threading
@@ -52,18 +51,16 @@ from .lora_binding import validate_frozen_resources
 from .prompt_rules import PromptRuleStore
 from .prompt_editor_api import register_prompt_editor_routes
 from .prompt_assistant import generation_settings
-from . import krea_cast, krea_draw
+from . import krea_cast
 from .krea_motifs import KreaMotifStore
 from .krea_motif_api import register_krea_motif_routes
-from .draw import DrawSession
 from .draw_state import DrawStateStore
-from .prompt_pools import PromptPoolStore, parse_prompt_import_details, parse_prompt_records
 from .runner import BatchConflict, BatchManager
-from .regeneration import is_krea_random, prompt_source_issues
+from .regeneration import is_krea_random, retired_pool_in_history
 from .style_presets import StylePresetStore
 from .style_preset_covers import StylePresetCoverStore
 from .thumbnails import ThumbnailStore
-from .workflow import WorkflowError, WorkflowTemplates, normalize_lora_path, validate_krea_prompt_pool, validate_settings
+from .workflow import RETIRED_KREA_POOL, WorkflowError, WorkflowTemplates, normalize_lora_path, validate_settings
 from .model_profiles import (
     MODEL_PROFILE_IDS,
     model_profile_defaults,
@@ -127,7 +124,6 @@ STYLE_PRESET_COVERS_KEY: web.AppKey[Any] = web.AppKey("style_preset_covers", obj
 LORA_TRIGGER_OVERRIDES_KEY: web.AppKey[Any] = web.AppKey("lora_trigger_overrides", object)
 LORA_LIBRARY_KEY: web.AppKey[Any] = web.AppKey("lora_library", object)
 PROMPT_RULES_KEY: web.AppKey[Any] = web.AppKey("prompt_rules", object)
-PROMPT_POOLS_KEY: web.AppKey[Any] = web.AppKey("prompt_pools", object)
 KREA_MOTIFS_KEY = web.AppKey("krea_motifs", KreaMotifStore)
 INPUT_IMAGES_KEY: web.AppKey[Any] = web.AppKey("input_images", object)
 PROMPT_IMAGES_KEY: web.AppKey[Any] = web.AppKey("prompt_images", object)
@@ -394,10 +390,7 @@ def create_app(
     )
     favorite_extensions = FavoritesExtensionStore(storage / "favorite_extensions.json")
     favorites = FavoritesService(client, catalog, expression_store=favorite_extensions)
-    profile_favorites = {
-        "anima": favorites,
-        "krea2": FavoritesService(client, catalog, expression_store=favorite_extensions, model_profile="krea2"),
-    }
+    profile_favorites = {"anima": favorites}
     input_images = InputImageStore(storage / "input-images")
     prompt_images = PromptImageStore(storage / "prompt-images")
     prompt_rules = PromptRuleStore(
@@ -414,16 +407,15 @@ def create_app(
         style_presets_path or storage / "style_presets.json", prompt_rules
     )
     style_preset_covers = StylePresetCoverStore(storage / "style-preset-covers", style_presets)
-    prompt_pools = PromptPoolStore(storage / "prompt_pools.json")
     krea_motifs = KreaMotifStore(storage / "krea_motifs.json")
-    pool_lifecycle = PoolLifecycleService(storage, custom_prompts, prompt_pools, profile_favorites)
+    pool_lifecycle = PoolLifecycleService(storage, custom_prompts, profile_favorites)
     history_filters = HistoryFilterService(history, catalog, pool_lifecycle)
     # Deprecated argument retained for embedded callers. The legacy ownership
     # file is intentionally never opened, migrated, repaired, or overwritten.
     templates = WorkflowTemplates.load(root / "templates")
     startup_defaults = configure_resources(templates, resource_paths)
     manager = BatchManager(
-        templates, history, client, catalog, prompt_rules, prompt_pools, input_images, prompt_images
+        templates, history, client, catalog, prompt_rules, input_images, prompt_images
     )
     draw_store = DrawStateStore(storage / "pool_draw_state.json")
     manager.draw_store = draw_store
@@ -443,7 +435,6 @@ def create_app(
         *lora_library_store.load_warnings,
         *resource_usages.load_warnings,
         *prompt_rules.load_warnings,
-        *prompt_pools.load_warnings,
         *krea_motifs.load_warnings,
         *favorite_extensions.load_warnings,
     ]
@@ -470,7 +461,6 @@ def create_app(
     app[LORA_TRIGGER_OVERRIDES_KEY] = lora_trigger_overrides
     app[LORA_LIBRARY_KEY] = lora_library
     app[PROMPT_RULES_KEY] = prompt_rules
-    app[PROMPT_POOLS_KEY] = prompt_pools
     app[KREA_MOTIFS_KEY] = krea_motifs
     app[INPUT_IMAGES_KEY] = input_images
     app[PROMPT_IMAGES_KEY] = prompt_images
@@ -520,7 +510,7 @@ def create_app(
                 },
                 "storage_status": {
                     store.store_name: {**store.storage_status(), "path": str(store.path)}
-                    for store in (history, custom_prompts, style_presets, lora_trigger_overrides, lora_library_store, prompt_rules, prompt_pools, krea_motifs, favorite_extensions, resource_usages)
+                    for store in (history, custom_prompts, style_presets, lora_trigger_overrides, lora_library_store, prompt_rules, krea_motifs, favorite_extensions, resource_usages)
                 },
                 "warnings": startup_warnings,
             }
@@ -536,11 +526,7 @@ def create_app(
         except ValueError as error:
             raise WorkflowError(str(error)) from error
         if model_profile == "krea2":
-            # Krea 2 deliberately does not consume Anima's five taxonomy
-            # pools.  Returning their contents here would leak Anima entries
-            # into the profile namespace; callers should use
-            # /api/prompt-pools for Krea natural-language entries instead.
-            raise WorkflowError("Krea 2 使用独立自然语言提示词池")
+            raise WorkflowError("Krea 人物与服装请使用共享 Anima 目录")
         await pool_lifecycle.ensure_ready("anima" if model_profile == "moss_image" else model_profile)
         try:
             page = 1 if ids_only else int(params.get("page") or 1)
@@ -619,9 +605,13 @@ def create_app(
             profile = normalize_model_profile(request.query.get("model_profile", "anima"))
         except ValueError as error:
             raise WorkflowError(str(error)) from error
+        if request.match_info["section"] == "prompt":
+            raise web.HTTPNotFound()
         if profile == "moss_image":
-            profile = "krea2" if request.match_info["section"] == "prompt" else "anima"
-        service = profile_favorites[profile]
+            profile = "anima"
+        if profile != "anima":
+            raise WorkflowError("该分类使用 Anima 共享收藏")
+        service = favorites
         service._section(request.match_info["section"])
         return service
 
@@ -652,7 +642,7 @@ def create_app(
         return web.json_response(
             await pool_lifecycle.favorite(
                 service.model_profile, request.match_info["section"], "update_selection",
-                body.get("selection"), body.get("groupIds"), prompt_pools
+                body.get("selection"), body.get("groupIds")
             )
         )
 
@@ -678,8 +668,7 @@ def create_app(
         custom_group_id = str(body.get("customGroupId") or "").strip()
         if not custom_group_id:
             raise WorkflowError("customGroupId 不能为空")
-        source_groups = (prompt_pools.list_groups(service.model_profile)["groups"] if section == "prompt"
-                         else custom_prompts.list_groups(section)["groups"])
+        source_groups = custom_prompts.list_groups(section)["groups"]
         source_group = next(
             (
                 group
@@ -695,8 +684,7 @@ def create_app(
                 service.model_profile, section, "import_custom_group",
                 request.match_info["parent_id"],
                 source_group,
-                (prompt_pools.list_group_items(service.model_profile, custom_group_id) if section == "prompt"
-                 else custom_prompts.list(section, custom_group_id)),
+                custom_prompts.list(section, custom_group_id),
             ),
             status=201,
         )
@@ -1042,190 +1030,6 @@ def create_app(
              "code": "classification_managed_by_lora_manager"},
             status=410,
         )
-
-    async def _prompt_pool_response(params: dict[str, Any]) -> web.Response:
-        profile = prompt_pools._profile(params.get("model_profile", "krea2"))
-        selected = params.get("selected_ids", [])
-        if isinstance(selected, str):
-            selected = [value.strip() for value in selected.split(",") if value.strip()]
-        if not isinstance(selected, list):
-            raise WorkflowError("selected_ids 必须是数组")
-        selected_only = params.get("selected_only", False)
-        if isinstance(selected_only, str):
-            if selected_only.lower() not in {"true", "false", "1", "0"}:
-                raise WorkflowError("selected_only 必须是布尔值")
-            selected_only = selected_only.lower() in {"true", "1"}
-        if not isinstance(selected_only, bool):
-            raise WorkflowError("selected_only 必须是布尔值")
-        for key in ("q", "collection", "custom_group", "sort"):
-            if key in params and not isinstance(params[key], str):
-                raise WorkflowError(f"{key} 必须是字符串")
-        await pool_lifecycle.ensure_ready(profile)
-        saved = await profile_favorites[profile].get("prompt") if profile == "krea2" else {}
-        return web.json_response(prompt_pools.list(
-            profile, query=params.get("q", ""), page=params.get("page", 1), limit=params.get("limit", 48),
-            selected_ids=selected, selected_only=selected_only, collection=params.get("collection", ""),
-            custom_group=params.get("custom_group", ""), sort=params.get("sort", ""), favorites=saved,
-        ))
-
-    async def list_prompt_pool(request: web.Request) -> web.Response:
-        return await _prompt_pool_response(dict(request.query))
-
-    async def query_prompt_pool(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        if set(body) - {"model_profile", "q", "page", "limit", "selected_ids", "selected_only", "collection", "custom_group", "sort"}:
-            raise WorkflowError("提示词池查询包含未知字段")
-        return await _prompt_pool_response(body)
-
-    async def draw_candidates(request: web.Request, *, allow_empty: bool = False) -> list[dict]:
-        body = await _json_body(request)
-        if set(body) != {"krea_prompt_pool"}:
-            raise WorkflowError("抽选查询需要 krea_prompt_pool，且不能包含未知参数")
-        pool = validate_krea_prompt_pool(body["krea_prompt_pool"])
-        return krea_draw.eligible_records(prompt_pools, pool, allow_empty=allow_empty)
-
-    async def preview_pool_draw(request: web.Request) -> web.Response:
-        candidates = await draw_candidates(request)
-        session = DrawSession(session_seed=secrets.randbits(31), recent=draw_store.snapshot())
-        return web.json_response(krea_draw.preview(candidates, session=session))
-
-    async def pool_coverage(request: web.Request) -> web.Response:
-        candidates = await draw_candidates(request, allow_empty=True)
-        result = await history._call(krea_draw.coverage, history.connection, [item["id"] for item in candidates])
-        return web.json_response(result)
-
-    async def preview_prompt_pool_import(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        if set(body) - {"model_profile", "mode", "format", "content", "bundleName", "targetGroupIds"}:
-            raise WorkflowError("提示词池导入包含未知字段")
-        if "content" not in body:
-            raise WorkflowError("提示词池导入 content 不能为空")
-        file_format = body.get("format", "")
-        if not isinstance(file_format, str):
-            raise WorkflowError("提示词池导入 format 必须是字符串")
-        if "bundleName" in body:
-            return web.json_response(prompt_pools.preview_structured_import(
-                body.get("model_profile", "krea2"), body["content"], file_format,
-                bundle_name=body["bundleName"], target_group_ids=body.get("targetGroupIds"),
-                mode=body.get("mode", "append"),
-            ))
-        if "targetGroupIds" in body:
-            raise WorkflowError("结构化导入需要 bundleName")
-        return web.json_response(prompt_pools.preview_import(
-            body.get("model_profile", "krea2"), parse_prompt_import_details(body["content"], file_format),
-            mode=body.get("mode", "replace"),
-        ))
-
-    async def import_prompt_pool(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        if "rows" in body:
-            if set(body) - {"model_profile", "rows", "bundleName", "targetGroupIds", "mode"}:
-                raise WorkflowError("结构化导入不能混用 items/content/format 或未知字段")
-            return web.json_response(await pool_lifecycle.source(body.get("model_profile", "krea2"), "prompt", "commit_structured_import",
-                body.get("model_profile", "krea2"), body["rows"], bundle_name=body.get("bundleName"),
-                target_group_ids=body.get("targetGroupIds"), mode=body.get("mode", "append"),
-            ))
-        if set(body) - {"model_profile", "items", "content", "mode", "format"}:
-            raise WorkflowError("提示词池导入包含未知字段")
-        if "items" in body and "content" in body:
-            raise WorkflowError("提示词池导入不能同时包含 items 和 content")
-        file_format = body.get("format", "")
-        if not isinstance(file_format, str):
-            raise WorkflowError("提示词池导入 format 必须是字符串")
-        items = parse_prompt_records(body.get("items", body.get("content", [])), file_format)
-        return web.json_response(await pool_lifecycle.source(body.get("model_profile", "krea2"), "prompt", "import_items",
-            body.get("model_profile", "krea2"), items, mode=body.get("mode", "replace"),
-        ))
-
-    def _prompt_pool_item_fields(body: dict[str, Any], *, update: bool = False) -> dict[str, Any]:
-        allowed = {"model_profile", "text", "prompt", "title", "subtitle", "groupIds", "weight"}
-        if update:
-            allowed.add("id")
-        if set(body) - allowed:
-            raise WorkflowError("提示词池条目包含未知字段")
-        if ("text" in body) == ("prompt" in body):
-            raise WorkflowError("提示词池需要 text 或 prompt，且不能同时填写")
-        if update and "id" not in body:
-            raise WorkflowError("提示词池更新需要 id")
-        for key in ("title", "subtitle"):
-            if key in body and not isinstance(body[key], str):
-                raise WorkflowError(f"{key} 必须是字符串")
-        if "groupIds" in body and not isinstance(body["groupIds"], list):
-            raise WorkflowError("groupIds 必须是数组")
-        fields = {"title": body.get("title"), "subtitle": body.get("subtitle"), "group_ids": body.get("groupIds")}
-        if "weight" in body:
-            fields["weight"] = body["weight"]
-        return fields
-
-    async def create_prompt_pool_item(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        fields = _prompt_pool_item_fields(body)
-        item = await pool_lifecycle.source(body.get("model_profile", "krea2"), "prompt", "create_item",
-                                           body.get("model_profile", "krea2"), body.get("text", body.get("prompt")), **fields)
-        return web.json_response(item, status=201)
-
-    async def ensure_prompt_pool_item(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        fields = _prompt_pool_item_fields(body)
-        return web.json_response(await pool_lifecycle.source(body.get("model_profile", "krea2"), "prompt", "ensure_item",
-            body.get("model_profile", "krea2"), body.get("text", body.get("prompt")), **fields,
-        ))
-
-    async def ensure_prompt_pool_items(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        if set(body) - {"model_profile", "items"} or "items" not in body:
-            raise WorkflowError("批量入池需要 items，且不能包含未知字段")
-        return web.json_response(await pool_lifecycle.source(body.get("model_profile", "krea2"), "prompt", "ensure_items",
-                                                            body.get("model_profile", "krea2"), body["items"]))
-
-    async def update_prompt_pool_item(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        fields = _prompt_pool_item_fields(body, update=True)
-        return web.json_response(await pool_lifecycle.source(body.get("model_profile", "krea2"), "prompt", "update_item",
-            body.get("model_profile", "krea2"), body["id"], body.get("text", body.get("prompt")), **fields,
-        ))
-
-    async def delete_prompt_pool_items(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        if set(body) - {"model_profile", "ids"} or "ids" not in body:
-            raise WorkflowError("提示词池删除需要 ids，且不能包含未知字段")
-        return web.json_response(await pool_lifecycle.source(body.get("model_profile", "krea2"), "prompt", "delete_items",
-                                                            body.get("model_profile", "krea2"), body["ids"]))
-
-    async def delete_prompt_pool_item(request: web.Request) -> web.Response:
-        profile = request.query.get("model_profile", "krea2")
-        return web.json_response(await pool_lifecycle.source(profile, "prompt", "delete_item", profile, request.query.get("id")))
-
-    async def list_prompt_pool_groups(request: web.Request) -> web.Response:
-        profile = prompt_pools._profile(request.query.get("model_profile", "krea2"))
-        await pool_lifecycle.ensure_ready(profile)
-        return web.json_response(prompt_pools.list_groups(profile))
-
-    async def create_prompt_pool_group(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        if set(body) - {"model_profile", "name", "parentId"}:
-            raise WorkflowError("自定义分组包含未知字段")
-        return web.json_response(await pool_lifecycle.source(body.get("model_profile", request.query.get("model_profile", "krea2")), "prompt", "create_group",
-            body.get("model_profile", request.query.get("model_profile", "krea2")), body,
-        ), status=201)
-
-    async def update_prompt_pool_group(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        if set(body) - {"model_profile", "name", "parentId"}:
-            raise WorkflowError("自定义分组包含未知字段")
-        return web.json_response(await pool_lifecycle.source(body.get("model_profile", request.query.get("model_profile", "krea2")), "prompt", "update_group",
-            body.get("model_profile", request.query.get("model_profile", "krea2")), request.match_info["group_id"], body,
-        ))
-
-    async def delete_prompt_pool_group(request: web.Request) -> web.Response:
-        return web.json_response(await pool_lifecycle.source(request.query.get("model_profile", "krea2"), "prompt", "delete_group",
-            request.query.get("model_profile", "krea2"), request.match_info["group_id"], request.query.get("deleteMode", "keep"),
-        ))
-
-    async def prompt_pool_template(request: web.Request) -> web.Response:
-        filename, content_type, body = prompt_pools.template(request.match_info["format"])
-        return web.Response(body=body, content_type=content_type,
-                            headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
     def preset_public(item: dict[str, Any]) -> dict[str, Any]:
         return {**item, "cover_url": style_preset_covers.url(item.get("cover_id"))}
@@ -1868,6 +1672,8 @@ def create_app(
 
     async def _regeneration_context(record: dict[str, Any], *, check_live_pools: bool = True) -> dict[str, Any]:
         settings = dict(record.get("settings") or {})
+        retired_pool = retired_pool_in_history(settings, record.get("resolved_selection"))
+        settings.pop("krea_prompt_pool", None)
         positive = ""
         for candidate in (record.get("positive_prompt"), record.get("resolved_prompt")):
             text = str(candidate or "")
@@ -1892,6 +1698,9 @@ def create_app(
         selected = record.get("resolved_selection") or {}
         if not isinstance(selected, dict):
             selected = {}
+        if retired_pool and "krea_prompt_pool" not in selected:
+            # Some old records kept the source setting but no selected item details.
+            selected = {**selected, "krea_prompt_pool": []}
         cast_enabled = bool((settings.get("krea_cast") or {}).get("enabled"))
         allows_redraw = (check_live_pools and not krea_random
                          and (settings.get("model_profile") != "moss_image" or settings.get("workbench") != "single"))
@@ -1938,8 +1747,8 @@ def create_app(
                 manager.prepare_cast_sources(resource_resolution["effective_settings"])
             except WorkflowError as error:
                 resource_issues = [*resource_issues, {"type": "krea_cast", "label": "三池配置", "name": str(error)}]
-        elif check_live_pools:
-            resource_issues = [*resource_issues, *prompt_source_issues(settings, manager.prompt_pools)]
+        elif check_live_pools and retired_pool:
+            resource_issues = [*resource_issues, {"type": "retired_prompt_pool", "label": "旧提示词池", "name": RETIRED_KREA_POOL}]
         for section in (SECTIONS if allows_redraw else ()):
             random_enabled = bool(settings.get(f"random_{section}"))
             actual = selected.get(section) if isinstance(selected.get(section), list) else []
@@ -2307,23 +2116,6 @@ def create_app(
     app.router.add_delete("/api/resource-usages", resource_usage)
     app.router.add_get("/api/resource-ownership", resource_ownership)
     app.router.add_put("/api/resource-ownership", update_resource_ownership)
-    app.router.add_get("/api/prompt-pools", list_prompt_pool)
-    app.router.add_post("/api/prompt-pools/query", query_prompt_pool)
-    app.router.add_post("/api/prompt-pools/preview-draw", preview_pool_draw)
-    app.router.add_post("/api/prompt-pools/coverage", pool_coverage)
-    app.router.add_get("/api/prompt-pools/groups", list_prompt_pool_groups)
-    app.router.add_post("/api/prompt-pools/groups", create_prompt_pool_group)
-    app.router.add_put("/api/prompt-pools/groups/{group_id}", update_prompt_pool_group)
-    app.router.add_delete("/api/prompt-pools/groups/{group_id}", delete_prompt_pool_group)
-    app.router.add_get("/api/prompt-pools/templates/{format}", prompt_pool_template)
-    app.router.add_post("/api/prompt-pools/import/preview", preview_prompt_pool_import)
-    app.router.add_post("/api/prompt-pools/import", import_prompt_pool)
-    app.router.add_post("/api/prompt-pools/items", create_prompt_pool_item)
-    app.router.add_post("/api/prompt-pools/items/ensure", ensure_prompt_pool_item)
-    app.router.add_post("/api/prompt-pools/items/ensure-many", ensure_prompt_pool_items)
-    app.router.add_put("/api/prompt-pools/items", update_prompt_pool_item)
-    app.router.add_post("/api/prompt-pools/items/delete", delete_prompt_pool_items)
-    app.router.add_delete("/api/prompt-pools/items", delete_prompt_pool_item)
     app.router.add_get("/api/style-presets", list_style_presets)
     app.router.add_post("/api/style-presets", create_style_preset)
     app.router.add_post("/api/style-presets/batch", batch_style_presets)

@@ -31,10 +31,16 @@ def register_krea_motif_routes(
         await store.delete_item(request.match_info["id"])
         return web.json_response({"deleted": True})
 
+    async def favorite_text(request: web.Request) -> web.Response:
+        return web.json_response(await store.favorite_text(await read_json(request)))
+
     async def save_group(request: web.Request) -> web.Response:
         group_id = request.match_info.get("id")
         group = await store.save_group(await read_json(request), group_id)
         return web.json_response(group, status=200 if group_id else 201)
+
+    async def groups(request: web.Request) -> web.Response:
+        return web.json_response({"groups": store.groups()})
 
     async def delete_group(request: web.Request) -> web.Response:
         removed = await store.delete_group(request.match_info["id"])
@@ -61,8 +67,10 @@ def register_krea_motif_routes(
         web.get(prefix, library),
         web.get(prefix + "/covers/{filename}", cover),
         web.post(prefix + "/items", save_item),
+        web.post(prefix + "/favorite-text", favorite_text),
         web.patch(prefix + "/items/{id}", save_item),
         web.delete(prefix + "/items/{id}", delete_item),
+        web.get(prefix + "/groups", groups),
         web.post(prefix + "/groups", save_group),
         web.patch(prefix + "/groups/{id}", save_group),
         web.delete(prefix + "/groups/{id}", delete_group),

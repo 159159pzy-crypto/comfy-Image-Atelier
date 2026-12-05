@@ -11,15 +11,16 @@ from anima_webui.comfy import ComfyError
 from test_pool_lifecycle import make_world, save
 
 
-@pytest.mark.parametrize("profile,section", [("anima", "pose"), ("krea2", "prompt")])
+@pytest.mark.parametrize("section", ["pose", "expression"])
 @pytest.mark.parametrize("change_target", [False, True], ids=["unrelated-favorite", "target-favorite"])
-def test_prepared_transaction_preserves_external_favorite_edit(tmp_path, profile, section, change_target):
+def test_prepared_transaction_preserves_external_favorite_edit(tmp_path, section, change_target):
+    profile = "anima"
     async def run():
         world = make_world(tmp_path)
         target = await save(world, profile, section)
         unrelated = await save(world, profile, section, title="Unrelated", text="other text")
-        source = world.prompts if profile == "krea2" else world.custom
-        source_id = target["source_item_id"] if profile == "krea2" else target["item_id"]
+        source = world.custom
+        source_id = target["item_id"]
         changed_favorite_id = (target if change_target else unrelated)["item_id"]
         source_before = source.path.read_bytes()
         original_save_journal = world.lifecycle._save_journal
@@ -32,7 +33,7 @@ def test_prepared_transaction_preserves_external_favorite_edit(tmp_path, profile
                 return
             injected = True
             assert world.lifecycle._journal(profile).exists()
-            if profile == "anima":
+            if section == "pose":
                 records = world.comfy.favorites_data[section]["items"]
                 next(item for item in records if item["id"] == changed_favorite_id)["nickname"] = "External alias"
             else:
@@ -47,15 +48,12 @@ def test_prepared_transaction_preserves_external_favorite_edit(tmp_path, profile
             world.lifecycle, "_write_favorites", wraps=world.lifecycle._write_favorites
         ) as favorite_write:
             with pytest.raises(PoolLifecycleError) as failure:
-                if profile == "anima":
-                    await world.lifecycle.source(profile, section, "update", source_id, {"prompt": "rejected new text"})
-                else:
-                    await world.lifecycle.source(profile, section, "update_item", profile, source_id, "rejected new text")
+                await world.lifecycle.source(profile, section, "update", source_id, {"prompt": "rejected new text"})
             assert injected
             favorite_write.assert_not_called()
 
         assert source.path.read_bytes() == source_before
-        records = (world.comfy.favorites_data[section]["items"] if profile == "anima" else
+        records = (world.comfy.favorites_data[section]["items"] if section == "pose" else
                    json.loads(world.extension.path.read_text(encoding="utf-8"))["profiles"][profile][section]["items"])
         by_id = {item["id"]: item for item in records}
         assert len(by_id) == 2
@@ -69,10 +67,7 @@ def test_prepared_transaction_preserves_external_favorite_edit(tmp_path, profile
         if change_target:
             assert failure.value.payload["code"] == "favorite_sync_recovery_required"
             with pytest.raises(PoolLifecycleError) as retry:
-                if profile == "anima":
-                    await world.lifecycle.source(profile, section, "delete", source_id)
-                else:
-                    await world.lifecycle.source(profile, section, "delete_item", profile, source_id)
+                await world.lifecycle.source(profile, section, "delete", source_id)
             assert retry.value.payload["recovery_required"] is True
             assert source.path.read_bytes() == source_before
             assert world.lifecycle._journal(profile).exists()

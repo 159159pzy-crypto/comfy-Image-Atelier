@@ -255,11 +255,11 @@ function singleWorkbenchBuild() {
     '</div><div id="singleRestoredTriggers" hidden>' +
     ["primary", "secondary"].map(name => '<label class="field"><span>历史' + (name === "primary" ? "主" : "副") + '管线 LoRA 触发词</span><textarea id="singleRestored-' + name + '" rows="2"></textarea></label>').join("") +
     '<button id="singleUseCurrentTriggers" class="button ghost compact" type="button">改用当前 LoRA 触发词</button></div>' +
-    '<div class="single-prompt-tools"><div class="single-prompt-action-group" role="group" aria-label="共享收藏操作">' +
-    '<label id="mossFavoriteField" class="single-favorite-source" hidden><span>共享收藏来源</span><select id="mossFavoriteSource"><option value="krea2">Krea 自然语言正文</option><option value="anima">Anima 分类标签</option></select></label>' +
-    '<button id="singleFavoriteOpen" type="button" class="button ghost compact">♡ 共享收藏</button><button id="singleFavoriteSave" type="button" class="button ghost compact">收藏提示词</button></div>' +
+    '<div class="single-prompt-tools"><div class="single-prompt-action-group" role="group" aria-label="提示词池与收藏">' +
+    '<label id="mossFavoriteField" class="single-favorite-source" hidden><span>收藏目标词库</span><select id="mossFavoriteSource"><option value="motif">母题</option><option value="anima">Anima 分类标签</option></select></label>' +
+    '<button id="singleFavoriteOpen" type="button" class="button ghost compact">提示词池</button><button id="singleFavoriteSave" type="button" class="button ghost compact">收藏提示词</button></div>' +
     '<div class="single-prompt-action-group" role="group" aria-label="提示词规范"><button id="singleNormalize" type="button" class="button ghost compact">规范当前提示词框</button><button id="singleManagePromptRules" type="button" class="button ghost compact">管理规范与替换</button><button id="singleUndoNormalization" type="button" class="button ghost compact" hidden>撤销上次规范</button></div></div><p id="singleNormalizationStatus" class="field-hint" role="status"></p>' +
-    sharedFavoritesPanelMarkup("single") + '</section>' +
+    '</section>' +
     '<div id="singleParameterTabs" role="tablist" aria-label="参数分类"><span id="singleTabIndicator" aria-hidden="true"></span>' +
     [["common","常用参数"],["prompt","提示词处理"],["repair","放大修复"],["more","风格预设"]].map(([id,label]) => '<button id="singleCategory_' + id + '" type="button" role="tab" data-single-category="' + id + '" aria-selected="' + (id === "common") + '" tabindex="' + (id === "common" ? 0 : -1) + '">' + label + '</button>').join("") + '</div>' +
     '<section id="singleSeedSection" hidden><div id="singleSeedControls"><label class="field"><span>图像种子</span><div class="shared-seed-controls"><input id="singleSampleSeed" aria-label="图像种子" type="number" min="0" max="1125899906842624" step="1" value="0"><select id="singleSeedMode" aria-label="种子方式"><option value="fixed">固定种子</option><option value="random">每次随机</option></select><button id="singleRollSeed" type="button" class="button ghost compact">换一个</button></div><small id="sampleSeedHint" class="field-hint">固定图像种子不会固定词池抽取。</small></label></div></section>';
@@ -282,7 +282,7 @@ function singleWorkbenchRead(settings) {
   const result = { ...settings, workbench: "single", generation_mode: singleWorkbenchState.generationMode, count: 1, single: singleWorkbenchClone(single), negative_prompt: document.getElementById("singleNegative").value,
     ...singleWorkbenchResourceValues({ ...settings, single, ...singleWorkbenchState.resourceValues,
       ...Object.fromEntries(["clip_name", "vae_name"].filter(key => typeof ui !== "undefined" && ui[key]).map(key => [key, ui[key].value])) }),
-    extra_prompt: "", quality_prompt: "", manual_artist: "", krea_prompt_pool: { ...settings.krea_prompt_pool, enabled: false, ids: [] } };
+    extra_prompt: "", quality_prompt: "", manual_artist: "" };
   delete result.krea_cast;
   if (typeof readRandomDualControls === "function") Object.assign(result.single.dual, readRandomDualControls());
   if (typeof sharedParameterState !== "undefined" && settings.upscalers?.latent) Object.assign(result.single.latent, { upscale_method: settings.upscalers.latent.upscale_method, model_format: settings.upscalers.latent.model_format, half_precision: settings.upscalers.latent.half_precision });
@@ -301,6 +301,7 @@ function singleWorkbenchResourceValues(settings) {
 }
 function singleWorkbenchApply(raw, { preservePromptProcessing = false } = {}) {
   if (!singleWorkbenchState.ready) return;
+  if (!preservePromptProcessing && typeof SinglePoolText !== "undefined") SinglePoolText.reset();
   if (raw.workbench === "single") {
     singleWorkbenchCancelInput({ render: false });
     singleWorkbenchState.mode = "single";
@@ -316,6 +317,9 @@ function singleWorkbenchApply(raw, { preservePromptProcessing = false } = {}) {
     singleWorkbenchState.generationMode = raw.generation_mode === "img2img" ? "img2img" : "txt2img";
     document.querySelectorAll("[data-single-path]").forEach(element => { const value = singleWorkbenchPath(singleWorkbenchState.single, element.dataset.singlePath); if (element.type === "checkbox") element.checked = Boolean(value); else if (element.tagName === "SELECT") ensureSelectValue(element, String(value ?? "")); else element.value = value ?? ""; });
     document.getElementById("singleNegative").value = raw.negative_prompt || "";
+    if (preservePromptProcessing && typeof SinglePoolText !== "undefined") {
+      document.querySelectorAll("[data-single-prompt]").forEach(SinglePoolText.changed);
+    }
     singleWorkbenchRenderRestoredTriggers();
     singleWorkbenchState.resourceValues = singleWorkbenchResourceValues({ ...full, ...raw });
     singleWorkbenchRenderProcessed();
@@ -327,9 +331,10 @@ function singleWorkbenchApply(raw, { preservePromptProcessing = false } = {}) {
 function singleWorkbenchCapture() {
   const settings = readSettings();
   return { settings: singleWorkbenchClone(settings), profileDrafts: singleWorkbenchClone(profileDrafts), seedMode: document.getElementById("singleSeedMode").value, seed: document.getElementById("singleSampleSeed").value, promptSeed: singleWorkbenchState.promptSeed, samplingModes: typeof sharedSamplingDrafts === "function" ? sharedSamplingDrafts() : {},
+    ...(settings.workbench === "single" && typeof SinglePoolText !== "undefined" ? { poolText: SinglePoolText.snapshot() } : {}),
     ...(settings.workbench === "single" && Object.keys(singleWorkbenchState.manualPromptPreviews).length
       ? { manualPromptPreviews: singleWorkbenchClone(singleWorkbenchState.manualPromptPreviews), manualUndoField: singleWorkbenchState.manualUndoField } : {}),
-    ...(settings.model_profile === "moss_image" && settings.workbench === "single" ? { favoriteSource: document.getElementById("mossFavoriteSource")?.value || "krea2" } : {}) };
+    ...(settings.model_profile === "moss_image" && settings.workbench === "single" ? { favoriteSource: document.getElementById("mossFavoriteSource")?.value || "motif" } : {}) };
 }
 function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
   const drafts = {};
@@ -344,7 +349,6 @@ function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
     restored.base_denoise = stored.base_denoise ?? 1;
     restored.krea_variance = typeof sharedKreaFromSettings === "function" ? sharedKreaFromSettings({ ...stored, workbench: "random", model_profile: profile }) : { enabled: profile === "krea2", ...(stored.krea_variance || {}) };
     restored.lora_managed_triggers = singleWorkbenchClone(stored.managedTriggers || []);
-    restored.krea_prompt_pool = { enabled: Boolean(stored.kreaPromptPoolEnabled), excluded_ids: singleWorkbenchClone(stored.kreaPromptPoolExcluded || []), ids: singleWorkbenchClone(stored.kreaPromptPoolSelection || []) };
     for (const section of SECTIONS) { restored[`random_${section}`] = stored.modes?.[section] === "pool"; restored[`fixed_${section}`] = stored.modes?.[section] === "fixed" ? stored.fixed?.[section] || "" : ""; restored[`random_${section}_count`] = Number(stored.counts?.[section] || 1); }
     drafts[profile] = { settings: restored, profileDrafts: singleWorkbenchClone(legacyProfiles), seedMode: "random", seed: "0", promptSeed: "0" };
   }
@@ -367,6 +371,7 @@ function singleWorkbenchPersist() {
 function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, settings = null, poolDraft = null } = {}) {
   if (!singleWorkbenchState.ready) return;
   if (singleWorkbenchState.initializing && save) return false;
+  if (globalThis.SinglePoolUI?.active()) SinglePoolUI.close();
   if (save) singleWorkbenchPersist();
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
   const state = singleWorkbenchState;
@@ -379,7 +384,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   if (document.getElementById("singleCancelPrompt")) document.getElementById("singleCancelPrompt").hidden = true;
   state.promptTarget = null;
   const target = state.drafts[mode]?.[profile];
-  if (profile === "moss_image" && mode === "single" && document.getElementById("mossFavoriteSource")) document.getElementById("mossFavoriteSource").value = target?.favoriteSource === "anima" ? "anima" : "krea2";
+  if (profile === "moss_image" && mode === "single" && document.getElementById("mossFavoriteSource")) document.getElementById("mossFavoriteSource").value = target?.favoriteSource === "anima" ? "anima" : "motif";
   state.mode = mode;
   state.restoring = true;
   profileDrafts = singleWorkbenchClone(target?.profileDrafts || {});
@@ -388,6 +393,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
     promptPreviews: !settings && mode === "random" ? target?.profileDrafts?.[profile]?.promptPreviews : null,
   });
   if (!settings && mode === "single" && target?.manualPromptPreviews) singleWorkbenchRestoreManualSources(target);
+  if (!settings && mode === "single" && typeof SinglePoolText !== "undefined") SinglePoolText.restore(target?.poolText);
   // Inactive fixed text is deliberately omitted from generation settings. Keep
   // the complete editor state when restoring a draft or importing history.
   const preservedPools = poolDraft || (!settings ? target?.profileDrafts?.[profile] : null);
@@ -398,12 +404,9 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
       }
     }
     if (preservedPools.krea_cast && ["krea2", "moss_image"].includes(profile)) draft.krea_cast = kreaCastSettings(preservedPools.krea_cast);
-    if (preservedPools.kreaPromptPoolEnabled !== undefined) ui.krea_prompt_pool_enabled.checked = Boolean(preservedPools.kreaPromptPoolEnabled);
-    if (preservedPools.kreaPromptPoolExcluded !== undefined) kreaPromptPoolExcluded = singleWorkbenchClone(preservedPools.kreaPromptPoolExcluded);
-    if (preservedPools.kreaPromptPoolSelection !== undefined) kreaPromptPoolSelection = singleWorkbenchClone(preservedPools.kreaPromptPoolSelection);
     if (!settings && preservedPools.promptPreviews) restorePromptPreviews(preservedPools.promptPreviews);
     renderDimensions();
-    renderKreaPromptPool();
+    renderRandomPoolControls();
     updatePoolOverview();
   }
   document.getElementById("singleSeedMode").value = target?.seedMode || (target ? "random" : "fixed");
@@ -413,8 +416,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   state.restoring = false;
   singleWorkbenchRenderMode({ animate: animateMode });
   singleWorkbenchPersist();
-  if (mode === "single") void singleWorkbenchLoadFavorites();
-  else if (typeof historyDirty !== "undefined" && historyDirty) void loadHistory(historyPage);
+  if (mode !== "single" && typeof historyDirty !== "undefined" && historyDirty) void loadHistory(historyPage);
   // applySettings refreshes a changed model profile; same-profile workbench
   // changes reuse its inventory. Startup performs its own initial refresh.
 }
@@ -525,15 +527,6 @@ async function singleWorkbenchPollPrompt(id) {
 
 
 
-function singleWorkbenchInsert(text) {
-  const target = singleWorkbenchState.promptTarget || document.getElementById("single_positive_prompt");
-  const start = target.selectionStart ?? target.value.length, end = target.selectionEnd ?? start;
-  const before = target.value.slice(0, start), after = target.value.slice(end);
-  const prefix = before && !/[\s,，]$/.test(before) ? ", " : "";
-  const suffix = after && !/^[\s,，]/.test(after) ? ", " : "";
-  target.setRangeText(`${prefix}${text}${suffix}`, start, end, "end"); target.focus();
-  target.dispatchEvent(new Event("input", { bubbles: true }));
-}
 function singleWorkbenchForgetManualSource(id) {
   delete singleWorkbenchState.manualPromptPreviews[id];
   if (singleWorkbenchState.manualUndoField === id) {
@@ -583,14 +576,6 @@ async function singleWorkbenchNormalizePrompt() {
     toast(error.message);
   }
 }
-async function singleWorkbenchLoadFavorites() {
-  if (typeof sharedFavoritesLoad === "function") return sharedFavoritesLoad();
-}
-function singleWorkbenchRenderFavorites() {
-  if (typeof sharedFavoritesRender === "function") sharedFavoritesRender();
-}
-
-
 function singleWorkbenchResources() {
   if (typeof sharedParameterResources === "function") sharedParameterResources();
   if (!singleWorkbenchState.ready) return;
@@ -654,18 +639,10 @@ async function singleWorkbenchRestoreHistory(record) {
     if (storedPools?.[key] !== undefined) poolDraft[key] = singleWorkbenchClone(storedPools[key]);
   }
   if (["krea2", "moss_image"].includes(profile) && (storedPools?.krea_cast || current.krea_cast)) poolDraft.krea_cast = singleWorkbenchClone(storedPools?.krea_cast || current.krea_cast);
-  poolDraft.kreaPromptPoolEnabled = Boolean(storedPools?.kreaPromptPoolEnabled ?? current.krea_prompt_pool?.enabled);
-  poolDraft.kreaPromptPoolExcluded = singleWorkbenchClone(storedPools?.kreaPromptPoolExcluded ?? current.krea_prompt_pool?.excluded_ids ?? []);
-  poolDraft.kreaPromptPoolSelection = singleWorkbenchClone(storedPools?.kreaPromptPoolSelection ?? current.krea_prompt_pool?.ids ?? []);
   const settings = { ...singleWorkbenchClone(record.settings || {}),
     count: mode === "single" ? 1 : current.count ?? fallback.count,
     ...(poolDraft.krea_cast ? { krea_cast: singleWorkbenchClone(poolDraft.krea_cast) } : {}),
     pools: singleWorkbenchClone(poolDraft.pools),
-    krea_prompt_pool: {
-      enabled: poolDraft.kreaPromptPoolEnabled,
-      ids: singleWorkbenchClone(poolDraft.kreaPromptPoolSelection),
-      excluded_ids: singleWorkbenchClone(poolDraft.kreaPromptPoolExcluded),
-    },
   };
   for (const section of SECTIONS) {
     settings[`random_${section}`] = poolDraft.modes[section] === "pool";
@@ -892,6 +869,7 @@ async function initializeSingleWorkbench({ legacyRestored = false } = {}) {
     state.switchObserver.observe(document.getElementById("workbenchSwitch"));
   }
   document.querySelectorAll("[data-single-prompt]").forEach(element => {
+    if (typeof SinglePoolText !== "undefined") SinglePoolText.bind(element);
     element.addEventListener("focus", () => state.promptTarget = element);
     element.addEventListener("input", () => {
       singleWorkbenchForgetManualSource(element.id);

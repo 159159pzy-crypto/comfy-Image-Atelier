@@ -41,7 +41,7 @@ function setup({ prefix = '', positive = 'portrait', suffix = '', managed = [], 
     loraSearch: { value: '' }, loraCatalogEmpty: {}, loraCatalogMeta: {},
     loraCatalog: { children: [], replaceChildren(...children) { this.children = children; } },
     model_profile: { value: 'anima' }, model_name: { value: 'base' }, base_mode: { value: 'normal' },
-    sampler_name: { value: 'euler' }, scheduler: { value: 'simple' }, krea_prompt_pool_enabled: {}, draftStatus: {},
+    sampler_name: { value: 'euler' }, scheduler: { value: 'simple' }, draftStatus: {},
   };
   const config = { model_profile: 'anima', model_name: 'base', base_mode: 'normal', loras: [], single: {} };
   ctx = vm.createContext({
@@ -63,7 +63,7 @@ function setup({ prefix = '', positive = 'portrait', suffix = '', managed = [], 
     escapeHtml: String, loraPresentation: item => ({ label: item.filename, basename: item.filename, path: item.filename, folder: '' }),
     schedulePersist() {}, renderLoras() {}, invalidatePromptNormalization() {}, clearNormalizationUndo() {},
     normalizeSettings: settings => ({ ...plain(config), upscalers: {}, pipeline_version: settings.pipeline_version ?? 2, ...plain(settings) }), normalizeUpscalers: value => value || {},
-    setUpscalerControls() {}, renderDimensions() {}, renderKreaPromptPool() {}, updatePeopleTotal() {}, updatePoolOverview() {}, updateRepairControls() {},
+    setUpscalerControls() {}, renderDimensions() {}, renderRandomPoolControls() {}, updatePeopleTotal() {}, updatePoolOverview() {}, updateRepairControls() {},
     ensureSelectValue(element, value) { element.value = value; },
     formatSavedTime: () => 'now', localStorage: { setItem: (key, value) => saved.set(key, value) },
   });

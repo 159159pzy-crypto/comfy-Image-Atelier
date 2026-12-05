@@ -378,7 +378,7 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         await page.locator("#singleWorkbenchTab").click()
         card = page.locator(".single-prompt-section")
         field_ids = ["single_positive_prompt", "singleNegative", "single_prefix", "single_suffix"]
-        source = page.get_by_label("共享收藏来源")
+        source = page.get_by_label("收藏目标词库")
         await source.select_option("anima")
         if await page.locator("#themeToggle").get_attribute("aria-pressed") == "false":
             await page.locator("#themeToggle").click()
@@ -396,8 +396,8 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
                     self.assertLess(first["y"] + first["height"], second["y"])
                 self.assertLessEqual(await page.evaluate("document.documentElement.scrollWidth"), width)
             self.assertGreater((await source.bounding_box())["y"], suffix["y"] + suffix["height"])
-            group = card.get_by_role("group", name="共享收藏操作")
-            await self.expect(group.get_by_label("共享收藏来源")).to_have_count(1)
+            group = card.get_by_role("group", name="提示词池与收藏")
+            await self.expect(group.get_by_label("收藏目标词库")).to_have_count(1)
             await self.expect(group.locator("#singleFavoriteOpen")).to_be_visible()
             await self.expect(group.locator("#singleFavoriteSave")).to_be_visible()
             await page.locator("#single_positive_prompt").focus()
@@ -410,24 +410,59 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         await self.switch_profile("anima")
         await self.expect(source).to_be_hidden()
 
+    @_fixture.empty_motif_fixture
     async def test_single_favorites_write_through_to_the_selected_library(self):
-        await self.switch_profile("moss_image")
         page = self.page
+        prose = "A lighthouse on a hill.\nThe sea glows."
+        group = await self.context.request.post(self.origin + "/api/krea-motifs/groups", data={"name": "Coast"})
+        self.assertTrue(group.ok, await group.text())
+        group_id = (await group.json())["id"]
+        response = await self.context.request.post(self.origin + "/api/krea-motifs/items", data={
+            "title": "Original lighthouse", "text": prose, "author": "Artist", "group_ids": [group_id], "weight": 7,
+        })
+        self.assertTrue(response.ok, await response.text())
+        original = await response.json()
+
         await page.locator("#singleWorkbenchTab").click()
-        await self.expect(page.locator("#mossFavoriteSource")).to_have_value("krea2")
-        for source, section, text in [("krea2", "prompt", "A lighthouse on a hill"),
-                                      ("anima", "pose", "seated, reading")]:
-            await page.locator("#mossFavoriteSource").select_option(source)
-            await page.locator("#single_positive_prompt").fill(text)
+        body = page.locator("#single_positive_prompt")
+        for profile, source, content, title in [
+            ("krea2", "motif", "A new scene.", "New Krea motif"),
+            ("moss_image", "motif", prose, "Another title"),
+            ("moss_image", "anima", "seated, reading", "Anima pose"),
+        ]:
+            await self.switch_profile(profile)
+            if profile == "moss_image":
+                if source == "motif":
+                    await self.expect(page.locator("#mossFavoriteSource")).to_have_value("motif")
+                await page.locator("#mossFavoriteSource").select_option(source)
+            text = f"Before {content} after" if content == prose else content
+            await body.fill(text)
+            if content == prose:
+                await body.evaluate("(field, length) => field.setSelectionRange(7, 7 + length)", len(prose))
             await page.locator("#singleFavoriteSave").click()
-            await self.expect(page.locator("#sharedFavoriteDialog")).to_be_visible()
+            await self.expect(page.locator("#sharedFavoriteText")).to_have_value(content)
             if source == "anima":
-                await page.locator("#sharedFavoriteSection").select_option(section)
-            await page.locator("#sharedFavoriteName").fill("MOSS fixture")
-            async with page.expect_response(lambda r: r.request.method == "POST" and
-                                            f"/api/favorites/{section}/text?model_profile={source}" in r.url) as pending:
+                await page.locator("#sharedFavoriteSection").select_option("pose")
+            await page.locator("#sharedFavoriteName").fill(title)
+            endpoint = ("/api/krea-motifs/favorite-text" if source == "motif"
+                        else "/api/favorites/pose/text?model_profile=anima")
+            async with page.expect_response(lambda r: r.request.method == "POST" and endpoint in r.url) as pending:
                 await page.locator("#sharedFavoriteSave").click()
-            self.assertTrue((await pending.value).ok)
+            saved = await pending.value
+            self.assertTrue(saved.ok, await saved.text())
             await self.expect(page.locator("#sharedFavoriteDialog")).to_be_hidden()
-            await self.expect(page.locator("#single_positive_prompt")).to_have_value(text)
-            self.assertEqual((await page.evaluate("readSettings()"))["model_profile"], "moss_image")
+            await self.expect(body).to_have_value(text)
+
+        await self.switch_profile("krea2")
+        await page.locator("#randomWorkbenchTab").click()
+        await page.locator("#openKreaMotifs").click()
+        await page.locator("#kreaMotifFavOnly").check()
+        await self.expect(page.locator("#kreaMotifList article")).to_have_count(2)
+        await self.expect(page.locator("#kreaMotifList")).to_contain_text("New Krea motif")
+        await self.expect(page.locator("#kreaMotifList")).to_contain_text("Original lighthouse")
+        library = await (await self.context.request.get(self.origin + "/api/krea-motifs")).json()
+        self.assertEqual(library["count"], 2)
+        duplicate = next(item for item in library["items"] if item["text"] == prose)
+        self.assertEqual(duplicate, {**original, "favorite": True})
+        self.assertFalse(any(path.startswith(("/api/prompt-pools", "/api/favorites/prompt"))
+                             for _, path in self.requests))

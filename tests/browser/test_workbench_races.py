@@ -451,7 +451,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         payload = (await submission.value).post_data_json
         self.assertEqual(payload["krea_cast"]["people_count"], 1)
         self.assertEqual(payload["krea_cast"]["clothing_mode"], "off")
-        self.assertFalse(payload["krea_prompt_pool"]["enabled"])
+        self.assertNotIn("krea_prompt_pool", payload)
         self.assertEqual(self.comfy.submissions, [])
 
     async def test_krea_cast_shared_catalog_and_legacy_draft(self):
@@ -873,12 +873,8 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(results.locator(".motif-credit")).to_have_text("适龄改编 · 原作：岸青")
 
     async def test_legacy_draw_controls_stay_removed_across_all_pool_views(self):
-        item = await self.app[MANAGER_KEY].prompt_pools.create_item("krea2", "A blue teapot on a wooden table.")
         await self.switch_profile("krea2")
-        await self.page.evaluate("""id => {
-          kreaPromptPoolSelection = [id]; ui.krea_prompt_pool_enabled.checked = true;
-          persistNow();
-        }""", item["id"])
+        await self.page.evaluate("persistNow()")
         await self.switch_profile("anima")
         # Install old settings before the new document reads its saved drafts.
         await self.page.add_init_script("""(() => {
@@ -891,11 +887,17 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
               if (key === 'pools' && value) {
                 for (const section of Object.values(value)) { section.draw = policy; count++; }
               }
-              if (['krea_prompt_pool', 'character_pool', 'clothing_pool', 'motif_pool'].includes(key) && value) {
+              if (['character_pool', 'clothing_pool', 'motif_pool'].includes(key) && value) {
                 value.draw = policy;
                 count++;
               }
+              if (key === 'settings' && value.model_profile === 'krea2') {
+                value.krea_prompt_pool = {enabled:true, ids:['legacy-prose'], excluded_ids:[], draw:policy};
+                count++;
+              }
               if (key === 'profileDrafts' && value.krea2) {
+                value.krea2.kreaPromptPoolEnabled = true;
+                value.krea2.kreaPromptPoolSelection = ['legacy-prose'];
                 value.krea2.kreaPromptPoolMode = 'uniform';
                 value.krea2.kreaPromptPoolAvoid = 90;
               }
@@ -914,7 +916,8 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
                                          "#krea_prompt_pool_mode, #krea_prompt_pool_avoid")
             await self.expect(controls).to_have_count(0)
             settings = await self.page.evaluate("readSettings()")
-            pools = [*settings["pools"].values(), settings["krea_prompt_pool"]]
+            self.assertNotIn("krea_prompt_pool", settings)
+            pools = list(settings["pools"].values())
             if settings["model_profile"] == "krea2":
                 pools.extend(settings["krea_cast"][key] for key in ("character_pool", "clothing_pool", "motif_pool"))
             self.assertTrue(all("draw" not in pool for pool in pools), pools)
@@ -923,8 +926,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await assert_automatic_draws()
         await self.switch_profile("krea2")
         await self.expect(self.page.locator("#kreaCastMode, #openKreaPromptPool")).to_have_count(0)
-        self.assertFalse(await self.page.evaluate("readSettings().krea_prompt_pool.enabled"))
-        self.assertEqual(await self.page.evaluate("readSettings().krea_prompt_pool.ids"), [item["id"]])
+        self.assertFalse(await self.page.evaluate("Object.keys(profileDrafts.krea2).some(key => key.startsWith('kreaPromptPool'))"))
         await assert_automatic_draws()
         await self.expect(self.page.locator("#openKreaMotifs")).to_be_visible()
         await assert_automatic_draws()
@@ -1240,7 +1242,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
                 await self.switch_profile(model)
                 if workbench == "single":
                     await self.page.locator("#single_positive_prompt").fill("current scene stays")
-                pool_ids = await self.page.evaluate("() => { draft.fixed.pose = 'inactive pool draft'; return [...kreaPromptPoolSelection]; }")
+                await self.page.evaluate("draft.fixed.pose = 'inactive pool draft'")
                 current = await self.page.evaluate("readSettings()")
                 captured = json.loads(json.dumps(current))
                 captured["cfg"] = 7
@@ -1257,8 +1259,9 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
                 await self.page.wait_for_function("readSettings().cfg === 7")
                 after = await self.page.evaluate("readSettings()")
                 self.assertEqual(await self.page.evaluate("draft.fixed.pose"), "inactive pool draft")
-                self.assertEqual(await self.page.evaluate("[...kreaPromptPoolSelection]"), pool_ids)
-                for key in ("width", "height", "pipeline_version", "workbench", "generation_mode", "krea_prompt_pool", "upscalers"):
+                self.assertNotIn("krea_prompt_pool", after)
+                self.assertEqual(after.get("krea_cast"), current.get("krea_cast"))
+                for key in ("width", "height", "pipeline_version", "workbench", "generation_mode", "pools", "upscalers"):
                     self.assertEqual(after[key], current[key], (model, workbench, key))
                 for key in ("positive_prompt", "prefix", "suffix", "prompt_processing", "weight_dtype", "vae_encode", "vae_decode", "input_image_id"):
                     self.assertEqual(after["single"][key], current["single"][key], (model, workbench, key))
@@ -1366,7 +1369,8 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.wait_for_function("readSettings().pipeline_version === 2")
         after = await self.page.evaluate("readSettings()")
         self.assertEqual(after["cfg"], 7)
-        for key in ("width", "height", "workbench", "generation_mode", "krea_prompt_pool"):
+        self.assertNotIn("krea_prompt_pool", after)
+        for key in ("width", "height", "workbench", "generation_mode", "pools"):
             self.assertEqual(after[key], current[key], key)
         for key in ("positive_prompt", "prefix", "suffix", "prompt_processing", "weight_dtype", "vae_encode", "vae_decode", "input_image_id"):
             self.assertEqual(after["single"][key], current["single"][key], key)

@@ -73,7 +73,7 @@ function mossChangeSource() {
   refreshRandomPromptPreviews();
   if (!draft.krea_cast) draft.krea_cast = kreaCastSettings();
   sharedFavoritesResetModel();
-  renderKreaPromptPool();
+  renderRandomPoolControls();
   updatePeopleTotal();
   updatePoolOverview();
   updateGenerationAvailability();

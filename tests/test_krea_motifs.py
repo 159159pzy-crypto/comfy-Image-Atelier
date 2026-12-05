@@ -143,9 +143,9 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(legacy["items"][0]["author"], "辞雪沐春")
         self.assertTrue(legacy["items"][0]["adapted"])
 
-    async def test_template_files_are_valid_and_do_not_change_old_pool(self):
-        initial = await self.client.post("/api/prompt-pools/items", json={"model_profile": "krea2", "text": "Legacy prompt"})
-        self.assertEqual(initial.status, 201)
+    async def test_template_files_are_valid_without_the_retired_prompt_pool(self):
+        retired = await self.client.post("/api/prompt-pools/items", json={"text": "Legacy prompt"})
+        self.assertEqual(retired.status, 404)
         for file_format in ["json", "csv"]:
             response = await self.client.get(ROUTE + "/template?format=" + file_format)
             self.assertEqual(response.status, 200)
@@ -155,12 +155,49 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(preview["valid"], preview)
             self.assertEqual(preview["summary"]["total"], 1)
             await self.call("POST", "/import", body)
-        old = await (await self.client.get("/api/prompt-pools?model_profile=krea2")).json()
-        self.assertEqual([r["text"] for r in old["items"]], ["Legacy prompt"])
+        self.assertEqual((await self.client.get("/api/prompt-pools?model_profile=krea2")).status, 404)
         self.assertEqual((await self.call("GET"))["count"], 1)
+
+    async def test_favorite_text_reuses_the_original_record_and_only_updates_its_star(self):
+        group = await self.call("POST", "/groups", {"name": "Saved"}, 201)
+        self.assertEqual(await self.call("GET", "/groups"), {"groups": [group]})
+        original = await self.call("POST", "/items", {
+            "title": "Original", "text": "Evening light.", "weight": 7, "author": "Painter",
+            "adapted": True, "group_ids": [group["id"]],
+        }, 201)
+        body = {"title": "From the editor", "text": "  evening LIGHT. "}
+        first, second = await asyncio.gather(*(self.call("POST", "/favorite-text", body) for _ in range(2)))
+        self.assertEqual(first, {**original, "favorite": True})
+        self.assertEqual(first, second)
+        new = {"title": "Sea", "text": "Waves on the rocks.", "group_ids": [group["id"]]}
+        results = await asyncio.gather(*(self.call("POST", "/favorite-text", new) for _ in range(3)))
+        self.assertEqual(len({row["id"] for row in results}), 1)
+        self.assertTrue(results[0]["favorite"])
+        self.assertEqual(results[0]["group_ids"], [group["id"]])
+        await self.call("POST", "/favorite-text", {**new, "text": "{{unknown}}"}, 400)
+        await self.call("POST", "/favorite-text", {**new, "group_ids": ["missing"]}, 400)
+        self.assertEqual((await self.call("GET"))["count"], 2)
 
 
 class KreaMotifStoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_favorite_write_failure_leaves_no_partial_star_or_duplicate_and_can_retry(self):
+        with tempfile.TemporaryDirectory() as temp, patch("anima_webui.krea_motifs._read_defaults", return_value={}):
+            path = Path(temp) / "motifs.json"
+            store = KreaMotifStore(path)
+            existing = await store.save_item({"title": "Keep", "text": "Scene."})
+            before = path.read_bytes()
+            with patch.object(store, "_write", side_effect=OSError("disk full")):
+                for text in ["Scene.", "New scene."]:
+                    with self.assertRaises(OSError):
+                        await store.favorite_text({"title": "Typed", "text": text})
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(store.list()["items"], [existing])
+            with patch("anima_webui.krea_motifs.MAX_PROMPTS", 1):
+                saved = await store.favorite_text({"title": "Typed", "text": "Scene."})
+            self.assertEqual(saved, {**existing, "favorite": True})
+            with patch.object(store, "_write", side_effect=AssertionError("duplicate write")):
+                self.assertEqual(await store.favorite_text({"title": "Retry", "text": "Scene."}), saved)
+
     async def test_concurrent_and_failed_writes_preserve_memory_disk_and_ids(self):
         with tempfile.TemporaryDirectory() as temp, patch("anima_webui.krea_motifs._read_defaults", return_value={}):
             path = Path(temp) / "motifs.json"

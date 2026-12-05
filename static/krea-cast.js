@@ -94,6 +94,19 @@ function kreaCastPeople(settings) {
 function kreaMotifHasScene(text) {
   return /[\p{L}\p{N}]/u.test((text || "").replace(/\{\{[^{}]+\}\}/g, ""));
 }
+function singleKreaMotifs() { return !!globalThis.SinglePoolUI?.current("motif"); }
+function singleKreaMotifText(text) {
+  if (!text.includes("{{")) return text;
+  // Treat adjacent slots as one gap without rewriting whitespace elsewhere in the prose.
+  const slotRun = /[ \t]*(?:\{\{[^{}]+\}\}[ \t]*)+/g;
+  const withoutSlots = text.replace(slotRun, (slot, offset, original) => {
+    const left = original[offset - 1], right = original[offset + slot.length];
+    if (!left || !right || !/[ \t]/.test(slot)) return "";
+    if (/[\s([{]/.test(left) || /[\s.,;:!?)\]}，。！？]/.test(right)) return "";
+    return " ";
+  }).trim();
+  return /[\p{L}\p{N}]/u.test(withoutSlots) ? withoutSlots : "";
+}
 function kreaFixedMotifIssue(text) {
   if (!text.trim()) return "请填写固定母题。";
   if ([...text].length > 20000) return "母题正文不能超过 20000 个字符。";
@@ -225,7 +238,7 @@ function renderKreaCast() {
   if (settings.motif_mode === "pool" && !kreaCastView.library && !kreaCastView.loading && !kreaCastView.loadError) void loadKreaMotifs();
   kreaCastRefreshTotals();
 }
-async function loadKreaMotifs() {
+async function loadKreaMotifs({ throwOnError = false } = {}) {
   const revision = ++kreaCastView.revision;
   kreaCastView.loadError = "";
   kreaCastView.loading = request("/api/krea-motifs");
@@ -234,12 +247,13 @@ async function loadKreaMotifs() {
     if (revision === kreaCastView.revision) kreaCastView.library = library;
   } catch (error) {
     if (revision === kreaCastView.revision) kreaCastView.loadError = "母题库读取失败：" + error.message;
+    if (throwOnError) throw error;
   } finally {
     if (revision === kreaCastView.revision) {
       kreaCastView.loading = null;
       if (kreaCastActive()) {
         renderKreaCast(); renderKreaMotifs(); updateGenerationAvailability();
-      }
+      } else if (singleKreaMotifs()) renderKreaMotifs();
     }
   }
 }
@@ -255,7 +269,7 @@ function kreaCastAction(text, action) {
   button.addEventListener("click", action);
   return button;
 }
-function kreaMotifShow(id) {
+function kreaMotifShow(id, { immediate = false, focusTarget } = {}) {
   const dialog = castElement(id);
   if (id === "kreaMotifsDialog") {
     setPoolMoreSelection(false, { menu: castElement("kreaMotifMoreSelection"), immediate: true });
@@ -263,7 +277,10 @@ function kreaMotifShow(id) {
   }
   dialog.dataset.motifSession = String(++kreaCastView.dialogSerial);
   dialog.dataset.motifOpener = document.activeElement?.id || "";
-  motionDialog(dialog, true);
+  // Let showModal focus the active category directly during an in-place switch.
+  if (focusTarget) focusTarget.autofocus = true;
+  try { motionDialog(dialog, true, { immediate }); }
+  finally { if (focusTarget) focusTarget.autofocus = false; }
   const body = dialog.querySelector(".motif-form-body");
   if (body) body.scrollTop = 0;
 }
@@ -418,7 +435,7 @@ function appendKreaMotifCover(container, item, loading) {
   cover.src = item.cover_url;
   container.append(cover);
 }
-function kreaMotifLabel(item, groupNames, checkboxId) {
+function kreaMotifLabel(item, groupNames, checkboxId, single, insertText) {
   const label = kreaCastNode("label", undefined, "krea-prompt-copy motif-summary");
   label.htmlFor = checkboxId;
   appendKreaMotifCover(label, item, "lazy");
@@ -438,7 +455,8 @@ function kreaMotifLabel(item, groupNames, checkboxId) {
     details.append(groups);
   }
   details.append(kreaCastNode("span", item.text, "krea-prompt-body"));
-  if (item.weight !== 1) details.append(kreaCastNode("em", `权重 ${item.weight}`));
+  if (single && !insertText) details.append(kreaCastNode("small", "此母题仅含模板占位符，没有可插入的正文。"));
+  if (!single && item.weight !== 1) details.append(kreaCastNode("em", `权重 ${item.weight}`));
   label.append(details);
   return label;
 }
@@ -464,7 +482,8 @@ function kreaMotifResults(library, folders, selection, { query, group, selectedO
 }
 function renderKreaMotifs({ selectionOnly = false } = {}) {
   const dialog = castElement("kreaMotifsDialog");
-  if (!dialog.open || !kreaCastActive()) return;
+  const single = singleKreaMotifs();
+  if (!dialog.open || !(single || kreaCastActive())) return;
   const library = kreaCastView.library;
   const list = castElement("kreaMotifList");
   const status = castElement("kreaMotifListStatus");
@@ -475,7 +494,7 @@ function renderKreaMotifs({ selectionOnly = false } = {}) {
     for (const id of ["kreaMotifPrev", "kreaMotifNext", "kreaMotifSelectMatches", "kreaMotifDeselectPage", "kreaMotifDeselectMatches"]) castElement(id).disabled = true;
     list.replaceChildren(); status.textContent = kreaCastView.loadError || "读取中…"; return;
   }
-  const selection = draft.krea_cast.motif_pool;
+  const selection = single ? { mode: "include", ids: [...SinglePoolUI.ids()], excluded_ids: [] } : draft.krea_cast.motif_pool;
   const query = castElement("kreaMotifSearch").value.trim().toLocaleLowerCase();
   const folders = kreaMotifFolders(library);
   if (!folders.byId.has(kreaCastView.group)) kreaCastView.group = "";
@@ -487,11 +506,13 @@ function renderKreaMotifs({ selectionOnly = false } = {}) {
     kreaMotifResults(library, folders, selection, { query, group, selectedOnly, favoritesOnly, page: kreaCastView.page });
   const feedback = castElement("kreaMotifSelectionFeedback");
   if (!selectionOnly) showPoolSelectionFeedback(feedback, "");
-  const actionCurrent = () => dialog.open && kreaCastActive() && draft.krea_cast.motif_pool === selection && kreaCastView.library === library;
+  const session = dialog.dataset.motifSession;
+  const actionCurrent = () => dialog.open && dialog.dataset.motifSession === session && kreaCastView.library === library &&
+    (single ? singleKreaMotifs() : kreaCastActive() && draft.krea_cast.motif_pool === selection);
   const selectMatches = castElement("kreaMotifSelectMatches");
   selectMatches.disabled = matches.length === selectedMatches.length;
   selectMatches.onclick = () => {
-    if (selectMatches.disabled || !actionCurrent()) return;
+    if (single || selectMatches.disabled || !actionCurrent()) return;
     if (!setPoolItemsSelected(selection, matches.map(item => item.id), true)) return;
     kreaCastChanged(); renderKreaMotifs({ selectionOnly: true });
   };
@@ -499,7 +520,7 @@ function renderKreaMotifs({ selectionOnly = false } = {}) {
     const button = castElement(id);
     button.disabled = !targets.length;
     button.onclick = () => {
-      if (button.disabled || !actionCurrent()) return;
+      if (single || button.disabled || !actionCurrent()) return;
       setPoolMoreSelection(false, { menu: castElement("kreaMotifMoreSelection"), immediate: true, restoreFocus: true });
       const removed = setPoolItemsSelected(selection, targets, false);
       if (!removed) return;
@@ -509,13 +530,14 @@ function renderKreaMotifs({ selectionOnly = false } = {}) {
   }
   kreaCastView.page = page;
   status.textContent = `${matches.length} 条匹配 · 匹配中已选 ${selectedMatches.length} 条 · 全池已选 ${selectedTotal} 条`;
-  selectionLabel.textContent = `已选择 · ${selectedTotal} 项${draft.krea_cast.character_mode === "off" ? ` · ${kreaCastCount("motif")} 篇可独立生成` : ""}`;
+  selectionLabel.textContent = `已选择 · ${selectedTotal} 项${!single && draft.krea_cast.character_mode === "off" ? ` · ${kreaCastCount("motif")} 篇可独立生成` : ""}`;
   castElement("kreaMotifPage").textContent = `${kreaCastView.page} / ${pages}`;
   castElement("kreaMotifPrev").disabled = kreaCastView.page <= 1;
   castElement("kreaMotifNext").disabled = kreaCastView.page >= pages;
   if (selectionOnly && !selectedOnly) {
     for (const check of list.querySelectorAll('input[type="checkbox"]')) {
       check.checked = included(check.value);
+      if (single) check.disabled = !check.checked && check.dataset.emptyMotif === "true";
       check.closest("article").classList.toggle("selected", check.checked);
     }
     return;
@@ -526,14 +548,25 @@ function renderKreaMotifs({ selectionOnly = false } = {}) {
     const row = kreaCastNode("article", undefined, "krea-prompt-row" + (included(item.id) ? " selected" : ""));
     const check = kreaCastNode("input");
     check.type = "checkbox"; check.checked = included(item.id); check.value = item.id;
+    row.dataset.itemId = item.id;
+    const insertText = single ? singleKreaMotifText(item.text) : "";
+    if (single) {
+      check.dataset.emptyMotif = String(!insertText);
+      check.disabled = !insertText && !check.checked;
+      row.addEventListener("click", event => {
+        if (!check.disabled && !event.target.closest("button, input, label")) check.click();
+      });
+    }
     check.addEventListener("change", () => {
       if (!actionCurrent()) return;
-      setPoolItemsSelected(selection, [item.id], check.checked); kreaCastChanged(); renderKreaMotifs({ selectionOnly: true });
+      if (single) SinglePoolUI.toggle(item.id, insertText);
+      else { setPoolItemsSelected(selection, [item.id], check.checked); kreaCastChanged(); }
+      renderKreaMotifs({ selectionOnly: true });
     });
     check.id = "motif-select-" + item.id;
     check.setAttribute("aria-labelledby", check.id + "-title");
     const groupNames = [...new Set([...folders.itemFolders.get(item.id)].map(id => folders.byId.get(id).name))];
-    const label = kreaMotifLabel(item, groupNames, check.id);
+    const label = kreaMotifLabel(item, groupNames, check.id, single, insertText);
     const actions = kreaCastNode("div", undefined, "krea-prompt-tools");
     const favorite = kreaCastAction(item.favorite ? "★" : "☆", () => mutateKreaMotif("kreaMotifListStatus", async () => {
       await motifRequest("/items/" + encodeURIComponent(item.id), "PATCH", {favorite: !item.favorite});
@@ -565,14 +598,18 @@ async function mutateKreaMotif(statusId, action) {
   const status = castElement(statusId);
   const dialog = status.closest("dialog");
   const session = dialog.dataset.motifSession;
+  const previousItems = kreaCastView.library?.items || [];
   try {
     await action(session);
     await loadKreaMotifs();
+    let removed = [];
     if (!kreaCastView.loadError && Array.isArray(kreaCastView.library?.items)) {
       const ids = new Set(kreaCastView.library.items.map(item => item.id));
+      removed = previousItems.filter(item => !ids.has(item.id)).map(item => item.id);
       kreaCastFilterCandidates("motif", id => ids.has(id));
       schedulePersist();
     }
+    if (typeof sharedFavoritesChanged === "function") sharedFavoritesChanged({ model_profile: "krea2", section: "motif", deletedItemIds: removed, refresh: false });
     if (kreaCastActive()) kreaCastChanged();
   } catch (error) {
     if (dialog.open && dialog.dataset.motifSession === session) {
@@ -601,6 +638,7 @@ function openKreaMotifEditor(item = null) {
   castElement("kreaMotifSourceNote").textContent = item?.source_note || "";
   castElement("kreaMotifText").value = item?.text || "";
   castElement("kreaMotifWeight").value = item?.weight || 1;
+  castElement("kreaMotifWeight").closest("label").hidden = singleKreaMotifs();
   castElement("kreaMotifEditorStatus").textContent = "";
   const groups = kreaCastView.library ? kreaMotifFolders(kreaCastView.library).ordered : [];
   castElement("kreaMotifGroupChecks").replaceChildren(...groups.map(group => {
@@ -639,6 +677,14 @@ function openKreaMotifImport() {
   resetKreaMotifImport();
   kreaMotifShow("kreaMotifImportDialog");
 }
+function openKreaMotifBrowser({ immediate = false, focusTarget = castElement("kreaMotifSearch") } = {}) {
+  kreaCastView.page = 1;
+  setKreaMotifGroupsOpen(false, true);
+  kreaMotifShow("kreaMotifsDialog", { immediate, focusTarget });
+  renderKreaMotifs();
+  castElement("kreaMotifList").scrollTop = 0;
+  return loadKreaMotifs();
+}
 function createKreaCastCard(section, label) {
   const row = dimensionCardShell("krea-" + section, label);
   row.id = "kreaCastAxis-" + section;
@@ -647,13 +693,8 @@ function createKreaCastCard(section, label) {
   manage.setAttribute("aria-label", "管理" + label + "池");
   manage.addEventListener("click", () => {
     if (section === "motif") {
-      kreaCastView.page = 1;
-      setKreaMotifGroupsOpen(false, true);
       manage.focus({ preventScroll: true });
-      kreaMotifShow("kreaMotifsDialog");
-      renderKreaMotifs();
-      castElement("kreaMotifList").scrollTop = 0;
-      void loadKreaMotifs();
+      void openKreaMotifBrowser();
     } else {
       kreaCastView.totals.clear(); void openPool(section);
     }
@@ -708,12 +749,15 @@ function createKreaCastCard(section, label) {
 }
 function initializeKreaCast() {
   const on = (id, event, fn) => castElement(id).addEventListener(event, fn);
+  on("kreaMotifsDialog", "close", () => {
+    if (!castElement("kreaMotifsDialog").open && singleKreaMotifs()) SinglePoolUI.surfaceClosed();
+  });
   for (const [section, label] of Object.entries(kreaCastLabels)) castElement("kreaCastAxes").append(createKreaCastCard(section, label));
   document.querySelectorAll("[data-motif-close]").forEach(button => button.addEventListener("click", () => kreaMotifHide(button.dataset.motifClose)));
   document.querySelectorAll(".motif-form-drawer").forEach(dialog => dialog.addEventListener("close", () => {
     if (dialog.id === "kreaMotifEditor" && !dialog.open) castElement("kreaMotifEditorCover").replaceChildren();
     // Saving can replace the opener row or hide the empty-library shortcuts.
-    if (!kreaCastActive() || document.querySelector("dialog:modal:not(#kreaMotifsDialog)")) return;
+    if (!(singleKreaMotifs() || kreaCastActive()) || document.querySelector("dialog:modal:not(#kreaMotifsDialog)")) return;
     if (document.activeElement === document.body || document.activeElement === castElement("kreaMotifsDialog")) {
       restoreKreaMotifFocus(dialog.dataset.motifOpener);
     }
@@ -731,6 +775,7 @@ function initializeKreaCast() {
     renderKreaMotifs();
   });
   for (const [id, mode] of [["kreaMotifAll","all"],["kreaMotifNone","include"]]) on(id, "click", () => {
+    if (singleKreaMotifs()) return;
     if (id === "kreaMotifAll") setPoolMoreSelection(false, { menu: castElement("kreaMotifMoreSelection"), immediate: true, restoreFocus: true });
     Object.assign(draft.krea_cast.motif_pool, {mode, ids: [], excluded_ids: []}); renderKreaMotifs({ selectionOnly: true }); kreaCastChanged();
   });

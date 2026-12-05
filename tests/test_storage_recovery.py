@@ -12,7 +12,6 @@ from anima_webui.custom_prompts import CUSTOM_DATA_VERSION, CustomPromptStore
 from anima_webui.history import HistoryMigrationError, HistoryStore
 from anima_webui.lora_triggers import LoraTriggerOverrideStore
 from anima_webui.persistence import StorageReadOnlyError
-from anima_webui.prompt_pools import PromptPoolStore
 from anima_webui.prompt_rules import PromptRuleStore
 from anima_webui.resource_profiles import ResourceProfileStore
 from anima_webui.style_presets import StylePresetStore
@@ -31,7 +30,6 @@ FACTORIES = {
     "style_presets": StylePresetStore,
     "lora_triggers": LoraTriggerOverrideStore,
     "prompt_rules": PromptRuleStore,
-    "prompt_pools": PromptPoolStore,
     "resource_profiles": ResourceProfileStore,
 }
 VALID_EMPTY = {
@@ -39,10 +37,9 @@ VALID_EMPTY = {
     "style_presets": {"version": 2, "items": []},
     "lora_triggers": {"version": 2, "overrides": {}},
     "prompt_rules": {"version": 1, "disabledBuiltins": [], "rules": []},
-    "prompt_pools": {"version": 4, "profiles": {}},
     "resource_profiles": {"version": 1, "assignments": {}, "initialized": []},
 }
-REFERENCED_SOURCE_STORES = {"custom_prompts", "prompt_pools"}
+REFERENCED_SOURCE_STORES = {"custom_prompts"}
 
 
 def memory_state(store):
@@ -81,15 +78,6 @@ def mutations(store):
             lambda: store.create({"from": "old", "to": "new"}),
             lambda: store.update("prompt_rule_missing", {"from": "old", "to": "new"}),
             lambda: store.delete("prompt_rule_missing"),
-        ]
-    if name == "prompt_pools":
-        return [
-            lambda: store.import_items("krea2", ["test"]),
-            lambda: store.create_item("krea2", "test"),
-            lambda: store.update_item("krea2", "missing", "test"),
-            lambda: store.clear("krea2"),
-            lambda: store.delete_item("krea2", "missing"),
-            lambda: store.delete_items("krea2", ["missing"]),
         ]
     return [lambda: store.assign("models", "test.safetensors", "anima")]
 
@@ -185,10 +173,9 @@ class StorageRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "custom_prompts": {"version": 3, "items": [{"id": "custom:kept", "section": "pose", "title": "Kept", "prompt": "standing"}], "groups": {}},
             "style_presets": {"version": 1, "items": [{"id": "kept", "name": "Kept", "settings": {"width": 768}}]},
             "lora_triggers": {"version": 1, "overrides": {"kept.safetensors": ["kept"]}},
-            "prompt_pools": {"version": 1, "items": ["kept"]},
         }
         classes = {"custom_prompts": CustomPromptStore, "style_presets": StylePresetStore,
-                   "lora_triggers": LoraTriggerOverrideStore, "prompt_pools": PromptPoolStore}
+                   "lora_triggers": LoraTriggerOverrideStore}
         for name, payload in legacy.items():
             for failure in ("backup", "write"):
                 with self.subTest(store=name, failure=failure):
@@ -207,8 +194,6 @@ class StorageRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(list(self.root.glob(f"{path.name}.corrupt*")))
                     if name == "lora_triggers":
                         self.assertEqual(store.get("kept.safetensors"), ["kept"])
-                    elif name == "prompt_pools":
-                        self.assertEqual(store.resolve("anima"), ["kept"])
                     else:
                         self.assertEqual(len(store.items), 1)
                     before = memory_state(store)

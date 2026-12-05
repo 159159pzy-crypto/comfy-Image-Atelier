@@ -58,63 +58,18 @@ class FavoriteGenerationTests(unittest.IsolatedAsyncioTestCase):
                 resolved = self.app[MANAGER_KEY]._resolve_prompt(settings, 123)
                 self.assertIn(text, resolved["full_prompt"])
                 self.assertEqual(resolved["selected"][section][0]["id"], saved["item_id"])
-                krea = await self.client.get("/api/favorites/prompt?model_profile=krea2")
-                self.assertEqual((await krea.json())["items"], [])
 
-    async def test_krea_link_follows_source_edit_and_is_removed_on_source_delete(self):
-        text = "A blue bird in a quiet forest."
-        saved = await self.post(
-            "/api/favorites/prompt/text?model_profile=krea2",
-            {"title": "Forest", "text": text, "groupIds": ["default"]},
-        )
-        initial_pool = await self.client.get("/api/prompt-pools?model_profile=krea2")
-        self.assertEqual((await initial_pool.json())["count"], 1)
-        pool_item = await self.post(
-            "/api/prompt-pools/items/ensure", {"model_profile": "krea2", "text": text},
-        )
-        self.assertEqual(pool_item["id"], saved["source_item_id"])
-        self.assertFalse(pool_item["created"])
-        renamed = await self.client.put(
-            "/api/prompt-pools/items",
-            json={"model_profile": "krea2", "id": pool_item["id"], "text": "A red bird."},
-        )
-        renamed_item = await renamed.json()
-        self.assertEqual(renamed.status, 200, renamed_item)
-        self.assertEqual(renamed_item["id"], saved["source_item_id"])
-        favorites = await self.client.get("/api/favorites/prompt?model_profile=krea2")
-        linked = next(item for item in (await favorites.json())["items"] if item["id"] == saved["item_id"])
-        self.assertEqual(linked["text"], "A red bird.")
-        self.assertEqual(linked["source_item_id"], renamed_item["id"])
-        edited_settings = validate_settings({
-            "model_profile": "krea2", "workbench": "random",
-            "krea_prompt_pool": {"enabled": True, "ids": [renamed_item["id"]]},
-        })
-        self.assertEqual(self.app[MANAGER_KEY]._resolve_prompt(edited_settings, 456)["full_prompt"], "A red bird.")
-        deleted = await self.client.delete(
-            f"/api/prompt-pools/items?model_profile=krea2&id={renamed_item['id']}"
-        )
-        self.assertEqual(deleted.status, 200)
-        favorites = await self.client.get("/api/favorites/prompt?model_profile=krea2")
-        self.assertEqual((await favorites.json())["items"], [])
-        restored_favorite = await self.post(
-            "/api/favorites/prompt/text?model_profile=krea2", {"title": "Restored", "text": text},
-        )
-        restored = {"id": restored_favorite["source_item_id"]}
-        duplicate = await self.post(
-            "/api/prompt-pools/items/ensure", {"model_profile": "krea2", "text": text.upper()},
-        )
-        self.assertEqual(restored["id"], duplicate["id"])
-        self.assertFalse(duplicate["created"])
+    async def test_favorite_motif_can_be_used_by_its_id_after_a_source_edit(self):
+        path = "/api/krea-motifs"
+        saved = await self.post(path + "/favorite-text", {"title": "Forest", "text": "A blue bird."})
+        renamed = await self.client.patch(path + "/items/" + saved["id"], json={"text": "A red bird."})
+        self.assertEqual(renamed.status, 200)
         settings = validate_settings({
-            "model_profile": "krea2", "workbench": "random",
-            "krea_prompt_pool": {"enabled": True, "ids": [restored["id"]]},
+            "workbench": "random", "model_profile": "krea2",
+            "krea_cast": {"enabled": True, "version": 2, "character_mode": "off", "clothing_mode": "off",
+                          "motif_mode": "pool", "motif_pool": {"mode": "include", "ids": [saved["id"]]}},
         })
-        resolved = self.app[MANAGER_KEY]._resolve_prompt(settings, 456)
-        self.assertEqual(resolved["full_prompt"], text)
-        self.assertEqual(resolved["selected"]["krea_prompt_pool"][0]["id"], restored["id"])
-        removed = await self.client.put(
-            "/api/favorites/prompt/item?model_profile=krea2",
-            json={"id": restored_favorite["item_id"], "favorite": False},
-        )
-        self.assertEqual(removed.status, 200, await removed.text())
-        self.assertEqual(self.app[MANAGER_KEY]._resolve_prompt(settings, 456)["full_prompt"], text)
+        self.assertEqual(self.app[MANAGER_KEY]._resolve_prompt(settings, 456)["full_prompt"], "A red bird.")
+        unstarred = await self.client.patch(path + "/items/" + saved["id"], json={"favorite": False})
+        self.assertFalse((await unstarred.json())["favorite"])
+        self.assertEqual(self.app[MANAGER_KEY]._resolve_prompt(settings, 456)["full_prompt"], "A red bird.")

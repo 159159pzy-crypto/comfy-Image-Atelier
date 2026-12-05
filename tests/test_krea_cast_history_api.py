@@ -50,7 +50,6 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
             "clothing": await create("/api/custom-prompts", {"section": "clothing", "title": "Coat", "prompt": "blue coat"}),
             "motif": await create("/api/krea-motifs/items", {"title": "Scene", "text": initial}),
         }
-        pool_id = await create("/api/prompt-pools/items", {"model_profile": "krea2", "text": "Paper boat."})
         moss_resources = {**await self.fixture.comfy.resource_inventory(), **moss_inventory()}
 
         async def installed_moss():
@@ -62,25 +61,21 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
             for a, b, c, scope in (
                 ("Mira", "Noa", "Theo", "positive"), ("blue coat", "gold vest", "red jacket", "positive"),
                 (initial, middle, "Hall. {{cast}}", "positive"), ("Oak.", "Elm.", "Willow.", "positive"),
-                ("Paper boat.", "Paper crane.", "Paper lantern.", "positive"),
                 ("Blur.", "Noise.", "Grain.", "negative"),
             ):
                 for source, target in ((a, b), (b, c)):
                     await create("/api/prompt-rules", {"model_profile": profile, "from": source, "to": target, "scopes": [scope]})
-            for mode in (("fixed", "pool", "text") if profile == "krea2" else ("fixed", "pool")):
+            for mode in ("fixed", "pool"):
                 with self.subTest(profile=profile, mode=mode):
                     settings = {"model_profile": profile, "count": 1, "extra_prompt": "Oak.", "negative_prompt": "Blur."}
-                    if mode == "text":
-                        settings["krea_prompt_pool"] = {"enabled": True, "ids": [pool_id]}
-                    else:
-                        cast = {"version": 2, "enabled": True}
-                        for key, val in (("character", "Mira"), ("clothing", "blue coat"), ("motif", initial)):
-                            cast[key + "_mode"] = mode
-                            cast[key + "_fixed"] = val
-                            cast[key + "_pool"] = {"mode": "include", "ids": [ids[key]]}
-                        settings["krea_cast"] = cast
-                        if profile == "moss_image":
-                            settings["prompt_source"] = "krea_cards"
+                    cast = {"version": 2, "enabled": True}
+                    for key, val in (("character", "Mira"), ("clothing", "blue coat"), ("motif", initial)):
+                        cast[key + "_mode"] = mode
+                        cast[key + "_fixed"] = val
+                        cast[key + "_pool"] = {"mode": "include", "ids": [ids[key]]}
+                    settings["krea_cast"] = cast
+                    if profile == "moss_image":
+                        settings["prompt_source"] = "krea_cards"
                     first = await self.generated("/api/batches", settings)
                     record = first
                     for action in (None, "replay", "settings_reroll"):
@@ -98,16 +93,12 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
                         png = self.fixture.comfy.submissions[-1]["extra_data"]["extra_pnginfo"]["anima_random_webui"]
                         self.assertEqual(png["settings"]["negative_prompt"], "Blur.")
                         self.assertEqual(png["prompt_assembly"], record["prompt_assembly"])
-                        if mode == "text":
-                            self.assertEqual(positive, "Paper crane.\nElm.")
-                            self.assertEqual(record["resolved_selection"]["krea_prompt_pool"][0]["text"], "Paper boat.")
-                        else:
-                            for expected in ("Atrium.", "Noa", "gold vest"):
-                                self.assertIn(expected, positive)
-                            entry = record["resolved_selection"]["krea_cast"][0]
-                            self.assertEqual(entry["motif"]["text"], initial)
-                            self.assertEqual(entry["actors"][0]["character"]["source_text"], "Mira")
-                            self.assertEqual(entry["actors"][0]["outfit"]["source_text"], "blue coat")
+                        for expected in ("Atrium.", "Noa", "gold vest"):
+                            self.assertIn(expected, positive)
+                        entry = record["resolved_selection"]["krea_cast"][0]
+                        self.assertEqual(entry["motif"]["text"], initial)
+                        self.assertEqual(entry["actors"][0]["character"]["source_text"], "Mira")
+                        self.assertEqual(entry["actors"][0]["outfit"]["source_text"], "blue coat")
 
     async def test_frozen_modes_survive_deleted_motif_and_partial_redraw_is_rejected(self):
         created = await self.client.post("/api/krea-motifs/items", json={"title": "车站构图", "text": "At a station. {{cast}}"})
@@ -172,6 +163,62 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
         unavailable = await self.client.post(base + "/regenerate", json={"mode": "content_redraw", "sections": ["character"]})
         self.assertEqual(unavailable.status, 400)
         self.assertEqual(len(self.fixture.comfy.submissions), 1)
+
+    async def test_retired_text_pool_blocks_only_live_draws_including_replayed_history(self):
+        settings = {"model_profile": "krea2", "workbench": "random", "extra_prompt": "Authored.",
+                    "krea_prompt_pool": {"enabled": True, "ids": ["retired"], "excluded_ids": []}}
+        response = await self.client.post("/api/batches", json=settings)
+        self.assertEqual(response.status, 400)
+        self.assertIn("已停用", (await response.json())["error"])
+        await self.history.create_batch("old-prose", 1, settings)
+        original = await self.history.add_image(
+            batch_id="old-prose", sequence=1, prompt_id="old-prose", image={"filename": "legacy.png"},
+            settings=settings, positive_prompt="Frozen text.\nAuthored.", negative_prompt="",
+            sample_seed=75, prompt_seed=17, resolved_selection={"krea_prompt_pool": [{"id": "retired", "text": "Frozen text."}]})
+        base = f"/api/history/{original['id']}"
+        for mode in ("replay", "prompt_variant"):
+            options = (await (await self.client.get(base + "/regeneration-options")).json())["modes"]
+            self.assertTrue(options[mode]["available"], options[mode])
+            self.assertFalse(options["settings_reroll"]["available"])
+            self.assertIn("已停用", " ".join(options["settings_reroll"]["reasons"]))
+            blocked = await self.client.post(base + "/regenerate", json={"mode": "settings_reroll", "count": 1})
+            self.assertEqual(blocked.status, 400)
+            record = await self.generated(base + "/regenerate", {"mode": mode, **({"count": 1} if mode == "prompt_variant" else {})})
+            self.assertEqual(record["positive_prompt"], original["positive_prompt"])
+            self.assertEqual(record["negative_prompt"], "")
+            self.assertEqual(record["prompt_seed"], 17)
+            if mode == "replay":
+                self.assertEqual(record["sample_seed"], 75)
+            else:
+                self.assertNotEqual(record["sample_seed"], 75)
+            self.assertNotIn("krea_prompt_pool", record["settings"])
+            base = f"/api/history/{record['id']}"
+
+    async def test_sparse_retired_history_keeps_reroll_reason_after_replay(self):
+        settings = {"model_profile": "krea2", "krea_prompt_pool": {"enabled": True}}
+        await self.history.create_batch("sparse-prose", 1, settings)
+        original = await self.history.add_image(
+            batch_id="sparse-prose", sequence=1, prompt_id="old", image={"filename": "old.png"},
+            settings=settings, positive_prompt="Saved prose.", negative_prompt="", sample_seed=1, prompt_seed=2)
+        replay = await self.generated(f"/api/history/{original['id']}/regenerate", {"mode": "replay"})
+        self.assertEqual(replay["positive_prompt"], "Saved prose.")
+        self.assertEqual(replay["resolved_selection"]["krea_prompt_pool"], [])
+        options = await (await self.client.get(f"/api/history/{replay['id']}/regeneration-options")).json()
+        self.assertTrue(options["modes"]["replay"]["available"])
+        self.assertIn("已停用", " ".join(options["modes"]["settings_reroll"]["reasons"]))
+
+    async def test_retired_pool_routes_and_disabled_settings(self):
+        for method, path in (("GET", "/api/prompt-pools"), ("POST", "/api/prompt-pools/items"),
+                             ("POST", "/api/prompt-pools/query"), ("GET", "/api/favorites/prompt?model_profile=krea2")):
+            response = await self.client.request(method, path)
+            self.assertEqual(response.status, 404, path)
+        config = await (await self.client.get("/api/config")).json()
+        self.assertNotIn("prompt_pools", config["storage_status"])
+        self.assertNotIn("krea_prompt_pool", config["defaults"])
+        record = await self.generated("/api/batches", {"model_profile": "krea2", "extra_prompt": "Manual prose.",
+                                                      "count": 1, "krea_prompt_pool": {"enabled": False, "ids": ["old"]}})
+        self.assertEqual(record["positive_prompt"], "Manual prose.")
+        self.assertNotIn("krea_prompt_pool", record["settings"])
 
     async def test_frozen_krea_keeps_a_saved_empty_negative_prompt(self):
         settings = {"model_profile": "krea2", "workbench": "random", "negative_prompt": "authored draft negative"}

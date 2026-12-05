@@ -106,10 +106,10 @@ function setup() {
       nvidia: { enabled: false, resize_type: 'scale by multiplier', quality: 'high' }, face_refine: { enabled: false },
     } }),
     ui: { base_mode: { value: 'normal' }, latent_upscale_enabled: { checked: false },
-      krea_prompt_pool_enabled: { checked: false }, detailDialog: { close() {} } },
+      detailDialog: { close() {} } },
     toast: (...args) => notices.push(args), closeImagePreview() {},
     singleWorkbenchCancelInput() {}, singleWorkbenchRestoreInput() {},
-    renderDimensions() {}, renderKreaPromptPool() {}, updatePoolOverview() {},
+    renderDimensions() {}, renderRandomPoolControls() {}, updatePoolOverview() {},
   });
   for (const name of ['defaultPools', 'profileStateFrom']) {
     const start = appSource.indexOf(`function ${name}(`);

@@ -16,12 +16,10 @@ from .five_pool_tags import MOSS_PERSON_TAGS
 from .catalog import PromptCatalog, normalize_text, resolve_history_selection, split_prompt
 from .draw import DrawSession
 from .draw_state import DrawStateStore
-from .krea_draw import choose_record, eligible_records
 from . import krea_cast
 from .history import HistoryStore
 from .five_pool import append_loras, compile_selection, has_empty_snapshot
 from .prompt_rules import PromptRuleStore
-from .prompt_pools import PromptPoolStore
 from .model_profiles import get_model_profile, uses_moss_tag_pool
 from .resource_resolution import merge_resource_replacements, resources_changed
 from .resource_service import compare_frozen_resources
@@ -34,7 +32,7 @@ from .prompt_assistant import PromptAssistant, generation_settings, parse_pool_o
 from .prompt_tagger import PromptTagger
 from .single_workbench import active_lora_pipelines
 from .pipeline_v3 import STAGE_LABELS
-from .regeneration import is_krea_random, prompt_source_issues
+from .regeneration import is_krea_random
 from .prompt_processing import (build_prompt_graph, build_reverse_graph, build_tagger_graph, build_rewrite_graph, compose_prompt, extract_prompt_result,
                                 final_prompts, prompt_fingerprint, validate_prompt_nodes)
 from .workflow import MAX_SAMPLE_SEED, WorkflowError, WorkflowTemplates, encoder_prompt_inputs, migrate_settings, validate_loras, validate_settings
@@ -101,7 +99,6 @@ class BatchManager:
         comfy: Any,
         catalog: PromptCatalog | None = None,
         prompt_rules: PromptRuleStore | None = None,
-        prompt_pools: PromptPoolStore | None = None,
         input_images: Any | None = None,
         prompt_images: Any | None = None,
     ):
@@ -114,7 +111,6 @@ class BatchManager:
         self.client_id = str(uuid.uuid4())
         self.catalog = catalog
         self.prompt_rules = prompt_rules
-        self.prompt_pools = prompt_pools
         self.krea_motifs = None
         self.draw_store: DrawStateStore | None = None
         self.input_images = input_images
@@ -934,6 +930,7 @@ class BatchManager:
             frozen_text = (regeneration or {}).get("mode") in {"replay", "prompt_variant"}
             if frozen_text:
                 normalized_overrides = {**overrides, "negative_prompt": regeneration["frozen_negative_prompt"]}
+                normalized_overrides.pop("krea_prompt_pool", None)
             if rules and not native_five and not is_krea_random(overrides) and overrides.get("workbench") != "single" and not frozen_text:
                 normalized_overrides, _ = rules.normalize_settings(
                     overrides, model_profile=profile, apply_custom=profile in {"krea2", "moss_image"})
@@ -963,9 +960,6 @@ class BatchManager:
             if native_five and "manual_artist" in overrides:
                 settings["manual_artist"] = overrides["manual_artist"].strip()
             cast_sources = self.prepare_cast_sources(settings, regeneration, rules=rules)
-            source_issues = [] if settings["krea_cast"]["enabled"] else prompt_source_issues(settings, self.prompt_pools, regeneration)
-            if source_issues:
-                raise WorkflowError(source_issues[0]["name"])
             seeds = validate_seeds(seeds)
             if settings.get("workbench") == "single":
                 if settings.get("generation_mode") == "img2img":
@@ -1123,37 +1117,8 @@ class BatchManager:
             sources = self.prepare_cast_sources(settings, rules=rules)
             return krea_cast.resolve(settings, prompt_seed, sources, draw_session, rules=rules)
         if settings.get("model_profile") == "krea2":
-            resolved: dict[str, Any] = {
-                "composer_prompt": "",
-                "full_prompt": "",
-                "selected": {},
-            }
-            pool = settings.get("krea_prompt_pool") or {}
             extra = str(settings.get("extra_prompt") or "").strip()
-            if pool.get("enabled"):
-                if self.prompt_pools is None:
-                    raise WorkflowError("Krea 2 自然语言提示词池服务不可用")
-                chosen, metadata = choose_record(eligible_records(self.prompt_pools, pool),
-                                                 prompt_seed=prompt_seed, session=draw_session)
-                effective = chosen["text"]
-                if rules is not None:
-                    effective, _ = rules.normalize_text(
-                        chosen["text"], "positive", model_profile="krea2",
-                        protected_lora_words=settings.get("lora_managed_triggers", []),
-                    )
-                # Krea settings and the selected prose have already had their own rules applied.
-                text = f"{effective}\n{extra}" if extra else effective
-                resolved["composer_prompt"] = text
-                resolved["full_prompt"] = text
-                resolved["selected"] = {
-                    "krea_prompt_pool": [
-                        {"id": chosen["id"], "text": chosen["text"], "draw": metadata}
-                    ]
-                }
-            else:
-                resolved["composer_prompt"] = extra
-                resolved["full_prompt"] = extra
-            return resolved
+            return {"composer_prompt": extra, "full_prompt": extra, "selected": {}}
         if isinstance(self.catalog, PromptCatalog):
             return self.catalog.resolve_prompt(settings, prompt_seed, draw_session=draw_session, rules=rules, defer_compilation=defer_compilation)
         if self.catalog:
@@ -1251,15 +1216,7 @@ class BatchManager:
             if mode == "settings_reroll":
                 previous_ids = krea_cast.previous_ids(regeneration.get("original_selection"))
         elif settings["model_profile"] == "krea2":
-            if not settings["krea_prompt_pool"]["enabled"]:
-                return None
-            if mode == "settings_reroll":
-                original = regeneration.get("original_selection")
-                entries = original.get("krea_prompt_pool") if isinstance(original, dict) else None
-                if isinstance(entries, list) and entries and isinstance(entries[0], dict):
-                    source_id = entries[0].get("id")
-                    if isinstance(source_id, str):
-                        previous_ids["krea_prompt_pool"] = source_id
+            return None
         else:
             sections = regeneration["redraw_sections"] if mode == "content_redraw" else PROMPT_SECTIONS
             if not any(settings[f"random_{section}"] for section in sections):

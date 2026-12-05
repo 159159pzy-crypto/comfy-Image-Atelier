@@ -22,6 +22,30 @@
 .pool-character-picker #poolModeNote { display: block; color: var(--text-secondary); max-width: none; }
 .pool-character-picker[data-selection-mode="single"] #selectPage,
 .pool-character-picker[data-selection-mode="single"] #selectFilteredPool { display: none; }
+
+.single-pool-navigation { display: flex; gap: 6px; grid-column: 1 / -1; overflow-x: auto; padding: 2px; }
+.single-pool-navigation button { flex: none; }
+.single-pool-navigation [aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+#poolDrawer .pool-item label { grid-template-columns: 16px auto minmax(0, 1fr); }
+#poolDrawer .pool-item label > input {
+  width: 16px; height: 16px; margin: 0; opacity: 1; accent-color: var(--accent);
+}
+#poolDrawer .pool-item:has(label > input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+body[data-single-pool] :is(#poolDrawer, #kreaMotifsDialog) > .drawer-header {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px;
+}
+body[data-single-pool] #poolDrawer[aria-hidden="true"] { visibility: hidden; }
+body[data-single-pool] #poolDrawer #poolKicker { display: none; }
+body[data-single-pool] :is(#poolDrawer, #kreaMotifsDialog) .pool-selection-actions,
+body[data-single-pool] :is(#confirmPool, #poolModeNote, #poseConflict),
+body[data-single-pool] #kreaMotifsDialog footer [data-motif-close],
+body[data-single-pool="artist"] #poolDrawer :is(.pool-content-actions, #poolLanguage, #poolSort) { display: none; }
+body[data-single-pool] :is(#poolDrawer, #kreaMotifsDialog) .pool-actions {
+  grid-template-columns: 1fr;
+}
+body[data-single-pool] :is(#poolDrawer, #kreaMotifsDialog) .drawer-footer {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
 @media (max-width: 900px) {
   .pool-character-picker .pool-toolbar { grid-template-columns: minmax(0, 1fr) 120px 120px; }
   .pool-character-picker .pool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

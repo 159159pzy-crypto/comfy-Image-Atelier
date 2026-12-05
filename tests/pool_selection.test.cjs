@@ -15,6 +15,7 @@ function setup({ items = ['a', 'b', 'c'], request } = {}) {
     console, ui, profile: 'anima', currentProfile: () => ctx.profile, currentView: () => view, clone: plain,
     draft: { pools: { pose: { mode: 'include', ids: [], excluded_ids: [] } } },
     activeSection: 'pose', poolPage: 1, poolPages: 1, poolItems: [], poolFacets: {}, poolRequest: 0,
+    suspendedCatalog: null, favoritesRequest: 0, customGroupsRequest: 0,
     poolContextRevision: 0, poolSelectionOperation: null, poolResultContext: '', poolQueryStats: null,
     poolSelectionStats: new Map(), config: { catalog: { counts: { pose: items.length } } },
     poseItemCache: new Map(), favoritesAvailable: true, clearTimeout() {}, requestAnimationFrame: fn => fn(),
@@ -47,6 +48,55 @@ function setup({ items = ['a', 'b', 'c'], request } = {}) {
   }
   return { ctx, ui, view, calls, messages, saves: () => saves };
 }
+
+test('single catalog taps use the prompt snapshot and leave random candidates and totals untouched', async () => {
+  const h = setup(), used = new Map();
+  const { ctx } = h;
+  ctx.draft.pools.pose = { mode: 'all', ids: [], excluded_ids: ['a'] };
+  ctx.SinglePoolUI = {
+    current: section => section === 'pose', profile: () => 'anima', active: () => true,
+    ids: () => [...used.keys()], has: id => used.has(id),
+    toggle(id, prompt) { if (used.has(id)) used.delete(id); else used.set(id, prompt); },
+  };
+  await ctx.loadPool();
+  Object.assign(ctx.poolItems[0], { title: 'Display title', prompt: 'actual, tags' });
+  await ctx.toggleSelection('pose', 'a', true);
+  assert.equal(used.get('a'), 'actual, tags');
+  assert.equal(h.ui.poolSelectionLabel.textContent, '已使用 1 项');
+  assert.deepEqual(h.calls[0].body.selection_state, { mode: 'include', ids: [], excluded_ids: [] });
+  assert.equal(ctx.poolSelectionStats.size, 0);
+  await ctx.selectFilteredPool(); ctx.selectCurrentPage(true); ctx.useEntirePool(); ctx.clearPoolSelection();
+  assert.deepEqual(plain(ctx.draft.pools.pose), { mode: 'all', ids: [], excluded_ids: ['a'] });
+  assert.equal(h.saves(), 0);
+  h.view.selectedOnly = true;
+  await ctx.loadPool();
+  assert.deepEqual(plain(ctx.poolItems.map(item => item.id)), ['a']);
+  await ctx.toggleSelection('pose', 'a', false);
+  assert.equal(ctx.poolItems.length, 0); assert.equal(used.size, 0);
+});
+
+test('artist favorites use canonical tags, descendant groups, search, pagination and editor selection', async () => {
+  const h = setup(), { ctx, view } = h;
+  ctx.activeSection = 'artist';
+  ctx.SinglePoolUI = {
+    current: section => section === 'artist', profile: () => 'moss_image', active: () => true,
+    ids: () => ['artist-49'], has: id => id === 'artist-49',
+  };
+  ctx.favoritesData = {items: Array.from({ length: 52 }, (_, index) => ({
+    name: 'artist-' + index, nickname: '展示名', groupIds: [index === 51 ? 'other' : 'child'],
+  }))};
+  ctx.favoriteDescendantIds = () => new Set(['parent', 'child']);
+  const name = 'queryArtistFavorites', start = source.indexOf('function ' + name + '(');
+  vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), ctx);
+  view.filters.collection = 'parent'; view.query = '展示'; ctx.poolPage = 2;
+  await ctx.loadPool();
+  assert.equal(ctx.poolQueryStats.total, 51); assert.equal(ctx.poolPage, 2);
+  assert.deepEqual(plain(ctx.poolItems.map(item => item.prompt)), ['@artist-48', '@artist-49', '@artist-50']);
+  view.query = '@artist-4'; view.selectedOnly = true;
+  await ctx.loadPool();
+  assert.equal(ctx.poolPage, 1); assert.deepEqual(plain(ctx.poolItems.map(item => item.prompt)), ['@artist-49']);
+  assert.equal(h.calls.length, 0);
+});
 
 for (const size of [49, 101, 8000]) test(`filtered selection appends all ${size} matches in one IDs request`, async () => {
   const h = setup({ items: ['outside', ...Array.from({ length: size }, (_, i) => `match-${i}`)] });
