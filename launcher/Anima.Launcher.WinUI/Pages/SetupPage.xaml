@@ -32,6 +32,7 @@
                 <InfoBar x:Name="ErrorBar" IsOpen="False" IsClosable="False" Severity="Error"
                     Title="需要处理" AutomationProperties.AutomationId="SetupError" />
                 <TextBlock x:Name="ErrorHelp" Visibility="Collapsed" Style="{StaticResource StudioBodyStyle}" AutomationProperties.AutomationId="SetupErrorHelp" />
+                <HyperlinkButton x:Name="SetupDiagnosisButton" Content="运行环境诊断" Click="SetupDiagnosis_Click" Visibility="Collapsed" />
                 <InfoBar x:Name="NoticeBar" IsOpen="False" IsClosable="False" Severity="Informational"
                     Style="{StaticResource StudioInformationalInfoBarStyle}"
                     AutomationProperties.AutomationId="SetupNotice" />

@@ -108,11 +108,7 @@ public sealed class LauncherUpdateCoordinator(LauncherUpdates updates, Action<st
                     }
                 }
             }
-            if (transaction.PreviousConfigText is not null)
-            {
-                var temp = configPath + ".update-restore.tmp"; File.WriteAllText(temp, transaction.PreviousConfigText); File.Move(temp, configPath, true);
-            }
-            else if (File.Exists(configPath)) File.Delete(configPath);
+            JsonFile.RestoreCopies(configPath, transaction.PreviousConfigText, transaction.PreviousConfigBackupText);
             var state = Store.Load();
             state.Active = transaction.Previous; state.PendingTransactionId = null;
             state.Failed.RemoveAll(x => x.Version == transaction.Candidate.Version && x.Sha256 == transaction.Candidate.Sha256);

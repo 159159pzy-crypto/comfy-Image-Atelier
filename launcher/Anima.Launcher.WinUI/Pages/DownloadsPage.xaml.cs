@@ -17,6 +17,7 @@ public sealed partial class DownloadsPage : LauncherPage
     private bool active;
     private bool refreshing;
     private bool applyTarget;
+    private bool historyOpen;
     private DownloadsTarget target = new();
 
     public DownloadsPage()
@@ -64,10 +65,14 @@ public sealed partial class DownloadsPage : LauncherPage
         refreshing = true;
         try
         {
-            if (State.DownloadTasks.RecoveryWarning is { } warning) Notice.Text = warning;
             var snapshot = State.DownloadView;
+            RecoveryNotice.Text = State.DownloadTasks.RecoveryWarning ?? "";
+            RecoveryNotice.Visibility = RecoveryNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            RetryPersistenceButton.Visibility = State.DownloadTasks.HasPendingPersistence ? Visibility.Visible : Visibility.Collapsed;
+            HistoryButton.IsEnabled = snapshot.Archives is { Count: > 0 };
             var owners = new[] { new DownloadOwnerRecord { Id = "", Title = "全部任务" } }
                 .Concat(snapshot.Owners.OrderByDescending(o => o.CreatedAt)).ToArray();
+            if (applyTarget) StatusFilter.SelectedIndex = 0;
             var selectedOwner = applyTarget ? target.OwnerId : (OwnerBox.SelectedItem as DownloadOwnerRecord)?.Id;
             if (applyTarget && string.IsNullOrEmpty(selectedOwner) && target.ModelId is { } modelId)
                 selectedOwner = owners.FirstOrDefault(o => o.Kind == "models"
@@ -81,7 +86,9 @@ public sealed partial class DownloadsPage : LauncherPage
             applyTarget = false;
             selectedOwner = (OwnerBox.SelectedItem as DownloadOwnerRecord)?.Id;
             var owner = owners.FirstOrDefault(o => o.Id == selectedOwner);
-            var tasks = snapshot.Tasks.Where(t => owner is null || owner.Id.Length == 0 || BelongsTo(t, owner, target.ModelId))
+            var status = StatusFilter.SelectedIndex;
+            var tasks = snapshot.Tasks.Where(t => (owner is null || owner.Id.Length == 0 || BelongsTo(t, owner, target.ModelId))
+                    && MatchesStatus(t.Status, status))
                 .OrderBy(t => t.CreatedAt).ToArray();
             var ids = tasks.Select(t => t.Id).ToHashSet();
             for (var i = rows.Count - 1; i >= 0; i--) if (!ids.Contains(rows[i].Id)) { rowIndex.Remove(rows[i].Id); rows.RemoveAt(i); }
@@ -102,6 +109,15 @@ public sealed partial class DownloadsPage : LauncherPage
         target = new((OwnerBox.SelectedItem as DownloadOwnerRecord)?.Id);
         Refresh();
     }
+    private void Status_Changed(object sender, SelectionChangedEventArgs e) => Refresh();
+    private static bool MatchesStatus(DownloadTaskStatus status, int filter) => filter switch
+    {
+        1 => status is DownloadTaskStatus.Queued or DownloadTaskStatus.Running or DownloadTaskStatus.Pausing,
+        2 => status is DownloadTaskStatus.Paused or DownloadTaskStatus.Failed or DownloadTaskStatus.NeedsReview,
+        3 => status == DownloadTaskStatus.Completed,
+        4 => status == DownloadTaskStatus.Canceled,
+        _ => true
+    };
     private void Task_Changed(object sender, SelectionChangedEventArgs e) => ShowSelection();
     private TransferRow? Selected => TaskList.SelectedItem as TransferRow;
     private void ShowSelection()
@@ -110,7 +126,7 @@ public sealed partial class DownloadsPage : LauncherPage
             ? row.Record.Destination + "\n" + (string.IsNullOrEmpty(row.Record.Error) ? row.Detail : row.Record.Error)
             : State.DownloadView.Tasks.Count == 0 && State.DownloadView.Owners.Count == 0
                 ? "还没有下载任务。返回模型资源、安装环境或设置后，可以按需开始下载。"
-                : "此任务尚无文件记录；模型发布和安装步骤完成后，整个任务才会完成。";
+                : StatusFilter.SelectedIndex > 0 ? "当前筛选没有匹配文件。" : "此批次尚无文件记录。";
         var owner = SelectedOwner();
         ContinueOwnerButton.IsEnabled = owner?.SupersededBy is null;
         ContinueOwnerButton.Content = target.ModelId is not null && owner?.Kind == "models" ? "继续此模型" : "继续此批次";
@@ -167,6 +183,59 @@ public sealed partial class DownloadsPage : LauncherPage
         catch (OperationCanceledException) { Notice.Text = "已停止，文件保留。"; }
         catch (Exception ex) { Notice.Text = ex.Message; }
         Refresh();
+    }
+
+    private async void RetryPersistence_Click(object sender, RoutedEventArgs e)
+    {
+        RetryPersistenceButton.IsEnabled = false;
+        try { await Act(() => Task.Run(State.DownloadTasks.RetryPersistence)); }
+        finally { RetryPersistenceButton.IsEnabled = true; }
+    }
+
+    private async void History_Click(object sender, RoutedEventArgs e)
+    {
+        if (historyOpen) return;
+        var service = State.DownloadTasks;
+        var entries = service.GetArchiveEntries();
+        if (entries.Length == 0) return;
+        historyOpen = true;
+        try
+        {
+            var groups = new ComboBox { Header = "归档批次", HorizontalAlignment = HorizontalAlignment.Stretch };
+            foreach (var entry in entries)
+                groups.Items.Add(new ComboBoxItem { Tag = entry.Id, Content =
+                    $"{entry.ArchivedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss} · {entry.FileCount} 个文件 / {entry.BatchCount} 个批次" });
+            var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var results = new ListView { MaxHeight = 320, SelectionMode = ListViewSelectionMode.None };
+            var panel = new StackPanel { Spacing = 8, Children = { groups, status, results } };
+            var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "已完成下载历史", CloseButtonText = "关闭", Content = panel };
+            var selection = 0;
+            groups.SelectionChanged += async (_, _) =>
+            {
+                if (groups.SelectedItem is not ComboBoxItem { Tag: string archiveId }) return;
+                var request = ++selection;
+                status.Text = "正在读取归档…";
+                results.ItemsSource = null;
+                try
+                {
+                    var archive = await Task.Run(() => service.ReadArchive(archiveId));
+                    if (request != selection) return;
+                    results.ItemsSource = archive.Owners.Select(owner => "批次 · " + owner.Title)
+                        .Concat(archive.Tasks.Select(task => "文件 · " + task.Name + " · " + task.Destination)).ToArray();
+                    status.Text = "此处记录归档时的下载结果。请在模型页检查文件当前是否可用。";
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                    or System.Text.Json.JsonException or KeyNotFoundException or NotSupportedException)
+                {
+                    if (request == selection) status.Text = "无法读取此归档：" + ex.Message;
+                }
+            };
+            groups.SelectedIndex = 0;
+            await dialog.ShowAsync();
+            selection++;
+        }
+        catch (Exception ex) { Notice.Text = ex.Message; }
+        finally { historyOpen = false; }
     }
     private async void ContinueAll_Click(object sender, RoutedEventArgs e) => await Act(State.ContinueAllDownloadsAsync);
     private async void PauseAll_Click(object sender, RoutedEventArgs e) => await Act(() => State.DownloadTasks.PauseAllAsync());

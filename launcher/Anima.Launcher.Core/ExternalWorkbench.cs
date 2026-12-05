@@ -27,7 +27,7 @@ public sealed class ExternalRepairBinding
 
     public static void SaveActive(string file, LauncherConfig config, ExternalRepairBinding? repair)
     {
-        if (repair is not { Published: false }) JsonFile.Write(file, config);
+        if (repair is not { Published: false }) ConfigurationRecovery.Write(file, config);
     }
 
     public void Publish(string file, LauncherConfig candidate, SetupRuntimeReadinessReport report, CancellationToken ct)
@@ -36,7 +36,7 @@ public sealed class ExternalRepairBinding
         if (!report.RequiredReady || candidate.ExternalEnvironmentMode != "repair" || !SetupRouting.TargetsMatch(target, candidate, false)
             || !LauncherUpdateStore.SamePath(target.Python, candidate.Python)) throw new InvalidOperationException("环境修复及工作台身份尚未验证，保留原环境。");
         candidate.Validate();
-        JsonFile.Write(file, candidate);
+        ConfigurationRecovery.Write(file, candidate);
         Published = true;
     }
 }
@@ -54,7 +54,7 @@ public static class ExternalWorkbench
         var report = await verify(ct);
         ct.ThrowIfCancellationRequested();
         if (!report.RequiredReady) throw new IOException("运行检查未通过：\n" + string.Join("\n", report.RequiredIssues.Select(issue => issue.Message)));
-        JsonFile.Write(configurationFile, candidate);
+        ConfigurationRecovery.Write(configurationFile, candidate);
         return report;
     }
 
@@ -140,16 +140,27 @@ public static class ExternalWorkbench
         };
     }
 
-    private static string EnvironmentIdentity(LauncherConfig config, RuntimeManifest manifest)
+    private static PythonRuntimeArtifact SelectRuntime(RuntimeManifest manifest, string root)
     {
         var runtime = PythonRuntimeInstallation.Resolve(manifest);
+        if (!ManagedCudaHardware.UsesCuda132(manifest)) return runtime;
+        var previous = PythonRuntimeInstallation.Resolve(manifest with { PythonVersion = "3.11.9", PythonRuntime = null });
+        // Keep the independently installed workbench interpreter for existing external connections.
+        return PythonRuntimeInstallation.IsReady(root, previous) ? previous : runtime;
+    }
+
+    private static string EnvironmentIdentity(LauncherConfig config, PythonRuntimeArtifact runtime)
+    {
         var project = File.ReadAllBytes(Path.Combine(config.AppRoot, "pyproject.toml"));
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(config.AppRoot).ToUpperInvariant()
             + "\n" + Convert.ToHexString(SHA256.HashData(project)) + "\n" + runtime.Artifact.Sha256))).ToLowerInvariant();
     }
 
-    internal static string ExpectedPython(LauncherConfig config, RuntimeManifest manifest, string stateDirectory) =>
-        Path.Combine(RuntimeRoot(stateDirectory, config.ComfyRoot), "envs", EnvironmentIdentity(config, manifest)[..20], "Scripts", "python.exe");
+    internal static string ExpectedPython(LauncherConfig config, RuntimeManifest manifest, string stateDirectory)
+    {
+        var root = RuntimeRoot(stateDirectory, config.ComfyRoot);
+        return Path.Combine(root, "envs", EnvironmentIdentity(config, SelectRuntime(manifest, root))[..20], "Scripts", "python.exe");
+    }
 
     public static async Task<LauncherConfig> PrepareAsync(LauncherConfig config, RuntimeManifest manifest, string stateDirectory,
         Downloads downloads, Action<string> log, CancellationToken ct)
@@ -157,8 +168,8 @@ public static class ExternalWorkbench
         if (!config.HasIsolatedWorkbench) return config;
         var root = RuntimeRoot(stateDirectory, config.ComfyRoot);
         using var lease = await EnvironmentOperationLease.AcquireAsync(root, true, ct);
-        var runtime = PythonRuntimeInstallation.Resolve(manifest);
-        var identity = EnvironmentIdentity(config, manifest);
+        var runtime = SelectRuntime(manifest, root);
+        var identity = EnvironmentIdentity(config, runtime);
         var directory = Path.Combine(root, "envs", identity[..20]);
         var target = config.Clone();
         target.RuntimeRoot = root;

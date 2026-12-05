@@ -126,18 +126,18 @@ internal static class ResourceOwnerTests
             var parent = tasks.RegisterOwner("models", "atomic split", config, intents.Take(2));
             var file = Path.Combine(atomicState, "download-tasks.json");
             var originalJson = File.ReadAllText(file);
-            var blockedTemporary = file + ".tmp"; Directory.CreateDirectory(blockedTemporary);
+            var blockedBackup = JsonFile.PreviousPath(file); Directory.CreateDirectory(blockedBackup);
             try { tasks.EnsureResourceOwners(parent.Id); throw new Exception("Expected atomic write failure"); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Check(tasks.Owners.Count == 1 && tasks.Owners.Single().ResourceOwnerIds.Count == 0 && File.ReadAllText(file) == originalJson,
                     "failed resource migration restores the entire in-memory state and leaves original disk JSON intact");
             }
-            Directory.Delete(blockedTemporary);
+            Directory.Delete(blockedBackup);
             await tasks.DisposeAsync();
             // A process can exit while writing the atomic temporary file. The committed
             // JSON remains authoritative when a fresh service instance starts.
-            await File.WriteAllTextAsync(blockedTemporary, "{\"owners\":[{\"interrupted\":");
+            await File.WriteAllTextAsync(Path.Combine(atomicState, ".anima-json-interrupted.tmp"), "{\"owners\":[{\"interrupted\":");
             using var restartedHandler = new GateHandler(bytes);
             using var restartedDownloads = new Downloads(handler: restartedHandler);
             await using var restarted = new DownloadTaskService(restartedDownloads, atomicState);

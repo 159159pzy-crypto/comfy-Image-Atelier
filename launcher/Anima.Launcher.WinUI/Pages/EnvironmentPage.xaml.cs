@@ -20,6 +20,7 @@ public sealed partial class EnvironmentPage : LauncherPage
     private int previewRequestVersion;
     private string? displayedInstallationOwner;
     private string? displayedConfiguration;
+    private bool reviewingExternalRecovery;
 
     public EnvironmentPage()
     {
@@ -179,6 +180,8 @@ public sealed partial class EnvironmentPage : LauncherPage
     private void UpdateComfyMaintenance()
     {
         State.RestoreComfyUpdatePlan();
+        ExternalRecoveryButton.IsEnabled = !State.Busy && !reviewingExternalRecovery;
+        ExternalRecoveryButton.Visibility = State.Config.ExternalEnvironmentMode == "repair" ? Visibility.Visible : Visibility.Collapsed;
         var writable = !State.Config.ReadOnlyConnection;
         ComfyVersionStatus.Text = State.ComfyUpdateStatus;
         ComfyCurrentVersionText.Text = State.ComfyCurrentVersion;
@@ -196,6 +199,51 @@ public sealed partial class EnvironmentPage : LauncherPage
         StartUpdatedWorkbenchButton.IsEnabled = !State.Busy && !State.ComfyRecoveryPending;
         StartUpdatedWorkbenchButton.Visibility = State.ComfyCoreVerified && !State.ComfyRecoveryPending ? Visibility.Visible : Visibility.Collapsed;
     }
+    private async void RunDiagnosis_Click(object sender, RoutedEventArgs e) => await Shell.ShowEnvironmentDiagnosisAsync();
+
+    private async void ExternalRecovery_Click(object sender, RoutedEventArgs e)
+    {
+        if (State.Busy || reviewingExternalRecovery || State.Root is not { } root) return;
+        var snapshot = State.Config.Clone();
+        var identity = JsonSerializer.Serialize(snapshot, JsonFile.Options);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        reviewingExternalRecovery = true;
+        ExternalRecoveryButton.IsEnabled = false;
+        try
+        {
+            State.SetStatus("正在校验外部环境恢复点…");
+            var review = await ExternalRepairBackup.ReviewLatestAsync(snapshot, Program.StateDir, timeout.Token);
+            if (!Current()) return;
+            if (review is null)
+            {
+                State.SetStatus("当前环境没有可在启动器中验证的外部恢复记录。");
+                return;
+            }
+            var detail = review.Message + "\n\n备份目录 " + review.BackupDirectory;
+            if (!review.CanRestore)
+            {
+                State.SetStatus(review.Message);
+                await Dialogs.Error(root, detail, "外部环境恢复点");
+                return;
+            }
+            detail += "\n\n停止此环境的 ComfyUI 和工作台后再恢复。\n\n影响范围\n" + string.Join("\n", review.AffectedPaths);
+            if (!await Dialogs.ConfirmCancel(root, "恢复外部环境", detail, "恢复并验证") || !Current()) return;
+            await State.Run(async ct =>
+            {
+                if (JsonSerializer.Serialize(State.Config, JsonFile.Options) != identity)
+                    throw new InvalidOperationException("活动环境已变化，请重新确认恢复计划。");
+                await ExternalRepairBackup.RestoreAsync(snapshot, Program.StateDir, review, State.Services.ProbeComfyUpdateAsync, State.AppendLog, ct);
+                State.SetStatus("外部环境文件已恢复，ComfyUI 本体已通过隔离启动验证。");
+            }, applyDrafts: false, allowRetry: () => false);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        { State.SetStatus("恢复点校验超时。请确认备份所在磁盘可访问后重试。"); }
+        catch (Exception error) { await ShowError(error); }
+        finally { reviewingExternalRecovery = false; if (active) ExternalRecoveryButton.IsEnabled = !State.Busy; }
+
+        bool Current() => active && !State.Busy && identity == JsonSerializer.Serialize(State.Config, JsonFile.Options);
+    }
+
     private async void CheckComfy_Click(object sender, RoutedEventArgs e) { SyncConfig(); await State.CheckComfyUpdateAsync(); }
     private async void UpdateComfy_Click(object sender, RoutedEventArgs e) { SyncConfig(); await State.ApplyComfyUpdateAsync(); }
     private async void RollbackComfy_Click(object sender, RoutedEventArgs e) { SyncConfig(); await State.RollbackComfyUpdateAsync(); }

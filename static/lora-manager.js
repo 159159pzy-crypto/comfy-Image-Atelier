@@ -637,6 +637,7 @@
       if (roles !== null) Object.assign(body, { roles, fingerprint: item.fingerprint });
       else if (item.manual_fingerprint) body.fingerprint = item.manual_fingerprint;
       await host.request("/api/resource-usages", { method: roles === null ? "DELETE" : "PUT", body: JSON.stringify(body) });
+      if (epoch === detailEpoch) ui.lmDetailBody.querySelector("[data-lm-usage-identity] select")?.removeAttribute("data-pending-usage");
       controller.invalidate();
       await Promise.all([controller.load({refresh:true}), host.onInventoryChanged?.()]);
       if (epoch === detailEpoch) await refreshDetail();
@@ -649,6 +650,10 @@
   }
   function renderDetail(item,{focus=captureDetailFocus()}={}) {
     const id=identity(item),draft=detailDraft(item),preview=safeImage(item.preview),groups=currentState().groups;
+    const usageIdentity = JSON.stringify([id, item.fingerprint]);
+    const previousUsage = ui.lmDetailBody.querySelector("[data-lm-usage-identity]");
+    const pendingUsage = previousUsage?.dataset.lmUsageIdentity === usageIdentity
+      ? previousUsage.querySelector("select")?.dataset.pendingUsage : undefined;
     if(detailEditing){
       ui.lmDetailBody.innerHTML=`<div class="lm-detail-heading"><div><span class="lm-muted">编辑资料</span><h3>${escape(title(item))}</h3></div></div><form id="lmMetadataForm" class="lm-detail-editor"><label class="field"><span>标签</span><input name="tags" value="${escape(draft.tags)}" placeholder="用逗号分隔"></label><label class="field"><span>备注</span><textarea name="notes" rows="3" placeholder="场景、搭配或使用心得">${escape(draft.notes)}</textarea></label><label class="field"><span>默认权重</span><input name="strength" type="number" min="-100" max="100" step="0.05" value="${escape(draft.strength)}" required><small class="lm-muted">仅用于之后添加，不改变现有配置和绑定。</small></label><fieldset class="lm-read-section"><legend>收藏分组</legend><div class="lm-read-tags">${groups.length?groupChecks(groups,draft.groups):'<span class="lm-muted">暂无分组，可在左侧创建。</span>'}</div></fieldset><label class="field"><span>自动触发词</span><textarea name="triggers" rows="4" placeholder="每行一个触发词">${escape(draft.triggers)}</textarea><small class="lm-muted">留空并保存会禁用自动触发词。</small></label><button id="lmRestoreTriggers" class="lm-text-button" type="button" ${item.trigger_override?"":"disabled"}>${restoreTriggerDraft?"保存时恢复原始触发词":"恢复原始触发词"}</button><p id="lmMetadataError" class="field-error" role="alert" hidden></p><div class="lm-edit-footer"><button id="lmCancelEdit" class="button ghost compact" type="button">取消</button><button class="button primary compact" type="submit">保存</button></div></form>`;
       ui.lmDetailBody.querySelector("#lmMetadataForm").addEventListener("submit",event=>{event.preventDefault();void saveDetail();});
@@ -662,7 +667,17 @@
       ui.lmDetailBody.querySelector("#lmBindFromDetail").onclick=()=>void openBinding({lora:detailItem});
       if (item.kind === "loras" && typeof renderResourceUsageItem === "function") {
         const info = ui.lmDetailBody.querySelector(".lm-resource-info");
-        info.before(renderResourceUsageItem(item, saveDetailUsage));
+        const row = renderResourceUsageItem(item, saveDetailUsage);
+        row.dataset.lmUsageIdentity = usageIdentity;
+        const select = row.querySelector("select");
+        if (select) {
+          select.addEventListener("change", () => { select.dataset.pendingUsage = select.value; });
+          if (pendingUsage !== undefined && Array.from(select.options).some(option => option.value === pendingUsage)) {
+            select.value = pendingUsage;
+            select.dispatchEvent(new Event("change"));
+          }
+        }
+        info.before(row);
       }
       if (item.manager_indexed === false) ui.lmDetailBody.querySelector("[data-lm-star]").disabled = true;
       ui.lmDetailBody.querySelector(".lm-detail-preview").onclick=()=>{if(preview)openPreview(preview,title(item));};

@@ -24,7 +24,9 @@ internal sealed class ModelRow(ModelStatus status) : INotifyPropertyChanged
         _ => download.Phase switch { "FeatureValidation" => "正在验证功能", "Installing" => "正在准备依赖", "Verifying" => "校验中", "Publishing" => "正在准备模型", "RetryWaiting" or "WaitingRetry" => "等待重试", _ => "下载中" },
     } : Status.State + (!Status.Model.CanDownload ? " / 手动" : "");
     public string SizeText => $"{Status.Model.Size / 1048576d:N0} MiB";
-    public string PathText => Status.FoundPath ?? Status.Destination;
+    public string PathText => Status.FoundPath ?? (Status.Destination.Length > 0 ? Status.Destination : Status.Candidates.FirstOrDefault()?.Path ?? "");
+    public string PathDetails => Status.Candidates.Count > 1 ? string.Join(Environment.NewLine,
+        Status.Candidates.Select(candidate => candidate.State + " · " + candidate.Path)) : PathText;
     /// <summary>Only downloadable, still-missing, not-yet-present files may be selected.</summary>
     public bool CanSelect => Download is not { Status: DownloadTaskStatus.Running or DownloadTaskStatus.Queued or DownloadTaskStatus.Pausing }
         && Status.Model.CanDownload && Status.Missing && Status.Destination.Length > 0

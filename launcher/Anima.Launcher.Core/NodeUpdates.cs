@@ -250,10 +250,11 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         return (files, selected.ToDictionary(entry => entry.StagedDirectory, entry => entry.Directory, StringComparer.OrdinalIgnoreCase));
     }
     private Task<ComfyDependencySnapshot> Resolve(LauncherConfig config, NodeUpdatePlan plan, ComfyDependencySnapshot snapshot,
-        IReadOnlyList<string> files, IReadOnlyDictionary<string, string> map, CancellationToken ct) => resolveDependencies is not null
+        IReadOnlyList<string> files, IReadOnlyDictionary<string, string> map, RuntimeManifest? runtime, CancellationToken ct) => resolveDependencies is not null
         ? resolveDependencies(config, snapshot, files, map, ct)
         : ComfyDependencyResolver.ResolveAsync(config, snapshot, Path.Combine(InstallationPlanner.ResolveRuntimeRoot(config, stateDir), "cache"), ct, Log,
-            files, new Dictionary<string, string> { ["PATH"] = Path.GetDirectoryName(git) + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH") }, plan.Sam2Commit, map, dependencyProgress);
+            files, new Dictionary<string, string> { ["PATH"] = Path.GetDirectoryName(git) + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH") }, plan.Sam2Commit, map, dependencyProgress,
+            managedRuntime: runtime);
 
     public async Task<NodeUpdatePlan> PrepareAsync(LauncherConfig config, NodeUpdatePlan plan, RuntimeManifest runtime, CancellationToken ct)
     {
@@ -287,7 +288,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         var (files, map) = Inputs(config, plan);
         var snapshot = new ComfyDependencySnapshot(plan.CoreCommit, File.ReadAllText(Path.Combine(config.ComfyRoot, "requirements.txt")),
             File.ReadAllText(Path.Combine(config.ComfyRoot, "manager_requirements.txt")), []);
-        snapshot = await Resolve(config, plan, snapshot, files, map, ct);
+        snapshot = await Resolve(config, plan, snapshot, files, map, runtime, ct);
         entries = entries.Select(entry => entry.CanUpdate ? entry with { StagedFingerprint = Fingerprint(entry.StagedDirectory) } : entry).ToArray();
         return SavePlan(config, plan with { Entries = entries, Dependencies = snapshot, Note = "目标节点与完整依赖已固定；可备份并更新。" });
     }
@@ -324,6 +325,8 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         Func<LauncherConfig, CancellationToken, Task> validate, CancellationToken ct)
     {
         config.RequireEnvironmentWrite();
+        using var environmentLease = await ExternalRepairBackup.AcquireEnvironmentAsync(config, ct);
+        ExternalRepairBackup.RequireNoPending(config, stateDir);
         ValidateIdentity(config, plan);
         if (!plan.CanApply || plan.Dependencies is null) throw new InvalidOperationException("请先完成节点依赖预检。");
         if (Previous(config)?.Status is "updating" or "restoring" or "rollback-failed") throw new InvalidOperationException("上次节点更新未完成，请先回退。");
@@ -349,7 +352,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
             await TransferUserFiles(config, entry.Directory, entry.StagedDirectory, entry.Name, ct, copy: false);
         }
         var (files, map) = Inputs(config, plan);
-        var snapshot = await Resolve(config, plan, plan.Dependencies, files, map, ct);
+        var snapshot = await Resolve(config, plan, plan.Dependencies, files, map, null, ct);
         var gpuPins = RuntimeDependencies.InstalledPackages(config.Python)
             .Where(pair => pair.Key is "torch" or "torchvision" or "torchaudio").ToDictionary(pair => pair.Key, pair => pair.Value);
         var python = IndependentPythonDirectory(config);
@@ -473,6 +476,8 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
     public async Task RollbackAsync(LauncherConfig config, CancellationToken ct)
     {
         config.RequireEnvironmentWrite();
+        using var environmentLease = await ExternalRepairBackup.AcquireEnvironmentAsync(config, ct);
+        ExternalRepairBackup.RequireNoPending(config, stateDir);
         if (ComfyUpdateCoordinator.RequiresRecovery(new ComfyUpdateCoordinator(stateDir, git).Previous(config)))
             throw new InvalidOperationException("ComfyUI 更新尚未恢复，请先恢复本体或修复更新依赖，再回退节点。");
         var backup = Previous(config) ?? throw new InvalidOperationException("没有节点更新备份。");
@@ -528,7 +533,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         Exchange(Path.Combine(stage, "python"), backup.PythonDirectory, "failed-python");
         for (var index = 0; index < backup.Entries.Length; index++) Exchange(Path.Combine(stage, "nodes", index.ToString()), backup.Entries[index].Directory, "failed-node-" + index);
         foreach (var item in backup.ConfigurationPaths) Exchange(Safety.Under(Path.Combine(stage, "configuration"), item.RelativePath), Safety.Under(config.ComfyRoot, item.RelativePath), "failed-config-" + item.RelativePath);
-        RestoreOptional(constraints, backup.ConstraintsFile); JsonFile.Write(Path.Combine(stateDir, "launcher.json"), saved);
+        RestoreOptional(constraints, backup.ConstraintsFile); ConfigurationRecovery.Write(Path.Combine(stateDir, "launcher.json"), saved);
         SaveBackup(config, backup with { Status = "rolled-back" }); Log("节点、完整 Python 与用户配置已恢复；失败目录保留于 " + stage);
     }
 }

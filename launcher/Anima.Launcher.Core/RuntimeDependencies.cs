@@ -8,16 +8,25 @@ namespace Anima.Launcher.Core;
 
 public sealed record RuntimeDependencyProbe(string Python, string PythonTag, string Platform, string Torch,
     bool Cuda, int[] Capabilities, string Manager, bool ManagerImportable, string Triton, bool TritonImportable);
-public sealed record TritonWheel(string Version, string Python, string Filename, string Url, long Size, string Sha256);
-public sealed record RuntimeDependencyCatalog(int SchemaVersion, string Source, TritonWheel[] Wheels);
+public sealed record TritonWheel(string Version, string Python, string Filename, string Url, long Size, string Sha256)
+{
+    public string[] CompatiblePython { get; init; } = [];
+}
+public sealed record RuntimeDependencyCatalog(int SchemaVersion, string Source, TritonWheel[] Wheels)
+{
+    public OptionalAcceleratorBaseline? OptionalAttention { get; init; }
+}
+public sealed record OptionalAcceleratorBaseline(string TorchVersion, OptionalAcceleratorWheel[] Wheels);
+public sealed record OptionalAcceleratorWheel(string Name, string Version, string Filename, string Url, long Size, string Sha256);
 public sealed record OptionalDependencyStatus(string Name, bool Available, string Detail);
+public sealed record OptionalAcceleratorCheck(string Name, string Version, string Status, string Evidence);
 public sealed record NodeDependencyReceipt(int SchemaVersion, string Fingerprint, string PythonExecutable,
     string PythonIdentity, string PythonFingerprint, string TorchVersion, string ComfyCommit, string NodeCommit = "");
 
 public static class RuntimeDependencies
 {
     private const string ProbeCode = """
-import importlib.metadata as m, importlib.util, json, platform, sys
+import importlib.metadata as m, importlib.util, json, platform, sys, sysconfig
 import torch
 def version(name):
     try: return m.version(name)
@@ -25,14 +34,94 @@ def version(name):
 def available(name):
     try: return importlib.util.find_spec(name) is not None
     except (ImportError, ValueError): return False
-print(json.dumps(dict(python=sys.version, pythonTag='cp'+str(sys.version_info.major)+str(sys.version_info.minor), platform=platform.system(), torch=torch.__version__, cuda=torch.cuda.is_available(), capabilities=[torch.cuda.get_device_capability(i)[0]*10+torch.cuda.get_device_capability(i)[1] for i in range(torch.cuda.device_count())], manager=version('comfyui-manager'), managerImportable=available('comfyui_manager'), triton=version('triton-windows') or version('triton'), tritonImportable=available('triton'))))
+cuda = bool(torch.version.cuda) and torch.cuda.is_available()
+capabilities = []
+if cuda:
+    major, minor = torch.cuda.get_device_capability(torch.cuda.current_device())
+    capabilities.append(major * 10 + minor)
+tag = f'cp{sys.version_info.major}{sys.version_info.minor}' + ('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else '')
+print(json.dumps(dict(python=sys.version, pythonTag=tag, platform=platform.system(), torch=torch.__version__, cuda=cuda, capabilities=capabilities, manager=version('comfyui-manager'), managerImportable=available('comfyui_manager'), triton=version('triton-windows') or version('triton'), tritonImportable=available('triton'))))
+""";
+
+    private const string AcceleratorProbeCode = """
+import importlib
+import importlib.metadata as metadata
+import json
+import sys
+
+def verify(name):
+    import torch
+    if not torch.version.cuda or not torch.cuda.is_available():
+        return 'unsupported', ''
+    device = torch.device('cuda', torch.cuda.current_device())
+    value = torch.ones((1, 16, 1, 64), device=device, dtype=torch.float16)
+    if name == 'mslk':
+        importlib.import_module('mslk.attention.fmha.cutlass')
+        operator = 'mslk::memory_efficient_attention_forward'
+        # A Python-only import or PyTorch fallback must not count as native MSLK.
+        if operator not in torch._C._dispatch_get_all_op_names() or not torch._C._dispatch_has_kernel_for_dispatch_key(operator, 'CUDA'):
+            return 'unverified', ''
+        result = torch.ops.mslk.memory_efficient_attention_forward(value, value, value)
+        evidence = operator
+    else:
+        from xformers.ops import memory_efficient_attention
+        from xformers.ops.fmha.cutlass import FwOp
+        result = memory_efficient_attention(value, value, value, op=(FwOp, None))
+        evidence = FwOp.NAME
+    if result.device != value.device or result.shape != value.shape or not torch.allclose(result, value, atol=1e-3, rtol=1e-3):
+        raise RuntimeError(f'Unexpected output from {name} CUDA attention')
+    return 'verified', evidence
+
+name, expected = sys.argv[1:3]
+version = ''
+status, evidence = 'missing', ''
+try:
+    version = metadata.version(name)
+except metadata.PackageNotFoundError:
+    pass
+else:
+    if expected and version != expected:
+        status, evidence = 'mismatch', expected
+    else:
+        try:
+            status, evidence = verify(name)
+        except Exception as error:
+            status, evidence = 'failed', f'{type(error).__name__}: {error}'
+print(json.dumps(dict(name=name, version=version, status=status, evidence=evidence), ensure_ascii=True))
 """;
 
     public static async Task<RuntimeDependencyProbe> Probe(LauncherConfig config, CancellationToken ct)
     {
-        var output = await Commands.Run(config.Python, ["-B", "-c", ProbeCode], config.ComfyRoot, null, ct, timeout: TimeSpan.FromMinutes(2));
+        var output = await Commands.Run(config.Python, ["-B", "-c", ProbeCode], config.ComfyRoot, null, ct,
+            NvidiaRuntimePreparation.ProbeEnvironment(NvidiaRuntimePreparation.DeviceSelection(config)), timeout: TimeSpan.FromMinutes(2));
         return JsonSerializer.Deserialize<RuntimeDependencyProbe>(output.Trim().Split('\n').Last(), JsonFile.Options)
             ?? throw new InvalidDataException("无法读取 Python / PyTorch 依赖状态。");
+    }
+
+    public static async Task<OptionalAcceleratorCheck[]> ProbeOptionalAccelerationAsync(LauncherConfig config, CancellationToken ct)
+    {
+        var environment = NvidiaRuntimePreparation.ProbeEnvironment(NvidiaRuntimePreparation.DeviceSelection(config));
+        environment["CUDA_CACHE_DISABLE"] = "1";
+        var baseline = config.ManagedComfy && !config.HasIsolatedWorkbench ? Catalog().OptionalAttention : null;
+        if (baseline is not null && InstalledPackages(config.Python).GetValueOrDefault("torch") != baseline.TorchVersion) baseline = null;
+        async Task<OptionalAcceleratorCheck> CheckAsync(string name)
+        {
+            if (name == "xformers" && config.ComfyArguments.Contains("--disable-xformers")) return new(name, "", "disabled", "");
+            try
+            {
+                var expected = baseline?.Wheels.SingleOrDefault(wheel => wheel.Name == name)?.Version ?? "";
+                var output = await Commands.Run(config.Python, ["-I", "-B", "-c", AcceleratorProbeCode, name, expected], config.ComfyRoot, null, ct,
+                    environment, timeout: TimeSpan.FromSeconds(45));
+                var result = JsonSerializer.Deserialize<OptionalAcceleratorCheck>(output.Trim().Split('\n').Last(), JsonFile.Options);
+                return result is not null && result.Name == name ? result with { Evidence = DiagnosticRedaction.Text(result.Evidence) }
+                    : new(name, "", "unverified", "无法确认该组件的检查结果。");
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error) when (error is IOException or InvalidOperationException or JsonException or TimeoutException or System.ComponentModel.Win32Exception)
+            { return new(name, "", "failed", DiagnosticRedaction.Text(error.Message)); }
+        }
+
+        return await Task.WhenAll(CheckAsync("xformers"), CheckAsync("mslk"));
     }
 
     public static RuntimeDependencyCatalog Catalog()
@@ -51,8 +140,9 @@ print(json.dumps(dict(python=sys.version, pythonTag='cp'+str(sys.version_info.ma
         }
         var version = Regex.Match(probe.Torch, @"^2\.(\d+)(?:\.|\+|$)");
         var minor = version.Success ? int.Parse(version.Groups[1].Value) : -1;
-        var target = minor switch { 10 or 11 => "3.6.0.post26", 12 or 13 => "3.7.1.post27", _ => "" };
-        var wheel = Catalog().Wheels.SingleOrDefault(item => item.Version == target && item.Python == probe.PythonTag);
+        var target = minor switch { 10 or 11 => "3.6.0.post26", 12 or 13 => "3.7.1.post27", 15 => "3.9.0.post30", _ => "" };
+        var wheel = Catalog().Wheels.SingleOrDefault(item => item.Version == target
+            && (item.Python == probe.PythonTag || item.CompatiblePython.Contains(probe.PythonTag, StringComparer.Ordinal)));
         if (wheel is null) reason = $"PatchTritonVAE 尚无已验证的 Triton 组合：{probe.PythonTag} / PyTorch {probe.Torch}；不会更换现有 PyTorch。";
         return wheel;
     }
@@ -197,14 +287,28 @@ print('Manager dependencies verified')
     public static async Task ValidateTriton(LauncherConfig config, string runtimeRoot, CancellationToken ct, Action<string>? log = null)
     {
         var cache = Path.Combine(runtimeRoot, "cache", "runtime-checks");
-        Directory.CreateDirectory(cache);
-        var path = Path.Combine(cache, "check_triton.py");
         using var resource = typeof(RuntimeDependencies).Assembly.GetManifestResourceStream("Anima.Launcher.Core.check_triton.py")!;
-        using (var reader = new StreamReader(resource)) await File.WriteAllTextAsync(path, await reader.ReadToEndAsync(ct), ct);
-        await Commands.Run(config.Python, ["-B", path], config.ComfyRoot, log, ct, new Dictionary<string, string>
+        using var reader = new StreamReader(resource);
+        var content = await reader.ReadToEndAsync(ct);
+        var path = await WriteProbeScriptAsync(cache, "check-triton", content, ct);
+        var environment = NvidiaRuntimePreparation.ProbeEnvironment(NvidiaRuntimePreparation.DeviceSelection(config));
+        environment["TRITON_CACHE_DIR"] = Path.Combine(cache, "triton");
+        environment["TORCHINDUCTOR_CACHE_DIR"] = Path.Combine(cache, "inductor");
+        await Commands.Run(config.Python, ["-B", path], config.ComfyRoot, log, ct, environment, timeout: TimeSpan.FromMinutes(3));
+    }
+
+    internal static async Task<string> WriteProbeScriptAsync(string directory, string name, string content, CancellationToken ct)
+    {
+        LauncherUpdateStore.RequireNoLinks(directory);
+        var path = Path.Combine(directory, name + "-" + DownloadTaskIdentity.Hash(content)[..16] + ".py");
+        if (File.Exists(path))
         {
-            ["TRITON_CACHE_DIR"] = Path.Combine(cache, "triton"),
-            ["TORCHINDUCTOR_CACHE_DIR"] = Path.Combine(cache, "inductor")
-        }, timeout: TimeSpan.FromMinutes(3));
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("运行库检查脚本的目标是链接，已保留该路径。");
+            if (await File.ReadAllTextAsync(path, ct) == content) return path;
+        }
+        ct.ThrowIfCancellationRequested();
+        JsonFile.WriteText(path, content);
+        return path;
     }
 }

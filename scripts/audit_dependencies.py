@@ -44,27 +44,18 @@ def main() -> None:
     complete = expected.issubset(actual) if args.source else actual == expected
     if not complete:
         raise SystemExit("Dependency audit is incomplete")
-    blockers, reviewed = [], []
+    blockers = []
     for dependency in report.get("dependencies", []):
         if dependency.get("skip_reason"):
             blockers.append(dependency["skip_reason"])
         for advisory in dependency.get("vulns", []):
-            identities = {advisory["id"], *advisory.get("aliases", [])}
-            # This exception is version-specific and is documented with its
-            # exact trigger and supported scope in docs/dependencies.md.
-            if (not args.source and dependency["name"] == "torch" and dependency.get("version") == "2.11.0"
-                    and "GHSA-rrmf-rvhw-rf47" in identities):
-                reviewed.append(f"torch 2.11.0 {advisory['id']}: malformed Python type annotations passed to torch.jit.script; unsupported by Studio input/workflow APIs")
-            else:
-                blockers.append(f"{dependency['name']} {dependency.get('version')} {advisory['id']}")
-    for item in reviewed:
-        print("REVIEWED UPSTREAM LIMITATION: " + item)
+            blockers.append(f"{dependency['name']} {dependency.get('version')} {advisory['id']}")
     for item in blockers:
         print("BLOCKING: " + item)
     if blockers:
         raise SystemExit(1)
     scope = "resolved runtime packages" if args.source else "pinned packages"
-    print(f"Audit complete: {len(report['dependencies'])} {scope}, {len(reviewed)} explicitly reviewed upstream limitation(s), no unreviewed findings.")
+    print(f"Audit complete: {len(report['dependencies'])} {scope}, no advisory findings.")
 
 
 if __name__ == "__main__":

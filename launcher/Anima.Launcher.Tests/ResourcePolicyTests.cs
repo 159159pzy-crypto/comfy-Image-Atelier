@@ -188,6 +188,12 @@ internal static class ResourcePolicyTests
         Check(NvidiaRuntimePreparation.ReadStatus(config, config.RuntimeRoot, ["nvidia"]) is { Ready: false }
             && NvidiaRuntimePreparation.ReadStatus(config, config.RuntimeRoot, ["dlss"]) is { Ready: true },
             "a newer VSR failure is not hidden by old success and does not invalidate independent DLSS state");
+        File.Delete(Path.Combine(stateDirectory, "status.json"));
+        JsonFile.Write(Path.Combine(stateDirectory, "status-dlss-nvidia.json"), previous with { Detail = "same reviewed RTX identity" });
+        Check(NvidiaRuntimePreparation.ReadStatus(config, config.RuntimeRoot) is { Ready: true, Detail: "same reviewed RTX identity" }
+            && NvidiaRuntimePreparation.ReadStatus(config, config.RuntimeRoot, ["dlss"]) is { Ready: true }
+            && NvidiaRuntimePreparation.ReadStatus(config, config.RuntimeRoot, ["nvidia"]) is { Ready: false },
+            "the combined scoped verification can serve either capability while the exact failure stays visible");
         return count;
     }
 }

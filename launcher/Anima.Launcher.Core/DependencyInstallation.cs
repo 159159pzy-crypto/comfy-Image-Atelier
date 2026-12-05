@@ -63,6 +63,7 @@ public static class DependencyInstallation
         + "\n" + string.Join("\n", plan.Packages.Select(p => p.Name + "==" + p.Version + "|" + p.Url + "|" + p.Sha256 + "|" + p.Commit + "|" + p.Subdirectory))
         + (plan.WorkbenchDependencyContractVersion > 0 ? "\nWORKBENCH_CONTRACT_V1=" + plan.WorkbenchRequirementsIdentity + "\n" + plan.WorkbenchRequirementsText : "")
         + (plan.WorkbenchDistributionScopeVersion > 0 ? "\nWORKBENCH_DISTRIBUTION_V1=" + WorkbenchDistribution.Identity(plan.WorkbenchDistribution) : "")
+        + (plan.BootstrapConstraints is { Length: > 0 } bootstrap ? "\nMANAGED_BOOTSTRAP=" + string.Join("\n", bootstrap.Order(StringComparer.Ordinal)) : "")
         + (plan.ComfySourceKind == "git" ? "" : "\nCOMFY_SOURCE=" + plan.ComfySourceKind));
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     private static readonly string[] BuildEnvironmentNames =
@@ -112,10 +113,13 @@ public static class DependencyInstallation
         Action<string>? log = null, Action<DependencyProgress>? progress = null)
     {
         if (!plan.Resolved || plan.PlanVersion != 1) throw new InvalidDataException("缺少完整的固定依赖安装计划。");
+        if (plan.BootstrapConstraints is { } bootstrap)
+            ManagedRuntimeBaseline.RequireVersions(bootstrap, plan.Constraints, allowMissing: false, "依赖计划缺少已确认的引导依赖版本");
         config = config.Clone();
         // Records contain arrays. Freeze them before the first await, so caller edits cannot
         // change the artifacts or constraints between review, preparation and application.
         plan = plan with { Constraints = plan.Constraints.ToArray(), EnvironmentPackages = plan.EnvironmentPackages.ToArray(),
+            BootstrapConstraints = plan.BootstrapConstraints?.ToArray(),
             Packages = plan.Packages.Select(p => p with { Sources = p.Sources.ToArray() }).ToArray() };
         plan = await WorkbenchDistribution.BindAsync(config, plan, ct, Path.Combine(runtimeRoot, "cache"));
         var reporter = new DependencyProgressReporter(progress, log);

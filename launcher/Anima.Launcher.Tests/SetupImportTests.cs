@@ -148,7 +148,29 @@ folder_names_and_paths = {key: ([str(Path(models_dir) / key)], set()) for key in
         var nvidiaNode = runtime.Nodes.Single(item => item.Id == "nvidia-rtx-vsr-pro");
         Directory.CreateDirectory(Path.Combine(comfy, "custom_nodes", nvidiaNode.Id));
         var nvidiaManifest = noNodes with { Nodes = [nvidiaNode] };
-        const string cuda = "__version__ = 'fixture'\nclass cuda:\n    @staticmethod\n    def is_available(): return True\n    @staticmethod\n    def get_device_name(index): return 'NVIDIA GeForce RTX 4060'\n";
+        const string cuda = """
+from types import SimpleNamespace
+__version__ = 'fixture'
+float32 = 'fixture-float'
+class cuda:
+    @staticmethod
+    def is_available(): return True
+    @staticmethod
+    def device_count(): return 2
+    @staticmethod
+    def current_device(): return 1
+    @staticmethod
+    def get_device_name(index): return 'NVIDIA GeForce RTX 4060' if index == 1 else 'NVIDIA GeForce RTX 3090'
+    @staticmethod
+    def get_device_properties(index): return SimpleNamespace(name=cuda.get_device_name(index), uuid=f'fixture-{index}')
+class Scalar:
+    def square(self): return self
+    def sum(self): return self
+    def item(self): return 25.0
+def tensor(values, device, dtype):
+    assert values == [3.0, 4.0] and device == 'cuda:1'
+    return Scalar()
+""";
         File.WriteAllText(Path.Combine(site, "torch.py"), cuda);
         File.WriteAllText(Path.Combine(externalSite, "torch.py"), cuda);
         var nativePending = await SetupImportReview.InspectAsync(config, nvidiaManifest, default);

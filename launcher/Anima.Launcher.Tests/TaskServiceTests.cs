@@ -336,15 +336,15 @@ internal static class TaskServiceTests
         using var blockedDownloads = new Downloads(handler: blockedHandler);
         await using var blockedService = new DownloadTaskService(blockedDownloads, blockedStoreRoot);
         var blockedOwner = blockedService.RegisterOwner("models", "save failure fixture", config);
-        var blockedTemporary = Path.Combine(blockedStoreRoot, "download-tasks.json.tmp");
-        Directory.CreateDirectory(blockedTemporary);
+        var blockedBackup = JsonFile.PreviousPath(Path.Combine(blockedStoreRoot, "download-tasks.json"));
+        Directory.CreateDirectory(blockedBackup);
         await Fails(() => blockedService.RunOwnerAsync(blockedOwner.Id, _ => throw new Exception("must never execute")),
             "owner does not start when its running intent cannot be persisted");
         await Fails(() => blockedService.FetchAsync(Request("blocked-store.bin"), null, default),
             "file does not start when its queued intent cannot be persisted");
         Check(!blockedService.HasRunningTasks && !blockedHandler.Started("blocked-store.bin"),
             "persistence failure leaves no waiting execution or occupied scheduler slot");
-        Directory.Delete(blockedTemporary);
+        Directory.Delete(blockedBackup);
         blockedHandler.Release("blocked-store.bin");
         await blockedService.FetchAsync(Request("blocked-store.bin"), null, default).WaitAsync(TimeSpan.FromSeconds(10));
         Check(blockedService.Tasks.Single().Status == DownloadTaskStatus.Completed,

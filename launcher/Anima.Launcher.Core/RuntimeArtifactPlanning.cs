@@ -35,6 +35,7 @@ public static class RuntimeArtifactPlanning
         var vc = false;
         bool? torchCuda = null;
         var torchGpu = "";
+        var selection = NvidiaRuntimePreparation.DeviceSelection(config);
         if (File.Exists(config.Python))
         {
             const string code = """
@@ -50,11 +51,12 @@ cuda, gpu = None, ''
 try:
     import torch
     cuda = torch.cuda.is_available()
-    if cuda: gpu = torch.cuda.get_device_name(0)
+    if cuda: gpu = torch.cuda.get_device_name(torch.cuda.current_device())
 except Exception: pass
 print(json.dumps(dict(pythonTag='cp'+str(sys.version_info.major)+str(sys.version_info.minor), generation='', gpu=gpu, vfxVersion=vfx, vcRuntime=vc, torchCuda=cuda)))
 """;
-            var output = await Commands.Run(config.Python, ["-B", "-c", code], config.ComfyRoot, null, ct, timeout: TimeSpan.FromSeconds(30));
+            var output = await Commands.Run(config.Python, ["-B", "-c", code], config.ComfyRoot, null, ct,
+                NvidiaRuntimePreparation.ProbeEnvironment(selection), timeout: TimeSpan.FromSeconds(30));
             var python = JsonSerializer.Deserialize<RuntimeArtifactHost>(output.Trim().Split('\n').Last(), JsonFile.Options)
                 ?? throw new InvalidDataException("无法读取运行库所需的 Python ABI。");
             tag = python.PythonTag; version = python.VfxVersion; vc = python.VcRuntime;
@@ -73,16 +75,18 @@ print(json.dumps(dict(pythonTag='cp'+str(sys.version_info.major)+str(sys.version
         // A resumed fresh install will still install its pinned CUDA torch. An
         // imported CPU-only interpreter, however, must retain that choice.
         if (fresh && torchCuda == false) torchCuda = null;
-        if (OperatingSystem.IsWindows() && Environment.Is64BitOperatingSystem)
+        if (selection.Enabled && OperatingSystem.IsWindows() && Environment.Is64BitOperatingSystem)
         {
-            var smi = torchCuda.HasValue ? null : Commands.Find("nvidia-smi.exe");
+            // NVML's row order does not identify an explicitly selected CUDA ordinal.
+            var smi = torchCuda.HasValue || selection.Visibility is not null ? null : Commands.Find("nvidia-smi.exe");
             gpu = torchGpu;
             if (smi is not null)
             {
                 try
                 {
                     var names = await Commands.Run(smi, ["--query-gpu=name", "--format=csv,noheader"], Environment.CurrentDirectory, null, ct, timeout: TimeSpan.FromSeconds(20));
-                    gpu = names.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+                    var observed = names.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                    if (observed.Length == 1) gpu = observed[0];
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (InvalidOperationException) { /* No usable NVIDIA device; base generation remains available. */ }

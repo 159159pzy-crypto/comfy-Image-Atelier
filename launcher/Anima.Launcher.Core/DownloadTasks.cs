@@ -82,10 +82,19 @@ public sealed class DownloadOwnerRecord
 
 public sealed class DownloadTaskDatabase
 {
+    [System.Text.Json.Serialization.JsonRequired]
     public int SchemaVersion { get; set; } = 1;
+    [System.Text.Json.Serialization.JsonRequired]
     public List<DownloadTaskRecord> Tasks { get; set; } = [];
+    [System.Text.Json.Serialization.JsonRequired]
     public List<DownloadOwnerRecord> Owners { get; set; } = [];
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<DownloadArchiveEntry>? Archives { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Revision { get; set; }
 }
+
+public sealed record DownloadArchiveEntry(string Id, DateTimeOffset ArchivedAt, int FileCount, int BatchCount);
 
 internal static class DownloadTaskIdentity
 {

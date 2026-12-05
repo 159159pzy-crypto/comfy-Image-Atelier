@@ -3,19 +3,6 @@ using System.Text.RegularExpressions;
 
 namespace Anima.Launcher.Core;
 
-public static class JsonFile
-{
-    public static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
-    public static T Read<T>(string path) => JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) ?? throw new InvalidDataException($"无效文件: {path}");
-    public static void Write<T>(string path, T value)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        var temp = path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(value, Options));
-        File.Move(temp, path, true);
-    }
-}
-
 public sealed class LauncherConfig
 {
     public int SchemaVersion { get; set; } = 1;
@@ -64,6 +51,9 @@ public sealed class LauncherConfig
     public void Validate(bool validateArguments = true)
     {
         if (SchemaVersion != 1) throw new InvalidDataException("不支持此配置版本，请使用对应版本的启动器。");
+        if (new[] { ComfyRoot, InstallRoot, RuntimeRoot, Python, AppRoot, DataDir, SelectedProfile, PinnedAppRoot,
+            SourceId, GitMirror, ModelMirror, PipIndex, NetworkMode, ProxyAddress, CustomRepository, Theme }.Any(value => value is null))
+            throw new InvalidDataException("配置的文本值不能为空引用。");
         if (ExternalEnvironmentMode is not (null or "readOnly" or "repair"))
             throw new InvalidDataException("无法识别此环境的连接方式，请重新检查导入设置。");
         if (SelectedProfile is not ("anima" or "krea2" or "moss_image")) throw new InvalidDataException("请选择有效的图像模型档案。");
@@ -103,6 +93,8 @@ public sealed record RuntimeManifest(int SchemaVersion, string Version, string V
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool MossSesqui { get; init; }
     public PythonRuntimeArtifact? PythonRuntime { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? BootstrapConstraints { get; init; }
 }
 public sealed record ModelItem(string Id, string Name, string Group, string Category, string RelativePath, string[] Aliases, long Size, string Sha256, string[] Urls, string License, string LicenseUrl)
 {
@@ -199,6 +191,7 @@ public static class Safety
         foreach (var repo in runtime.Nodes.Prepend(runtime.Comfy)) { Commit(repo.Commit); Https(repo.Url); Under(Path.GetTempPath(), repo.Id); }
         foreach (var tool in runtime.Tools.Concat(runtime.TorchWheels)) ValidateArtifact(tool);
         if (runtime.PythonRuntime is not null) runtime.PythonRuntime.Validate(runtime.PythonVersion);
+        ManagedRuntimeBaseline.Validate(runtime);
     }
     public static void ValidateArtifact(Artifact artifact)
     {

@@ -14,13 +14,15 @@ SeedVR2 使用 ComfyUI 原生节点，提供 3B INT8 与 7B Sharp INT8 两个选
 
 本地标签识别使用可选的 [ComfyUI-WD-Timm-Tagger](https://github.com/bedovyy/ComfyUI-WD-Timm-Tagger)，在 ComfyUI 环境中运行。新安装检查节点官方默认分支的最新提交并固定到安装计划；八个预设模型包的来源版本、文件校验和及各自许可保存在 `anima_webui/tagger-models.json`，由网页检测和启动器下载共用。模型按需单独下载，不包含在启动器安装包中。该节点所需 `timm`、`huggingface_hub` 使用现有 ComfyUI 依赖管理，不加入轻量网页服务依赖。模型包中的额外架构文件同样锁定版本并校验，完整性检测本身不导入或执行它们。
 
-新建环境使用清单锁定的 Python 3.11.9、PyTorch 2.11.0 / CUDA 12.8；导入已有环境保留原 GPU 运行时。ComfyUI 从官方最新稳定 Release 解析并在安装计划中锁定完整提交，新安装及补齐缺失节点在检查阶段解析官方默认分支的最新提交，并随计划冻结；运行清单中的提交作为审计基线保留，不用于覆盖已存在节点。目标版本的 `requirements.txt`、`manager_requirements.txt` 与已启用节点的依赖一起解析和安装，保留 GPU 约束，保存实际依赖快照供恢复使用。快照包含节点依赖及嵌套 `-r` / `-c` 文件指纹，解析和安装共用 pip 缓存；已有旧缓存布局仍可读取。清单中的历史全量 Python 锁用于基线审计，不能代替目标 ComfyUI 版本的依赖解析。
+新建环境使用清单锁定的 Python 3.14.10、PyTorch 2.15.0 / CUDA 13.2，导入已有环境继续使用原 GPU 运行时。ComfyUI 从官方最新稳定 Release 解析并在安装计划中锁定完整提交。新安装及补齐缺失节点在检查阶段解析官方默认分支的最新提交，并随计划冻结。目标版本的 `requirements.txt`、`manager_requirements.txt` 与已启用节点的依赖一起解析和安装，保存实际依赖快照供恢复使用。快照核对 Python、GPU wheel、引导约束、节点依赖及嵌套 `-r` / `-c` 文件指纹。
 
 自动下载的模型与工具校验大小及 SHA-256。ModelScope 来源按文件保存独立提交，只有与原文件校验信息一致的副本才加入候选；没有映射时回退其他源。`launcher/manifests/runtime-dependencies.json` 单独锁定可选 `triton-windows` wheel，按 Python ABI、Torch 与 GPU 能力选择；安装后验证真实 GPU kernel。该可选项不会修改导入环境的 Torch。节点依赖完成记录绑定源码、依赖文本及解释器身份，不能依靠旧标记跳过新增依赖。自定义下载源需要用户自行信任。
 
-`python scripts/audit_dependencies.py --output output/dependency-audit.json` 审计托管运行时的锁定依赖。脚本只对 torch 2.11.0 的 `GHSA-rrmf-rvhw-rf47` / `PYSEC-2025-194` 保留一项明确例外：该问题由 `torch.jit.script` 编译带异常裸 `list` / `tuple` 类型注解的 Python 源码触发，工作台输入和固定工作流接口不提供这种编译入口。其他公告或跳过扫描均视为失败。更换节点或运行时时需重新评估此范围；这不表示第三方依赖没有漏洞。
+`python scripts/audit_dependencies.py --output output/dependency-audit.json` 审计托管运行时的锁定依赖。CUDA wheel 以对应的公共版本查询公告，安装证据保留完整 CUDA 后缀和字节校验。扫描发现公告、跳过包或未完成时阻断发布。发布验收另查实际安装和增强组件的包清单，并运行 `pip check`。
 
-源码运行的依赖范围来自 `pyproject.toml`，与托管运行时的锁定版本分开检查。先在独立虚拟环境安装 `pip-audit`，再运行 `python scripts/audit_dependencies.py --source --output output/source-dependency-audit.json`。该模式解析当前可安装的运行依赖及传递依赖，不应用托管 PyTorch 的例外。两种审计均已接入 CI，报告作为构建附件保存；跳过扫描、扫描不完整或网络失败不算通过。源码审计表示新安装的解析结果，不能替代对用户已安装环境的盘点。
+在独立审计环境中运行 `python scripts/audit_installed_environment.py --python <受管解释器绝对路径> --output output/installed-audit.json`。它读取实际安装包与来源，核对 CUDA wheel 哈希，运行 `pip check` 并保存逐包公告查询结果。报告也会记录无公开查询结果或来源证据不足的包。
+
+源码运行的依赖范围来自 `pyproject.toml`。先在独立虚拟环境安装 `pip-audit`，再运行 `python scripts/audit_dependencies.py --source --output output/source-dependency-audit.json`。该模式解析当前可安装的运行依赖及传递依赖。两种审计均已接入 CI，报告作为构建附件保存。
 
 1.1.0 把 aiohttp 下限及托管锁定版本提升至 **3.14.5**，包含 3.14.4 的资源耗尽、初始请求超时及 Secure Cookie 修复，以及后续 WebSocket 兼容修复；参见 [上游更新日志](https://docs.aiohttp.org/en/stable/changes.html) 和 [资源耗尽公告](https://github.com/aio-libs/aiohttp/security/advisories/GHSA-2g87-pp6c-29x5)。Pillow 下限与托管图片处理基线统一为 **12.3**，multidict 保持 **6.9.1**。源码升级需要重新安装依赖；若既有 ComfyUI 环境有冲突，请使用独立工作台虚拟环境，不要忽略依赖冲突。旧版 ZIP 不会因源码清单变更自动更新。
 

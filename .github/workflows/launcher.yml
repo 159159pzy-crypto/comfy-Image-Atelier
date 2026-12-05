@@ -102,7 +102,7 @@ jobs:
         with:
           name: AnimaRandomStudio-win-x64
           path: dist/release
-      - name: Verify and publish the complete ZIP
+      - name: Verify and stage the draft release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,9 +118,4 @@ jobs:
           if ($isBeta) { $releaseFlags += '--prerelease' }
           gh release create $env:RELEASE_TAG --verify-tag --draft --title $releaseTitle --notes-file RELEASE_NOTES.md @releaseFlags dist/release/AnimaRandomStudio.exe dist/release/AnimaRandomStudio-Setup-win-x64.exe dist/release/AnimaRandomStudio-portable-win-x64.zip dist/release/SHA256SUMS.txt dist/release/build-info.json
           if ($LASTEXITCODE -ne 0) { throw 'Release creation failed; existing assets were not overwritten.' }
-          if ($isBeta) {
-            gh release edit $env:RELEASE_TAG --draft=false --prerelease --latest=false
-          } else {
-            gh release edit $env:RELEASE_TAG --draft=false --latest
-          }
-          if ($LASTEXITCODE -ne 0) { throw 'Assets are uploaded as a draft; publishing the release failed.' }
+          Write-Host 'Draft uploaded. Run the GPU cold-install and audit gates against these assets before publishing.'

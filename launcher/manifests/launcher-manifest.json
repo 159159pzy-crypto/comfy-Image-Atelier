@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "1.8.5",
+  "version": "1.8.6",
   "validation": "Windows x64. Release packages include the launcher, self-contained runtime, application resources, third-party notices and SHA-256 checksums. ComfyUI and models are downloaded separately.",
   "comfy": {
     "id": "ComfyUI",
@@ -43,11 +43,35 @@
       "VAELoader"
     ]
   },
-  "pythonVersion": "3.11.9",
-  "torchVersion": "2.11.0",
-  "torchVisionVersion": "0.26.0",
-  "torchAudioVersion": "2.11.0",
-  "torchIndex": "https://download.pytorch.org/whl/cu128",
+  "pythonVersion": "3.14.10",
+  "pythonRuntime": {
+    "implementation": "cpython",
+    "version": "3.14.10",
+    "build": "20261201",
+    "platform": "windows",
+    "architecture": "x86_64",
+    "installationKey": "cpython-3.14.10-windows-x86_64-none",
+    "artifact": {
+      "id": "python-cpython-3.14.10-20261201-win-x64",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.14.10%2B20261201-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "fileName": "cpython-3.14.10+20261201-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "version": "3.14.10",
+      "archiveFormat": "tar.gz",
+      "size": 23711089,
+      "sha256": "9da2532eff1a9e6615487c342e62dfc023ade01e7c1d55e87ad68b2a034599d3",
+      "executable": "python.exe",
+      "executableSha256": "bfd9056f36b81ca2826cc1918c52be02bff63ed8440ee9b3b24c334746eb11c1"
+    }
+  },
+  "torchVersion": "2.15.0",
+  "torchVisionVersion": "0.29.2",
+  "torchAudioVersion": "2.11.1",
+  "torchIndex": "https://download.pytorch.org/whl/cu132",
+  "bootstrapConstraints": [
+    "setuptools==84.2.1",
+    "av==19.0.2",
+    "wheel==0.48.0"
+  ],
   "tools": [
     {
       "id": "uv",
@@ -242,24 +266,24 @@
   "torchWheels": [
     {
       "id": "torch",
-      "url": "https://download.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp311-cp311-win_amd64.whl",
-      "size": 2753148611,
-      "sha256": "90ef0c2454e5296a9fb021ddd42252e4ce1abe2c0a4988a173ef90a6cded0bf5",
-      "executable": "torch-2.11.0+cu128-cp311-cp311-win_amd64.whl"
+      "url": "https://download.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp314-cp314-win_amd64.whl",
+      "size": 2115653661,
+      "sha256": "f070bea62298fa4964c365b0d8788754a2f50610ea5885f7a3d1d103bb8de64b",
+      "executable": "torch-2.15.0+cu132-cp314-cp314-win_amd64.whl"
     },
     {
       "id": "torchvision",
-      "url": "https://download.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp311-cp311-win_amd64.whl",
-      "size": 9313819,
-      "sha256": "d26091b15cd6e3c74c148d9b68c9a901ad6fb9b0f66fa3ea3ab09f04132a07d3",
-      "executable": "torchvision-0.26.0+cu128-cp311-cp311-win_amd64.whl"
+      "url": "https://download.pytorch.org/whl/cu132/torchvision-0.29.2%2Bcu132-py3-none-win_amd64.whl",
+      "size": 6603299,
+      "sha256": "862549c03c6b69e5ce1178a29c0224983fa477b331f1518f59574e9123fd3562",
+      "executable": "torchvision-0.29.2+cu132-py3-none-win_amd64.whl"
     },
     {
       "id": "torchaudio",
-      "url": "https://download.pytorch.org/whl/cu128/torchaudio-2.11.0%2Bcu128-cp311-cp311-win_amd64.whl",
-      "size": 1671592,
-      "sha256": "0f2995101f526a2220dc348d35b153f327ed59b247fa249adddc4c478cece566",
-      "executable": "torchaudio-2.11.0+cu128-cp311-cp311-win_amd64.whl"
+      "url": "https://download.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-win_amd64.whl",
+      "size": 1774928,
+      "sha256": "c3a9228e74828810bc7afcf6cc3df5bd8f6557ba07fc73d14d66c981b221b3ab",
+      "executable": "torchaudio-2.11.1+cu132-py3-none-win_amd64.whl"
     }
   ],
   "pythonConstraints": [
@@ -275,7 +299,7 @@
     "antlr4-python3-runtime==4.9.3",
     "anyio==4.15.1",
     "attrs==26.1.0",
-    "av==18.1.0",
+    "av==19.0.2",
     "beautifulsoup4==4.15.0",
     "blake3==1.0.9",
     "brotli==1.2.1",
@@ -405,49 +429,11 @@
     "wcwidth==0.8.4",
     "yarl==1.25.1",
     "zipp==4.1.0",
-    "torch==2.11.0+cu128",
-    "torchvision==0.26.0+cu128",
-    "torchaudio==2.11.0+cu128",
-    "setuptools==84.1.0",
+    "torch==2.15.0+cu132",
+    "torchvision==0.29.2+cu132",
+    "torchaudio==2.11.1+cu132",
+    "setuptools==84.2.1",
     "wheel==0.48.0"
   ],
-  "sam2Commit": "2b90b9f5ceec907a1c18123530e92e794ad901a4",
-  "pythonRuntime": {
-    "implementation": "cpython",
-    "version": "3.11.9",
-    "build": "20240814",
-    "platform": "windows",
-    "architecture": "x86_64",
-    "installationKey": "cpython-3.11.9-windows-x86_64-none",
-    "artifact": {
-      "id": "python-cpython-3.11.9-20240814-win-x64",
-      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20240814/cpython-3.11.9%2B20240814-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
-      "fileName": "cpython-3.11.9+20240814-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
-      "version": "3.11.9",
-      "archiveFormat": "tar.gz",
-      "size": 25072044,
-      "sha256": "8ac54a8d711ef0d49b62a2c3521c2d0403f1b221dc9d84c5f85fe48903e82523",
-      "executable": "",
-      "sources": [
-        {
-          "id": "npmmirror-python",
-          "label": "npmmirror Python",
-          "url": "https://registry.npmmirror.com/-/binary/python-build-standalone/20240814/cpython-3.11.9%2B20240814-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
-          "kind": "nativeMirror",
-          "region": "cn",
-          "priority": 10,
-          "verifiedAt": "2026-10-26T06:06:09.956578+00:00"
-        },
-        {
-          "id": "nju-python",
-          "label": "南京大学 Python",
-          "url": "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/20240814/cpython-3.11.9%2B20240814-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
-          "kind": "nativeMirror",
-          "region": "cn",
-          "priority": 20,
-          "verifiedAt": "2026-10-26T06:06:09.956578+00:00"
-        }
-      ]
-    }
-  }
+  "sam2Commit": "2b90b9f5ceec907a1c18123530e92e794ad901a4"
 }

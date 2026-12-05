@@ -18,16 +18,21 @@
                 <Button Content="一键继续" Click="ContinueAll_Click" />
                 <Button Content="全部暂停" Click="PauseAll_Click" />
                 <Button Content="网络设置" Click="Network_Click" />
+                <Button x:Name="HistoryButton" Content="历史归档" Click="History_Click" />
             </StackPanel>
         </StackPanel>
         <Grid Grid.Row="1" ColumnSpacing="8">
-            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <ComboBox x:Name="OwnerBox" Header="批次" DisplayMemberPath="Title" HorizontalAlignment="Stretch" SelectionChanged="Owner_Changed" />
             <Button x:Name="ContinueOwnerButton" Grid.Column="1" Content="继续此批次" Click="ContinueOwner_Click" VerticalAlignment="Bottom" />
             <ScrollViewer Grid.Row="1" Grid.ColumnSpan="2" MaxHeight="62" Margin="0,6,0,0" HorizontalScrollMode="Disabled">
                 <TextBlock x:Name="OwnerStatusText" TextWrapping="Wrap" IsTextSelectionEnabled="True" Foreground="{ThemeResource StudioSecondaryBrush}" />
             </ScrollViewer>
+            <ComboBox Grid.Row="2" x:Name="StatusFilter" Header="文件状态" SelectionChanged="Status_Changed" SelectedIndex="0" Margin="0,6,0,0">
+                <ComboBoxItem Content="全部状态" /><ComboBoxItem Content="排队或下载中" /><ComboBoxItem Content="待继续或处理" />
+                <ComboBoxItem Content="已完成" /><ComboBoxItem Content="已取消" />
+            </ComboBox>
         </Grid>
         <ListView x:Name="TaskList" Grid.Row="2" MinHeight="180" MaxHeight="480"
                   ScrollViewer.VerticalScrollMode="Enabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -66,6 +71,8 @@
                     </Button.Flyout>
                 </Button>
             </Grid>
+            <TextBlock x:Name="RecoveryNotice" TextWrapping="Wrap" IsTextSelectionEnabled="True" Foreground="{ThemeResource StudioSecondaryBrush}" />
+            <Button x:Name="RetryPersistenceButton" Content="重试保存下载状态" Click="RetryPersistence_Click" Visibility="Collapsed" />
             <TextBlock x:Name="Notice" TextWrapping="Wrap" IsTextSelectionEnabled="True" Foreground="{ThemeResource StudioSecondaryBrush}" />
         </StackPanel>
     </Grid>

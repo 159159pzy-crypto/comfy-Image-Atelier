@@ -444,15 +444,32 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         env["HF_ASSETS_CACHE"] = Path.Combine(huggingFace, "assets");
         env["HF_XET_CACHE"] = Path.Combine(huggingFace, "xet");
         env["TORCH_HOME"] = Path.Combine(cache, "torch");
-        env["TORCH_EXTENSIONS_DIR"] = Path.Combine(cache, "torch", "extensions");
-        env["TORCHINDUCTOR_CACHE_DIR"] = Path.Combine(cache, "torch", "inductor");
-        env["TRITON_CACHE_DIR"] = Path.Combine(cache, "triton");
-        env["CUDA_CACHE_PATH"] = Path.Combine(cache, "cuda");
+        var kernelCache = ManagedKernelCache(config, cache);
+        env["TORCH_EXTENSIONS_DIR"] = Path.Combine(kernelCache, "torch", "extensions");
+        env["TORCHINDUCTOR_CACHE_DIR"] = Path.Combine(kernelCache, "torch", "inductor");
+        env["TRITON_CACHE_DIR"] = Path.Combine(kernelCache, "triton");
+        env["CUDA_CACHE_PATH"] = Path.Combine(kernelCache, "cuda");
         env["XDG_CACHE_HOME"] = cache;
         env["PIP_CACHE_DIR"] = Path.Combine(cache, "pip");
         env["UV_CACHE_DIR"] = Path.Combine(cache, "uv");
         env["TEMP"] = env["TMP"] = env["TMPDIR"] = Path.Combine(runtime, "temp");
         return env;
+    }
+
+    private static string ManagedKernelCache(LauncherConfig config, string cache)
+    {
+        if (!config.ManagedComfy || !File.Exists(config.Python)) return cache;
+        var versions = RuntimeDependencies.InstalledPackages(config.Python);
+        if (!versions.TryGetValue("torch", out var torch) || !torch.EndsWith("+cu132", StringComparison.OrdinalIgnoreCase)) return cache;
+        var python = Path.GetFullPath(config.Python);
+        var venv = Path.GetDirectoryName(Path.GetDirectoryName(python)) ?? "";
+        var pythonConfig = Path.Combine(venv, "pyvenv.cfg");
+        var selection = ComfyLaunchArguments.NvidiaDevices(config.ComfyArguments, Environment.GetEnvironmentVariable("CUDA_VISIBLE_DEVICES"));
+        var fingerprint = string.Join("\n", python, File.GetLastWriteTimeUtc(python).Ticks,
+            File.Exists(pythonConfig) ? File.ReadAllText(pythonConfig) : "", torch, versions.GetValueOrDefault("triton-windows"),
+            versions.GetValueOrDefault("xformers"), versions.GetValueOrDefault("mslk"), ManagedCudaHardware.DriverApiVersion(),
+            Environment.GetEnvironmentVariable("CUDA_DEVICE_ORDER"), selection.Visibility);
+        return Path.Combine(cache, "gpu-kernels", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint))));
     }
 
     private static Dictionary<string, string> WorkbenchEnvironment(LauncherConfig config) =>

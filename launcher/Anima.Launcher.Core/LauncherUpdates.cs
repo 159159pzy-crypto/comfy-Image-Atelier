@@ -34,6 +34,7 @@ public sealed class UpdateTransaction
     public InstalledLauncher Previous { get; set; } = null!;
     public LauncherConfig PreviousConfig { get; set; } = new();
     public string? PreviousConfigText { get; set; }
+    public string? PreviousConfigBackupText { get; set; }
     public bool WorkbenchWasRunning { get; set; }
     public OwnedProcess? Parent { get; set; }
     public OwnedProcess? Coordinator { get; set; }
@@ -64,7 +65,7 @@ public sealed class LauncherUpdateStore
         if (value.ProtocolVersion != 1) throw new InvalidDataException("不支持此启动器更新状态版本。");
         return value;
     }
-    public void Save(LauncherUpdateState value) => JsonFile.Write(StatePath, value);
+    public void Save(LauncherUpdateState value) => JsonFile.WriteRecoverable(StatePath, value);
     public T Mutate<T>(Func<LauncherUpdateState, T> action)
     {
         using var mutex = new Mutex(false, MutexName);
@@ -90,7 +91,7 @@ public sealed class LauncherUpdateStore
         value.PreviousConfig.Validate();
         return value;
     }
-    public void WriteTransaction(UpdateTransaction value) => JsonFile.Write(TransactionPath(value.Id), value);
+    public void WriteTransaction(UpdateTransaction value) => JsonFile.WriteRecoverable(TransactionPath(value.Id), value);
     public string CandidatePath(string version, string sha)
     {
         LauncherUpdates.ParseVersion(version);
@@ -386,9 +387,10 @@ public sealed class LauncherUpdates : IDisposable
         var previous = state.Active ?? await ImportAsync(CurrentExecutable, CurrentVersion, ct);
         if (!await Downloads.Verify(previous.Executable, previous.Size, previous.Sha256, ct)) throw new IOException("旧启动器备份校验失败，暂不能安全更新。");
         if (ParseVersion(installed.Version) <= ParseVersion(previous.Version)) throw new InvalidOperationException("不能覆盖相同或更新的活动版本。");
+        var originals = JsonFile.CaptureCopies(Path.Combine(Store.StateDirectory, "launcher.json"));
         var transaction = new UpdateTransaction { Id = Guid.NewGuid().ToString("N"), Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
             Candidate = installed, Previous = previous, PreviousConfig = RuntimePolicies.SnapshotConfig(config), WorkbenchWasRunning = workbenchWasRunning,
-            PreviousConfigText = File.Exists(Path.Combine(Store.StateDirectory, "launcher.json")) ? File.ReadAllText(Path.Combine(Store.StateDirectory, "launcher.json")) : null,
+            PreviousConfigText = originals.Current, PreviousConfigBackupText = originals.Previous,
             Parent = LauncherUpdateStore.Identity(Process.GetCurrentProcess()) };
         Store.Mutate(current =>
         {

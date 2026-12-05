@@ -28,6 +28,8 @@ public sealed partial class ComfyUpdateCoordinator
         Func<LauncherConfig, string, CancellationToken, Task>? validateTargetSource = null)
     {
         config.RequireEnvironmentWrite();
+        using var environmentLease = await ExternalRepairBackup.AcquireEnvironmentAsync(config, ct);
+        ExternalRepairBackup.RequireNoPending(config, stateDir);
         Safety.Commit(release.Commit);
         if (!dependencies.Resolved || dependencies.ComfyCommit != release.Commit)
             throw new InvalidOperationException("更新前必须完成目标版本的依赖解析。");

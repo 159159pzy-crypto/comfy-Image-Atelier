@@ -65,6 +65,44 @@
       "url": "https://files.pythonhosted.org/packages/ec/28/f0b2801c2cfd79be5878bf429e82b5da00fb78f046a9c21ba946681cc467/triton_windows-3.7.1.post27-cp313-cp313-win_amd64.whl",
       "size": 49684257,
       "sha256": "e8ed215c02afc85a81f0097196f8bebdf6f68085f1bc0fe8771b9a74783f15ab"
+    },
+    {
+      "version": "3.9.0.post30",
+      "python": "cp311",
+      "filename": "triton_windows-3.9.0.post30-cp311-cp311-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/14/3c/a557263d6e008b54e7093d35c3e01af6ff2b1ec8d42f3247338177807795/triton_windows-3.9.0.post30-cp311-cp311-win_amd64.whl",
+      "size": 73157570,
+      "sha256": "1306dc6e289388453951311977a81469f24bff3b1c61c439bef5ea13027a3ca9"
+    },
+    {
+      "version": "3.9.0.post30",
+      "python": "cp312",
+      "compatiblePython": ["cp313", "cp314", "cp315"],
+      "filename": "triton_windows-3.9.0.post30-cp312-abi3-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/e3/6a/3a5cead030ced5cca03b550a193f90d9a082d6be9d9310d0c6cb6bcc216c/triton_windows-3.9.0.post30-cp312-abi3-win_amd64.whl",
+      "size": 73158093,
+      "sha256": "a3d0034649de95a8bb19bd805b33d230c87af5a031fa26bddbb56b490acc2436"
     }
-  ]
+  ],
+  "optionalAttention": {
+    "torchVersion": "2.15.0+cu132",
+    "wheels": [
+      {
+        "name": "xformers",
+        "version": "0.0.36",
+        "filename": "xformers-0.0.36-py3-none-any.whl",
+        "url": "https://files.pythonhosted.org/packages/6f/b2/d65c06a3e8f656ea9145b990233cd445a3ed885651627a4b1272f408adce/xformers-0.0.36-py3-none-any.whl",
+        "size": 118109,
+        "sha256": "c4adbb9a184574b1a449bf118fb773096cdd984191335ae3ac889c7fa4a21a9c"
+      },
+      {
+        "name": "mslk",
+        "version": "1.4.0+cu132",
+        "filename": "mslk-1.4.0+cu132-py3-none-win_amd64.whl",
+        "url": "https://download.pytorch.org/whl/cu132/mslk-1.4.0%2Bcu132-py3-none-win_amd64.whl",
+        "size": 747822,
+        "sha256": "cfe00ec9a32b0050feb4b2b37d5d899674d4da230693ef0b504e65da2da1820d"
+      }
+    ]
+  }
 }

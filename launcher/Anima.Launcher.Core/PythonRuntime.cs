@@ -32,14 +32,18 @@ public static class PythonRuntimeInstallation
     /// <summary>Old snapshots retain their exact version; only the known historical baseline is upgraded with its archive identity.</summary>
     public static PythonRuntimeArtifact Resolve(RuntimeManifest manifest)
     {
-        var runtime = manifest.PythonRuntime ?? Baseline.Value;
+        var runtime = manifest.PythonRuntime ?? (manifest.PythonVersion == Baseline.Value.Version ? Baseline.Value
+            : throw new InvalidDataException("安装计划缺少此 Python 版本的固定归档，已保留原环境。"));
         runtime.Validate(manifest.PythonVersion);
         return runtime;
     }
+    private static string InstallationRoot(string runtimeRoot, PythonRuntimeArtifact runtime) => runtime.Artifact.ExecutableSha256.Length == 0
+        ? Path.Combine(runtimeRoot, "python") // Keep legacy environments' base executable paths intact.
+        : Safety.Under(Path.Combine(runtimeRoot, "python", "archives"), runtime.Artifact.Sha256.ToLowerInvariant());
     public static string ExecutablePath(string runtimeRoot, PythonRuntimeArtifact runtime) =>
-        Safety.Under(Path.Combine(runtimeRoot, "python"), runtime.InstallationKey + "/python.exe");
+        Safety.Under(InstallationRoot(runtimeRoot, runtime), runtime.InstallationKey + "/python.exe");
     private static string ReceiptPath(string runtimeRoot, PythonRuntimeArtifact runtime) =>
-        Safety.Under(Path.Combine(runtimeRoot, "python"), ".anima-" + runtime.InstallationKey + ".json");
+        Safety.Under(InstallationRoot(runtimeRoot, runtime), ".anima-" + runtime.InstallationKey + ".json");
 
     public static bool IsReady(string runtimeRoot, PythonRuntimeArtifact runtime)
     {
@@ -47,11 +51,28 @@ public static class PythonRuntimeInstallation
         {
             var receipt = JsonFile.Read<InstalledPythonReceipt>(ReceiptPath(runtimeRoot, runtime));
             if (receipt.InstallationKey != runtime.InstallationKey || receipt.Build != runtime.Build
-                || receipt.ArchiveSha256 != runtime.Artifact.Sha256 || receipt.ArchiveSize != runtime.Artifact.Size) return false;
+                || receipt.ArchiveSha256 != runtime.Artifact.Sha256 || receipt.ArchiveSize != runtime.Artifact.Size
+                || runtime.Artifact.ExecutableSha256.Length > 0 && !receipt.ExecutableSha256.Equals(runtime.Artifact.ExecutableSha256, StringComparison.OrdinalIgnoreCase)) return false;
             using var stream = File.OpenRead(ExecutablePath(runtimeRoot, runtime));
             return Convert.ToHexString(SHA256.HashData(stream)).Equals(receipt.ExecutableSha256, StringComparison.OrdinalIgnoreCase);
         }
         catch { return false; }
+    }
+
+    internal static async Task ValidateManagedVenvAsync(LauncherConfig config, PythonRuntimeArtifact runtime, CancellationToken ct)
+    {
+        if (!File.Exists(config.Python)) return;
+        if (runtime.Artifact.ExecutableSha256.Length > 0 && !await Task.Run(() => IsReady(config.RuntimeRoot, runtime), ct))
+            throw new InstallationPlanChangedException("无法验证此虚拟环境的基础 Python 归档与可执行文件，已保留原环境。");
+        const string probe = "import json,os,platform,struct,sys;real=lambda p:os.path.normcase(os.path.realpath(p));print(json.dumps([platform.python_version(),struct.calcsize('P')*8,real(sys._base_executable)==real(sys.argv[1]),sys.prefix != sys.base_prefix]))";
+        // uv may record a version alias in pyvenv.cfg; resolve both links before
+        // comparing it with this exact content-addressed interpreter.
+        var result = await Commands.Run(config.Python, ["-I", "-B", "-c", probe, ExecutablePath(config.RuntimeRoot, runtime)],
+            config.ComfyRoot, null, ct, timeout: TimeSpan.FromSeconds(30));
+        using var json = JsonDocument.Parse(result.Trim());
+        var found = json.RootElement;
+        if (found[0].GetString() != runtime.Version || found[1].GetInt32() != 64 || !found[2].GetBoolean() || !found[3].GetBoolean())
+            throw new InstallationPlanChangedException("当前虚拟环境已绑定不同的基础 Python。已保留原环境，请继续原计划或选择新的安装目录。");
     }
 
     public static string WriteLocalMetadata(string runtimeRoot, PythonRuntimeArtifact runtime, string verifiedArchive)
@@ -78,7 +99,7 @@ public static class PythonRuntimeInstallation
         if (await Task.Run(() => IsReady(runtimeRoot, runtime), ct)) return ExecutablePath(runtimeRoot, runtime);
         var metadata = WriteLocalMetadata(runtimeRoot, runtime, verifiedArchive);
         var env = environment is null ? new Dictionary<string, string>() : new Dictionary<string, string>(environment);
-        env["UV_PYTHON_INSTALL_DIR"] = Path.Combine(runtimeRoot, "python");
+        env["UV_PYTHON_INSTALL_DIR"] = InstallationRoot(runtimeRoot, runtime);
         env["UV_PYTHON_INSTALL_MIRROR"] = "";
         env["UV_PYTHON_DOWNLOADS_JSON_URL"] = metadata;
         env["UV_PYTHON_DOWNLOADS"] = "manual";
@@ -93,7 +114,9 @@ public static class PythonRuntimeInstallation
         if (version != runtime.Version + "|64") throw new InvalidDataException("安装的 Python 版本或架构与锁定归档不同。");
         await using var input = File.OpenRead(executable);
         var hash = Convert.ToHexString(await SHA256.HashDataAsync(input, ct));
-        JsonFile.Write(ReceiptPath(runtimeRoot, runtime), new InstalledPythonReceipt(runtime.InstallationKey, runtime.Build,
+        if (runtime.Artifact.ExecutableSha256.Length > 0 && !hash.Equals(runtime.Artifact.ExecutableSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("安装后的 Python 可执行文件与锁定归档不同。");
+        JsonFile.WriteRecoverable(ReceiptPath(runtimeRoot, runtime), new InstalledPythonReceipt(runtime.InstallationKey, runtime.Build,
             runtime.Artifact.Sha256, runtime.Artifact.Size, hash));
         return executable;
     }

@@ -195,6 +195,8 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
         Func<LauncherConfig, CancellationToken, Task>? validateRecovery = null)
     {
         config.RequireEnvironmentWrite();
+        using var environmentLease = await ExternalRepairBackup.AcquireEnvironmentAsync(config, ct);
+        ExternalRepairBackup.RequireNoPending(config, stateDir);
         var backup = Previous(config) ?? throw new InvalidOperationException("此环境没有可回退的更新备份。");
         if (backup.Status == "rolled-back") throw new InvalidOperationException("此备份已经回退。");
         var nodes = new NodeUpdateCoordinator(stateDir, git).Previous(config);
@@ -338,7 +340,7 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
             var source = Safety.Under(Path.Combine(staged, "configuration"), item.RelativePath);
             if (item.IsDirectory) Directory.Move(source, destination); else File.Move(source, destination);
         }
-        if (savedConfiguration is not null) JsonFile.Write(Path.Combine(stateDir, "launcher.json"), savedConfiguration);
+        if (savedConfiguration is not null) ConfigurationRecovery.Write(Path.Combine(stateDir, "launcher.json"), savedConfiguration);
         Save(config, backup with { Status = "rolled-back" });
         // Failed trees are retained for diagnosis; never remove the only recovery copy.
         log?.Invoke("已回退源码与完整 Python 环境；失败版本保留于 " + staged);
@@ -346,8 +348,8 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
 
     private void Save(LauncherConfig config, ComfyUpdateBackup backup)
     {
-        JsonFile.Write(Path.Combine(backup.Directory, "backup.json"), backup);
-        JsonFile.Write(Pointer(config), backup);
+        JsonFile.WriteRecoverable(Path.Combine(backup.Directory, "backup.json"), backup);
+        JsonFile.WriteRecoverable(Pointer(config), backup);
         if (backup.Phase.Length > 0) Progress?.Invoke(backup.Phase);
     }
     private static string NormalizeText(string text) => text.Replace("\r\n", "\n").TrimEnd();

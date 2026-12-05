@@ -22,11 +22,27 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
     private long sequence;
     private bool disposed;
     private bool closing;
+    private string? persistenceWarning;
     public event Action? Changed;
-    public string? RecoveryWarning => store.LoadError;
+    public string? RecoveryWarning { get { lock (sync) return store.LoadError ?? persistenceWarning ?? store.ArchiveWarning ?? store.RecoveryNotice; } }
+    public bool HasPendingPersistence { get { lock (sync) return persistenceWarning is not null; } }
     public IReadOnlyList<DownloadTaskRecord> Tasks { get { lock (sync) return DownloadTaskIdentity.Copy(database.Tasks); } }
     public IReadOnlyList<DownloadOwnerRecord> Owners { get { lock (sync) return DownloadTaskIdentity.Copy(database.Owners); } }
     public DownloadTaskDatabase GetSnapshot() { lock (sync) return DownloadTaskIdentity.Copy(database); }
+    public DownloadArchiveEntry[] GetArchiveEntries() { lock (sync) return database.Archives?.AsEnumerable().Reverse().ToArray() ?? []; }
+    public DownloadTaskDatabase ReadArchive(string id)
+    {
+        DownloadArchiveEntry entry;
+        lock (sync) entry = database.Archives?.SingleOrDefault(item => item.Id == id)
+            ?? throw new KeyNotFoundException("下载归档不存在。");
+        return store.ReadArchive(entry);
+    }
+
+    public void RetryPersistence()
+    {
+        lock (sync) EnsureWritable();
+        Notify();
+    }
     public bool HasRunningTasks { get { lock (sync) return executions.Count > 0 || ownerExecutions.Count > 0; } }
 
     public DownloadTaskService(Downloads downloads, string stateDirectory, int maxConcurrent = 2, int maxDependencyConcurrent = 4,
@@ -47,6 +63,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         foreach (var task in database.Tasks.Where(t => !DownloadTaskIdentity.Terminal(t.Status)))
         {
             var interrupted = task.Status is DownloadTaskStatus.Queued or DownloadTaskStatus.Running or DownloadTaskStatus.Pausing;
+            recovered |= task.CancellationRequested || interrupted || task.Speed is not null || task.Connections is not null || task.RetryAt is not null;
             if (task.CancellationRequested || interrupted)
             {
                 task.Status = task.CancellationRequested ? DownloadTaskStatus.Canceled : DownloadTaskStatus.Paused;
@@ -55,11 +72,11 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             task.Speed = null; task.Connections = null; task.RetryAt = null;
             if (task.CancellationRequested) task.Error = "任务已取消，未完成文件保留。";
             else if (interrupted && string.IsNullOrWhiteSpace(task.Error)) task.Error = "上次下载尚未完成，点击继续后将检查已有文件和断点。";
-            recovered = true;
         }
         foreach (var owner in database.Owners.Where(o => !DownloadTaskIdentity.Terminal(o.Status)))
         {
             var interrupted = owner.Status is DownloadTaskStatus.Queued or DownloadTaskStatus.Running or DownloadTaskStatus.Pausing;
+            recovered |= owner.CancellationRequested || interrupted;
             if (owner.CancellationRequested || interrupted)
             {
                 owner.Status = owner.CancellationRequested ? DownloadTaskStatus.Canceled : DownloadTaskStatus.Paused;
@@ -67,7 +84,6 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             }
             if (owner.CancellationRequested) owner.Error = "批次中的文件已取消；一键继续不会恢复此批次。";
             else if (interrupted && string.IsNullOrWhiteSpace(owner.Error)) owner.Error = "上次任务尚未完成，可手动继续原计划。";
-            recovered = true;
         }
         // Historical versions included remaining bytes in the identity of a resumed install.
         // Migrate verified records only, after the store has checked their original fingerprints.
@@ -97,7 +113,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             SupersedeEnvironmentReviews(group.SkipLast(1).ToArray(), group.Last());
             recovered = true;
         }
-        if (recovered) Save();
+        if (recovered) SaveOutcome();
         downloads.Dispatcher = this;
     }
 
@@ -280,6 +296,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             if (request.TaskId is not null && record is null) throw new InvalidOperationException("下载任务不存在，请重新确认。");
             if (record is not null && record.Fingerprint != fingerprint) throw new InvalidOperationException("禁止更改任务版本或目标后沿用断点。");
             if (record is not null && cleaning.Contains(record.Id)) throw new InvalidOperationException("此任务正在清理未完成文件，请等待清理结束。");
+            var prior = record is null ? null : DownloadTaskIdentity.Copy(record);
             if (record is null)
             {
                 record = new() { Name = request.Name, Destination = request.Destination, Size = request.Size, Sha256 = request.Sha256,
@@ -309,7 +326,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
                 record.Status = DownloadTaskStatus.Queued; record.Phase = "Queued"; record.Error = "";
                 record.CancellationRequested = false;
                 record.AttemptId = Guid.NewGuid().ToString("N"); record.UpdatedAt = DateTimeOffset.UtcNow;
-                execution = new(record.Id, record.AttemptId, ++sequence);
+                execution = new(record.Id, record.AttemptId, record.TransferProfile, ++sequence);
                 executions.Add(record.Id, execution);
                 pending.Add(execution);
             }
@@ -319,12 +336,11 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             catch
             {
                 execution.Subscribers.Remove(subscription);
-                record.Required = execution.Subscribers.Values.Any(subscriber => subscriber.Required);
+                if (prior is null) database.Tasks.Remove(record);
+                else database.Tasks[database.Tasks.IndexOf(record)] = prior;
                 if (newExecution)
                 {
                     executions.Remove(record.Id); pending.Remove(execution); execution.Cancellation.Dispose();
-                    record.Status = DownloadTaskStatus.Failed; record.Phase = "Failed";
-                    record.Error = "任务记录未能保存，请检查磁盘后重试。";
                 }
                 throw;
             }
@@ -339,12 +355,15 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             lock (sync)
             {
                 execution.Subscribers.Remove(subscription);
-                if (execution.Subscribers.Count > 0)
-                    TaskRecord(execution.Id).Required = execution.Subscribers.Values.Any(subscriber => subscriber.Required);
-                if (execution.Subscribers.Count == 0 && !execution.Finished.Task.IsCompleted)
+                if (executions.TryGetValue(execution.Id, out var active) && ReferenceEquals(active, execution))
                 {
-                    execution.Cancellation.Cancel();
-                    quiesce = true;
+                    if (execution.Subscribers.Count > 0)
+                        TaskRecord(execution.Id).Required = execution.Subscribers.Values.Any(subscriber => subscriber.Required);
+                    else
+                    {
+                        execution.Cancellation.Cancel();
+                        quiesce = true;
+                    }
                 }
             }
             // Do not expose Paused to the parent while the last writer still runs.
@@ -359,12 +378,12 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         while (running < Math.Max(maxConcurrent, maxDependencyConcurrent))
         {
             var active = executions.Values.Where(e => e.Started).ToArray();
-            var dependencies = active.Count(e => TaskRecord(e.Id).TransferProfile == DownloadTransferProfile.Dependency);
+            var dependencies = active.Count(e => e.Profile == DownloadTransferProfile.Dependency);
             var ordinary = active.Length - dependencies;
             var next = pending.Where(e => !e.Cancellation.IsCancellationRequested
-                    && (TaskRecord(e.Id).TransferProfile == DownloadTransferProfile.Dependency
+                    && (e.Profile == DownloadTransferProfile.Dependency
                         ? dependencies < maxDependencyConcurrent : ordinary < maxConcurrent))
-                .OrderByDescending(e => TaskRecord(e.Id).Required).ThenBy(e => e.Sequence).FirstOrDefault();
+                .OrderByDescending(e => e.Subscribers.Values.Any(subscriber => subscriber.Required)).ThenBy(e => e.Sequence).FirstOrDefault();
             if (next is null) return;
             pending.Remove(next); next.Started = true; running++;
             next.Start.TrySetResult();
@@ -394,7 +413,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
                 var record = TaskRecord(execution.Id);
                 record.Status = DownloadTaskStatus.Completed; record.Phase = "Completed"; record.Received = record.Size;
                 record.Error = ""; record.RetryAt = null; record.Speed = null; record.Connections = null;
-                record.UpdatedAt = DateTimeOffset.UtcNow; Save();
+                record.UpdatedAt = DateTimeOffset.UtcNow; SaveOutcome();
             }
             succeeded = true;
         }
@@ -404,9 +423,9 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             {
                 var record = TaskRecord(execution.Id);
                 record.Status = execution.CancelRequested ? DownloadTaskStatus.Canceled : DownloadTaskStatus.Paused;
-                record.Phase = "Paused"; record.Speed = null; record.RetryAt = null; record.Connections = null;
+                record.Phase = record.Status.ToString(); record.Speed = null; record.RetryAt = null; record.Connections = null;
                 record.Error = execution.CancelRequested ? "任务已取消，未完成文件保留。" : "下载已暂停，未完成文件保留。";
-                record.UpdatedAt = DateTimeOffset.UtcNow; Save();
+                record.UpdatedAt = DateTimeOffset.UtcNow; SaveOutcome();
                 foreach (var subscriber in execution.Subscribers.Values)
                     if (subscriber.OwnerId is { } ownerId && ownerExecutions.TryGetValue(ownerId, out var owner)) owner.ChildInterrupted = true;
             }
@@ -425,7 +444,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
                     record.Error += " 可在下载页选择兼容模式重新下载，或确认删除此任务未完成文件后重试。";
                 }
                 record.Speed = null; record.RetryAt = null; record.Connections = null; record.UpdatedAt = DateTimeOffset.UtcNow;
-                try { Save(); } catch { /* Preserve the original error; the store reports persistence failure on next operation. */ }
+                SaveOutcome();
             }
             failure = ex;
         }
@@ -442,6 +461,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             if (succeeded) execution.Finished.TrySetResult();
             else if (canceled) execution.Finished.TrySetCanceled(execution.Cancellation.Token);
             else execution.Finished.TrySetException(failure ?? new IOException("下载任务状态未能安全保存，请检查磁盘并重试。"));
+            execution.Cancellation.Dispose();
             Notify();
         }
     }
@@ -463,7 +483,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             value = value with { Speed = record.Speed };
             record.Connections = value.Connections; record.FailureCode = value.FailureCode;
             record.UpdatedAt = DateTimeOffset.UtcNow;
-            if (record.UpdatedAt - execution.LastSaved >= TimeSpan.FromSeconds(1)) { Save(); execution.LastSaved = record.UpdatedAt; }
+            // The transfer checkpoint stores verified resume data. Live metrics stay in memory until the next state transition.
             subscribers = execution.Subscribers.Values.Where(s => s.Progress is not null).Select(s => s.Progress!).ToArray();
         }
         var update = value with { TaskId = execution.Id };
@@ -485,18 +505,27 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         Task? wait = null;
         lock (sync)
         {
-            EnsureWritable(allowClosing: true);
+            EnsureWritable(allowClosing: true, retryPending: cancel);
             var record = Owner(id);
             if (record.SupersededBy is not null) return;
+            var before = DownloadTaskIdentity.Copy(record);
             if (ownerExecutions.TryGetValue(id, out var active))
             {
-                active.CancelRequested |= cancel; record.CancellationRequested |= cancel; record.Status = DownloadTaskStatus.Pausing;
-                active.Cancellation.Cancel(); wait = active.Finished.Task; Save();
+                record.CancellationRequested |= cancel; record.Status = DownloadTaskStatus.Pausing;
             }
             else if (record.Status != DownloadTaskStatus.Completed)
             {
                 record.CancellationRequested |= cancel;
-                SetOwnerState(id, record.CancellationRequested ? DownloadTaskStatus.Canceled : DownloadTaskStatus.Paused, "任务已停止，已下载文件保留。");
+                record.Status = record.CancellationRequested ? DownloadTaskStatus.Canceled : DownloadTaskStatus.Paused;
+                record.Phase = record.Status.ToString(); record.Error = "任务已停止，已下载文件保留。";
+                record.UpdatedAt = DateTimeOffset.UtcNow;
+            }
+            try { SaveStop(cancel); }
+            catch { database.Owners[database.Owners.IndexOf(record)] = before; RefreshResourceGroups(); throw; }
+            if (active is not null)
+            {
+                active.CancelRequested |= cancel;
+                active.Cancellation.Cancel(); wait = active.Finished.Task;
             }
         }
         Notify();
@@ -510,16 +539,19 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         Task? wait = null;
         lock (sync)
         {
-            EnsureWritable(allowClosing: true);
+            EnsureWritable(allowClosing: true, retryPending: cancel);
             var record = TaskRecord(id);
+            var before = DownloadTaskIdentity.Copy(record);
+            var touchedOwners = new List<DownloadOwnerRecord>();
+            var stoppedOwners = new List<OwnerExecution>();
             if (cancel)
                 foreach (var ownerId in record.OwnerIds)
                 {
                     var owner = Owner(ownerId);
+                    touchedOwners.Add(DownloadTaskIdentity.Copy(owner));
                     if (ownerExecutions.TryGetValue(ownerId, out var ownerExecution))
                     {
-                        ownerExecution.CancelRequested = true;
-                        ownerExecution.ChildInterrupted = true;
+                        stoppedOwners.Add(ownerExecution);
                         owner.CancellationRequested = true;
                     }
                     else if (owner.Status != DownloadTaskStatus.Completed)
@@ -531,16 +563,27 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
                 }
             if (executions.TryGetValue(id, out var active))
             {
-                active.CancelRequested |= cancel; record.CancellationRequested |= cancel; record.Status = DownloadTaskStatus.Pausing;
-                active.Cancellation.Cancel(); wait = active.Work;
+                record.CancellationRequested |= cancel; record.Status = DownloadTaskStatus.Pausing;
             }
             else if (record.Status != DownloadTaskStatus.Completed)
             {
                 record.CancellationRequested |= cancel;
                 record.Status = record.CancellationRequested ? DownloadTaskStatus.Canceled : DownloadTaskStatus.Paused;
-                record.Phase = "Paused"; record.Error = "任务已停止，已下载文件保留。";
+                record.Phase = record.Status.ToString(); record.Error = "任务已停止，已下载文件保留。";
             }
-            Save();
+            try { SaveStop(cancel); }
+            catch
+            {
+                database.Tasks[database.Tasks.IndexOf(record)] = before;
+                foreach (var owner in touchedOwners) database.Owners[database.Owners.FindIndex(item => item.Id == owner.Id)] = owner;
+                RefreshResourceGroups(); throw;
+            }
+            foreach (var owner in stoppedOwners) { owner.CancelRequested = true; owner.ChildInterrupted = true; }
+            if (active is not null)
+            {
+                active.CancelRequested |= cancel;
+                active.Cancellation.Cancel(); wait = active.Work;
+            }
         }
         Notify();
         if (wait is not null) await wait.ConfigureAwait(false);
@@ -593,7 +636,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             {
                 var record = TaskRecord(id);
                 if (!completed) { record.Received = 0; record.Status = DownloadTaskStatus.Canceled; }
-                record.Error = "未完成下载文件已删除；已完成文件保持不变。"; Save();
+                record.Error = "未完成下载文件已删除；已完成文件保持不变。"; SaveOutcome();
             }
         }
         finally { lock (sync) { cleaning.Remove(id); cleaningTargets.Remove(target); } }
@@ -625,9 +668,19 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         Downloads.ValidatePartialOwnership(record.Destination, record.Size, record.Sha256, HasSingleTargetIdentity(record));
     }
 
-    private bool HasSingleTargetIdentity(DownloadTaskRecord record) => database.Tasks
-        .Where(other => DownloadTaskIdentity.PathKey(other.Destination) == DownloadTaskIdentity.PathKey(record.Destination))
-        .Select(other => other.Fingerprint).Distinct(StringComparer.Ordinal).Count() == 1;
+    private bool HasSingleTargetIdentity(DownloadTaskRecord record)
+    {
+        var target = DownloadTaskIdentity.PathKey(record.Destination);
+        bool Conflicts(DownloadTaskRecord other) => other.Fingerprint != record.Fingerprint && DownloadTaskIdentity.PathKey(other.Destination) == target;
+        if (database.Tasks.Any(Conflicts)) return false;
+        foreach (var entry in database.Archives ?? [])
+        {
+            try { if (store.ReadArchive(entry).Tasks.Any(Conflicts)) return false; }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or NotSupportedException)
+            { return false; } // A missing history segment cannot prove a partial file's ownership.
+        }
+        return true;
+    }
 
     public void SetTaskCompatibilityMode(string id)
     {
@@ -636,9 +689,11 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             EnsureWritable();
             if (executions.ContainsKey(id) || cleaning.Contains(id)) throw new InvalidOperationException("请先暂停任务，再选择兼容模式重新下载。");
             var record = TaskRecord(id);
+            var before = DownloadTaskIdentity.Copy(record);
             record.PreferHttpClient = true; record.TransportRevision++;
             record.Error = "已选择内置兼容引擎；原 aria2 断点保留，开始前会重新检查额外磁盘空间。";
-            Save();
+            try { Save(); }
+            catch { database.Tasks[database.Tasks.IndexOf(record)] = before; throw; }
         }
         Notify();
     }
@@ -647,7 +702,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
     {
         lock (sync)
         {
-            var owner = Owner(id); owner.Phase = SafeError(phase); owner.Detail = SafeError(detail); Save();
+            var owner = Owner(id); owner.Phase = SafeError(phase); owner.Detail = SafeError(detail);
         }
         Notify();
     }
@@ -657,13 +712,12 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
     {
         lock (sync)
         {
-            EnsureWritable();
             var owner = Owner(ownerId);
             if (!ownerExecutions.TryGetValue(ownerId, out var run) || run.Cancellation.IsCancellationRequested
                 || owner.Status != DownloadTaskStatus.Running) return;
             if (!owner.Models.Any(model => model.Model.Id == modelId)) throw new InvalidOperationException("模型不属于此固定下载批次。");
             if (!owner.CompletedModelIds.Contains(modelId)) owner.CompletedModelIds.Add(modelId);
-            owner.UpdatedAt = DateTimeOffset.UtcNow; Save();
+            owner.UpdatedAt = DateTimeOffset.UtcNow; SaveOutcome();
         }
         Notify();
     }
@@ -675,9 +729,12 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             EnsureWritable();
             if (executions.ContainsKey(id)) throw new InvalidOperationException("请先暂停任务，再更换来源。");
             var record = TaskRecord(id);
+            var before = DownloadTaskIdentity.Copy(record);
             var validated = DownloadTaskIdentity.Validate(record.Request() with { Urls = urls, Network = network ?? record.Network });
             record.Urls = validated.Urls; record.Network = network ?? record.Network; record.TransportRevision++;
-            record.UpdatedAt = DateTimeOffset.UtcNow; Save();
+            record.UpdatedAt = DateTimeOffset.UtcNow;
+            try { Save(); }
+            catch { database.Tasks[database.Tasks.IndexOf(record)] = before; throw; }
         }
         Notify();
     }
@@ -797,23 +854,60 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
     public async ValueTask DisposeAsync()
     {
         lock (sync) { if (disposed || closing) return; closing = true; }
-        await PauseAllAsync().ConfigureAwait(false);
-        lock (sync) { disposed = true; if (ReferenceEquals(downloads.Dispatcher, this)) downloads.Dispatcher = null; }
+        try
+        {
+            await PauseAllAsync().ConfigureAwait(false);
+            lock (sync)
+            {
+                if (persistenceWarning is not null) Save();
+                disposed = true;
+                if (ReferenceEquals(downloads.Dispatcher, this)) downloads.Dispatcher = null;
+            }
+        }
+        finally { lock (sync) closing = false; }
     }
 
     private void SetOwnerState(string id, DownloadTaskStatus status, string error)
     {
-        var owner = Owner(id); owner.Status = status; owner.Phase = status.ToString(); owner.Error = error; owner.UpdatedAt = DateTimeOffset.UtcNow; Save();
+        var owner = Owner(id); owner.Status = status; owner.Phase = status.ToString(); owner.Error = error; owner.UpdatedAt = DateTimeOffset.UtcNow;
+        SaveOutcome();
     }
     private DownloadTaskRecord TaskRecord(string id) => database.Tasks.SingleOrDefault(t => t.Id == id) ?? throw new KeyNotFoundException("下载任务不存在。");
     private DownloadOwnerRecord Owner(string id) => database.Owners.SingleOrDefault(o => o.Id == id) ?? throw new KeyNotFoundException("下载批次不存在。");
-    private void EnsureWritable(bool allowClosing = false)
+    private void EnsureWritable(bool allowClosing = false, bool retryPending = true)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (closing && !allowClosing) throw new InvalidOperationException("下载服务正在保存并关闭，不能开始新的任务。");
         if (store.LoadError is not null) throw new IOException(store.LoadError);
+        if (retryPending && persistenceWarning is not null) Save();
     }
-    private void Save() { RefreshResourceGroups(); store.Save(database); }
+    private void Save()
+    {
+        RefreshResourceGroups();
+        try
+        {
+            store.Save(database, executions.Keys.Concat(cleaning), ownerExecutions.Keys);
+            persistenceWarning = null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            persistenceWarning = "下载状态尚未保存。请检查磁盘空间和权限后重试保存。重启后继续任务时会重新校验已有文件和断点。" + SafeError(ex.Message);
+            throw new IOException(persistenceWarning, ex);
+        }
+    }
+
+    private void SaveOutcome()
+    {
+        try { Save(); }
+        catch (IOException) when (persistenceWarning is not null)
+        { /* The observed filesystem outcome stays available in memory; the warning remains until a retry succeeds. */ }
+    }
+
+    private void SaveStop(bool cancel)
+    {
+        if (cancel) Save(); // Explicit cancellation must survive a restart before we stop the writer.
+        else SaveOutcome(); // Interrupted running tasks already recover to paused, even when storage is unwritable.
+    }
     private void Notify() { try { Changed?.Invoke(); } catch { /* A detached UI cannot corrupt a transfer. */ } }
     private static string SafeError(string message)
     {
@@ -831,19 +925,19 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         public bool CancelRequested;
         public bool ChildInterrupted;
     }
-    private sealed class Execution(string id, string attemptId, long sequence)
+    private sealed class Execution(string id, string attemptId, DownloadTransferProfile profile, long sequence)
     {
         public System.Diagnostics.Stopwatch Clock { get; } = System.Diagnostics.Stopwatch.StartNew();
         public DownloadSpeedSmoother Speed { get; } = new();
         public string Id { get; } = id;
         public string AttemptId { get; } = attemptId;
+        public DownloadTransferProfile Profile { get; } = profile;
         public long Sequence { get; } = sequence;
         public CancellationTokenSource Cancellation { get; } = new();
         public TaskCompletionSource Start { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Dictionary<string, Subscriber> Subscribers { get; } = new(StringComparer.Ordinal);
         public Task Work { get; set; } = Task.CompletedTask;
-        public DateTimeOffset LastSaved;
         public bool Started;
         public bool CancelRequested;
     }

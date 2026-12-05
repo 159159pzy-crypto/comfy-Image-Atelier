@@ -5,6 +5,7 @@ namespace Anima.Launcher;
 
 internal static class Credentials
 {
+    private const int ErrorNotFound = 1168;
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct Credential
     {
@@ -29,7 +30,16 @@ internal static class Credentials
     }
     public static void Save(string host, string token)
     {
-        if (string.IsNullOrWhiteSpace(token)) { CredDelete("AnimaRandomStudio/" + host, 1, 0); return; }
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            if (!CredDelete("AnimaRandomStudio/" + host, 1, 0))
+            {
+                var error = Marshal.GetLastWin32Error();
+                if (error != ErrorNotFound)
+                    throw new System.ComponentModel.Win32Exception(error, $"无法删除 {host} 的 Windows 凭据（错误 {error}）。");
+            }
+            return;
+        }
         var pointer = Marshal.StringToCoTaskMemUni(token);
         try
         {

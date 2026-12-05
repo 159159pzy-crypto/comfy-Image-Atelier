@@ -9,20 +9,25 @@ using Anima.Launcher.Core;
 /// <summary>Opt-in clean environment acceptance; never reads the user's launcher state or model paths.</summary>
 public static class OnboardingRuntimeAcceptance
 {
-    public const string Root = @"E:\comfy-atelier-onboarding-qa-20261031";
+    public static string Root { get; } = Path.GetFullPath(Environment.GetEnvironmentVariable("ANIMA_ONBOARDING_ACCEPTANCE_ROOT")
+        is { Length: > 0 } configured ? configured : @"E:\comfy-atelier-onboarding-qa-20261031");
+    private static int ComfyPort { get; } = AcceptancePort("ANIMA_ONBOARDING_COMFY_PORT", 8288);
+    private static int WorkbenchPort { get; } = AcceptancePort("ANIMA_ONBOARDING_WEB_PORT", 8290);
     private const string Owner = "Comfy Image Atelier onboarding acceptance 20261031 v1";
     private static readonly string[] FaceIds = ["forbidden-vision-detect", "forbidden-vision-segment", "forbidden-vision-corrector"];
     private sealed record OutputProof(string Path, string Copy, long Bytes, string Sha256, int Width, int Height);
 
     public static async Task Run(string repositoryRoot, string mode = "all", string? modelCacheRoot = null, string? applicationRoot = null)
     {
-        if (mode is not ("prepare" or "install" or "supplement" or "probe-nodes" or "models" or "verify" or "generate-base" or "generate-face" or "generate-nvidia" or "verify-nvidia-result" or "all"))
-            throw new ArgumentException("Mode: prepare, install, supplement, probe-nodes, models, verify, generate-base, generate-face, generate-nvidia, verify-nvidia-result, all");
+        if (mode is not ("prepare" or "install" or "supplement" or "probe-nodes" or "models" or "verify" or "generate-base" or "generate-profiles" or "generate-prompts" or "generate-seedvr2" or "generate-face" or "generate-nvidia" or "verify-nvidia-result" or "all"))
+            throw new ArgumentException("Mode: prepare, install, supplement, probe-nodes, models, verify, generate-base, generate-profiles, generate-prompts, generate-seedvr2, generate-face, generate-nvidia, verify-nvidia-result, all");
         repositoryRoot = Path.GetFullPath(repositoryRoot);
         applicationRoot = Path.GetFullPath(applicationRoot ?? repositoryRoot);
         if (modelCacheRoot == "-") modelCacheRoot = null;
         if (!File.Exists(Path.Combine(applicationRoot, "anima_webui", "server.py")))
             throw new DirectoryNotFoundException("Acceptance application payload does not contain anima_webui/server.py: " + applicationRoot);
+        if (mode == "generate-prompts" && (!File.Exists(Safety.Under(Root, Path.Combine("state", "launcher.json"))) || modelCacheRoot is null))
+            throw new InvalidOperationException("Prompt acceptance requires an existing owned onboarding workspace and a verified model pool.");
         OwnRoot();
         var state = Safety.Under(Root, "state");
         var evidence = Safety.Under(Root, "evidence");
@@ -58,13 +63,18 @@ public static class OnboardingRuntimeAcceptance
             var runtime = JsonFile.Read<RuntimeManifest>(Path.Combine(manifestDirectory, "launcher-manifest.json"));
             var currentRuntime = runtime;
             var models = JsonFile.Read<ModelManifest>(Path.Combine(manifestDirectory, "model-manifest.json"));
+            if (mode == "generate-prompts")
+            {
+                var taggers = JsonFile.Read<ModelManifest>(Path.Combine(repositoryRoot, "anima_webui", "tagger-models.json"));
+                models = models with { Models = models.Models.Concat(taggers.Models).ToArray() };
+            }
             var profiles = JsonFile.Read<ModelProfilesManifest>(Path.Combine(manifestDirectory, "model-profiles.json"));
             Safety.Validate(runtime, models);
             var configuration = new LauncherConfig
             {
                 InstallRoot = Root, ComfyRoot = Safety.Under(Root, "ComfyUI"), RuntimeRoot = Safety.Under(Root, "runtime"),
                 AppRoot = applicationRoot, DataDir = Safety.Under(state, "data"), SelectedProfile = "anima",
-                ComfyPort = 8288, WebPort = 8290, SourceId = "china", NetworkMode = "system",
+                ComfyPort = ComfyPort, WebPort = WorkbenchPort, SourceId = "china", NetworkMode = "system",
                 ComfyArguments = [], LaunchArgumentsConfigured = true
             };
             using var isolatedEnvironment = new IsolatedEnvironment(configuration);
@@ -81,7 +91,7 @@ public static class OnboardingRuntimeAcceptance
                     recordedAt = DateTimeOffset.UtcNow, originalColdEvidence = Safety.Under(Root, Path.Combine("evidence", "cold-environment.json")),
                     reusedComfyRoot = frozenConfiguration.ComfyRoot, reusedRuntimeRoot = frozenConfiguration.RuntimeRoot,
                     frozenPlan = planPath, frozenPlanSha256 = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(planPath, ct))),
-                    reinstallRequested = mode is "install" or "supplement" or "all", modelDownloadRequested = mode is "models" or "all",
+                    reinstallRequested = mode is "install" or "supplement" or "all", modelDownloadRequested = mode is "models" or "generate-profiles" or "generate-prompts" or "all",
                     note = "Incremental acceptance reuses this isolated environment; it is not a second cold installation." });
             }
             else
@@ -89,7 +99,7 @@ public static class OnboardingRuntimeAcceptance
                 if (Directory.Exists(configuration.ComfyRoot) && Directory.EnumerateFileSystemEntries(configuration.ComfyRoot).Any())
                     throw new IOException("A first acceptance plan requires an empty ComfyUI directory.");
                 if (await ServiceManager.PortOpen(configuration.ComfyPort, ct) || await ServiceManager.PortOpen(configuration.WebPort, ct))
-                    throw new IOException("Acceptance ports 8288/8290 are already occupied; no existing process will be stopped.");
+                    throw new IOException($"Acceptance ports {ComfyPort}/{WorkbenchPort} are already occupied; no existing process will be stopped.");
                 plan = InstallationPlanner.Create(configuration, runtime, state, true, models, profiles, []);
                 plan = await InstallationPlanner.ResolveStableAsync(plan, runtime, state, ct);
                 plan = await InstallationPlanner.PreparePlanAsync(plan, models, profiles, Path.Combine(repositoryRoot, "launcher", "scripts", "probe_comfy.py"), ct);
@@ -197,10 +207,18 @@ public static class OnboardingRuntimeAcceptance
                 if (mode == "models") { result = "passed"; return; }
             }
             await AssertIsolatedPaths(configuration, repositoryRoot, evidence, ct);
+            if (mode == "generate-profiles")
+            {
+                if (modelCacheRoot is null) throw new InvalidOperationException("The isolated profile matrix requires a verified model pool.");
+                string[] profileIds = ["krea2-turbo", "qwen3vl-krea2", "moss-sft", "moss-base", "moss-text", "moss-vae"];
+                var profileModels = profileIds.Select(id => models.Models.Single(model => model.Id == id)).ToArray();
+                await PrepareModels(profileModels, configuration, runtime, models, profiles, downloads, tasks, progress, repositoryRoot,
+                    evidence, modelCacheRoot, Log, ct, "profile-matrix");
+            }
             var mandatoryScan = await ScanModels(mandatory, configuration, repositoryRoot, ct);
             if (mandatoryScan.Any(item => item.Missing)) throw new IOException("Run models stage first: " + string.Join(", ", mandatoryScan.Where(item => item.Missing).Select(item => item.Model.Name)));
             JsonFile.Write(Safety.Under(evidence, "models-mandatory.json"), mandatoryScan);
-            Log("MANDATORY MODEL REUSE VERIFIED: all five existing files passed SHA-256; no model download was needed.");
+            Log($"MANDATORY MODELS VERIFIED: {mandatoryScan.Count} files passed SHA-256.");
             foreach (var model in mandatoryScan.Where(item => item.Model.Category == "diffusion_models"))
                 await ModelMetadata.EnsureDefaultAsync(configuration, runtime, models, profiles, model.FoundPath!, ct, Log);
             await StartAndVerify(services, configuration, runtime, models, profiles, mandatory.Select(model => model.Id), evidence, "baseline", Log, ct);
@@ -214,37 +232,103 @@ public static class OnboardingRuntimeAcceptance
             }
             using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(60) };
             var defaults = (await Read(http, configuration.WebUrl + "/api/config", ct))["defaults"]!.AsObject();
+            if (mode == "generate-profiles")
+            {
+                (string Name, string Profile, string? MossVariant)[] cases =
+                    [("anima", "anima", null), ("moss-sft", "moss_image", "sft"), ("moss-base", "moss_image", "base"), ("krea2", "krea2", null)];
+                var rows = new List<object>();
+                var failed = new List<string>();
+                foreach (var (name, profile, variant) in cases)
+                {
+                    var timer = Stopwatch.StartNew();
+                    try
+                    {
+                        var selected = configuration.Clone();
+                        selected.SelectedProfile = profile;
+                        Log("PROFILE TRIAL " + name);
+                        var uri = await WorkbenchTestGeneration.RunAsync(selected, Log, ct, variant);
+                        var png = await http.GetByteArrayAsync(uri, ct);
+                        var artifact = Safety.Under(evidence, "profile-" + name + ".png");
+                        await File.WriteAllBytesAsync(artifact, png, ct);
+                        rows.Add(new { name, profile, variant, passed = true, seconds = timer.Elapsed.TotalSeconds,
+                            output = artifact, size = png.LongLength, sha256 = Convert.ToHexString(SHA256.HashData(png)) });
+                        Log("PROFILE PASSED " + name + " → " + artifact);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        failed.Add(name);
+                        var detail = DiagnosticRedaction.Text(error.Message);
+                        rows.Add(new { name, profile, variant, passed = false, seconds = timer.Elapsed.TotalSeconds, error = detail });
+                        Log("PROFILE FAILED " + name + " · " + detail);
+                    }
+                    JsonFile.Write(Safety.Under(evidence, "generation-profile-matrix.json"), rows);
+                }
+                if (failed.Count > 0) throw new IOException("Profile trial failures: " + string.Join(", ", failed));
+            }
+
+            async Task<InstallationPlan> PrepareFeature(params string[] choices)
+            {
+                await services.StopOwnedAsync(ct: ct);
+                var feature = FeaturePreparation.Create(configuration, currentRuntime, state, models, profiles, choices);
+                feature = await InstallationPlanner.ResolveStableAsync(feature, currentRuntime, state, ct, newReview: true);
+                feature = await InstallationPlanner.PreparePlanAsync(feature, models, profiles,
+                    Path.Combine(repositoryRoot, "launcher", "scripts", "probe_comfy.py"), ct);
+                var review = await InstallationPlanner.PreflightAsync(feature, ct);
+                if (!review.CanInstall) throw new IOException(string.Join("; ", review.Issues.Where(issue => issue.Blocking)));
+                feature = review.VerifiedPlan ?? feature;
+                FeaturePreparation.Validate(feature);
+                var label = string.Join("-", choices);
+                JsonFile.Write(Safety.Under(evidence, "feature-plan-" + label + ".json"), feature);
+                var featureRuntime = feature.ResolvedRuntime ?? currentRuntime;
+                var owner = tasks.RegisterOwner("install", "隔离验收功能 · " + label, feature.CreateConfig(),
+                    payload: JsonSerializer.SerializeToElement(feature, JsonFile.Options));
+                var installer = new Installer(state, featureRuntime, downloads, Log, progress, name => Log("FEATURE STAGE " + name));
+                await tasks.RunOwnerAsync(owner.Id, async token => { configuration = await installer.Install(feature, token); }, ct);
+                await PrepareModels(feature.FrozenModels.ToArray(), configuration, featureRuntime, models, profiles, downloads,
+                    tasks, progress, repositoryRoot, evidence, modelCacheRoot, Log, ct, label);
+                await StartAndVerify(services, configuration, featureRuntime, models, profiles,
+                    mandatory.Select(model => model.Id).Concat(feature.ModelIds), evidence, label, Log, ct, feature.Features);
+                return feature;
+            }
+
+            if (mode == "generate-prompts")
+            {
+                const string tagger = "tagger-pixai-tagger-v0.9-timm";
+                var fixture = Safety.Under(repositoryRoot, "launcher/scripts/test_managed_prompt_features.py");
+                if (!File.Exists(fixture)) throw new FileNotFoundException("The managed prompt acceptance fixture is missing.", fixture);
+                await PrepareFeature("prompt-assistant", tagger);
+                await Commands.Run(configuration.Python,
+                    ["-I", "-B", fixture, "--comfy", configuration.ComfyUrl, "--workbench", configuration.WebUrl, "--workspace", Root],
+                    Root, Log, ct, timeout: TimeSpan.FromMinutes(8));
+            }
+
             if (mode is "generate-base" or "all")
             {
                 await Generate(http, configuration, defaults, "random-dual", "random", "dual_sampler", null, evidence, Log, Events, ct);
                 await Generate(http, configuration, defaults, "single-normal", "single", "normal", null, evidence, Log, Events, ct);
                 await Generate(http, configuration, defaults, "single-dual", "single", "dual_sampler", null, evidence, Log, Events, ct);
+            }
+            if (mode is "generate-seedvr2" or "all")
+            {
+                await PrepareFeature("seedvr2");
                 await Generate(http, configuration, defaults, "seedvr2", "single", "normal", "seedvr2", evidence, Log, Events, ct);
             }
             if (mode is "generate-face" or "all")
             {
+                var face = await PrepareFeature("face-refine");
+                JsonFile.Write(faceSelectionPath, face.FrozenModels.ToArray());
                 await Generate(http, configuration, defaults, "single-normal", "single", "normal", null, evidence, Log, Events, ct);
-                await services.StopOwnedAsync(ct: ct);
-                var faces = File.Exists(faceSelectionPath) ? JsonFile.Read<ModelItem[]>(faceSelectionPath)
-                    : models.Models.Where(model => FaceIds.Contains(model.Id)).ToArray();
-                if (faces.Length != FaceIds.Length) throw new InvalidDataException("Face acceptance requires the three manifest-locked default models.");
-                JsonFile.Write(faceSelectionPath, faces);
-                models = models with { Models = models.Models.Where(model => !FaceIds.Contains(model.Id)).Concat(faces).ToArray() };
-                await PrepareModels(faces, configuration, runtime, models, profiles, downloads, tasks, progress, repositoryRoot,
-                    evidence, modelCacheRoot, Log, ct);
-                await StartAndVerify(services, configuration, runtime, models, profiles, mandatory.Select(model => model.Id).Concat(FaceIds), evidence, "face", Log, ct);
                 await Generate(http, configuration, defaults, "face-defaults", "single", "normal", "face_refine", evidence, Log, Events, ct);
             }
             if (mode is "generate-nvidia" or "all")
             {
-                await services.StopOwnedAsync(ct: ct);
-                var nvidia = await NvidiaRuntimePreparation.PrepareAsync(configuration, configuration.RuntimeRoot, downloads, Log, progress, ct);
+                var feature = await PrepareFeature("nvidia", "dlss");
+                var nvidia = await NvidiaRuntimePreparation.ValidateStatusAsync(configuration, configuration.RuntimeRoot, ct, feature.Features)
+                    ?? throw new IOException("The NVIDIA feature plan did not save runtime verification evidence.");
                 JsonFile.Write(Safety.Under(evidence, "nvidia-runtime.json"), nvidia);
                 if (nvidia.Supported)
                 {
                     if (!nvidia.Ready) throw new IOException("Supported NVIDIA runtime failed preparation: " + nvidia.Detail);
-                    await StartAndVerify(services, configuration, runtime, models, profiles,
-                        mandatory.Select(model => model.Id).Append(RuntimeCapabilities.NvidiaCapabilityId), evidence, "nvidia", Log, ct);
                     await Generate(http, configuration, defaults, "nvidia-chain", "single", "normal", "nvidia", evidence, Log, Events, ct,
                         () => services.StopOwnedAsync(ct: ct));
                 }
@@ -299,7 +383,7 @@ public static class OnboardingRuntimeAcceptance
 
     private static async Task PrepareModels(ModelItem[] selected, LauncherConfig config, RuntimeManifest runtime, ModelManifest models,
         ModelProfilesManifest profiles, Downloads downloads, DownloadTaskService tasks, IProgress<DownloadProgress> progress,
-        string repositoryRoot, string evidence, string? cacheRoot, Action<string> log, CancellationToken ct)
+        string repositoryRoot, string evidence, string? cacheRoot, Action<string> log, CancellationToken ct, string label = "mandatory")
     {
         var scan = await ScanModels(selected, config, repositoryRoot, ct);
         foreach (var item in scan)
@@ -312,27 +396,51 @@ public static class OnboardingRuntimeAcceptance
             {
                 var cache = Path.GetFullPath(cacheRoot);
                 if (!Directory.Exists(cache)) throw new DirectoryNotFoundException(cache);
-                var candidate = Directory.EnumerateFiles(cache, Path.GetFileName(item.Model.RelativePath),
-                    new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }).FirstOrDefault();
-                if (candidate is not null && await Downloads.Verify(candidate, item.Model.Size, item.Model.Sha256, ct))
+                if (item.Model.IsPackage)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    File.Copy(candidate, target, false);
-                    if (!await Downloads.Verify(target, item.Model.Size, item.Model.Sha256, ct)) throw new IOException("Verified cache copy changed in transit.");
+                    var candidate = Safety.Under(cache, item.Model.Category + "/" + item.Model.RelativePath);
+                    if (await ModelPackages.State(item.Model, candidate, ct, forceVerification: true) != "已校验")
+                        throw new IOException("The verified pool does not contain the complete model package: " + item.Model.Id);
+                    var staging = ModelPackages.Staging(item.Model, target);
+                    LauncherUpdateStore.RequireNoLinks(staging);
+                    foreach (var file in item.Model.Files)
+                    {
+                        var staged = Safety.Under(staging, file.Path);
+                        Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                        if (!File.Exists(staged)) File.Copy(Safety.Under(candidate, file.Path), staged, overwrite: false);
+                    }
+                    if (await ModelPackages.State(item.Model, staging, ct, forceVerification: true) != "已校验")
+                        throw new IOException("Verified package files changed in transit or collided with existing staging.");
                     JsonFile.Write(Safety.Under(evidence, "cache-reuse-" + item.Model.Id + ".json"),
-                        new { source = candidate, destination = target, item.Model.Size, item.Model.Sha256, verifiedAt = DateTimeOffset.UtcNow, copied = true });
-                    log("VERIFIED CACHE COPY " + item.Model.Id + " from " + candidate);
+                        new { source = candidate, staging, destination = target, item.Model.Size, item.Model.Files, verifiedAt = DateTimeOffset.UtcNow, copied = true });
+                    log("VERIFIED PACKAGE COPY " + item.Model.Id + " from " + candidate);
+                }
+                else
+                {
+                    var candidate = Directory.EnumerateFiles(cache, Path.GetFileName(item.Model.RelativePath),
+                        new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }).FirstOrDefault();
+                    if (candidate is not null && await Downloads.Verify(candidate, item.Model.Size, item.Model.Sha256, ct))
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                        File.Copy(candidate, target, false);
+                        if (!await Downloads.Verify(target, item.Model.Size, item.Model.Sha256, ct)) throw new IOException("Verified cache copy changed in transit.");
+                        JsonFile.Write(Safety.Under(evidence, "cache-reuse-" + item.Model.Id + ".json"),
+                            new { source = candidate, destination = target, item.Model.Size, item.Model.Sha256, verifiedAt = DateTimeOffset.UtcNow, copied = true });
+                        log("VERIFIED CACHE COPY " + item.Model.Id + " from " + candidate);
+                    }
                 }
             }
             var owner = tasks.RegisterOwner("models", "隔离验收模型 · " + item.Model.Name, config, [new(item.Model, target)]);
-            await tasks.RunOwnerAsync(owner.Id, token => downloads.Fetch(item.Model.Name, DownloadSources.ModelCandidates(item.Model, config),
-                target, item.Model.Size, item.Model.Sha256, progress, token), ct);
+            await tasks.RunOwnerAsync(owner.Id, token => item.Model.IsPackage
+                ? ModelPackages.Fetch(downloads, item.Model, target, config, progress, token)
+                : downloads.Fetch(item.Model.Name, DownloadSources.ModelCandidates(item.Model, config),
+                    target, item.Model.Size, item.Model.Sha256, progress, token), ct);
             if (item.Model.Category == "diffusion_models")
                 await ModelMetadata.EnsureDefaultAsync(config, runtime, models, profiles, item.FoundPath ?? item.Destination, ct, log);
         }
         var verified = await ScanModels(selected, config, repositoryRoot, ct);
         if (verified.Any(item => item.Missing)) throw new IOException("Downloaded model inventory did not verify.");
-        JsonFile.Write(Safety.Under(evidence, "models-" + (selected.Any(model => FaceIds.Contains(model.Id)) ? "face" : "mandatory") + ".json"), verified);
+        JsonFile.Write(Safety.Under(evidence, "models-" + label + ".json"), verified);
     }
 
     private static async Task<List<ModelStatus>> ScanModels(ModelItem[] models, LauncherConfig config, string repositoryRoot, CancellationToken ct)
@@ -353,13 +461,14 @@ public static class OnboardingRuntimeAcceptance
     }
 
     private static async Task StartAndVerify(ServiceManager services, LauncherConfig config, RuntimeManifest runtime, ModelManifest models,
-        ModelProfilesManifest profiles, IEnumerable<string> selected, string evidence, string label, Action<string> log, CancellationToken ct)
+        ModelProfilesManifest profiles, IEnumerable<string> selected, string evidence, string label, Action<string> log, CancellationToken ct,
+        IEnumerable<string>? features = null)
     {
         await services.StartComfy(config, runtime, ct);
         await ModelMetadata.SynchronizePendingAsync(config, ct, log);
         await services.StartWebUI(config, runtime, ct);
         using var checker = new SetupRuntimeReadiness();
-        var report = await checker.CheckAsync(config, runtime, models, profiles, selected, ct, log, config.RuntimeRoot);
+        var report = await checker.CheckAsync(config, runtime, models, profiles, selected, ct, log, config.RuntimeRoot, features);
         JsonFile.Write(Safety.Under(evidence, "readiness-" + label + ".json"), report);
         if (!report.Ready) throw new IOException("Runtime readiness failed: " + string.Join("; ", report.RequiredIssues.Concat(report.OptionalIssues).Select(issue => issue.Message)));
         var stats = await ServiceManager.Json(config.ComfyUrl + "/system_stats", ct) ?? throw new IOException("Missing ComfyUI identity.");
@@ -374,11 +483,11 @@ public static class OnboardingRuntimeAcceptance
     {
         var settings = (JsonObject)defaults.DeepClone();
         settings["count"] = 1; settings["workbench"] = workbench; settings["base_mode"] = baseMode;
-        settings["extra_prompt"] = "1girl, close-up portrait, face centered, looking at viewer, gentle smile, simple background, safe";
+        settings["extra_prompt"] = "close-up portrait of an adult woman wearing a crew-neck sweater, face centered, gentle smile, simple background";
         settings["seeds"] = new JsonObject { ["sample_seed"] = 102631, ["prompt_seed"] = 102631 };
         if (workbench == "single") settings["single"]!["positive_prompt"] = settings["extra_prompt"]!.GetValue<string>();
-        foreach (var stage in settings["upscalers"]!.AsObject()) stage.Value!["enabled"] = stage.Key == enabledStage;
-        if (enabledStage == "nvidia") settings["upscalers"]!["nvidia"]!["dlss"]!["enabled"] = true;
+        foreach (var stage in settings["upscalers"]!.AsObject())
+            stage.Value!["enabled"] = stage.Key == enabledStage || enabledStage == "nvidia" && stage.Key == "dlss";
         var request = settings.ToJsonString(JsonFile.Options);
         var requestHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(request)));
         var implementationHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(typeof(Installer).Assembly.Location, ct)));
@@ -444,8 +553,10 @@ public static class OnboardingRuntimeAcceptance
         if (enabledStage == "face_refine")
         {
             var faceInputs = graph.Single(node => node.Value?["class_type"]?.GetValue<string>() == "ForbiddenVisionFaceProcessorIntegrated").Value!["inputs"]!;
-            if (faceInputs["sampler"]?.GetValue<string>() != "res_2m_ode" || faceInputs["scheduler"]?.GetValue<string>() != "beta57")
-                throw new IOException("Face acceptance did not preserve the original res_2m_ode / beta57 defaults.");
+            var expectedSettings = settings["upscalers"]!["face_refine"]!;
+            if (!JsonNode.DeepEquals(faceInputs["sampler"], expectedSettings["sampler"])
+                || !JsonNode.DeepEquals(faceInputs["scheduler"], expectedSettings["scheduler"]))
+                throw new IOException("The face stage graph did not retain the selected profile's sampler and scheduler.");
         }
         if (image["file_type"]!.GetValue<string>() != "output") throw new IOException("Expected a persistent SaveImage output.");
         var relative = Path.Combine(image["subfolder"]!.GetValue<string>(), image["filename"]!.GetValue<string>());
@@ -648,8 +759,16 @@ public static class OnboardingRuntimeAcceptance
     private static void CheckTarget(LauncherConfig config, string repositoryRoot)
     {
         foreach (var path in new[] { config.ComfyRoot, config.RuntimeRoot, config.DataDir }) _ = Safety.Under(Root, Path.GetRelativePath(Root, path));
-        if (config.ComfyPort != 8288 || config.WebPort != 8290 || !Path.GetFullPath(config.AppRoot).Equals(repositoryRoot, StringComparison.OrdinalIgnoreCase)
+        if (config.ComfyPort != ComfyPort || config.WebPort != WorkbenchPort || !Path.GetFullPath(config.AppRoot).Equals(repositoryRoot, StringComparison.OrdinalIgnoreCase)
             || config.ComfyArguments.Count != 0) throw new IOException("Saved acceptance configuration changed its isolated target or runtime arguments.");
+    }
+
+    private static int AcceptancePort(string name, int fallback)
+    {
+        if (Environment.GetEnvironmentVariable(name) is not { Length: > 0 } configured) return fallback;
+        if (!int.TryParse(configured, out var port) || port is < 1024 or > 65535 or 8188 or 8190)
+            throw new ArgumentException($"{name} must select a separate test port outside the default live environment.");
+        return port;
     }
 
     private static Task<string> SourceCommit(string root, CancellationToken ct) => Commands.Find("git.exe") is { } git

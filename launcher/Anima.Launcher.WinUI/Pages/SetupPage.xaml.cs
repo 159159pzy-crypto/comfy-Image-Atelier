@@ -194,6 +194,8 @@ public sealed partial class SetupPage : LauncherPage
             ErrorBar.Message = "基础模型检查未完成。请确认已连接的 ComfyUI 目录和 Python 可用，再重新检查；详细原因见日志。";
         ErrorBar.IsOpen = !string.IsNullOrWhiteSpace(ErrorBar.Message);
         ErrorHelp.Visibility = Visible(ErrorBar.IsOpen);
+        SetupDiagnosisButton.Visibility = Visible(ErrorBar.IsOpen);
+        SetupDiagnosisButton.IsEnabled = !State.Busy;
         ErrorHelp.Text = step == SetupStep.Installing
             ? State.SetupCanSkipOptional ? "基础功能已通过检查。可以重试失败项，或跳过剩余可选项，稍后在模型资源页补齐。"
                 : "已完成的文件与步骤会保留。查看日志确认失败原因后点击「重试」；下载连接失败可更改来源后重新检查。"
@@ -964,6 +966,9 @@ public sealed partial class SetupPage : LauncherPage
 
     private void StopSetupServices_Click(object sender, RoutedEventArgs e) => RunUi(State.StopSetupStartedServices);
     private void ManualOpenDone_Click(object sender, RoutedEventArgs e) => RunUi(State.FinishSetupAfterManualOpen);
+    private async void SetupDiagnosis_Click(object sender, RoutedEventArgs e) =>
+        await Shell.ShowEnvironmentDiagnosisAsync(useSetupDraft: true, lastFailure: ErrorBar.Message);
+
     private void OpenLogDirectory_Click(object sender, RoutedEventArgs e) => State.OpenLogDirectories();
     private void RepairSetup_Click(object sender, RoutedEventArgs e) => RunUi(() => State.MoveSetupTo(SetupStep.Location));
 

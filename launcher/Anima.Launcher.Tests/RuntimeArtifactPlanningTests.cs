@@ -7,6 +7,11 @@ internal static class RuntimeArtifactPlanningTests
     {
         var count = 0;
         void Check(bool value, string label) { if (!value) throw new Exception("FAIL: " + label); count++; Console.WriteLine("PASS: " + label); }
+        Check(ComfyLaunchArguments.NvidiaDevices(["--cuda-device", "1,0"], "GPU-inherited") == (true, "1,0")
+            && ComfyLaunchArguments.NvidiaDevices(["--cuda-device=all", "--default-device=1"], "GPU-inherited") == (true, "GPU-inherited")
+            && ComfyLaunchArguments.NvidiaDevices(["--default-device=2"], null).Visibility?.Split(',').Take(4).SequenceEqual(["2", "0", "1", "3"]) == true
+            && !ComfyLaunchArguments.NvidiaDevices(["--cpu", "--cuda-device=1"], null).Enabled,
+            "native verification mirrors the configured CUDA subset, order and non-CUDA backend");
         async Task Reject(Func<Task> operation, string label)
         {
             try { await operation(); }

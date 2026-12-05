@@ -1,3 +1,4 @@
+using Anima.Launcher.Core;
 using H.NotifyIcon;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -27,6 +28,7 @@ public sealed partial class MainWindow : Window
     private bool exiting;
     private Task? downloadShutdown;
     private bool offerForceExit;
+    private bool diagnosisOpen;
     private bool minimizeNotified;
     private int selectedPage;
     private int downloadsOriginPage;
@@ -129,13 +131,63 @@ public sealed partial class MainWindow : Window
             StatusText.Foreground = ThemeBrush(statusBrushKey);
             StatusText.Text = ex.Message;
             ShowWindow();
-            if (!State.SetupActive && Content?.XamlRoot is { } root) await Dialogs.Error(root, ex.Message);
+            if (!State.SetupActive && Content?.XamlRoot is { } root && !diagnosisOpen
+                && await Dialogs.ConfirmCancel(root, "操作未完成", DiagnosticRedaction.Text(ex.Message), "环境诊断"))
+                await ShowEnvironmentDiagnosisAsync(lastFailure: ex.Message);
         });
         State.FieldsReloaded += () => DispatcherQueue.TryEnqueue(() => ApplyTheme());
         State.SetupChanged += () => DispatcherQueue.TryEnqueue(UpdateSetupChrome);
     }
 
     // --- Navigation ---
+
+    internal async Task ShowEnvironmentDiagnosisAsync(bool useSetupDraft = false, string? lastFailure = null)
+    {
+        if (diagnosisOpen || Content?.XamlRoot is not { } root) return;
+        diagnosisOpen = true;
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        try
+        {
+            var config = (useSetupDraft ? State.SetupPlan?.CreateConfig() ?? State.Setup.Draft : State.Config).Clone();
+            var download = State.DownloadTasks.RecoveryWarning;
+            var text = new TextBlock { Text = "正在检查所选环境…", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                Style = (Style)Application.Current.Resources["StudioBodyStyle"] };
+            var dialog = Dialogs.Create(root, "环境诊断", new ScrollViewer
+            {
+                Content = text, MaxHeight = Math.Clamp(root.Size.Height - 260, 120, 510), HorizontalScrollMode = ScrollMode.Disabled,
+            }, "复制脱敏报告", "关闭", ContentDialogButton.Close);
+            dialog.IsPrimaryButtonEnabled = false;
+            dialog.Closed += (_, _) => lifetime.Cancel();
+            async Task InspectAsync()
+            {
+                try
+                {
+                    var report = await Task.Run(() => EnvironmentDiagnosis.CheckAsync(config, Program.Runtime, Program.StateDir,
+                        lifetime.Token, download, lastFailure), lifetime.Token);
+                    text.Text = report.ToShareableText();
+                    dialog.IsPrimaryButtonEnabled = true;
+                }
+                catch (OperationCanceledException) { text.Text = "诊断未完成。可重新运行检查。"; }
+                catch (Exception error)
+                {
+                    text.Text = "诊断未完成。" + DiagnosticRedaction.Text(error.Message);
+                    State.AppendLog(text.Text);
+                }
+            }
+            var inspection = InspectAsync();
+            var result = await dialog.ShowAsync();
+            await inspection;
+            if (result == ContentDialogResult.Primary && dialog.IsPrimaryButtonEnabled)
+            {
+                var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                data.SetText(text.Text);
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+                State.SetStatus("已复制脱敏诊断报告。");
+            }
+        }
+        catch (Exception error) { State.SetStatus(DiagnosticRedaction.Text(error.Message)); }
+        finally { diagnosisOpen = false; }
+    }
 
     private void UpdateTaskState()
     {
@@ -329,7 +381,8 @@ public sealed partial class MainWindow : Window
             if (!State.SetupActive) State.OfferUpgradeIfNeeded();
             // Opening the launcher is read-only by default. Starting services is an
             // explicit primary action unless the user opted in to auto-start.
-            if (!State.SetupActive && State.Config.SetupComplete && State.Config.StartOnLaunch && !State.Config.InstallPending && !State.FreshInstallRequested && !forceShow)
+            if (!State.SetupActive && State.ConfigurationNotice.Length == 0 && State.Config.SetupComplete
+                && State.Config.StartOnLaunch && !State.Config.InstallPending && !State.FreshInstallRequested && !forceShow)
                 await State.Run(async ct =>
                 {
                     await State.StartServicesAsync(ct);
@@ -386,8 +439,8 @@ public sealed partial class MainWindow : Window
         try
         {
             downloadShutdown ??= State.PauseDownloadsAndExitAsync();
-            if (offerForceExit && !downloadShutdown.IsCompleted && Content?.XamlRoot is { } root
-                && await Dialogs.Confirm(root, "仍有任务正在停止", "立即退出将保留上次写入的检查点，重开后需重新核对未完成的任务。", "立即退出", "继续等待"))
+            if (offerForceExit && !downloadShutdown.IsCompletedSuccessfully && Content?.XamlRoot is { } root
+                && await Dialogs.Confirm(root, "退出检查点尚未保存", "立即退出将保留上次写入的检查点，重开后需重新核对未完成的任务。", "立即退出", "继续尝试"))
             {
                 if (stop) State.Services.StopOwned();
                 tray?.Dispose();
@@ -396,7 +449,7 @@ public sealed partial class MainWindow : Window
             }
             await downloadShutdown.WaitAsync(TimeSpan.FromSeconds(20));
         }
-        catch (TimeoutException)
+        catch (TimeoutException) when (downloadShutdown is { IsCompleted: false })
         {
             offerForceExit = true;
             exiting = false;
@@ -404,7 +457,16 @@ public sealed partial class MainWindow : Window
             ShowWindow();
             return;
         }
-        catch (Exception ex) { exiting = false; Program.Log("保存下载状态失败：" + ex.Message); StatusText.Text = ex.Message; return; }
+        catch (Exception ex)
+        {
+            if (downloadShutdown?.IsCompleted == true) downloadShutdown = null;
+            offerForceExit = true;
+            exiting = false;
+            Program.Log("保存下载状态失败：" + ex.Message);
+            StatusText.Text = "保存退出检查点失败。可从托盘重试退出。";
+            ShowWindow();
+            return;
+        }
         reallyClose = true;
         try
         {

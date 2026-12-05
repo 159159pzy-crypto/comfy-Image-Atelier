@@ -37,21 +37,21 @@ internal sealed partial class LauncherState
     private void InitializeSetup(bool resume = false)
     {
         SetupRecord? saved = null;
-        if (File.Exists(setupFile))
+        if (File.Exists(setupFile) || File.Exists(JsonFile.PreviousPath(setupFile)))
         {
             try
             {
-                saved = JsonFile.Read<SetupRecord>(setupFile);
-                if (saved.SchemaVersion != 1 || saved.Draft is null || !Enum.IsDefined(saved.Step))
-                    throw new InvalidDataException("无法识别安装向导记录。");
-                // Draft fields can be incomplete (for example a URL being typed).
-                // Validate them on review, not when restoring the rest of the draft.
+                saved = JsonFile.ReadRecoverable<SetupRecord>(setupFile, ValidateSetupRecord, out var recoveredFrom);
+                if (recoveredFrom is not null)
+                {
+                    saved.SelectionNeedsReview = true;
+                    AppendLog("已恢复上次有效的安装向导记录，请重新确认安装计划。保留的记录：" + recoveredFrom);
+                }
             }
             catch (Exception ex)
             {
-                try { File.Copy(setupFile, setupFile + ".corrupt-" + DateTime.Now.ToString("yyyyMMddHHmmssfff")); }
-                catch (Exception backupError) { setupWriteError = "向导记录无法备份，已保留原文件：" + backupError.Message; }
-                AppendLog("安装向导记录无法读取，将根据实际环境恢复：" + ex.Message);
+                setupWriteError = "无法读取安装向导记录。请从有效备份恢复后重启启动器：" + setupFile;
+                AppendLog(setupWriteError + "。" + ex.Message);
                 saved = null;
             }
         }
@@ -96,6 +96,7 @@ internal sealed partial class LauncherState
         if (route == SetupStep.Location && reviewedBeforeExit)
             SetupNotice = "上次检查结果已保留。请重新检查当前目录、磁盘和网络，再确认安装。";
         SetSetupRestoreNotice(restore);
+        if (setupWriteError is not null) SetupNotice = setupWriteError;
         SynchronizeSetupVersion();
         ResetSetupStages();
     }
@@ -151,7 +152,14 @@ internal sealed partial class LauncherState
         setupDraftTimer?.Stop();
         if (setupWriteError is not null) throw new IOException(setupWriteError);
         SynchronizeSetupVersion();
-        JsonFile.Write(setupFile, Setup);
+        JsonFile.WriteRecoverable(setupFile, Setup, ValidateSetupRecord);
+    }
+
+    private static void ValidateSetupRecord(SetupRecord record)
+    {
+        if (record.SchemaVersion != 1) throw new NotSupportedException("请使用与安装向导记录版本对应的启动器。");
+        // Allow incomplete draft fields and validate them when the user reviews the plan.
+        if (record.Draft is null || !Enum.IsDefined(record.Step)) throw new InvalidDataException("无法识别安装向导记录。");
     }
 
     internal void FlushSetupDraft()
@@ -703,17 +711,22 @@ internal sealed partial class LauncherState
         }
     }
 
-    private void UpdateSetupSystem(string gpu)
+    private async Task UpdateSetupSystemAsync(string gpu)
     {
         var supportedSystem = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763)
             && RuntimeInformation.OSArchitecture == Architecture.X64;
-        var lines = gpu.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        var supportedGpu = lines.Length > 0 && lines.All(line =>
-            InstallationPlanner.IsNvidiaDriverSupported(line.Split(',').Last().Trim()));
-        SetupSystemSupported = supportedSystem && supportedGpu;
+        PreflightIssue[] issues = [];
+        if (supportedSystem)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            try { issues = await ManagedCudaHardware.CheckAsync(Config, Program.Runtime, timeout.Token); }
+            catch (Exception ex) when (ex is InvalidDataException or OperationCanceledException)
+            { issues = [new("nvidia_gpu", ex is OperationCanceledException ? "NVIDIA 检测超时，请重试。" : ex.Message)]; }
+        }
+        SetupSystemSupported = supportedSystem && issues.Length == 0;
         SetupSystemSummary = !supportedSystem ? "此系统不支持自动安装，需要 Windows 10 1809 或更新版本的 x64 系统。"
-            : supportedGpu ? "这台电脑支持自动安装。\n" + gpu
-            : gpu + $"\n自动安装需要支持的 NVIDIA 显卡和 {InstallationPlanner.MinimumNvidiaDriver} 或更新驱动；也可导入已可用的 ComfyUI。";
+            : SetupSystemSupported == true ? "这台电脑通过自动安装硬件预检。\n" + gpu
+            : gpu + "\n" + string.Join("\n", issues.Select(issue => issue.Message)) + "\n也可导入已可用的 ComfyUI。";
         NotifySetup();
     }
 

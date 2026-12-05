@@ -35,6 +35,23 @@ public static class ComfyLaunchArguments
 
     public static bool Equivalent(IEnumerable<string> left, IEnumerable<string> right) => Canonical(left).SequenceEqual(Canonical(right), StringComparer.Ordinal);
 
+    internal static (bool Enabled, string? Visibility) NvidiaDevices(IEnumerable<string> arguments, string? inheritedVisibility)
+    {
+        var groups = Groups(arguments);
+        if (groups.Any(argument => argument.Name is "--cpu" or "--directml" or "--oneapi-device-selector")) return (false, null);
+        var cuda = groups.LastOrDefault(argument => argument.Name == "--cuda-device");
+        if (cuda is not null)
+        {
+            if (cuda.Values.Length != 1) throw new InvalidDataException("--cuda-device 需要一个 CUDA 设备列表或 all。");
+            return (true, cuda.Values[0] == "all" ? inheritedVisibility : cuda.Values[0]);
+        }
+        var preferred = groups.LastOrDefault(argument => argument.Name == "--default-device");
+        if (preferred is null) return (true, inheritedVisibility);
+        if (preferred.Values.Length != 1 || !int.TryParse(preferred.Values[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ordinal)
+            || ordinal is < 0 or >= 32) throw new InvalidDataException("--default-device 需要一个 0 至 31 的设备编号。");
+        return (true, string.Join(',', Enumerable.Range(0, 32).Where(index => index != ordinal).Prepend(ordinal)));
+    }
+
     /// <summary>Read the installed parser without importing ComfyUI or initializing CUDA/plugins.</summary>
     public static HashSet<string>? SupportedOptions(string root)
     {

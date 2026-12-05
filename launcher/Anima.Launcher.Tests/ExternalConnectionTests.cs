@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Anima.Launcher.Core;
 
@@ -25,6 +26,22 @@ internal static class ExternalConnectionTests
         Directory.CreateDirectory(state);
         var config = new LauncherConfig { ComfyRoot = root, AppRoot = repository, RuntimeRoot = state,
             Python = Path.Combine(repository, ".venv", "Scripts", "python.exe"), ExternalEnvironmentMode = "readOnly" };
+        if (ManagedCudaHardware.UsesCuda132(manifest))
+        {
+            var previousManifest = manifest with { PythonVersion = "3.11.9", PythonRuntime = null, TorchWheels = [] };
+            var previousPython = ExternalWorkbench.ExpectedPython(config, previousManifest, state);
+            Check(ExternalWorkbench.ExpectedPython(config, manifest, state) != previousPython, "new external workbenches use their current isolated interpreter");
+            var previousRuntime = PythonRuntimeInstallation.Resolve(previousManifest);
+            var externalRuntime = ExternalWorkbench.RuntimeRoot(state, root);
+            var previousExecutable = PythonRuntimeInstallation.ExecutablePath(externalRuntime, previousRuntime);
+            Directory.CreateDirectory(Path.GetDirectoryName(previousExecutable)!);
+            File.WriteAllBytes(previousExecutable, [1, 2, 3]);
+            var executableHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(previousExecutable)));
+            JsonFile.Write(Path.Combine(externalRuntime, "python", ".anima-" + previousRuntime.InstallationKey + ".json"),
+                new InstalledPythonReceipt(previousRuntime.InstallationKey, previousRuntime.Build, previousRuntime.Artifact.Sha256, previousRuntime.Artifact.Size, executableHash));
+            Check(ExternalWorkbench.ExpectedPython(config, manifest, state) == previousPython
+                && !Directory.EnumerateFileSystemEntries(root).Any(), "launcher update preserves the verified old workbench interpreter without modifying the external root");
+        }
         var nested = config.Clone();
         nested.DataDir = Path.Combine(root, "history-data");
         try

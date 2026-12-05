@@ -8,13 +8,16 @@ public enum ProcessFailureKind { Unknown, Transport, ServerUnavailable, RateLimi
 public static class DiagnosticRedaction
 {
     private static readonly Regex Url = new(@"https?://[^\s<>""']+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex Secret = new(@"(?i)(authorization\s*[:=]\s*(?:bearer\s+|basic\s+)?|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|proxy[_-]?password)\s*[:=]\s*)[^\s,;""']+", RegexOptions.Compiled);
-    public static string Text(string text) => Secret.Replace(Url.Replace(text, match =>
+    private static readonly Regex HeaderSecret = new("""(?im)(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*)[^\r\n]+""", RegexOptions.Compiled);
+    private static readonly Regex Secret = new("""
+(?i)(\b(?:api[_-]?key|(?:access[_-]?|refresh[_-]?|auth[_-]?)?token|password|proxy[_-]?password|secret|authorization)["']?\s*[:=]\s*|--(?:api[_-]?key|token|password|proxy[_-]?password|secret)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;"'\]}]+)
+""", RegexOptions.Compiled);
+    public static string Text(string text) => Secret.Replace(HeaderSecret.Replace(Url.Replace(text, match =>
     {
         if (!Uri.TryCreate(match.Value, UriKind.Absolute, out var uri)) return "[地址已隐藏]";
         var builder = new UriBuilder(uri) { UserName = "", Password = "", Query = "", Fragment = "" };
         return builder.Uri.GetLeftPart(UriPartial.Path) + (uri.Query.Length > 0 ? "?[已隐藏]" : "");
-    }), "$1[已隐藏]");
+    }), "$1[已隐藏]"), "$1[已隐藏]");
 }
 
 public sealed class CommandFailureException : InvalidOperationException

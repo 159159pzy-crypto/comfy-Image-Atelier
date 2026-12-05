@@ -16,6 +16,7 @@ if (args.FirstOrDefault() == "--pac-startup-child")
 if (await LauncherUpdateProcessTests.TryHandleFixture(args)) return;
 if (await TaskServiceTests.TryHandleFixture(args)) return;
 if (await DownloadCrashTests.TryHandleFixture(args)) return;
+if (await ModelPackageTests.TryHandleFixture(args)) return;
 if (await WorkbenchMetadataRegressionTests.TryHandleFixture(args)) return;
 if (await InstallationDependencyRecoveryTests.TryHandleFixture(args)) return;
 
@@ -157,6 +158,31 @@ var testArtifacts = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_TEST_ROOT
 var work = Path.Combine(string.IsNullOrWhiteSpace(testArtifacts) ? Path.Combine(root, "output", "launcher-tests") : Path.GetFullPath(testArtifacts), Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(work);
 var count = 0;
+if (args.Contains("--model-packages-only"))
+{
+    count += await ModelPackageTests.Run(work, manifest, taggerModels);
+    Console.WriteLine($"{count} model package checks passed; artifacts: {work}"); return;
+}
+if (args.Contains("--external-repair-recovery-only"))
+{
+    count += await InstallationDependencyRecoveryTests.Run(work);
+    Console.WriteLine($"{count} external repair and interrupted installation recovery checks passed; artifacts: {work}"); return;
+}
+if (args.Contains("--download-persistence-only"))
+{
+    count += await DownloadPersistenceMaintenanceTests.Run(work);
+    Console.WriteLine($"{count} download persistence checks passed; artifacts: {work}"); return;
+}
+if (args.Contains("--managed-runtime-baseline-only"))
+{
+    count += await ManagedRuntimeBaselineTests.Run(work, manifest);
+    Console.WriteLine($"{count} managed runtime baseline checks passed; artifacts: {work}"); return;
+}
+count += await JsonFileTests.Run(work);
+if (args.Contains("--json-persistence-only"))
+{
+    Console.WriteLine($"{count} JSON persistence checks passed."); return;
+}
 count += PromptEditorTests.Run(work);
 if (args.Contains("--prompt-editor-only"))
 {
@@ -282,6 +308,7 @@ if (args.Contains("--download-tasks-only"))
 {
     count += await TaskStoreTests.Run(work);
     count += await TaskServiceTests.Run(work);
+    count += await DownloadPersistenceMaintenanceTests.Run(work);
     count += await ResourceOwnerTests.Run(work);
     count += ModelDownloadProjectionTests.Run(work);
     count += DownloadContextPresentationTests.Run(work);
@@ -308,11 +335,6 @@ if (args.Contains("--download-owner-recovery-only"))
 {
     count += DownloadOwnerRecoveryTests.Run(work);
     Console.WriteLine($"{count} owner recovery checks passed; artifacts: {work}"); return;
-}
-if (args.Contains("--model-packages-only"))
-{
-    count += await ModelPackageTests.Run(work, manifest, taggerModels);
-    Console.WriteLine($"{count} model package checks passed; artifacts: {work}"); return;
 }
 if (args.Contains("--comfy-release-only"))
 {
@@ -509,6 +531,7 @@ count += await ResourceOwnerTests.Run(work);
 count += ModelDownloadProjectionTests.Run(work);
 count += DownloadContextPresentationTests.Run(work);
 count += await TaskServiceTests.Run(work);
+count += await DownloadPersistenceMaintenanceTests.Run(work);
 count += await ArtifactNetworkTests.Run(work);
 count += await PacStartupTests.RunAsync(work, root);
 count += await EnvironmentOperationLeaseTests.Run(work);
@@ -813,6 +836,27 @@ Check(!legacyConfig.StartOnLaunch && legacyConfig.SelectedProfile == "anima" && 
 var serviceRuntime = Path.Combine(work, "service-runtime");
 var serviceConfig = new LauncherConfig { ManagedComfy = true, RuntimeRoot = serviceRuntime };
 var serviceEnvironment = ServiceManager.BuildRuntimeEnvironment(serviceConfig);
+const string mixedGpuInventory = "GPU-legacy, 00000000:01:00.0, Pascal, 6.1\nGPU-ada, 00000000:02:00.0, Ada, 8.9";
+Check(ManagedCudaHardware.EvaluateSelection(mixedGpuInventory, "GPU-ada", null).Length == 0
+    && ManagedCudaHardware.EvaluateSelection(mixedGpuInventory, "GPU-legacy", null).Length == 1,
+    "managed CUDA selection uses the selected UUID, even when another GPU is incompatible");
+Check(ManagedCudaHardware.EvaluateSelection(mixedGpuInventory, "1", "PCI_BUS_ID").Length == 0
+    && ManagedCudaHardware.EvaluateSelection(mixedGpuInventory, "1", null).Length == 1
+    && ManagedCudaHardware.EvaluateSelection(mixedGpuInventory, "", null).Length == 1,
+    "mixed GPU ordinals are verified by PCI order or reported as ambiguous, and hidden hardware is rejected");
+var kernelEnv = Path.Combine(work, "kernel-fixture");
+var kernelPython = Path.Combine(kernelEnv, "Scripts", "python.exe");
+Directory.CreateDirectory(Path.GetDirectoryName(kernelPython)!);
+File.WriteAllText(kernelPython, "fixture");
+var kernelMetadata = Path.Combine(kernelEnv, "Lib", "site-packages", "torch-2.15.0.dist-info");
+Directory.CreateDirectory(kernelMetadata);
+File.WriteAllText(Path.Combine(kernelMetadata, "RECORD"), "fixture");
+File.WriteAllText(Path.Combine(kernelMetadata, "METADATA"), "Name: torch\nVersion: 2.15.0+cu132\n");
+var kernelConfig = new LauncherConfig { ManagedComfy = true, RuntimeRoot = serviceRuntime, Python = kernelPython };
+var kernelCache = ServiceManager.BuildRuntimeEnvironment(kernelConfig)["TRITON_CACHE_DIR"];
+File.WriteAllText(Path.Combine(kernelEnv, "pyvenv.cfg"), "version = 3.14.10\n");
+Check(kernelCache.Contains("gpu-kernels", StringComparison.Ordinal) && kernelCache != ServiceManager.BuildRuntimeEnvironment(kernelConfig)["TRITON_CACHE_DIR"],
+    "CUDA kernel caches include the installed Python and Torch runtime identity");
 Check(serviceEnvironment["HF_HOME"] == Path.Combine(serviceRuntime, "cache", "huggingface")
     && serviceEnvironment["HF_HUB_CACHE"] == serviceEnvironment["HUGGINGFACE_HUB_CACHE"]
     && serviceEnvironment["TORCH_HOME"] == Path.Combine(serviceRuntime, "cache", "torch")
@@ -857,6 +901,7 @@ var legacyPlan = InstallationPlanner.Create(new LauncherConfig { ComfyRoot = leg
 Check(legacyPlan.ComfyRoot == legacyInstallRoot && legacyPlan.RuntimeRoot == planState, "legacy direct ComfyUI install path remains compatible");
 await ThrowsType<InvalidDataException>(() => Task.FromResult(InstallationPlanner.Create(new LauncherConfig { ComfyRoot = legacyInstallRoot, RuntimeRoot = Path.Combine(legacyInstallRoot, "runtime") }, manifest, planState, true)), "nested runtime directory is rejected before installation");
 Check(InstallationPlanner.IsNvidiaDriverSupported("570.65") && InstallationPlanner.IsNvidiaDriverSupported("580.10") && !InstallationPlanner.IsNvidiaDriverSupported("570.64") && !InstallationPlanner.IsNvidiaDriverSupported("not-a-driver"), "CUDA driver preflight accepts the minimum and rejects older or invalid versions");
+count += await ManagedRuntimeBaselineTests.Run(work, manifest);
 
 var remainingTarget = Path.Combine(work, "remaining-download.bin");
 Check(Downloads.RemainingBytes(remainingTarget, data.Length, hash) == data.Length, "missing download reserves its full size");
@@ -917,8 +962,10 @@ File.WriteAllText(Path.Combine(resumedVenv, "Scripts", "python.exe"), "fixture")
 File.WriteAllText(Path.Combine(resumedVenv, "pyvenv.cfg"), "home = fixture");
 JsonFile.Write(Path.Combine(resumedEnvironment.ComfyRoot, ".anima-revision.json"), resumeManifest.Comfy);
 File.WriteAllLines(Path.Combine(resumedEnvironment.ComfyRoot, ".anima-constraints.txt"), resumeManifest.PythonConstraints);
-foreach (var (package, version) in new[] { ("torch", resumeManifest.TorchVersion), ("torchvision", resumeManifest.TorchVisionVersion), ("torchaudio", resumeManifest.TorchAudioVersion) })
+foreach (var entry in ManagedRuntimeBaseline.GpuConstraints(resumeManifest))
 {
+    var pin = entry.Split("==", 2);
+    var (package, version) = (pin[0], pin[1]);
     var metadata = Path.Combine(resumedVenv, "Lib", "site-packages", package + "-" + version + ".dist-info");
     Directory.CreateDirectory(metadata);
     File.WriteAllText(Path.Combine(metadata, "RECORD"), "");

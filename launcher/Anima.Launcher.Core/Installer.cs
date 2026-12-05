@@ -4,7 +4,10 @@ using System.Text.RegularExpressions;
 
 namespace Anima.Launcher.Core;
 
-public sealed record InstallJournal(string Root, string Stage, string Status, DateTime UpdatedUtc, string? Error = null);
+public sealed record InstallJournal(string Root, string Stage, string Status, DateTime UpdatedUtc, string? Error = null)
+{
+    public int SchemaVersion { get; init; } = 1;
+}
 public sealed record NodeInstallPlan(Repository Repository, string Directory, bool PreserveExisting);
 
 public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloads downloads, Action<string> log, IProgress<DownloadProgress>? progress, Action<string>? stageChanged = null, Action<SetupProgress>? setupProgress = null,
@@ -98,17 +101,19 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         var file = Path.Combine(stateDir, "install-state.json");
         try
         {
-            JsonFile.Write(file, new InstallJournal(config.ComfyRoot, name, "running", DateTime.UtcNow)); log(name);
+            JsonFile.WriteRecoverable(file, new InstallJournal(config.ComfyRoot, name, "running", DateTime.UtcNow)); log(name);
             await action();
             InstallationPlanner.MarkStageComplete(config, manifest, stateDir, name);
-            JsonFile.Write(file, new InstallJournal(config.ComfyRoot, name, "complete", DateTime.UtcNow));
+            JsonFile.WriteRecoverable(file, new InstallJournal(config.ComfyRoot, name, "complete", DateTime.UtcNow));
             setupProgress?.Invoke(new(stageId, name, SetupStageStatus.Complete));
         }
         catch (Exception ex)
         {
             setupProgress?.Invoke(new(stageId, name + "：" + ex.Message,
                 ex is OperationCanceledException ? SetupStageStatus.Paused : SetupStageStatus.Failed));
-            JsonFile.Write(file, new InstallJournal(config.ComfyRoot, name, "interrupted", DateTime.UtcNow, ex.Message));
+            try { JsonFile.WriteRecoverable(file, new InstallJournal(config.ComfyRoot, name, "interrupted", DateTime.UtcNow, DiagnosticRedaction.Text(ex.Message))); }
+            catch (Exception recordError) when (recordError is IOException or UnauthorizedAccessException or InvalidDataException)
+            { log("无法保存安装中断记录，已保留上次检查点：" + recordError.Message); }
             throw;
         }
     }
@@ -383,10 +388,16 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
     {
         var runtimeRoot = InstallationPlanner.ResolveRuntimeRoot(config, stateDir);
         var runtime = PythonRuntimeInstallation.Resolve(manifest);
-        var archive = await ArtifactCache.FetchAsync(runtimeRoot, runtime.Artifact, config, downloads, progress, ct);
-        var installedPython = await PythonRuntimeInstallation.InstallAsync(uv!, runtimeRoot, runtime, archive, log, ct, Env(config));
         config.Python = Path.Combine(config.ComfyRoot, ".venv", "Scripts", "python.exe");
         config.PythonExplicit = false;
+        if (manifest.BootstrapConstraints is not null)
+            await PythonRuntimeInstallation.ValidateManagedVenvAsync(config, runtime, ct);
+        var installedPython = PythonRuntimeInstallation.ExecutablePath(runtimeRoot, runtime);
+        if (!await Task.Run(() => PythonRuntimeInstallation.IsReady(runtimeRoot, runtime), ct))
+        {
+            var archive = await ArtifactCache.FetchAsync(runtimeRoot, runtime.Artifact, config, downloads, progress, ct);
+            installedPython = await PythonRuntimeInstallation.InstallAsync(uv!, runtimeRoot, runtime, archive, log, ct, Env(config));
+        }
         // A failed --seed can leave python.exe but no pip behind; rerun seeding on retry.
         await WithSources("Python 基础包", DownloadSources.PipIndexes(config), async source =>
         {
@@ -409,6 +420,9 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         IReadOnlyList<NodeInstallPlan>? nodeUpdates = null)
     {
         config.RequireEnvironmentWrite();
+        // Node update already holds the core lease while running its dependency callback.
+        using var environmentLease = nodeUpdates is null ? await ExternalRepairBackup.AcquireEnvironmentAsync(config, ct) : null;
+        ExternalRepairBackup.RequireNoPending(config, stateDir);
         importedPipBaseline = null;
         featureDependencyCheckpoint = false;
         includeWorkbenchDependencies = !config.HasIsolatedWorkbench;
@@ -560,9 +574,34 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 DependencyPlans.ValidateEnvironment(activeDependencies, await DependencyPlans.InventoryAsync(config, ct));
             }
         }
-        // Resolve the complete graph with only the GPU ABI frozen. An old full core-only
-        // lock must not prevent a compatible node from selecting a different numpy, etc.
-        File.WriteAllLines(Path.Combine(config.ComfyRoot, ".anima-constraints.txt"), ConstraintsFor(false, manifest, gpuPins));
+        // Keep the already installed GPU ABI and any explicitly reviewed managed bootstrap
+        // versions fixed while allowing other compatible requirements to resolve together.
+        var bootstrap = activeDependencies?.BootstrapConstraints ?? [];
+        var restoreBootstrap = Array.Empty<string>();
+        if (bootstrap.Length == 0 && config.ManagedComfy && !config.HasIsolatedWorkbench && manifest.BootstrapConstraints is not null)
+        {
+            var installed = await DependencyPlans.InventoryAsync(config, ct);
+            bootstrap = ManagedRuntimeBaseline.ExistingBootstrap(config, manifest, installed);
+            if (activeDependencies is { Resolved: true } frozen)
+                ManagedRuntimeBaseline.RequireVersions(bootstrap, frozen.Constraints, allowMissing: false,
+                    "现有依赖计划未保留已安装的引导依赖版本，请重新检查");
+            else if (activeDependencies is { } pending && bootstrap.Length > 0)
+                activeDependencies = pending with { BootstrapConstraints = bootstrap };
+            var installedVersions = DependencyPlans.Versions(installed);
+            restoreBootstrap = bootstrap.Where(pin => !installedVersions.ContainsKey(pin.Split("==", 2)[0])).ToArray();
+            if (restoreBootstrap.Length > 0)
+            {
+                var runtime = PythonRuntimeInstallation.Resolve(manifest);
+                var runtimeRoot = InstallationPlanner.ResolveRuntimeRoot(config, stateDir);
+                if (!PythonRuntimeInstallation.IsReady(runtimeRoot, runtime))
+                    throw new InstallationPlanChangedException("不能核对由启动器安装的基础 Python，已保留当前引导依赖。");
+                var scoped = config.Clone();
+                scoped.RuntimeRoot = runtimeRoot;
+                await PythonRuntimeInstallation.ValidateManagedVenvAsync(scoped, runtime, ct);
+            }
+        }
+        File.WriteAllLines(Path.Combine(config.ComfyRoot, ".anima-constraints.txt"), ConstraintsFor(false, manifest, gpuPins).Concat(bootstrap));
+        if (restoreBootstrap.Length > 0) await Pip(config, restoreBootstrap, ct);
         if (ComfyDependencyResolver.RequirementFiles(nodes).Any(file => PinSam2(File.ReadAllText(file), manifest.Sam2Commit) is not null))
             await Pip(config, ["setuptools", "wheel"], ct);
         await Stage(config, "dependencies", "安装 ComfyUI 依赖", async () =>
@@ -765,6 +804,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         importedPipBaseline = null;
         var config = plan.CreateConfig();
         config.RequireEnvironmentWrite();
+        using var environmentLease = await ExternalRepairBackup.AcquireEnvironmentAsync(config, ct);
         featureDependencyCheckpoint = FeaturePreparation.IsFeaturePlan(plan);
         includeWorkbenchDependencies = plan.WorkbenchDependencyContractVersion > 0 && !config.HasIsolatedWorkbench;
         installationDependenciesPath = null;
@@ -778,6 +818,22 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         activeDependencies = plan.Dependencies;
         config = plan.CreateConfig();
         var fresh = plan.Fresh;
+        var managedBootstrap = fresh ? manifest.BootstrapConstraints : null;
+        var fixedGpu = fresh ? ManagedRuntimeBaseline.GpuConstraints(manifest) : [];
+        if (managedBootstrap is not null)
+        {
+            var hardware = await ManagedCudaHardware.CheckAsync(config, manifest, ct);
+            if (hardware.Any(issue => issue.Blocking))
+                throw new InstallationPlanChangedException(string.Join("\n", hardware.Where(issue => issue.Blocking).Select(issue => issue.Message)));
+            if (activeDependencies is null || !(activeDependencies.BootstrapConstraints ?? []).Order(StringComparer.Ordinal)
+                .SequenceEqual(managedBootstrap.Order(StringComparer.Ordinal)))
+                throw new InstallationPlanChangedException("安装计划缺少新建受管环境的固定引导依赖，请重新检查。");
+            config.Python = Path.Combine(config.ComfyRoot, ".venv", "Scripts", "python.exe");
+            await PythonRuntimeInstallation.ValidateManagedVenvAsync(config, PythonRuntimeInstallation.Resolve(manifest), ct);
+            if (File.Exists(config.Python))
+                ManagedRuntimeBaseline.RequireVersions(fixedGpu, await DependencyPlans.InventoryAsync(config, ct), allowMissing: true,
+                    "当前虚拟环境含不同的 GPU 运行时，已保留原环境");
+        }
         if (featureDependencyCheckpoint)
         {
             installationDependenciesPath = FeatureDependencyCheckpoint.Open(plan, stateDir);
@@ -808,6 +864,11 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         Safety.ValidateRuntime(manifest);
         if (string.IsNullOrWhiteSpace(config.ComfyRoot)) throw new InvalidDataException("请先选择文件夹。新建环境请选择安装位置，导入请选择整合包或 ComfyUI 目录。");
         config.ComfyRoot = Path.GetFullPath(config.ComfyRoot);
+        var externalRepair = !fresh && config.ExternalEnvironmentMode == "repair";
+        if (!externalRepair) ExternalRepairBackup.RequireNoPending(config, stateDir);
+        else if (ComfyUpdateCoordinator.RequiresRecovery(new ComfyUpdateCoordinator(stateDir, git ?? "git.exe").Previous(config))
+            || new NodeUpdateCoordinator(stateDir, git ?? "git.exe").Previous(config)?.Status is "updating" or "restoring" or "rollback-failed")
+            throw new InvalidOperationException("请先处理上次 ComfyUI 或节点更新的恢复记录。外部环境尚未更改。");
         // Resolve aliases before any external command or install mutation. An existing
         // ZIP install must never trigger a second clone into the canonical folder.
         var nodePlans = PlanNodes(config.ComfyRoot, manifest);
@@ -818,7 +879,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         if (await ServiceManager.PortOpen(config.ComfyPort, ct) || OwnedComfyRunning()) throw new IOException("安装依赖前请先停止此环境的 ComfyUI，避免运行过程中改动 Python 包。");
         var preflight = await InstallationPlanner.PreflightAsync(plan, ct);
         if (!preflight.CanInstall) throw new InvalidOperationException(string.Join(Environment.NewLine, preflight.Issues.Where(i => i.Blocking).Select(i => i.Message)));
-        if (!fresh && config.ExternalEnvironmentMode == "repair")
+        if (externalRepair)
         {
             var backup = await ExternalRepairBackup.EnsureAsync(plan, nodePlans, preflight.Volumes, log, ct);
             log("外部环境修复备份：" + backup);
@@ -836,6 +897,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             // restarted the original environment before any installation writes.
             await new ComfyUpdateCoordinator(stateDir, git ?? "git.exe").EnsureStoppedAsync(config, ct);
             if (await ServiceManager.PortOpen(config.ComfyPort, ct)) throw new IOException("备份期间 ComfyUI 已启动。请停止服务后继续修复。");
+            await ExternalRepairBackup.BeginTransactionAsync(plan, stateDir, backup, ct);
         }
         var runtimeDirectory = InstallationPlanner.ResolveRuntimeRoot(config, stateDir);
         Directory.CreateDirectory(runtimeDirectory);
@@ -846,7 +908,14 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         var file = Path.Combine(stateDir, "install-state.json");
         if (File.Exists(file))
         {
-            try { var last = JsonFile.Read<InstallJournal>(file); if (last.Status == "interrupted" && Path.GetFullPath(last.Root).Equals(config.ComfyRoot, StringComparison.OrdinalIgnoreCase)) log($"上次安装中断于「{last.Stage}」，本次从幂等步骤续跑。"); } catch { }
+            try
+            {
+                var last = JsonFile.Read<InstallJournal>(file);
+                if (last.SchemaVersion == 1 && last.Status is "running" or "interrupted" && LauncherUpdateStore.SamePath(last.Root, config.ComfyRoot))
+                    log($"上次安装未完成于「{last.Stage}」，本次重新校验并复用已验证的步骤。");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
+            { log("上次安装记录无法读取，重新校验冻结计划及现有文件：" + error.Message); }
         }
         if (!fresh)
         {
@@ -872,7 +941,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             EnsureConstraints(config, importedPins); // PIP_CONSTRAINT is injected into every pip call; the file must exist first.
             await Stage(config, "torch", "安装锁定 CUDA / PyTorch", async () =>
             {
-                await Pip(config, ["setuptools", "wheel"], ct);
+                await Pip(config, managedBootstrap ?? ["setuptools", "wheel"], ct);
                 var wheels = new List<string>();
                 foreach (var wheel in manifest.TorchWheels)
                 {
@@ -880,6 +949,12 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                     wheels.Add(destination);
                 }
                 await Pip(config, wheels, ct);
+                if (managedBootstrap is not null)
+                {
+                    ManagedRuntimeBaseline.RequireVersions(fixedGpu.Concat(managedBootstrap), await DependencyPlans.InventoryAsync(config, ct),
+                        allowMissing: false, "安装结果与固定 GPU 和引导依赖版本不同");
+                    await ManagedCudaHardware.VerifyRuntimeAsync(config, manifest, ct);
+                }
             });
             importedPins = await Commands.Run(config.Python, ["-B", "-c", "import importlib.metadata as m; print(chr(10).join(n+'=='+m.version(n) for n in ['torch','torchvision','torchaudio'] if m.packages_distributions().get(n)))"], config.ComfyRoot, null, ct);
             if (!config.LaunchArgumentsConfigured && !ComfyLaunchArguments.ManagerEnabled(config.ComfyArguments)) config.ComfyArguments.Add("--enable-manager");
@@ -1015,6 +1090,9 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         await Stage(config, "validation", "验证运行依赖", async () =>
         {
             await Commands.Run(config.Python, ["-c", "import aiohttp,yaml,torch; print('PyTorch:',torch.__version__); print('GPU:',torch.cuda.is_available())" + (fresh ? "; assert torch.cuda.is_available()" : "")], config.ComfyRoot, log, ct);
+            if (managedBootstrap is not null)
+                ManagedRuntimeBaseline.RequireVersions(fixedGpu.Concat(managedBootstrap), await DependencyPlans.InventoryAsync(config, ct),
+                    allowMissing: false, "最终环境与固定 GPU 和引导依赖版本不同");
             // New feature installs validate their resolved dependency scope and the
             // running core. A failed optional package must not become a global gate.
             if (fresh && !featureScoped) await Commands.Run(config.Python, ["-m", "pip", "check"], config.ComfyRoot, log, ct);
@@ -1022,6 +1100,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 await ImportedPipHealth.ValidateAsync(config, health, ct, log);
         });
         InstallationPlanner.MarkStableInstallComplete(config, stateDir);
+        if (externalRepair) await ExternalRepairBackup.CompleteTransactionAsync(config, stateDir, plan.ExternalRepairBackupId, ct);
         return config;
     }
 }

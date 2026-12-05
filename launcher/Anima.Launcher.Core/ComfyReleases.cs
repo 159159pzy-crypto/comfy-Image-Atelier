@@ -27,6 +27,8 @@ public sealed record ComfyDependencySnapshot(string ComfyCommit, string Requirem
     public string[]? ImportedPipBaseline { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string[]? ImportedPipRoots { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? BootstrapConstraints { get; init; }
     public DependencyPackage[] Packages { get; init; } = [];
     public string TransportIdentity { get; init; } = "";
 }
@@ -60,8 +62,7 @@ public sealed class ComfyReleases(HttpClient? client = null, Func<string, Cancel
         if (snapshot?.ComfyCommit != runtime.Comfy.Commit || string.IsNullOrWhiteSpace(snapshot.RequirementsText)
             || string.IsNullOrWhiteSpace(snapshot.ManagerRequirementsText))
             throw new InvalidDataException("内嵌 ComfyUI 依赖与清单提交不匹配，请重新检查官方来源。");
-        return snapshot with { Constraints = runtime.PythonConstraints.Where(line => Regex.IsMatch(line,
-            @"^(torch|torchvision|torchaudio)==", RegexOptions.IgnoreCase)).ToArray() };
+        return snapshot with { Constraints = ManagedRuntimeBaseline.GpuConstraints(runtime) };
     }
 
     private async Task<HttpResponseMessage> Get(string url, CancellationToken ct)
@@ -181,7 +182,7 @@ public sealed class ComfyReleases(HttpClient? client = null, Func<string, Cancel
         }
         var requirements = await Read("requirements.txt");
         var manager = await Read("manager_requirements.txt");
-        var gpuPins = runtime.PythonConstraints.Where(line => Regex.IsMatch(line, @"^(torch|torchvision|torchaudio)==", RegexOptions.IgnoreCase)).ToArray();
+        var gpuPins = ManagedRuntimeBaseline.GpuConstraints(runtime);
         return new(release.Commit, requirements, manager, gpuPins);
     }
 

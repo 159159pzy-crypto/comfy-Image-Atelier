@@ -63,7 +63,7 @@ internal sealed partial class LauncherState
         next.ProxyAddress = proxy.Trim();
         next.Validate();
         if (configWriteError is not null) throw new IOException(configWriteError);
-        JsonFile.Write(configFile, next);
+        ConfigurationRecovery.Write(configFile, next);
         if (stagedRepair is { Published: false } repair) repair.RememberDownloadSettings(next);
         else Config = next;
         savedDownloadSettings = next.Clone();

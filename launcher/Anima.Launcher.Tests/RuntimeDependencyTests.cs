@@ -17,6 +17,14 @@ internal static class RuntimeDependencyTests
         Check(wheel?.Version == "3.6.0.post26" && reason == "", "fresh CUDA 12.8 runtime selects verified Triton 3.6 wheel");
         wheel = RuntimeDependencies.SelectTriton(probe with { Torch = "2.13.0+cu130" }, out reason);
         Check(wheel?.Version == "3.7.1.post27", "imported CUDA 13 runtime selects Triton without replacing Torch");
+        var modern = probe with { Python = "3.14.10", PythonTag = "cp314", Torch = "2.15.0+cu132" };
+        wheel = RuntimeDependencies.SelectTriton(modern, out reason);
+        Check(wheel?.Version == "3.9.0.post30" && wheel.Filename.EndsWith("-cp312-abi3-win_amd64.whl"),
+            "managed Python 3.14 selects the exact stable ABI wheel for Triton 3.9");
+        Check(RuntimeDependencies.SelectTriton(modern with { PythonTag = "cp311" }, out _)?.Filename.EndsWith("-cp311-cp311-win_amd64.whl") == true
+            && RuntimeDependencies.SelectTriton(modern with { PythonTag = "cp314t" }, out _) is null
+            && RuntimeDependencies.SelectTriton(modern with { PythonTag = "cp316" }, out _) is null,
+            "Triton distinguishes Python 3.11, normal 3.14, unpinned free-threading and a newer Python");
         foreach (var unsupported in new[] { probe with { Torch = "2.14.0" }, probe with { Capabilities = [75] }, probe with { Capabilities = [89, 75] }, probe with { Cuda = false }, probe with { PythonTag = "cp39" }, probe with { Platform = "Linux" } })
             Check(RuntimeDependencies.SelectTriton(unsupported, out reason) is null && reason.Length > 0,
                 "unsupported Triton combination has an explicit nonblocking reason");
@@ -25,8 +33,13 @@ internal static class RuntimeDependencyTests
         Check(Installer.PinSam2("git+https://github.com/facebookresearch/sam2", new string('a', 40)) == namedSam2
             && Installer.PinSam2(namedSam2, new string('a', 40)) == namedSam2,
             "SAM2 pinning supplies the wheel metadata name and remains stable when already pinned");
-        Check(catalog.Wheels.Length == 8 && catalog.Wheels.All(item => item.Sha256.Length == 64 && item.Size > 40_000_000 && new Uri(item.Url).Host == "files.pythonhosted.org"),
+        Check(catalog.Wheels.Length == 10 && catalog.Wheels.All(item => item.Sha256.Length == 64 && item.Size > 40_000_000 && new Uri(item.Url).Host == "files.pythonhosted.org"),
             "Triton wheel catalog locks all supported Python ABI files to official hashes and sizes");
+        var attention = catalog.OptionalAttention;
+        Check(attention?.TorchVersion == modern.Torch
+            && attention.Wheels.Select(item => (item.Name, item.Version)).SequenceEqual([("xformers", "0.0.36"), ("mslk", "1.4.0+cu132")])
+            && attention.Wheels.All(item => item.Sha256.Length == 64 && item.Size > 0 && Uri.UnescapeDataString(new Uri(item.Url).Segments[^1]) == item.Filename),
+            "optional CUDA attention diagnostics use independent hash-locked xFormers and MSLK identities");
         var root = Path.Combine(work, "dependency-receipts");
         Directory.CreateDirectory(root);
         File.WriteAllText(Path.Combine(root, "requirements.txt"), "numpy>=2\n");

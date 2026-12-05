@@ -185,9 +185,10 @@ public sealed partial class SettingsPage : LauncherPage
         var host = ((CredHostBox.SelectedItem as ComboBoxItem)?.Content as string) ?? "civitai.com";
         try
         {
-            Credentials.Save(host, CredTokenBox.Password.Trim());
+            var token = CredTokenBox.Password.Trim();
+            Credentials.Save(host, token);
             CredTokenBox.Password = "";
-            State.SetStatus("凭据已保存到 Windows 凭据管理器。");
+            State.SetStatus(token.Length == 0 ? "Windows 凭据管理器中已无此站点的凭据。" : "凭据已保存到 Windows 凭据管理器。");
         }
         catch (Exception ex) { State.AppendLog(ex.Message); State.SetStatus(ex.Message); }
     }

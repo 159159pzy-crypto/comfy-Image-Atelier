@@ -99,17 +99,19 @@ public static class InstallationPlanner
     public static void MarkStableInstallComplete(LauncherConfig config, string stateDir)
     {
         var path = StablePlanPath(config.ComfyRoot, stateDir);
-        if (File.Exists(path)) JsonFile.Write(path, JsonFile.Read<StableInstallSnapshot>(path) with { Completed = true });
+        if (File.Exists(path)) JsonFile.WriteRecoverable(path, JsonFile.Read<StableInstallSnapshot>(path) with { Completed = true });
         var nodes = NodePlanPath(config.ComfyRoot, stateDir);
-        if (File.Exists(nodes)) JsonFile.Write(nodes, JsonFile.Read<NodeInstallSnapshot>(nodes) with { Completed = true });
+        if (File.Exists(nodes)) JsonFile.WriteRecoverable(nodes, JsonFile.Read<NodeInstallSnapshot>(nodes) with { Completed = true });
     }
 
     public static async Task<InstallationPlan> ResolveStableAsync(InstallationPlan plan, RuntimeManifest runtime, string stateDir,
         CancellationToken ct, ComfyReleases? releases = null, NodeReleases? nodeReleases = null, bool newReview = false)
     {
         if (plan.ResourcePolicyVersion > 0) runtime = SetupFeatures.SelectRuntime(runtime, plan.Features);
-        var resolved = await ResolveSnapshotAsync(plan, runtime, stateDir, ct, releases, nodeReleases);
+        var resolved = await ResolveSnapshotAsync(plan, runtime, stateDir, ct, releases, nodeReleases, newReview);
         var frozen = resolved.ResolvedRuntime!;
+        if (plan.Fresh && plan.ResolvedRuntime is null)
+            resolved = RebaseManagedDownloads(resolved, runtime, frozen, stateDir);
         if (resolved.NodeVersions.Any(version => !frozen.Nodes.Any(node => node.Id == version.Id
             && node.Url == version.Url && node.Commit == version.Commit)))
             throw new InvalidDataException("节点安装记录与固定清单不一致，请返回检查页重新检查。");
@@ -143,13 +145,21 @@ public static class InstallationPlanner
     }
 
     private static async Task<InstallationPlan> ResolveSnapshotAsync(InstallationPlan plan, RuntimeManifest runtime, string stateDir,
-        CancellationToken ct, ComfyReleases? releases, NodeReleases? nodeReleases)
+        CancellationToken ct, ComfyReleases? releases, NodeReleases? nodeReleases, bool newReview)
     {
         if (!plan.Fresh) return await ResolveMissingNodesAsync(plan, runtime, stateDir, ct, nodeReleases);
         if (plan.ResolvedRuntime is not null) return plan;
         var path = StablePlanPath(plan.ComfyRoot, stateDir);
         StableInstallSnapshot snapshot;
-        var saved = File.Exists(path) ? JsonFile.Read<StableInstallSnapshot>(path) : null;
+        var saved = File.Exists(path) || File.Exists(JsonFile.PreviousPath(path))
+            ? JsonFile.ReadRecoverable<StableInstallSnapshot>(path, null, out _) : null;
+        // A review alone can leave a snapshot on disk. A new user review of
+        // an untouched root should choose the current baseline, leaving any
+        // frozen download owner and existing cache contents available separately.
+        if (newReview && runtime.BootstrapConstraints is not null && saved is { Completed: false, Runtime.BootstrapConstraints: null }
+            && !Directory.Exists(plan.ComfyRoot + ".anima-installing")
+            && (!Directory.Exists(plan.ComfyRoot) || !Directory.EnumerateFileSystemEntries(plan.ComfyRoot).Any()))
+            saved = null;
         if (saved is not null && (!saved.Completed || File.Exists(Path.Combine(plan.ComfyRoot, ".anima-revision.json")))
             && (plan.ResourcePolicyVersion == 0 || runtime.Nodes.All(node => saved.Runtime.Nodes.Any(old => old.Id == node.Id))))
         {
@@ -165,31 +175,57 @@ public static class InstallationPlanner
         else
         {
             var config = plan.CreateConfig();
-            var git = Commands.Find("git.exe");
-            using var ownedReleases = releases is null ? new ComfyReleases(resolveTag: git is null ? null : (tag, token) =>
-                ComfyReleases.ResolveTagWithGit(git, tag, stateDir, config, token), config: config, metadataDirectory: Path.Combine(stateDir, "release-metadata")) : null;
-            releases ??= ownedReleases!;
             var marker = Path.Combine(plan.ComfyRoot, ".anima-revision.json");
+            if (saved is not null && (!saved.Completed || File.Exists(marker)))
+            {
+                // A newly selected node can extend a reviewed plan, but it does not authorize
+                // replacing the Python distribution or CUDA ABI of the existing installation.
+                if (Path.GetFullPath(saved.Root).Equals(Path.GetFullPath(plan.ComfyRoot), StringComparison.OrdinalIgnoreCase)
+                    && saved.Runtime.Comfy.Commit == saved.Release.Commit && saved.Dependencies.ComfyCommit == saved.Release.Commit)
+                    runtime = runtime with { PythonVersion = saved.Runtime.PythonVersion, PythonRuntime = saved.Runtime.PythonRuntime,
+                        TorchVersion = saved.Runtime.TorchVersion, TorchVisionVersion = saved.Runtime.TorchVisionVersion,
+                        TorchAudioVersion = saved.Runtime.TorchAudioVersion, TorchIndex = saved.Runtime.TorchIndex,
+                        TorchWheels = saved.Runtime.TorchWheels, PythonConstraints = saved.Runtime.PythonConstraints,
+                        BootstrapConstraints = saved.Runtime.BootstrapConstraints };
+                else throw new InvalidDataException("已保存的稳定版本安装计划身份不匹配。");
+            }
+            if (runtime.BootstrapConstraints is not null)
+            {
+                var possible = ManagedBaseArtifacts(runtime).Select(artifact => ArtifactCache.PathFor(plan.RuntimeRoot, artifact))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (plan.Downloads.Any(item => !item.InEnvironment && IsManagedRuntimeDownload(item.Destination)
+                        && !possible.Contains(item.Destination)) && saved is null)
+                    throw new InstallationPlanChangedException("原安装计划未保存可核对的 Python/CUDA 清单。已保留旧下载和安装现场，请重新检查。");
+            }
             var existing = saved?.Release ?? (File.Exists(marker)
                 ? new ComfyRelease("继续已安装提交", JsonFile.Read<Repository>(marker).Commit, null, "https://github.com/Comfy-Org/ComfyUI") : null);
             ComfyRelease release;
             ComfyDependencySnapshot dependencies;
-            try
+            if (releases is null && (existing is null || existing.Commit == runtime.Comfy.Commit))
             {
-                release = existing ?? await releases.LatestAsync(ct);
-                dependencies = await releases.DependenciesAsync(release, runtime, ct);
-            }
-            catch (Exception ex) when ((existing is null || existing.Commit == runtime.Comfy.Commit) && ComfyReleases.MetadataUnavailable(ex, ct))
-            {
+                release = existing ?? BundledRelease(runtime);
                 dependencies = ComfyReleases.BundledDependencies(runtime);
-                release = existing ?? new("安装清单版本（官方元数据暂不可用）", runtime.Comfy.Commit, null,
-                    "https://github.com/Comfy-Org/ComfyUI/commit/" + runtime.Comfy.Commit);
             }
+            else
+            {
+                using var ownedReleases = releases is null ? new ComfyReleases(config: config,
+                    metadataDirectory: Path.Combine(stateDir, "release-metadata")) : null;
+                var source = releases ?? ownedReleases!;
+                try
+                {
+                    release = existing ?? await source.LatestAsync(ct);
+                    dependencies = await source.DependenciesAsync(release, runtime, ct);
+                }
+                catch (Exception ex) when ((existing is null || existing.Commit == runtime.Comfy.Commit) && ComfyReleases.MetadataUnavailable(ex, ct))
+                {
+                    dependencies = ComfyReleases.BundledDependencies(runtime);
+                    release = existing ?? BundledRelease(runtime);
+                }
+            }
+            if (runtime.BootstrapConstraints is { } bootstrap)
+                dependencies = dependencies with { BootstrapConstraints = bootstrap, Constraints = [.. dependencies.Constraints, .. bootstrap] };
             runtime = PreserveExistingNodeVersions(plan.ComfyRoot, runtime);
             var missingNodes = Installer.PlanNodes(plan.ComfyRoot, runtime).Where(node => !Directory.Exists(node.Directory)).Select(node => node.Repository).ToArray();
-            using var ownedNodes = nodeReleases is null ? new NodeReleases(resolveHead: git is null ? null : (repository, token) =>
-                NodeReleases.ResolveHeadWithGit(git, repository, Directory.Exists(stateDir) ? stateDir : Environment.CurrentDirectory, token, config), config: config) : null;
-            nodeReleases ??= ownedNodes!;
             var versions = await ResolveInstallVersionsAsync(missingNodes, nodeReleases, ct);
             var byId = versions.ToDictionary(node => node.Id, StringComparer.Ordinal);
             var resolved = runtime with
@@ -200,7 +236,7 @@ public static class InstallationPlanner
             };
             Safety.ValidateRuntime(resolved);
             snapshot = new(plan.ComfyRoot, release, resolved, dependencies) { NodeVersions = versions };
-            JsonFile.Write(path, snapshot);
+            JsonFile.WriteRecoverable(path, snapshot);
         }
         var selectedRuntime = plan.ResourcePolicyVersion > 0 ? SetupFeatures.SelectRuntime(snapshot.Runtime, plan.Features) : snapshot.Runtime;
         return plan with { Release = snapshot.Release, ResolvedRuntime = selectedRuntime, Dependencies = snapshot.Dependencies,
@@ -226,30 +262,28 @@ public static class InstallationPlanner
         runtime = PreserveExistingNodeVersions(plan.ComfyRoot, plan.ResolvedRuntime ?? runtime);
         var missing = Installer.PlanNodes(plan.ComfyRoot, runtime).Where(node => !Directory.Exists(node.Directory)).Select(node => node.Repository).ToArray();
         if (missing.Length == 0) return plan with { ResolvedRuntime = runtime, NodeVersionsResolved = true };
-        var git = Commands.Find("git.exe");
-        var config = plan.CreateConfig();
-        using var ownedNodes = releases is null ? new NodeReleases(resolveHead: git is null ? null : (repository, token) =>
-            NodeReleases.ResolveHeadWithGit(git, repository, Directory.Exists(stateDir) ? stateDir : Environment.CurrentDirectory, token, config), config: config) : null;
-        releases ??= ownedNodes!;
         var versions = await ResolveInstallVersionsAsync(missing, releases, ct);
         var byId = versions.ToDictionary(node => node.Id, StringComparer.Ordinal);
         runtime = runtime with { Nodes = runtime.Nodes.Select(repository => byId.TryGetValue(repository.Id, out var node)
             ? repository with { Url = node.Url, Commit = node.Commit } : repository).ToArray() };
         Safety.ValidateRuntime(runtime);
-        JsonFile.Write(path, new NodeInstallSnapshot(plan.ComfyRoot, runtime, versions));
+        JsonFile.WriteRecoverable(path, new NodeInstallSnapshot(plan.ComfyRoot, runtime, versions));
         return plan with { ResolvedRuntime = runtime, NodeVersions = versions, NodeVersionsResolved = true };
     }
 
-    private static async Task<NodeRelease[]> ResolveInstallVersionsAsync(Repository[] missing, NodeReleases releases, CancellationToken ct)
+    private static ComfyRelease BundledRelease(RuntimeManifest runtime) => new("安装清单版本", runtime.Comfy.Commit, null,
+        "https://github.com/Comfy-Org/ComfyUI/commit/" + runtime.Comfy.Commit);
+
+    private static async Task<NodeRelease[]> ResolveInstallVersionsAsync(Repository[] missing, NodeReleases? releases, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         static bool IsPinned(Repository node) => RequiresCompatibilityPin(node.Id) || node.Id == "comfyui-spectrum-moss";
-        var pinned = missing.Where(IsPinned).Select(node =>
+        var pinned = missing.Where(node => releases is null || IsPinned(node)).Select(node =>
         {
             if (!SupportsInstallCommit(node)) throw new InvalidDataException($"安装清单中 {node.Id} 的提交尚未通过兼容验证：{node.Commit}");
             return PinnedRelease(node);
         }).ToArray();
-        var latest = await releases.ResolveAsync(missing.Where(node => !IsPinned(node)), ct);
+        var latest = releases is null ? [] : await releases.ResolveAsync(missing.Where(node => !IsPinned(node)), ct);
         return [.. latest, .. pinned];
     }
 
@@ -290,6 +324,39 @@ public static class InstallationPlanner
     public static string ResolveRuntimeRoot(LauncherConfig config, string stateDir) =>
         Path.GetFullPath(string.IsNullOrWhiteSpace(config.RuntimeRoot) ? stateDir : config.RuntimeRoot);
 
+    private static bool IsManagedRuntimeDownload(string path)
+    {
+        var name = Path.GetFileName(path);
+        return name.StartsWith("cpython-", StringComparison.OrdinalIgnoreCase)
+            || ManagedRuntimeBaseline.GpuPackages.Any(package => name.StartsWith(package + "-", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static IEnumerable<Artifact> ManagedBaseArtifacts(RuntimeManifest runtime) =>
+        runtime.TorchWheels.Concat(runtime.Tools).Append(PythonRuntimeInstallation.Resolve(runtime).Artifact);
+
+    private static InstallationDownload[] ManagedDownloads(LauncherConfig config, RuntimeManifest runtime)
+    {
+        var python = PythonRuntimeInstallation.Resolve(runtime);
+        return runtime.TorchWheels.Concat(runtime.Tools.Where(t => !ToolInstallation.IsReady(config.RuntimeRoot, t)))
+            .Concat(PythonRuntimeInstallation.IsReady(config.RuntimeRoot, python) ? [] : new[] { python.Artifact })
+            .Select(artifact => new InstallationDownload(ArtifactCache.PathFor(config.RuntimeRoot, artifact), artifact.Size, artifact.Sha256, false)
+            { LegacyDestinations = ArtifactCache.LegacyPaths(config.RuntimeRoot, artifact), Bundled = BundledTools.IsAvailable(artifact), RepairableStaging = true }).ToArray();
+    }
+
+    private static InstallationPlan RebaseManagedDownloads(InstallationPlan plan, RuntimeManifest reviewedRuntime, RuntimeManifest frozen, string stateDir)
+    {
+        var config = plan.CreateConfig();
+        var original = ManagedBaseArtifacts(reviewedRuntime).Select(artifact => ArtifactCache.PathFor(config.RuntimeRoot, artifact))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var downloads = plan.Downloads.Where(item => item.InEnvironment || !original.Contains(item.Destination))
+            .Concat(ManagedDownloads(config, frozen)).DistinctBy(item => item.Destination, StringComparer.OrdinalIgnoreCase).ToImmutableArray();
+        var (environmentReserve, runtimeReserve) = RemainingComponentReserves(config, frozen, stateDir, true);
+        return plan with { Downloads = downloads, EnvironmentReserveBytes = environmentReserve, RuntimeReserveBytes = runtimeReserve,
+            EnvironmentBytes = environmentReserve + plan.DeferredModelBytes + downloads.Where(item => item.InEnvironment).Sum(item => item.RemainingAllocationBytes),
+            RuntimeBytes = runtimeReserve + downloads.Where(item => !item.InEnvironment).Sum(item => item.RemainingAllocationBytes),
+            EstimatedDownloadBytes = plan.DeferredModelBytes + downloads.Sum(item => item.RemainingBytes) };
+    }
+
     public static InstallationPlan Create(LauncherConfig config, RuntimeManifest manifest, string stateDir, bool fresh,
         ModelManifest? models = null, ModelProfilesManifest? profiles = null, IEnumerable<string>? optionalModelIds = null)
     {
@@ -327,15 +394,7 @@ public static class InstallationPlanner
         var artifacts = required.Where(m => m.CanDownload && !m.IsPackage).Select(m => new InstallationDownload(
             Safety.Under(Path.Combine(snapshot.ComfyRoot, "models"), m.Category + "/" + m.RelativePath), m.Size, m.Sha256, true)).ToList();
         if (fresh)
-        {
-            InstallationDownload Cached(Artifact artifact) => new(ArtifactCache.PathFor(snapshot.RuntimeRoot, artifact), artifact.Size, artifact.Sha256, false)
-                { LegacyDestinations = ArtifactCache.LegacyPaths(snapshot.RuntimeRoot, artifact), Bundled = BundledTools.IsAvailable(artifact), RepairableStaging = true };
-            artifacts.AddRange(manifest.TorchWheels.Select(Cached));
-            artifacts.AddRange(manifest.Tools.Where(t => !ToolInstallation.IsReady(snapshot.RuntimeRoot, t))
-                .Select(Cached));
-            var python = PythonRuntimeInstallation.Resolve(manifest);
-            if (!PythonRuntimeInstallation.IsReady(snapshot.RuntimeRoot, python)) artifacts.Add(Cached(python.Artifact));
-        }
+            artifacts.AddRange(ManagedDownloads(snapshot, manifest));
         var (environmentReserve, runtimeReserve) = RemainingComponentReserves(snapshot, manifest, stateDir, fresh);
         var environmentDownloads = deferredBytes + artifacts.Where(a => a.InEnvironment).Sum(a => a.RemainingAllocationBytes);
         var runtimeDownloads = artifacts.Where(a => !a.InEnvironment).Sum(a => a.RemainingAllocationBytes);
@@ -369,9 +428,9 @@ public static class InstallationPlanner
         var pythonReady = File.Exists(Path.Combine(venv, "Scripts", "python.exe")) && File.Exists(Path.Combine(venv, "pyvenv.cfg"));
         var managed = RepositoryMatches(config.ComfyRoot, manifest.Comfy);
         var torchReady = pythonReady && completed.Contains(CoreStages[3])
-            && PackageMetadataPresent(venv, "torch", manifest.TorchVersion)
-            && PackageMetadataPresent(venv, "torchvision", manifest.TorchVisionVersion)
-            && PackageMetadataPresent(venv, "torchaudio", manifest.TorchAudioVersion);
+            && PackageMetadataPresent(venv, "torch", ManagedRuntimeBaseline.PackageVersion(manifest, "torch", manifest.TorchVersion))
+            && PackageMetadataPresent(venv, "torchvision", ManagedRuntimeBaseline.PackageVersion(manifest, "torchvision", manifest.TorchVisionVersion))
+            && PackageMetadataPresent(venv, "torchaudio", ManagedRuntimeBaseline.PackageVersion(manifest, "torchaudio", manifest.TorchAudioVersion));
         var dependenciesReady = pythonReady && completed.Contains(CoreStages[4]) && ConstraintsMatch(config, manifest);
         var cloneReserve = managed ? 0 : GiB;
         var pythonReserve = pythonReady ? 0 : GiB;
@@ -434,7 +493,7 @@ public static class InstallationPlanner
             var packages = Path.Combine(venv, "Lib", "site-packages");
             return Directory.EnumerateDirectories(packages, package + "-*.dist-info").Any(path =>
                 File.Exists(Path.Combine(path, "RECORD")) && File.ReadLines(Path.Combine(path, "METADATA"))
-                    .Any(line => line.StartsWith("Version: ") && line[9..].Trim().Split('+')[0] == version.Split('+')[0]));
+                    .Any(line => line.StartsWith("Version: ") && line[9..].Trim().Equals(version, StringComparison.OrdinalIgnoreCase)));
         }
         catch { return false; }
     }
@@ -555,7 +614,7 @@ public static class InstallationPlanner
         if (plan.FrozenProfile is not null)
             profiles = profiles with { Profiles = profiles.Profiles.Where(profile => profile.Id != plan.SelectedProfile).Append(plan.FrozenProfile).ToArray() };
         var selected = new ModelManifest(models.SchemaVersion, SelectedModels(plan, models, profiles));
-        var inventory = await Inventory.Scan(probe, selected, false, ct);
+        var inventory = await Inventory.Scan(probe, selected, false, ct, verifyPackages: true);
         var artifacts = plan.Downloads.Where(a => !a.InEnvironment).ToList();
         long deferred = 0;
         foreach (var item in inventory.Where(item => item.Model.CanDownload))
@@ -715,20 +774,25 @@ public static class InstallationPlanner
                     issues.Add(new("target_not_empty", "ComfyUI 目标目录不为空，请导入现有环境或选择新的安装目录。"));
             }
             catch (Exception ex) { issues.Add(new("target_access", "无法检查 ComfyUI 目标目录：" + ex.Message)); }
-            var smi = Commands.Find("nvidia-smi.exe");
-            if (smi is null) issues.Add(new("nvidia_missing", "新建环境需要 NVIDIA 驱动；其他显卡请导入已可用的 ComfyUI。"));
+            if (plan.ResolvedRuntime is { BootstrapConstraints: not null } runtime)
+                issues.AddRange(await ManagedCudaHardware.CheckAsync(config, runtime, ct));
             else
             {
-                try
+                var smi = Commands.Find("nvidia-smi.exe");
+                if (smi is null) issues.Add(new("nvidia_missing", "新建环境需要 NVIDIA 驱动；其他显卡请导入已可用的 ComfyUI。"));
+                else
                 {
-                    var versions = await Commands.Run(smi, ["--query-gpu=driver_version", "--format=csv,noheader"],
-                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), null, ct, timeout: TimeSpan.FromSeconds(15));
-                    var drivers = versions.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                    if (drivers.Length == 0 || !drivers.All(IsNvidiaDriverSupported))
-                        issues.Add(new("nvidia_driver", $"当前 NVIDIA 驱动 {versions.Trim()}；此 CUDA 12.8 新建环境要求 {MinimumNvidiaDriver} 或更新驱动。请更新驱动后重试，或导入已有环境。"));
+                    try
+                    {
+                        var versions = await Commands.Run(smi, ["--query-gpu=driver_version", "--format=csv,noheader"],
+                            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), null, ct, timeout: TimeSpan.FromSeconds(15));
+                        var drivers = versions.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                        if (drivers.Length == 0 || !drivers.All(IsNvidiaDriverSupported))
+                            issues.Add(new("nvidia_driver", $"当前 NVIDIA 驱动 {versions.Trim()}；此 CUDA 12.8 新建环境要求 {MinimumNvidiaDriver} 或更新驱动。请更新驱动后重试，或导入已有环境。"));
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                    catch (Exception ex) { issues.Add(new("nvidia_probe", "无法检查 NVIDIA 驱动：" + ex.Message)); }
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                catch (Exception ex) { issues.Add(new("nvidia_probe", "无法检查 NVIDIA 驱动：" + ex.Message)); }
             }
         }
         else if (!File.Exists(config.Python)) issues.Add(new("python", "未找到现有环境的 Python。"));
@@ -764,7 +828,7 @@ public static class InstallationPlanner
         return new(issues.ToImmutable(), volumes) { VerifiedPlan = issues.Any(issue => issue.Code == "cache_invalid") ? null : plan };
     }
 
-    private static void CheckWriteAccess(string path)
+    internal static void CheckWriteAccess(string path)
     {
         var ancestor = Path.GetFullPath(path);
         while (!Directory.Exists(ancestor))

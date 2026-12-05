@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -6,6 +7,22 @@ using Anima.Launcher.Core;
 
 internal static class ModelPackageTests
 {
+    internal static async Task<bool> TryHandleFixture(string[] args)
+    {
+        if (args.FirstOrDefault() != "--model-publication-fixture") return false;
+        var destination = args[1];
+        var model = JsonFile.Read<ModelItem>(args[2]);
+        using var destinationLease = await DownloadTargetLease.AcquireAsync(destination, default);
+        using var stagingLease = await DownloadTargetLease.AcquireAsync(ModelPackages.Staging(model, destination), default);
+        var original = await ModelPackagePublication.SnapshotOriginalAsync(model, destination, default);
+        var receipt = await ModelPackagePublication.PrepareAsync(model, destination, original, default);
+        Directory.Move(destination, ModelPackagePublication.Backup(destination, receipt));
+        Console.WriteLine("MOVED");
+        Console.Out.Flush();
+        await Console.In.ReadLineAsync();
+        return true;
+    }
+
     public static async Task<int> Run(string work, RuntimeManifest runtime, ModelManifest taggers)
     {
         var count = 0;
@@ -144,6 +161,8 @@ internal static class ModelPackageTests
         };
         await ModelPackages.Fetch(downloads, model, cancelDestination, new(), null, default);
         Check(resumed && await ModelPackages.State(model, cancelDestination, default) == "已校验", "retry resumes package partial and reuses verified prior files");
+        count += await RecoveryAsync(root, model, bytes, downloads, handler);
+        count += await MultipleCandidatesAsync(root, model, bytes);
         var aliasRoot = Path.Combine(root, "node-alias");
         var alias = Path.Combine(aliasRoot, "custom_nodes", "ComfyUI-WD-Timm-Tagger-main");
         Directory.CreateDirectory(alias);
@@ -152,6 +171,187 @@ internal static class ModelPackageTests
         Check(TaggerRuntime.ResolveNode(aliasRoot) == alias, "tagger ZIP aliases detected by node signature");
         var plan = Installer.PlanNodes(aliasRoot, runtime with { Nodes = [runtime.Nodes.Single(node => node.Id == TaggerRuntime.NodeId)] }).Single();
         Check(plan.PreserveExisting && plan.Directory == alias, "existing optional tagger install preserved without duplicate clone");
+        return count;
+    }
+
+    private static async Task<int> RecoveryAsync(string root, ModelItem model, Dictionary<string, byte[]> bytes,
+        Downloads downloads, PackageHandler handler)
+    {
+        var count = 0;
+        void Check(bool value, string name)
+        {
+            if (!value) throw new Exception("FAIL: " + name);
+            count++;
+            Console.WriteLine("PASS: " + name);
+        }
+        const string originalContent = "old package with a damaged config";
+        string PrepareDirectories(string name)
+        {
+            var destination = Path.Combine(root, name, model.RelativePath);
+            Directory.CreateDirectory(destination);
+            File.WriteAllText(Path.Combine(destination, "config.json"), originalContent);
+            WritePackage(ModelPackages.Staging(model, destination), bytes);
+            return destination;
+        }
+        async Task<ModelPackagePublication.Receipt> PrepareReceipt(string dest) => await ModelPackagePublication.PrepareAsync(model, dest,
+            await ModelPackagePublication.SnapshotOriginalAsync(model, dest, default), default);
+
+        var afterBackup = PrepareDirectories("killed-between-moves");
+        var manifestPath = Path.Combine(root, "crash-package.json");
+        JsonFile.Write(manifestPath, model);
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (var argument in new[] { typeof(ModelPackageTests).Assembly.Location, "--model-publication-fixture", afterBackup, manifestPath })
+            start.ArgumentList.Add(argument);
+        using (var child = Process.Start(start) ?? throw new IOException("Could not start model publication crash fixture."))
+        {
+            try
+            {
+                var status = await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                if (status != "MOVED") throw new IOException("Publication crash fixture failed to reach the first rename: " + status);
+                child.Kill();
+                await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally { if (!child.HasExited) { child.Kill(); await child.WaitForExitAsync(); } }
+        }
+        var journal = ModelPackagePublication.Journal(afterBackup);
+        var old = JsonFile.Read<ModelPackagePublication.Receipt>(journal);
+        var probed = await Inventory.Scan(new(root, "", new() { [model.Category] = [Path.GetDirectoryName(afterBackup)!] }),
+            new(1, [model]), false, default);
+        Check(probed.Single() is { State: "发布待恢复", Missing: true } && !Directory.Exists(afterBackup),
+            "after the publication process is killed between moves, the model library identifies the pending recovery");
+        var calls = handler.Requests;
+        await ModelPackages.Fetch(downloads, model, afterBackup, new(), null, default);
+        Check(handler.Requests == calls && !File.Exists(journal) && await ModelPackages.State(model, afterBackup, default) == "已校验"
+            && File.ReadAllText(Path.Combine(ModelPackagePublication.Backup(afterBackup, old), "config.json")) == originalContent,
+            "retry republishes an interrupted package without network and retains the original backup");
+
+        var afterPublish = PrepareDirectories("after-new-move");
+        var published = await PrepareReceipt(afterPublish);
+        Directory.Move(afterPublish, ModelPackagePublication.Backup(afterPublish, published));
+        Directory.Move(ModelPackages.Staging(model, afterPublish), afterPublish);
+        await ModelPackages.Fetch(downloads, model, afterPublish, new(), null, default);
+        Check(handler.Requests == calls && !ModelPackagePublication.Pending(afterPublish) && Directory.Exists(ModelPackagePublication.Backup(afterPublish, published)),
+            "the selected task finalizes a committed directory left behind before journal cleanup");
+
+        var stageDamaged = PrepareDirectories("damaged-staging-after-move");
+        var damaged = await PrepareReceipt(stageDamaged);
+        Directory.Move(stageDamaged, ModelPackagePublication.Backup(stageDamaged, damaged));
+        File.WriteAllText(Path.Combine(ModelPackages.Staging(model, stageDamaged), "config.json"), "damaged after crash");
+        var recovered = await ModelPackagePublication.RecoverAsync(model, stageDamaged, default);
+        Check(!recovered && File.ReadAllText(Path.Combine(stageDamaged, "config.json")) == originalContent
+            && !ModelPackagePublication.Pending(stageDamaged), "invalid staging restores the snapshot before a download retry");
+
+        var destinationCollision = PrepareDirectories("destination-recreated");
+        var conflicted = await PrepareReceipt(destinationCollision);
+        var conflictBackup = ModelPackagePublication.Backup(destinationCollision, conflicted);
+        Directory.Move(destinationCollision, conflictBackup);
+        Directory.CreateDirectory(destinationCollision);
+        File.WriteAllText(Path.Combine(destinationCollision, "user.txt"), "user addition");
+        try
+        {
+            await ModelPackages.Fetch(downloads, model, destinationCollision, new(), null, default);
+            throw new Exception("Expected conflict from recreated destination");
+        }
+        catch (IOException)
+        {
+            Check(File.ReadAllText(Path.Combine(destinationCollision, "user.txt")) == "user addition"
+                && Directory.Exists(conflictBackup) && ModelPackagePublication.Pending(destinationCollision),
+                "recovery refuses to replace an independently recreated destination and retains its journal and backup");
+        }
+
+        var backupChanged = PrepareDirectories("backup-changed");
+        var recorded = await PrepareReceipt(backupChanged);
+        var originalBackup = ModelPackagePublication.Backup(backupChanged, recorded);
+        Directory.Move(backupChanged, originalBackup);
+        File.WriteAllText(Path.Combine(originalBackup, "config.json"), new string('x', originalContent.Length));
+        try
+        {
+            await ModelPackages.Fetch(downloads, model, backupChanged, new(), null, default);
+            throw new Exception("Expected conflict from changed backup");
+        }
+        catch (IOException)
+        {
+            Check(!Directory.Exists(backupChanged) && ModelPackagePublication.Pending(backupChanged),
+                "same-length modification in the retained backup prevents automatic publication");
+        }
+
+        var receiptDamaged = PrepareDirectories("receipt-damaged");
+        _ = await PrepareReceipt(receiptDamaged);
+        File.WriteAllText(ModelPackagePublication.Journal(receiptDamaged), "{ invalid JSON");
+        try
+        {
+            await ModelPackages.Fetch(downloads, model, receiptDamaged, new(), null, default);
+            throw new Exception("Expected failure for corrupt journal");
+        }
+        catch (IOException)
+        {
+            Check(File.ReadAllText(ModelPackagePublication.Journal(receiptDamaged)) == "{ invalid JSON"
+                && File.ReadAllText(Path.Combine(receiptDamaged, "config.json")) == originalContent,
+                "a damaged publication journal is kept verbatim and blocks any directory moves");
+        }
+        return count;
+    }
+
+    private static void WritePackage(string directory, Dictionary<string, byte[]> bytes)
+    {
+        Directory.CreateDirectory(directory);
+        foreach (var file in bytes) File.WriteAllBytes(Path.Combine(directory, file.Key), file.Value);
+    }
+
+    private static async Task<int> MultipleCandidatesAsync(string root, ModelItem package, Dictionary<string, byte[]> bytes)
+    {
+        var count = 0;
+        void Check(bool value, string name)
+        {
+            if (!value) throw new Exception("FAIL: " + name);
+            count++;
+            Console.WriteLine("PASS: " + name);
+        }
+        var primary = Directory.CreateDirectory(Path.Combine(root, "catalog-1")).FullName;
+        var secondary = Directory.CreateDirectory(Path.Combine(root, "catalog-2")).FullName;
+        var data = bytes["config.json"];
+        var model = new ModelItem("multi-fixture", "Multiple candidates", "", "checkpoints", "model.bin", ["alias.bin"], data.Length,
+            Convert.ToHexString(SHA256.HashData(data)), ["https://example.com/model.bin"], "", "");
+        var probe = new ProbeResult(root, "", new() { [model.Category] = [primary, secondary], [package.Category] = [primary, secondary] });
+        var first = Path.Combine(primary, model.RelativePath);
+        File.WriteAllBytes(first, new byte[data.Length]);
+        var alternative = Path.Combine(secondary, model.Aliases[0]);
+        File.WriteAllBytes(alternative, data);
+        async Task<ModelStatus> Scan(ModelItem item) => (await Inventory.Scan(probe, new(1, [item]), true, default)).Single();
+        var alias = await Scan(model);
+        Check(alias.State == "已校验" && alias.FoundPath == alternative && alias.Candidates.Count == 2,
+            "a damaged exact model cannot mask a verified filename alias in another model root");
+
+        File.Move(alternative, Path.Combine(secondary, model.RelativePath));
+        var shadowed = await Scan(model);
+        Check(shadowed is { State: "目录待确认", Destination.Length: 0 } && shadowed.Candidates.Any(item => item.State == "已校验"),
+            "a verified copy hidden by the same model name is surfaced without claiming an unambiguous runtime target");
+
+        var nested = Directory.CreateDirectory(Path.Combine(secondary, "verified")).FullName;
+        var nestedModel = Path.Combine(nested, model.RelativePath);
+        File.Move(Path.Combine(secondary, model.RelativePath), nestedModel);
+        var nestedMatch = await Scan(model);
+        Check(nestedMatch.State == "已校验" && nestedMatch.FoundPath == nestedModel,
+            "the scan examines indexed subdirectories when the directly configured copy is damaged");
+
+        var nestedDuplicate = Directory.CreateDirectory(Path.Combine(secondary, "another-valid-copy")).FullName;
+        File.Copy(nestedModel, Path.Combine(nestedDuplicate, model.RelativePath));
+        var ambiguous = await Scan(model);
+        Check(ambiguous is { State: "目录待确认", Destination.Length: 0 } && ambiguous.Candidates.Count(item => item.State == "已校验") == 2,
+            "two valid nested filenames remain distinct and require a model choice");
+
+        var primaryPackage = Directory.CreateDirectory(Path.Combine(primary, package.RelativePath)).FullName;
+        File.WriteAllText(Path.Combine(primaryPackage, "config.json"), "incomplete");
+        var secondaryPackage = Path.Combine(secondary, package.RelativePath);
+        WritePackage(secondaryPackage, bytes);
+        var packageMatch = await Scan(package);
+        Check(packageMatch is { State: "目录待确认", Destination.Length: 0 } && packageMatch.FoundPath == secondaryPackage
+            && packageMatch.Candidates.Select(item => item.State).SequenceEqual(["大小异常", "已校验"]),
+            "all package roots are checked for valid content while uncertain publication targets remain blocked");
         return count;
     }
 

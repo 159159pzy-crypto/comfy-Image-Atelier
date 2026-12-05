@@ -95,7 +95,7 @@
                                     <CheckBox IsChecked="{x:Bind Selected, Mode=TwoWay}" IsEnabled="{x:Bind CanSelect, Mode=OneWay}" VerticalAlignment="Center" MinWidth="0" AutomationProperties.Name="{x:Bind Name}" />
                                     <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
                                         <TextBlock Text="{x:Bind Name}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{ThemeResource StudioTextBrush}" />
-                                        <TextBlock Text="{x:Bind PathText, Mode=OneWay}" FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource StudioTertiaryBrush}" ToolTipService.ToolTip="{x:Bind PathText, Mode=OneWay}" />
+                                        <TextBlock Text="{x:Bind PathText, Mode=OneWay}" FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource StudioTertiaryBrush}" ToolTipService.ToolTip="{x:Bind PathDetails, Mode=OneWay}" />
                                     </StackPanel>
                                     <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Spacing="6" Visibility="{x:Bind HasDownload, Mode=OneWay}">
                                         <StackPanel Spacing="5" Visibility="{x:Bind ShowTransfer, Mode=OneWay}">

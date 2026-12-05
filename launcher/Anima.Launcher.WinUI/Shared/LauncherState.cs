@@ -71,7 +71,7 @@ internal sealed partial class LauncherState : IDisposable
     {
         root = getRoot;
         showWindow = showWindowAction;
-        Config = File.Exists(configFile) ? LoadConfig() : new LauncherConfig { AppRoot = Program.AppRoot, DataDir = Path.Combine(Program.StateDir, "data") };
+        Config = LoadConfig();
         RuntimePolicies.EnsureWorkbenchDefaults(Config, Program.AppRoot, Path.Combine(Program.StateDir, "data"));
         Downloads = new(Credentials.Read, engineOptions: new DownloadEngineOptions
         {
@@ -88,34 +88,27 @@ internal sealed partial class LauncherState : IDisposable
 
     private LauncherConfig LoadConfig()
     {
-        // A changed ComfyUI version or an invalid editable argument must not erase the
-        // selected environment. Surface it in settings/startup while preserving the configuration.
-        try { var loaded = JsonFile.Read<LauncherConfig>(configFile); loaded.Validate(validateArguments: false); return loaded; }
-        catch (Exception ex)
+        if (File.Exists(configFile) || File.Exists(JsonFile.PreviousPath(configFile)))
         {
             try
             {
-                var backup = configFile + ".corrupt-" + DateTime.Now.ToString("yyyyMMddHHmmssfff");
-                File.Copy(configFile, backup, false);
-                Program.Log("配置无法读取，已备份至 " + backup + "：" + ex.Message);
-                ConfigurationNotice = "配置需要修复，原文件已备份至 " + backup;
-                try
+                var loaded = ConfigurationRecovery.Read(configFile, out var recoveredFrom, out var defaults);
+                if (recoveredFrom is not null)
                 {
-                    var recovered = ConfigurationRecovery.Recover(File.ReadAllText(backup), out var defaults);
-                    if (defaults.Length > 0) ConfigurationNotice += "。已重置无效设置：" + string.Join("、", defaults);
-                    return recovered;
+                    ConfigurationNotice = "已恢复启动器配置。保留的记录：" + recoveredFrom;
+                    if (defaults.Length > 0) ConfigurationNotice += "。已恢复默认值：" + string.Join("、", defaults);
+                    Program.Log(ConfigurationNotice);
                 }
-                catch (Exception recovery) when (recovery is System.Text.Json.JsonException or InvalidDataException or InvalidOperationException or FormatException)
-                { ConfigurationNotice += "。请重新选择原有环境或恢复配置备份。"; }
+                return loaded;
             }
-            catch (Exception backupError)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or NotSupportedException)
             {
-                configWriteError = "配置损坏且无法备份，暂不覆盖原文件：" + configFile + "。" + backupError.Message;
+                configWriteError = "当前配置无法加载。请从有效备份恢复后重启启动器。配置位置：" + configFile + "。" + error.Message;
                 ConfigurationNotice = configWriteError;
                 Program.Log(configWriteError);
             }
-            return new() { AppRoot = Program.AppRoot, DataDir = Path.Combine(Program.StateDir, "data") };
         }
+        return new() { AppRoot = Program.AppRoot, DataDir = Path.Combine(Program.StateDir, "data") };
     }
 
     /// <summary>In-memory copy of the session log for the log page.</summary>
@@ -150,8 +143,20 @@ internal sealed partial class LauncherState : IDisposable
     }
     public void Save()
     {
-        if (configWriteError is not null) throw new IOException(configWriteError);
-        ExternalRepairBinding.SaveActive(configFile, WithSavedDownloadSettings(Config), stagedRepair);
+        try
+        {
+            if (configWriteError is not null) throw new IOException(configWriteError);
+            ExternalRepairBinding.SaveActive(configFile, WithSavedDownloadSettings(Config), stagedRepair);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
+        {
+            if (stagedRepair is not { Published: false } && File.Exists(configFile))
+            {
+                try { Config = JsonFile.Read<LauncherConfig>(configFile); Reloaded(); }
+                catch (Exception readError) { AppendLog("重新读取上次保存的配置失败：" + readError.Message); }
+            }
+            throw;
+        }
     }
     public void Reloaded() { Config = WithSavedDownloadSettings(Config); FieldsReloaded?.Invoke(); }
     public void GoTo(int page) => NavigateRequested?.Invoke(page);
@@ -418,7 +423,7 @@ internal sealed partial class LauncherState : IDisposable
         var text = $"Windows {Environment.OSVersion.Version} · {(Environment.Is64BitOperatingSystem ? "x64" : "x86")}\n{gpu}\nGit：{(Commands.Find("git.exe") is null ? "新建时自动准备" : "已检测到")} · .NET：已内置\n";
         foreach (var drive in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady))
             text += $"{drive.Name} 可用 {drive.AvailableFreeSpace / 1073741824d:N1} GiB  ";
-        UpdateSetupSystem(gpu);
+        await UpdateSetupSystemAsync(gpu);
         return text;
     }
 

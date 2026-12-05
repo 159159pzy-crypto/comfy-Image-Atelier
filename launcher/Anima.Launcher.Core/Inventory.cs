@@ -3,9 +3,11 @@ using System.Text.Json;
 namespace Anima.Launcher.Core;
 
 public sealed record ProbeResult(string Root, string Python, Dictionary<string, string[]> Paths);
+public sealed record ModelCandidateStatus(string Path, string State);
 public sealed record ModelStatus(ModelItem Model, string State, string? FoundPath, string Destination)
 {
-    public bool Missing => State is "缺失" or "大小异常" or "哈希异常" or "文件不完整" or "目录待确认";
+    public IReadOnlyList<ModelCandidateStatus> Candidates { get; init; } = [];
+    public bool Missing => State is "缺失" or "大小异常" or "哈希异常" or "文件不完整" or "目录待确认" or "发布待恢复" or "无法读取";
 }
 public sealed record NodeStatus(string Name, string State, string Commit, string Path = "");
 
@@ -117,67 +119,9 @@ public static class Inventory
         var result = await Commands.Run(python, new[] { "-B", script, root }.Concat(arguments ?? []).ToArray(), root, null, ct, timeout: TimeSpan.FromSeconds(30));
         return JsonSerializer.Deserialize<ProbeResult>(result, JsonFile.Options) ?? throw new InvalidDataException("模型路径探测失败。");
     }
-    public static async Task<List<ModelStatus>> Scan(ProbeResult probe, ModelManifest manifest, bool hashes, CancellationToken ct, bool reuseVerified = false)
-    {
-        var results = new List<ModelStatus>();
-        foreach (var item in manifest.Models)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (item.IsPackage)
-            {
-                var packageRoots = probe.Paths.GetValueOrDefault(item.Category) ?? [];
-                if (packageRoots.Length != 1)
-                {
-                    results.Add(new(item, "目录待确认", null, ""));
-                    continue;
-                }
-                var packagePath = Safety.Under(packageRoots[0], item.RelativePath);
-                var packageState = await ModelPackages.State(item, packagePath, ct, forceVerification: hashes && !reuseVerified);
-                results.Add(new(item, packageState, Directory.Exists(packagePath) ? packagePath : null, packagePath));
-                continue;
-            }
-            var dirs = probe.Paths.GetValueOrDefault(item.Category) ?? [Path.Combine(probe.Root, "models", item.Category)];
-            var relative = item.RelativePath;
-            if (item.Category == "ultralytics" && relative.Replace('\\', '/').Split('/') is [var detector, ..] && detector is "bbox" or "segm")
-            {
-                dirs = (probe.Paths.GetValueOrDefault("ultralytics_" + detector) ?? [])
-                    .Concat(dirs.Select(dir => Path.Combine(dir, detector))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                relative = relative[(detector.Length + 1)..];
-            }
-            var destination = Safety.Under(Path.Combine(probe.Root, "models"), item.Category + "/" + item.RelativePath);
-            // New downloads use ComfyUI's first configured path, including is_default paths.
-            if (dirs.Length > 0) destination = Safety.Under(dirs[0], relative);
-            string? found = null;
-            foreach (var dir in dirs)
-            {
-                foreach (var name in item.Aliases.Select(alias => item.Category == "ultralytics" ? Path.GetFileName(alias.Replace('\\', '/')) : alias).Prepend(relative))
-                {
-                    var exact = Safety.Under(dir, name);
-                    if (File.Exists(exact)) { found = exact; break; }
-                    // Subfolders remain valid; identity is the full relative name returned to ComfyUI.
-                    if (Directory.Exists(dir))
-                    {
-                        var matches = Directory.EnumerateFiles(dir, Path.GetFileName(name), new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }).Take(2).ToArray();
-                        if (matches.Length == 1) { found = matches[0]; break; }
-                    }
-                }
-                if (found is not null) break;
-            }
-            var state = "缺失";
-            if (found is not null)
-            {
-                state = item.Size > 0 && new FileInfo(found).Length != item.Size ? "大小异常" : "已存在";
-                if (state == "已存在" && item.Sha256.Length == 64)
-                {
-                    var file = new FileInfo(found);
-                    state = hashes ? await ModelFileVerification.CheckAsync(file, item.Size, item.Sha256, !reuseVerified, ct)
-                        : ModelFileVerification.LastResult(file, item.Sha256) ?? state;
-                }
-            }
-            results.Add(new(item, state, found, destination));
-        }
-        return results;
-    }
+    public static Task<List<ModelStatus>> Scan(ProbeResult probe, ModelManifest manifest, bool hashes, CancellationToken ct,
+        bool reuseVerified = false, bool verifyPackages = false) =>
+        ModelInventory.ScanAsync(probe, manifest, hashes, ct, reuseVerified, verifyPackages);
     public static Dictionary<string, string> ResolveNodeDirectories(string root, RuntimeManifest manifest)
     {
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
