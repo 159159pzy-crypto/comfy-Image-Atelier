@@ -196,6 +196,8 @@ internal sealed partial class LauncherState
             }
             if (newSources)
             {
+                if (owner.Kind is "setup" or "install")
+                    RuntimeArtifactPlanning.ValidateIdentity(ReadInstallationPlan(owner));
                 SetStatus("正在检查原任务的新下载来源…");
                 await DownloadTasks.UpdateOwnerSourcesAsync(id, WithSavedDownloadSettings(Config), modelInspectionLifetime.Token);
                 if (shuttingDown) return;
@@ -204,8 +206,8 @@ internal sealed partial class LauncherState
             if (owner.Kind is "setup" or "install")
             {
                 if (Busy) { SetStatus("请等待当前环境操作结束后继续安装。"); return; }
-                var plan = owner.Payload?.Deserialize<InstallationPlan>(JsonFile.Options)
-                    ?? throw new InvalidDataException("安装任务缺少已确认的固定计划。");
+                var plan = ReadInstallationPlan(owner);
+                RuntimeArtifactPlanning.ValidateIdentity(plan);
                 if (FeaturePreparation.IsFeaturePlan(plan) && SetupActive
                     && !(SetupAssistantPreparationAllowed && plan.RequestedChoices.SequenceEqual(["prompt-assistant"])
                         && SamePath(owner.EnvironmentRoot, Config.ComfyRoot)))
@@ -320,6 +322,10 @@ internal sealed partial class LauncherState
         softwareRelease = release;
         await DownloadSoftwareUpdateCoreAsync(ct, release, owner.Configuration);
     }
+
+    private static InstallationPlan ReadInstallationPlan(DownloadOwnerRecord owner) =>
+        owner.Payload?.Deserialize<InstallationPlan>(JsonFile.Options)
+        ?? throw new InvalidDataException("安装任务缺少已确认的固定计划。");
 
     private async Task ResumeFrozenInstallationAsync(DownloadOwnerRecord owner, InstallationPlan plan, CancellationToken ct)
     {

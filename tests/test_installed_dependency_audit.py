@@ -99,3 +99,14 @@ def test_dlss_sha_pins_do_not_override_failed_authenticode():
     assert provenance["status"] == "blocked"
     assert provenance["host"]["authenticode"] == "NotSigned"
     assert provenance["rtx40"]["authenticode"] == "HashMismatch"
+
+
+def test_native_ffmpeg_advisories_consider_the_reported_version_and_built_features():
+    features = {"vmd", "ogg", "deflicker", "deband", "tmidequalizer", "zmq", "azmq"}
+    old = audit.ffmpeg_advisory_findings("9.0.2-essentials_build", features)
+    assert {finding["id"] for finding in old} == {
+        "CVE-2026-135709", "CVE-2026-135710", "CVE-2026-135734", "CVE-2026-135736", "CVE-2026-135737", "CVE-2026-135733",
+    }
+    current = audit.ffmpeg_advisory_findings("9.1-full_build", features)
+    assert [(finding["id"], finding["features"]) for finding in current] == [("CVE-2026-135733", ["azmq", "zmq"])]
+    assert not audit.ffmpeg_advisory_findings("9.1", features - {"zmq", "azmq"})

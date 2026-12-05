@@ -419,6 +419,8 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
     public async Task RepairDependencies(LauncherConfig config, ComfyDependencySnapshot? dependencies, CancellationToken ct,
         IReadOnlyList<NodeInstallPlan>? nodeUpdates = null)
     {
+        if (nodeUpdates?.Any(node => NvidiaRuntimePreparation.IsDlssNode(node.Repository.Id, node.Directory)) == true)
+            throw new InstallationPlanChangedException(NvidiaRuntimePreparation.DlssProvenanceMessage);
         config.RequireEnvironmentWrite();
         // Node update already holds the core lease while running its dependency callback.
         using var environmentLease = nodeUpdates is null ? await ExternalRepairBackup.AcquireEnvironmentAsync(config, ct) : null;
@@ -429,7 +431,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         installationDependenciesPath = null;
         config.Validate();
         await ImportedPython.ValidateForWriteAsync(config, ct);
-        manifest = nodeUpdates is null ? InstallationPlanner.PreserveExistingNodeVersions(config.ComfyRoot, manifest)
+        manifest = nodeUpdates is null ? InstallationPlanner.PreserveExistingNodeVersions(config.ComfyRoot, NvidiaRuntimePreparation.WithoutDlssNode(manifest))
             : manifest with { Nodes = nodeUpdates.Select(node => node.Repository).ToArray() };
         await new ComfyUpdateCoordinator(stateDir, git ?? "git.exe").EnsureStoppedAsync(config, ct);
         if (await ServiceManager.PortOpen(config.ComfyPort, ct) || OwnedComfyRunning())
@@ -804,6 +806,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
     }
     public async Task<LauncherConfig> Install(InstallationPlan plan, CancellationToken ct)
     {
+        RuntimeArtifactPlanning.ValidateIdentity(plan);
         importedPipBaseline = null;
         var config = plan.CreateConfig();
         config.RequireEnvironmentWrite();
@@ -813,9 +816,8 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         installationDependenciesPath = null;
         featureScoped = plan.ResourcePolicyVersion > 0;
         OptionalFailures.Clear();
-        RuntimeArtifactPlanning.ValidateIdentity(plan);
         plan = await InstallationPlanner.ResolveStableAsync(plan, manifest, stateDir, ct);
-        manifest = plan.ResolvedRuntime ?? manifest;
+        manifest = NvidiaRuntimePreparation.WithoutDlssNode(plan.ResolvedRuntime ?? manifest);
         plan = await RuntimeArtifactPlanning.PrepareAsync(plan, manifest, ct);
         await RuntimeArtifactPlanning.ValidateHostAsync(plan, manifest, ct);
         activeDependencies = plan.Dependencies;
@@ -1005,7 +1007,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 if (manifest.Nodes.Any(node => node.Id == PromptAssistantCompatibility.NodeId)
                     && PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant)
                     await PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistant, true, ct);
-                if (plan.Features.Any(feature => feature is "nvidia" or "dlss"))
+                if (plan.Features.Contains("nvidia"))
                 {
                     var native = await NvidiaRuntimePreparation.PrepareAsync(config, runtimeDirectory, downloads, log, progress, ct, plan.Features);
                     if (!native.Ready) throw new InvalidOperationException(native.Detail);
@@ -1058,7 +1060,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                     if (group.Key == "sesqui") await SesquiRuntimePreparation.PrepareAsync(config, selectedRuntime, runtimeDirectory, downloads, log, progress, ct);
                     if (group.Key == "prompt-assistant" && PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant)
                         await PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistant, true, ct);
-                    if (group.Key is "nvidia" or "dlss")
+                    if (group.Key == "nvidia")
                     {
                         await WithInstallationCheckpoint(config, async () =>
                         {
@@ -1083,11 +1085,11 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             var assistantDirectory = PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot);
             if (assistantDirectory is not null)
                 await Stage(config, "nodes", "验证提示词助手纯模板兼容", () => PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistantDirectory, true, ct));
-            if (plan.RuntimeArtifactsIdentity.Length > 0 && manifest.Nodes.Any(node => node.Id == "DLSS5-Comfyui"))
+            if (plan.RuntimeArtifactsIdentity.Length > 0 && manifest.Nodes.Any(node => node.Id == "nvidia-rtx-vsr-pro"))
                 await WithInstallationCheckpoint(config, () => Stage(config, "nodes", "准备并验证 NVIDIA 运行库",
                     async () =>
                     {
-                        var native = await NvidiaRuntimePreparation.PrepareAsync(config, runtimeDirectory, downloads, log, progress, ct);
+                        var native = await NvidiaRuntimePreparation.PrepareAsync(config, runtimeDirectory, downloads, log, progress, ct, ["nvidia"]);
                         if (native.Supported && !native.Ready) throw new InvalidOperationException(native.Detail);
                     }));
         }

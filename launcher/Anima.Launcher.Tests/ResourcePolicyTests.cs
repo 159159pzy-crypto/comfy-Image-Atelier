@@ -164,12 +164,16 @@ internal static class ResourcePolicyTests
         Check(noFeatures.FrozenRuntimeArtifacts.Length == 0 && probes == 0, "disabled enhancements have no runtime downloads or hardware probe");
         var vsr = await RuntimeArtifactPlanning.PrepareAsync(plan with { Features = ["nvidia"] }, runtime, default, Probe);
         var historical = runtime with { TorchWheels = [] };
-        var dlss = await RuntimeArtifactPlanning.PrepareAsync(plan with { Features = ["dlss"], ResolvedRuntime = historical }, historical, default, Probe);
         var catalog = NvidiaRuntimePreparation.Catalog();
         Check(vsr.FrozenRuntimeArtifacts.Any(item => catalog.VfxWheels.Any(wheel => wheel.Sha256 == item.Sha256))
             && vsr.FrozenRuntimeArtifacts.All(item => item.Sha256 != catalog.DlssArchive.Sha256), "VSR budget contains VFX only");
-        Check(dlss.FrozenRuntimeArtifacts.Any(item => item.Sha256 == catalog.DlssArchive.Sha256)
-            && dlss.FrozenRuntimeArtifacts.All(item => catalog.VfxWheels.All(wheel => wheel.Sha256 != item.Sha256)), "DLSS budget does not require VFX");
+        try
+        {
+            await RuntimeArtifactPlanning.PrepareAsync(plan with { Features = ["dlss"], ResolvedRuntime = historical }, historical, default, Probe);
+            throw new Exception("DLSS plan with an unverified native archive was accepted");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains("发布者签名", StringComparison.Ordinal))
+        { Check(probes == 1, "an explicit historical DLSS selection is blocked without a second GPU probe"); }
         config.Python = Path.Combine(root, "python.exe");
         await File.WriteAllTextAsync(config.Python, "fixture interpreter");
         var interpreter = new FileInfo(config.Python);

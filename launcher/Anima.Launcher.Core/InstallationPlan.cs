@@ -107,7 +107,9 @@ public static class InstallationPlanner
     public static async Task<InstallationPlan> ResolveStableAsync(InstallationPlan plan, RuntimeManifest runtime, string stateDir,
         CancellationToken ct, ComfyReleases? releases = null, NodeReleases? nodeReleases = null, bool newReview = false)
     {
+        RuntimeArtifactPlanning.ValidateDlssScope(plan);
         if (plan.ResourcePolicyVersion > 0) runtime = SetupFeatures.SelectRuntime(runtime, plan.Features);
+        runtime = NvidiaRuntimePreparation.WithoutDlssNode(runtime);
         var resolved = await ResolveSnapshotAsync(plan, runtime, stateDir, ct, releases, nodeReleases, newReview);
         var frozen = resolved.ResolvedRuntime!;
         if (plan.Fresh && plan.ResolvedRuntime is null)
@@ -261,7 +263,7 @@ public static class InstallationPlanner
             var selectedRuntime = plan.ResourcePolicyVersion > 0 ? SetupFeatures.SelectRuntime(saved.Runtime, plan.Features) : saved.Runtime;
             return plan with { ResolvedRuntime = selectedRuntime, NodeVersions = saved.NodeVersions.Where(node => selectedRuntime.Nodes.Any(item => item.Id == node.Id)).ToArray(), NodeVersionsResolved = true };
         }
-        runtime = PreserveExistingNodeVersions(plan.ComfyRoot, plan.ResolvedRuntime ?? runtime);
+        runtime = PreserveExistingNodeVersions(plan.ComfyRoot, NvidiaRuntimePreparation.WithoutDlssNode(plan.ResolvedRuntime ?? runtime));
         var missing = Installer.PlanNodes(plan.ComfyRoot, runtime).Where(node => !Directory.Exists(node.Directory)).Select(node => node.Repository).ToArray();
         if (missing.Length == 0) return plan with { ResolvedRuntime = runtime, NodeVersionsResolved = true };
         var versions = await ResolveInstallVersionsAsync(missing, releases, ct);
@@ -552,6 +554,7 @@ public static class InstallationPlanner
         ModelProfilesManifest profiles, string probeScript, CancellationToken ct, bool requireModelPaths = false)
     {
         ct.ThrowIfCancellationRequested();
+        RuntimeArtifactPlanning.ValidateDlssScope(plan);
         if (plan.ResolvedRuntime is not null)
             plan = await RuntimeArtifactPlanning.PrepareAsync(plan, plan.ResolvedRuntime, ct);
         if (!plan.Fresh && plan.ModelIds.IsEmpty) return plan;

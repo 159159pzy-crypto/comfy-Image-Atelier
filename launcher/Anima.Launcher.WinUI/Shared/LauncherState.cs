@@ -503,6 +503,7 @@ internal sealed partial class LauncherState : IDisposable
         }
         var plan = reviewedPlan ?? (reviewedEnvironmentPlan is { } reviewed && reviewed.Fresh == fresh
             && reviewed.ConfigurationJson == JsonSerializer.Serialize(Config, JsonFile.Options) ? reviewed : await PlanInstallationAsync(fresh, ct));
+        RuntimeArtifactPlanning.ValidateIdentity(plan);
         activeInstallationPlan = plan;
         InstallSummaryText = plan.Describe();
         InstallSummaryChanged?.Invoke(InstallSummaryText);

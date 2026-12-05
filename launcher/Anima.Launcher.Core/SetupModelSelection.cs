@@ -88,7 +88,7 @@ public static class SetupModelSelection
             choices.Add(new(SetupFeatures.MossSesqui, "MOSS 双采样 · Sesqui", "为所选的 MOSS 模型准备 Flux2 适配器。普通采样与双三次插值可直接使用。",
                 [SetupFeatures.Prefix + "sesqui"], SesquiRuntimePreparation.Flux2.Size));
         choices.Add(new("nvidia", "N 卡 VSR", "独立准备 VSR 节点与 VFX 运行库，支持情况在检查时确认。", [SetupFeatures.Prefix + "nvidia"], 0));
-        choices.Add(new("dlss", "DLSS", "独立准备 DLSS 节点与当前显卡对应运行库。", [SetupFeatures.Prefix + "dlss"], 0));
+        choices.Add(new("dlss", "DLSS 5", "运行文件未通过发布者签名验证，此版本暂停安装和修复。", [SetupFeatures.Prefix + "dlss"], 0));
         choices.Add(new("prompt-assistant", "提示词助手", "需要重写或视觉反推时安装对应节点。", [SetupFeatures.Prefix + "prompt-assistant"], 0));
         return choices.ToImmutable();
     }

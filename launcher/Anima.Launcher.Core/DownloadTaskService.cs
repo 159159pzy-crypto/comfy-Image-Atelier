@@ -606,6 +606,8 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
                 throw new InvalidOperationException("此文件属于安装、模型包或更新计划，请从所属任务继续以完成最终验证。");
             request = record.Request();
         }
+        if (NvidiaRuntimePreparation.IsUnverifiedDlssArchive(request.Sha256))
+            throw new InstallationPlanChangedException(NvidiaRuntimePreparation.DlssProvenanceMessage);
         return FetchAsync(request, progress, ct);
     }
 

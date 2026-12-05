@@ -146,6 +146,8 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
                 var marker = Path.Combine(directory, ".anima-revision.json");
                 var managed = File.Exists(marker) ? JsonFile.Read<Repository>(marker) : null;
                 entry = entry with { Name = managed?.Id ?? name, Managed = managed is not null };
+                if (NvidiaRuntimePreparation.IsDlssNode(entry.Name, directory))
+                    throw new InstallationPlanChangedException(NvidiaRuntimePreparation.DlssProvenanceMessage);
                 if (PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant && Same(assistant, directory))
                     entry = entry with { Name = PromptAssistantCompatibility.NodeId };
                 if (ForbiddenVisionCompatibility.IsCandidate(directory))
@@ -293,7 +295,12 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         return SavePlan(config, plan with { Entries = entries, Dependencies = snapshot, Note = "目标节点与完整依赖已固定；可备份并更新。" });
     }
     private static void ValidateIdentity(LauncherConfig config, NodeUpdatePlan plan)
-    { if (!Same(config.ComfyRoot, plan.Root) || !Same(config.Python, plan.Python)) throw new InvalidDataException("节点计划属于其他环境。"); }
+    {
+        if (!Same(config.ComfyRoot, plan.Root) || !Same(config.Python, plan.Python))
+            throw new InvalidDataException("节点计划属于其他环境。");
+        if (plan.Entries.Any(entry => entry.CanUpdate && NvidiaRuntimePreparation.IsDlssNode(entry.Name, entry.Directory)))
+            throw new InstallationPlanChangedException(NvidiaRuntimePreparation.DlssProvenanceMessage);
+    }
 
     public static async Task VerifyStartupLogAsync(ServiceLogSession session, IEnumerable<NodeUpdateEntry> entries, CancellationToken ct)
     {
@@ -325,9 +332,9 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         Func<LauncherConfig, CancellationToken, Task> validate, CancellationToken ct)
     {
         config.RequireEnvironmentWrite();
+        ValidateIdentity(config, plan);
         using var environmentLease = await ExternalRepairBackup.AcquireEnvironmentAsync(config, ct);
         ExternalRepairBackup.RequireNoPending(config, stateDir);
-        ValidateIdentity(config, plan);
         if (!plan.CanApply || plan.Dependencies is null) throw new InvalidOperationException("请先完成节点依赖预检。");
         if (Previous(config)?.Status is "updating" or "restoring" or "rollback-failed") throw new InvalidOperationException("上次节点更新未完成，请先回退。");
         if (ComfyUpdateCoordinator.RequiresRecovery(new ComfyUpdateCoordinator(stateDir, git).Previous(config)))

@@ -32,6 +32,14 @@ TENSORRT_ADVISORIES = [f"https://github.com/NVIDIA/product-security/blob/main/20
 DLSS_RTX40_SIGNATURE_MISMATCH = "ceb6432f6fbdf44d886014bcd47241932bf8b67439feef9bbdd0961436662650"
 DLSS_UNSIGNED_HOST = "9ec879388e573bebbf7886dccbdc885641d945420fdf4bb80bac6c657094160c"
 DLSS_VENDOR = "https://www.nvidia.com/en-us/geforce/technologies/dlss/"
+FFMPEG_KNOWN_ADVISORIES = (
+    ("CVE-2026-135709", (9, 1, 0), ("ogg",)),
+    ("CVE-2026-135710", (9, 1, 0), ("vmd",)),
+    ("CVE-2026-135734", (9, 1, 0), ("deflicker",)),
+    ("CVE-2026-135736", (9, 1, 0), ("deband",)),
+    ("CVE-2026-135737", (9, 1, 0), ("tmidequalizer",)),
+    ("CVE-2026-135733", (9, 1, 1), ("zmq", "azmq")),
+)
 INVENTORY = """
 import importlib.metadata as metadata, json, platform, struct, sys, sysconfig
 distributions = []
@@ -176,6 +184,57 @@ def vendor_read(url: str) -> str:
         if 'rel="next"' in response.headers.get("Link", ""):
             raise ValueError(f"Vendor endpoint returned an incomplete page: {url}")
         return response.read().decode("utf-8-sig")
+
+
+def ffmpeg_advisory_findings(version: str, features: set[str]) -> list[dict]:
+    match = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:$|[-+\s])", version)
+    if not match:
+        raise ValueError(f"Cannot identify the installed FFmpeg release: {version}")
+    release = tuple(int(part or 0) for part in match.groups())
+    findings = []
+    for advisory, fixed_from, affected_features in FFMPEG_KNOWN_ADVISORIES:
+        present = sorted(features.intersection(affected_features))
+        if release < fixed_from and present:
+            findings.append({"id": advisory, "features": present,
+                             "advisory": f"https://www.cve.org/CVERecord?id={advisory}"})
+    return findings
+
+
+def scan_windows_bundled_ffmpeg(python: Path, distribution: dict) -> dict:
+    name = name_key(distribution["name"])
+
+    def probe(command: list[str]) -> str:
+        return subprocess.check_output(command, timeout=30, encoding="utf-8", errors="replace")
+
+    if name == "av":
+        source = """
+import av, json
+print(json.dumps({'version': av.ffmpeg_version_info, 'libraries': av.library_versions,
+                  'features': sorted(av.formats_available | av.filter.filters_available)}))
+"""
+        native = json.loads(probe([str(python), "-I", "-B", "-c", source]))
+    else:
+        package = Path(distribution["location"]) / "imageio_ffmpeg" / "binaries"
+        files = list(package.glob("ffmpeg-win-x86_64-*.exe"))
+        if len(files) != 1:
+            raise ValueError("Expected one Windows x64 FFmpeg executable in the installed imageio-ffmpeg wheel.")
+        executable = files[0]
+        version = re.search(r"^ffmpeg version\s+(\S+)", probe([str(executable), "-version"]), re.MULTILINE)
+        if not version:
+            raise ValueError("The installed imageio-ffmpeg executable did not report its FFmpeg release.")
+        features = set()
+        for kind in ("-filters", "-formats"):
+            for line in probe([str(executable), "-hide_banner", kind]).splitlines():
+                parts = line.split()
+                if len(parts) > 1:
+                    features.update(parts[1].split(","))
+        with executable.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        native = {"version": version.group(1), "executable": str(executable), "sha256": digest, "features": sorted(features)}
+    features = set(native.pop("features"))
+    return {"component": "FFmpeg", "distribution": name, "packageVersion": distribution["version"], **native,
+            "checkedFeatures": sorted(features.intersection(feature for _, _, group in FFMPEG_KNOWN_ADVISORIES for feature in group)),
+            "findings": ffmpeg_advisory_findings(native["version"], features)}
 
 
 def scan_windows_nvjpeg(site_packages: Path) -> dict:
@@ -377,6 +436,19 @@ def main() -> int:
             dlss = dlss_release_provenance(nvidia)
             native_reports.append(dlss)
             blockers.append({"name": "dlss5", "reason": dlss["reason"]})
+        if sys.platform == "win32":
+            for item in data["distributions"]:
+                name = name_key(item["name"])
+                if name not in {"av", "imageio-ffmpeg"}:
+                    continue
+                try:
+                    media = scan_windows_bundled_ffmpeg(args.python, item)
+                    native_reports.append(media)
+                    for finding in media["findings"]:
+                        blockers.append({"name": name, "advisory": finding["id"],
+                                         "reason": f"Installed FFmpeg {media['version']} exposes an affected native component."})
+                except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                    blockers.append({"name": name, "reason": f"Installed FFmpeg advisory check did not complete: {error}"})
         vfx = next((item for item in data["distributions"] if name_key(item["name"]) == "nvidia-vfx"), None)
         if vfx and sys.platform == "win32":
             try:

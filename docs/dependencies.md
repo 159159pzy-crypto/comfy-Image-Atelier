@@ -16,6 +16,8 @@ SeedVR2 使用 ComfyUI 原生节点，提供 3B INT8 与 7B Sharp INT8 两个选
 
 新建环境使用清单锁定的 Python 3.14.10、PyTorch 2.15.0 / CUDA 13.2，导入已有环境继续使用原 GPU 运行时。ComfyUI 从官方最新稳定 Release 解析并在安装计划中锁定完整提交。新安装及补齐缺失节点在检查阶段解析官方默认分支的最新提交，并随计划冻结。目标版本的 `requirements.txt`、`manager_requirements.txt` 与已启用节点的依赖一起解析和安装，保存实际依赖快照供恢复使用。快照核对 Python、GPU wheel、引导约束、节点依赖及嵌套 `-r` / `-c` 文件指纹。
 
+实装审计检查 PyAV 和 imageio-ffmpeg 内嵌的 FFmpeg 版本及受公告影响的组件。即使 Python 包公告检查和 `pip check` 通过，原生组件命中公告也会阻断发布。TorchAudio 的 GPU 算子和文件解码分别验收，文件解码需要已验收的 TorchCodec 和共享 FFmpeg。 [TorchCodec 依赖](https://github.com/meta-pytorch/torchcodec/tree/v1.0.0#installing-torchcodec) · [PyAV 的 Windows 构建来源](https://github.com/PyAV-Org/PyAV/blob/v19.0.2/.github/workflows/tests.yml#L56-L66)
+
 自动下载的模型与工具校验大小及 SHA-256。ModelScope 来源按文件保存独立提交，只有与原文件校验信息一致的副本才加入候选；没有映射时回退其他源。`launcher/manifests/runtime-dependencies.json` 单独锁定可选 `triton-windows` wheel，按 Python ABI、Torch 与 GPU 能力选择；安装后验证真实 GPU kernel。该可选项不会修改导入环境的 Torch。节点依赖完成记录绑定源码、依赖文本及解释器身份，不能依靠旧标记跳过新增依赖。自定义下载源需要用户自行信任。
 
 `python scripts/audit_dependencies.py --output output/dependency-audit.json` 审计托管运行时的锁定依赖。CUDA wheel 以对应的公共版本查询公告，安装证据保留完整 CUDA 后缀和字节校验。扫描发现公告、跳过包或未完成时阻断发布。发布验收另查实际安装和增强组件的包清单，并运行 `pip check`。

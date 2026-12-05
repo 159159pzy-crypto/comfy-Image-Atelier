@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -36,11 +35,27 @@ public sealed record NvidiaRuntimeStatus(bool Supported, bool Ready, string Gene
     public string[] Features { get; init; } = ["nvidia", "dlss"];
 }
 
-/// <summary>Prepare fixed native assets, then prove VFX and DLSS can execute on this machine.</summary>
+/// <summary>Prepare NVIDIA VFX and inspect existing NVIDIA verification receipts.</summary>
 public static class NvidiaRuntimePreparation
 {
-    internal const string DlssProvenanceMessage = "此版本的 DLSS 5 运行文件未通过发布者签名验证。请选择 VSR 或其他放大方式，基础生图可以继续使用。";
+    internal const string DlssNodeId = "DLSS5-Comfyui";
+    internal const string DlssProvenanceMessage = "DLSS 5 运行文件未通过发布者签名验证，此版本暂停安装和修复。原环境、确认计划与已有下载均会保留。可重新检查 VSR 或其他放大方式。";
     private static readonly string[] BothFeatures = ["dlss", "nvidia"];
+    private static readonly Lazy<HashSet<string>> DlssArchiveHashes = new(() =>
+    {
+        var catalog = Catalog();
+        return catalog.DlssRuntimes.Select(item => item.Archive.Sha256)
+            .Prepend(catalog.DlssArchive.Sha256).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    });
+
+    internal static bool IsUnverifiedDlssArchive(string sha256) => DlssArchiveHashes.Value.Contains(sha256);
+
+    internal static bool IsDlssNode(string name, string directory) => name.Equals(DlssNodeId, StringComparison.OrdinalIgnoreCase)
+        || (File.Exists(Path.Combine(directory, "dlss_engine.py")) && File.Exists(Path.Combine(directory, "vendor_dlls.py")));
+
+    internal static RuntimeManifest WithoutDlssNode(RuntimeManifest runtime) => runtime.Nodes.Any(node => node.Id == DlssNodeId)
+        ? runtime with { Nodes = runtime.Nodes.Where(node => node.Id != DlssNodeId).ToArray() }
+        : runtime;
     private static readonly Regex VfxRequirement = new(@"(?m)^[ \t]*nvidia[-_]vfx(?:[ \t]*[<>=!~][^\r\n#;]*)?[ \t]*(?:#[^\r\n]*)?\r?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Lazy<NvidiaRuntimeManifest> Manifest = new(() =>
     {
@@ -188,14 +203,13 @@ public static class NvidiaRuntimePreparation
     {
         var selected = SelectedFeatures(features);
         if (selected.Length == 0) throw new ArgumentException("至少选择一个 NVIDIA 功能。", nameof(features));
-        config = config.Clone();
-        if (selected.Contains("dlss") && config.ManagedComfy && File.Exists(config.Python)
-            && RuntimeDependencies.InstalledPackages(config.Python).GetValueOrDefault("torch")?.StartsWith("2.15.0+cu132", StringComparison.OrdinalIgnoreCase) == true)
+        if (selected.Contains("dlss"))
             throw new InvalidOperationException(DlssProvenanceMessage);
+        config = config.Clone();
         var selection = DeviceSelection(config);
         var probe = await ProbeAsync(config, runtimeRoot, ct);
         var status = new NvidiaRuntimeStatus(probe.Supported, false, probe.Generation,
-            probe.Supported ? "正在准备 NVIDIA 运行库。" : "当前设备不支持 RTX 30/40/50 的 N 卡放大与 DLSS；基础生图仍可使用。")
+            probe.Supported ? "正在准备 NVIDIA VSR 运行库。" : "当前设备不支持 RTX 30/40/50 的 N 卡 VSR；基础生图仍可使用。")
         { ComfyRoot = Path.GetFullPath(config.ComfyRoot), Python = Path.GetFullPath(config.Python), PythonIdentity = InterpreterIdentity(config.Python),
             PythonTag = probe.PythonTag, TorchVersion = probe.TorchVersion, Gpu = probe.Gpu, DeviceIdentity = probe.DeviceIdentity,
             DeviceSelection = SelectionIdentity(selection), DriverIdentity = ManagedCudaHardware.DriverIdentity(),
@@ -214,54 +228,21 @@ public static class NvidiaRuntimePreparation
                 var afterVc = await ProbeAsync(config, runtimeRoot, ct);
                 if (!afterVc.VcRuntime) throw new InvalidOperationException("Visual C++ 运行库尚不可用；请按系统提示完成安装或重启后重试。");
             }
-            if (selected.Contains("nvidia"))
+            var wheel = WheelFor(probe.PythonTag) ?? throw new InvalidOperationException("当前 Python ABI 没有已验证的 NVIDIA VFX 运行库；保留现有 Python 与 Torch。");
+            if (probe.VfxVersion != wheel.Version || probe.VfxArchiveSha256 != wheel.Sha256)
             {
-                var wheel = WheelFor(probe.PythonTag) ?? throw new InvalidOperationException("当前 Python ABI 没有已验证的 NVIDIA VFX 运行库；保留现有 Python 与 Torch。");
-                if (probe.VfxVersion != wheel.Version || probe.VfxArchiveSha256 != wheel.Sha256)
-                {
-                    var file = await ArtifactCache.FetchAsync(runtimeRoot, wheel, config, downloads, progress, ct);
-                    await Commands.Run(config.Python, ["-m", "pip", "install", "--force-reinstall", "--no-index", "--disable-pip-version-check", file], config.ComfyRoot, log, ct, timeout: TimeSpan.FromMinutes(5));
-                }
-                status = status with { VfxWheelSha256 = wheel.Sha256 };
+                var file = await ArtifactCache.FetchAsync(runtimeRoot, wheel, config, downloads, progress, ct);
+                await Commands.Run(config.Python, ["-m", "pip", "install", "--force-reinstall", "--no-index", "--disable-pip-version-check", file], config.ComfyRoot, log, ct, timeout: TimeSpan.FromMinutes(5));
             }
-            var node = "";
-            if (selected.Contains("dlss"))
-            {
-            if (selection.Visibility is not null || probe.DeviceCount > 1)
-                throw new InvalidOperationException("DLSS 原生后端无法确认它使用 ComfyUI 当前选定的适配器，此配置下尚未验证 DLSS。");
-            node = ResolveDlssDirectory(config.ComfyRoot) ?? throw new InvalidOperationException("缺少 DLSS5 节点，请先补齐节点安装。");
-            status = status with { DlssRoot = node, DlssEngineSha256 = await HashFile(DlssEngine(node), ct) };
-            var runtime = catalog.DlssRuntimes.Single(item => item.Generation == probe.Generation);
-            var host = Path.Combine(node, "vendor", catalog.DlssHost.FileName);
-            var dll = Path.Combine(node, "vendor", runtime.Generation, runtime.Dll.FileName);
-            if (!await Verify(host, catalog.DlssHost, ct) || runtime.Generation == "rtx40" && !await Verify(dll, runtime.Dll, ct))
-            {
-                var archive = await ArtifactCache.FetchAsync(runtimeRoot, catalog.DlssArchive, config, downloads, progress, ct);
-                await ExtractZipMember(archive, host, catalog.DlssHost, ct);
-                if (runtime.Generation == "rtx40") await ExtractZipMember(archive, dll, runtime.Dll, ct);
-            }
-            if (!await Verify(dll, runtime.Dll, ct))
-            {
-                var sevenZip = await PrepareSevenZip(runtimeRoot, config, downloads, progress, log, ct);
-                var archive = await ArtifactCache.FetchAsync(runtimeRoot, runtime.Archive, config, downloads, progress, ct);
-                var staging = Path.Combine(runtimeRoot, "nvidia-runtime", "extract-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(staging);
-                await Commands.Run(sevenZip, ["e", archive, "-o" + staging, runtime.Dll.FileName, "-r", "-y"], runtimeRoot, log, ct, timeout: TimeSpan.FromMinutes(3));
-                await Publish(Path.Combine(staging, runtime.Dll.FileName), dll, runtime.Dll, ct);
-            }
-            }
+            status = status with { VfxWheelSha256 = wheel.Sha256 };
             var script = await Script(runtimeRoot, ct);
-            var arguments = new List<string> { "-B", script, "--state-dir", Path.GetDirectoryName(statePath)!, "--generation", probe.Generation,
-                "--device-identity", probe.DeviceIdentity, "--torch-version", probe.TorchVersion, "--python-tag", probe.PythonTag };
-            if (selected.Contains("nvidia")) arguments.AddRange(["--vfx-version", WheelFor(probe.PythonTag)!.Version, "--vfx-sha256", status.VfxWheelSha256]);
-            if (selected.Contains("dlss")) arguments.AddRange(["--dlss-root", node]);
-            arguments.Add("--features"); arguments.AddRange(selected);
-            var result = await Commands.Run(config.Python, arguments.ToArray(), config.ComfyRoot, log, ct, ProbeEnvironment(selection), timeout: TimeSpan.FromMinutes(5));
+            string[] arguments = ["-B", script, "--state-dir", Path.GetDirectoryName(statePath)!, "--generation", probe.Generation,
+                "--device-identity", probe.DeviceIdentity, "--torch-version", probe.TorchVersion, "--python-tag", probe.PythonTag,
+                "--vfx-version", wheel.Version, "--vfx-sha256", wheel.Sha256, "--features", "nvidia"];
+            var result = await Commands.Run(config.Python, arguments, config.ComfyRoot, log, ct, ProbeEnvironment(selection), timeout: TimeSpan.FromMinutes(5));
             using var checkedResult = JsonDocument.Parse(ParseOutput<JsonElement>(result).GetRawText());
             if (!checkedResult.RootElement.TryGetProperty("ready", out var ready) || !ready.GetBoolean()) throw new InvalidOperationException("NVIDIA 实际处理验证未通过。");
-            if (node.Length > 0 && !await HashMatches(DlssEngine(node), status.DlssEngineSha256, ct))
-                throw new IOException("DLSS 节点后端在验证期间发生变化，请重新检查。");
-            status = status with { Ready = true, Detail = string.Join("、", selected.Select(value => value == "nvidia" ? "NVIDIA VSR" : "DLSS")) + " 已完成真实图像处理验证。", CheckedUtc = DateTimeOffset.UtcNow };
+            status = status with { Ready = true, Detail = "NVIDIA VSR 已完成真实图像处理验证。", CheckedUtc = DateTimeOffset.UtcNow };
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
@@ -274,43 +255,6 @@ public static class NvidiaRuntimePreparation
     }
 
     private static Task<bool> Verify(string path, NvidiaRuntimeFile file, CancellationToken ct) => Downloads.Verify(path, file.Size, file.Sha256, ct);
-    private static async Task Publish(string source, string destination, NvidiaRuntimeFile expected, CancellationToken ct)
-    {
-        if (!await Verify(source, expected, ct)) throw new InvalidDataException("NVIDIA DLL 校验失败：" + expected.FileName);
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        if (File.Exists(destination) && (File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0) throw new IOException("NVIDIA DLL 是链接，已保留。");
-        var staging = destination + ".anima-" + Guid.NewGuid().ToString("N") + ".tmp";
-        File.Copy(source, staging);
-        if (File.Exists(destination) && !await Verify(destination, expected, ct)) File.Move(destination, destination + ".previous-" + Guid.NewGuid().ToString("N"));
-        File.Move(staging, destination, true);
-    }
-    private static async Task ExtractZipMember(string archive, string destination, NvidiaRuntimeFile expected, CancellationToken ct)
-    {
-        if (await Verify(destination, expected, ct)) return;
-        using var zip = ZipFile.OpenRead(archive);
-        var members = zip.Entries.Where(entry => Path.GetFileName(entry.FullName).Equals(expected.FileName, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (members.Length != 1 || members[0].Length != expected.Size) throw new InvalidDataException("NVIDIA 压缩包内容与清单不一致。");
-        var staging = archive + "." + expected.FileName + ".tmp";
-        members[0].ExtractToFile(staging, true);
-        await Publish(staging, destination, expected, ct);
-        File.Delete(staging);
-    }
-    private static async Task<string> PrepareSevenZip(string runtimeRoot, LauncherConfig config, Downloads downloads,
-        IProgress<DownloadProgress>? progress, Action<string> log, CancellationToken ct)
-    {
-        var catalog = Catalog();
-        var directory = Path.Combine(runtimeRoot, "tools", "7zip-26.05");
-        var exe = Path.Combine(directory, "7z.exe");
-        async Task<bool> Ready() => await HashMatches(exe, catalog.SevenZipExeSha256, ct) && await HashMatches(Path.Combine(directory, "7z.dll"), catalog.SevenZipDllSha256, ct);
-        if (await Ready()) return exe;
-        var bootstrap = await ArtifactCache.FetchAsync(runtimeRoot, catalog.SevenZipBootstrap, config, downloads, progress, ct);
-        var archive = await ArtifactCache.FetchAsync(runtimeRoot, catalog.SevenZipArchive, config, downloads, progress, ct);
-        Directory.CreateDirectory(directory);
-        // 7zr extracts the official SFX archive; this does not install/register 7-Zip globally.
-        await Commands.Run(bootstrap, ["x", archive, "-o" + directory, "-y"], runtimeRoot, log, ct, timeout: TimeSpan.FromMinutes(2));
-        if (!await Ready()) throw new InvalidDataException("7-Zip 解压工具校验失败。");
-        return exe;
-    }
     private static string DlssEngine(string node) => Path.Combine(node, "dlss_engine.py");
 
     private static async Task<bool> HashMatches(string path, string expected, CancellationToken ct) => File.Exists(path)

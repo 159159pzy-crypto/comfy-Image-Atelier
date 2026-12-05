@@ -35,10 +35,20 @@ public static class RuntimeArtifactPlanning
 
     public static void ValidateIdentity(InstallationPlan plan)
     {
-        if (plan.Features.Contains("dlss") && plan.ResolvedRuntime is { } runtime && ManagedCudaHardware.UsesCuda132(runtime))
-            throw new InstallationPlanChangedException(NvidiaRuntimePreparation.DlssProvenanceMessage);
+        ValidateDlssScope(plan);
         if (!MatchesIdentity(plan))
             throw new InstallationPlanChangedException("已确认计划的 NVIDIA/放大运行资源与当前安装包不同。已保留原安装现场与下载，请重新检查安装计划后继续。");
+    }
+
+    internal static void ValidateDlssScope(InstallationPlan plan)
+    {
+        if (plan.Features.Contains("dlss") || plan.RequestedChoices.Contains("dlss")
+            || plan.RequestedChoices.Contains(SetupFeatures.Prefix + "dlss") || plan.ModelIds.Contains(SetupFeatures.Prefix + "dlss")
+            || plan.FrozenRuntimeArtifacts.Any(artifact => artifact.Id.StartsWith("dlss5-", StringComparison.OrdinalIgnoreCase)))
+            throw new InstallationPlanChangedException(NvidiaRuntimePreparation.DlssProvenanceMessage);
+        if (plan.FrozenRuntimeArtifacts.Any(artifact => NvidiaRuntimePreparation.IsUnverifiedDlssArchive(artifact.Sha256))
+            || plan.Downloads.Any(download => NvidiaRuntimePreparation.IsUnverifiedDlssArchive(download.Sha256)))
+            throw new InstallationPlanChangedException(NvidiaRuntimePreparation.DlssProvenanceMessage);
     }
 
     public static async Task<RuntimeArtifactHost> ProbeAsync(LauncherConfig config, RuntimeManifest runtime, bool fresh, CancellationToken ct)
@@ -120,10 +130,9 @@ print(json.dumps(dict(pythonTag=tag, generation='', gpu=gpu, vfxVersion=vfx, vfx
     public static async Task<InstallationPlan> PrepareAsync(InstallationPlan plan, RuntimeManifest runtime, CancellationToken ct,
         Func<LauncherConfig, RuntimeManifest, bool, CancellationToken, Task<RuntimeArtifactHost>>? probe = null)
     {
-        // Do not expand a deserialized legacy plan's frozen download scope.
-        if (plan.RuntimeArtifactsIdentity.Length == 0) return plan;
         ValidateIdentity(plan);
-        if (plan.RuntimeArtifactsPrepared) return plan;
+        // Do not expand a deserialized legacy plan's frozen download scope.
+        if (plan.RuntimeArtifactsIdentity.Length == 0 || plan.RuntimeArtifactsPrepared) return plan;
         if (plan.ResourcePolicyVersion > 0) runtime = SetupFeatures.SelectRuntime(runtime, plan.Features);
         var config = plan.CreateConfig();
         var artifacts = new List<Artifact>();
@@ -135,18 +144,16 @@ print(json.dumps(dict(pythonTag=tag, generation='', gpu=gpu, vfxVersion=vfx, vfx
             environmentReserve += weight.Size;
             cacheReserve += weight.Size;
         }
-        if (runtime.Nodes.Any(node => node.Id is "nvidia-rtx-vsr-pro" or "DLSS5-Comfyui"))
+        if (runtime.Nodes.Any(node => node.Id == "nvidia-rtx-vsr-pro"))
         {
             host = await (probe ?? ProbeAsync)(config, runtime, plan.Fresh, ct);
             if (host.Generation.Length > 0)
             {
                 var catalog = NvidiaRuntimePreparation.Catalog();
-                var needsVsr = runtime.Nodes.Any(node => node.Id == "nvidia-rtx-vsr-pro");
-                var needsDlss = runtime.Nodes.Any(node => node.Id == "DLSS5-Comfyui");
                 var wheel = NvidiaRuntimePreparation.WheelFor(host.PythonTag);
                 // Unsupported optional features remain selectable with a runtime issue;
                 // they do not prevent preparing the independent base environment.
-                if (needsVsr && wheel is not null && (host.VfxVersion != wheel.Version || host.VfxArchiveSha256 != wheel.Sha256))
+                if (wheel is not null && (host.VfxVersion != wheel.Version || host.VfxArchiveSha256 != wheel.Sha256))
                 {
                     artifacts.Add(wheel);
                     // The official wheel contains compressed SDK models; reserve the
@@ -155,31 +162,6 @@ print(json.dumps(dict(pythonTag=tag, generation='', gpu=gpu, vfxVersion=vfx, vfx
                     cacheReserve += 2 * GiB;
                 }
                 if (!host.VcRuntime) artifacts.Add(catalog.VcRuntime);
-                if (needsDlss)
-                {
-                    var node = NvidiaRuntimePreparation.ResolveDlssDirectory(config.ComfyRoot);
-                    var variant = catalog.DlssRuntimes.Single(item => item.Generation == host.Generation);
-                    var hostReady = node is not null && await Downloads.Verify(Path.Combine(node, "vendor", catalog.DlssHost.FileName), catalog.DlssHost.Size, catalog.DlssHost.Sha256, ct);
-                    var dllReady = node is not null && await Downloads.Verify(Path.Combine(node, "vendor", variant.Generation, variant.Dll.FileName), variant.Dll.Size, variant.Dll.Sha256, ct);
-                    if (!hostReady || host.Generation == "rtx40" && !dllReady) artifacts.Add(catalog.DlssArchive);
-                    if (!hostReady) environmentReserve += catalog.DlssHost.Size;
-                    if (!dllReady)
-                    {
-                        environmentReserve += variant.Dll.Size;
-                        cacheReserve += variant.Dll.Size;
-                        if (host.Generation != "rtx40")
-                        {
-                            artifacts.Add(variant.Archive);
-                            var sevenZip = Path.Combine(plan.RuntimeRoot, "tools", "7zip-26.05");
-                            if (!await HashMatches(Path.Combine(sevenZip, "7z.exe"), catalog.SevenZipExeSha256, ct)
-                                || !await HashMatches(Path.Combine(sevenZip, "7z.dll"), catalog.SevenZipDllSha256, ct))
-                            {
-                                artifacts.Add(catalog.SevenZipBootstrap); artifacts.Add(catalog.SevenZipArchive);
-                                cacheReserve += 8 * 1024 * 1024;
-                            }
-                        }
-                    }
-                }
             }
         }
         var frozen = artifacts.DistinctBy(item => item.Sha256).ToArray();
@@ -213,10 +195,4 @@ print(json.dumps(dict(pythonTag=tag, generation='', gpu=gpu, vfxVersion=vfx, vfx
             throw new InstallationPlanChangedException("检查后 Python ABI 或 NVIDIA 显卡发生变化。已保留安装现场，请重新检查下载计划。");
     }
 
-    private static async Task<bool> HashMatches(string path, string sha256, CancellationToken ct)
-    {
-        if (!File.Exists(path)) return false;
-        await using var stream = File.OpenRead(path);
-        return Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)).Equals(sha256, StringComparison.OrdinalIgnoreCase);
-    }
 }

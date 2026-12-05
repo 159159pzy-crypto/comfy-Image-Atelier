@@ -2,7 +2,9 @@
 
 Windows 启动器新建独立环境时使用 CPython 3.14.10 和 PyTorch 2.15.0 的 CUDA 13.2 构建。预检核对实际选择的 NVIDIA GPU 和驱动能力。构建计划固定 wheel 与校验值，已有托管环境及导入环境继续使用自己的 Python、GPU 依赖和模型库。需要新基线时，在安装向导选择另一个目录创建独立环境。
 
-受管运行时固定 TorchVision 0.29.2、TorchAudio 2.11.1、setuptools 84.2.1 和 PyAV 19.0.2。受支持设备可以独立验证 Triton 3.9 和 NVIDIA VFX 0.2.0.0 的 VSR。当前 DLSS 5 原生组件仍有发布者签名验收阻塞。 [安装指南](launcher/README.md) · [依赖与审计](docs/dependencies.md)
+受管运行时固定 TorchVision 0.29.2、TorchAudio 2.11.1、setuptools 84.2.1 和 PyAV 19.0.2。受支持设备可以独立验证 Triton 3.9 和 NVIDIA VFX 0.2.0.0 的 VSR。DLSS 5 原生组件未通过发布者签名验证，启动器暂停安装和修复该组件，并保留已装环境和旧任务的文件。 [安装指南](launcher/README.md) · [依赖与审计](docs/dependencies.md)
+
+官方 PyAV 和图像反推依赖的 Windows wheel 均携带 FFmpeg 9.0.2。实装审计识别到受新公告影响的原生组件，修复前暂停正式发布。TorchAudio 文件解码还需用通过审计的共享 FFmpeg 与 TorchCodec 组合验收。 [FFmpeg VMD 公告](https://www.cve.org/CVERecord?id=CVE-2026-135710) · [FFmpeg Ogg 公告](https://www.cve.org/CVERecord?id=CVE-2026-135709)
 
 ## 此前的离线提示词编辑改进
 
