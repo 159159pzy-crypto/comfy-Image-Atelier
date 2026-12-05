@@ -57,10 +57,11 @@ internal static class ComfyReleaseUpdateTests
         var planConfig = new LauncherConfig { ComfyRoot = Path.Combine(directory, "fresh"), RuntimeRoot = Path.Combine(directory, "runtime") };
         var plan = new InstallationPlan(JsonSerializer.Serialize(planConfig, JsonFile.Options), planConfig.ComfyRoot, planConfig.RuntimeRoot, "anima", true, 0, 0, 0, []);
         var baseline = await InstallationPlanner.ResolveStableAsync(plan, runtime, Path.Combine(directory, "default-first"), default);
+        var installableNodes = runtime.Nodes.Where(node => node.Id != "DLSS5-Comfyui").ToArray();
         Check(baseline.Release?.Commit == runtime.Comfy.Commit && baseline.Dependencies?.ComfyCommit == runtime.Comfy.Commit
-            && baseline.ResolvedRuntime!.Nodes.SequenceEqual(runtime.Nodes)
-            && baseline.NodeVersions.Length == runtime.Nodes.Length,
-            "default managed install freezes the bundled ComfyUI, core requirements and node commits without a latest-release lookup");
+            && baseline.ResolvedRuntime!.Nodes.SequenceEqual(installableNodes)
+            && baseline.NodeVersions.Select(node => node.Id).SequenceEqual(installableNodes.Select(node => node.Id)),
+            "default managed install freezes the bundled ComfyUI, core requirements and installable node commits without a latest-release lookup");
         var stable = await InstallationPlanner.ResolveStableAsync(plan, runtime, directory, default, client, nodeReleases);
         Check(stable.NodeVersions.Single(node => node.Id == ForbiddenVisionCompatibility.NodeId).Commit == ForbiddenVisionCompatibility.SupportedCommit,
             "first installation freezes a verified Forbidden Vision version when the upstream branch advances");
