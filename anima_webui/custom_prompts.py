@@ -59,12 +59,14 @@ TEMPLATE_EXAMPLES = {
         "title": "示例角色", "prompt": "example hero, 1girl, silver hair, blue eyes, white shirt, looking at viewer",
         "trigger": ["example hero"],
         "tags": ["1girl", "silver hair", "blue eyes", "white shirt", "looking at viewer"],
+        "natural_text": "A silver-haired explorer with bright blue eyes.",
         "subtitle": "角色模板示例", "gender": "female", "hair": "silver",
         "eye": "blue", "copyright": "原创角色", "groups": ["常用角色"],
         "categories": ["女性角色"], "traits": ["looking at viewer"],
     },
     "clothing": {
         "title": "休闲连帽衫", "prompt": "oversized hoodie, pleated skirt, casual outfit",
+        "natural_text": "An oversized hoodie and a pleated skirt.",
         "subtitle": "服装模板示例", "gender": "unknown", "hair": "", "eye": "",
         "copyright": "", "groups": ["日常服装"], "categories": ["casual"],
         "traits": ["hoodie", "pleated skirt"],
@@ -492,7 +494,8 @@ class CustomPromptStore(StorageProtection):
             return f"{filename}.json", "application/json", body.encode("utf-8")
         if file_format == "csv":
             buffer = io.StringIO(newline="")
-            writer = csv.DictWriter(buffer, fieldnames=IMPORT_FIELDS)
+            fields = (*IMPORT_FIELDS, "natural_text") if section in {"character", "clothing"} else IMPORT_FIELDS
+            writer = csv.DictWriter(buffer, fieldnames=fields)
             writer.writeheader()
             writer.writerow({
                 **example,
@@ -652,6 +655,8 @@ class CustomPromptStore(StorageProtection):
             if position is None and action == "overwrite":
                 raise CatalogError(f"没有可覆盖的自定义项: {prepared['title']}")
             item_id = next_items[position]["id"] if position is not None else f"custom:{uuid.uuid4().hex}"
+            if position is not None and "natural_text" not in prepared and "natural_text" in next_items[position]:
+                prepared["natural_text"] = next_items[position]["natural_text"]
             item = self._normalize({**prepared, "id": item_id, "groupIds": group_ids})
             if position is None:
                 next_items.append(item)
@@ -696,8 +701,13 @@ class CustomPromptStore(StorageProtection):
         group_ids = self._list_value(payload.get("groupIds"))
         if len(categories) > 32 or len(traits) > 128:
             raise CatalogError("自定义项分类或特征过多")
+        from .catalog_natural_text import normalize_natural_text
+        natural_text = normalize_natural_text(payload.get("natural_text", ""))
+        if natural_text and section not in {"character", "clothing"}:
+            raise CatalogError("仅人物和服装支持自然语言适配正文")
         return {
             "id": str(payload.get("id") or ""), "section": section, "title": title,
+            **({"natural_text": natural_text} if natural_text else {}),
             "subtitle": subtitle, "prompt": prompt, "gender": gender,
             "hair": str(payload.get("hair") or "").strip().lower() if section == "character" else "",
             "eye": str(payload.get("eye") or "").strip().lower() if section == "character" else "",
@@ -711,6 +721,8 @@ class CustomPromptStore(StorageProtection):
             raise CatalogError("导入行必须是对象")
         groups = self._list_value(raw.get("groups"))
         item = self._normalize({**raw, "id": "custom:preview", "groupIds": []})
+        if "natural_text" in raw and item["section"] in {"character", "clothing"}:
+            item.setdefault("natural_text", "")
         return {key: value for key, value in item.items() if key not in {"id", "groupIds"}}, [self._group_name(value) for value in groups]
 
     def _parse_import(self, file_format: str, content: str) -> list[dict[str, Any]]:

@@ -173,6 +173,71 @@ class SinglePoolCatalogTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(prompt).to_have_value("alpha, 1girl\nred coat")
         self.assertNotIn(("POST", "/api/prompt-pools/items/ensure-many"), self.requests)
 
+    async def test_shared_natural_text_edit_preserves_tags_favorites_and_selection(self):
+        page = self.page
+        await self.switch_profile("krea2")
+        for button, description in (("kreaCastCharacters", "A traveler with sapphire-blue hair."),
+                                    ("kreaCastClothing", "A red wool coat with brass buttons.")):
+            await page.locator("#" + button).click()
+            row = page.locator("#poolGrid article").first
+            edit = row.get_by_role("button", name="编辑自然语言适配正文")
+            await self.expect(edit).to_be_visible()
+            await row.locator(".favorite-toggle").click()
+            await self.expect(row.locator(".favorite-toggle")).to_have_attribute("aria-label", "取消收藏")
+            await row.get_by_role("checkbox").uncheck()
+            await edit.click()
+            natural = page.get_by_label("Krea 2 / MOSS 自然语言适配正文")
+            await self.expect(natural).to_be_focused()
+            self.assertTrue(await page.locator("#customPrompt").evaluate("e => e.readOnly"))
+            raw = await page.locator("#customPrompt").input_value()
+            await natural.fill(description)
+            async with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/catalog/natural-text")) as put:
+                await page.locator("#saveCustomEntry").click()
+            self.assertTrue((await put.value).ok)
+            await self.expect(page.locator("#customDialog")).to_be_hidden()
+            await self.expect(row.get_by_role("checkbox")).not_to_be_checked()
+            await self.expect(row.locator(".favorite-toggle")).to_have_attribute("aria-label", "取消收藏")
+            await self.expect(edit).to_be_focused()
+            await page.locator("#confirmPool").click()
+
+            section = "character" if button.endswith("Characters") else "clothing"
+            if section == "character":
+                await self.switch_profile("anima")
+                await page.locator(f'[data-manage="{section}"]').click()
+            else:
+                await self.switch_profile("moss_image")
+                await page.locator("#mossPromptSource").select_option("krea_cards")
+                await page.locator("#" + button).click()
+            await edit.click()
+            await self.expect(natural).to_have_value(description)
+            await self.expect(page.locator("#customPrompt")).to_have_value(raw)
+            await natural.fill("")
+            async with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/catalog/natural-text")) as cleared:
+                await page.locator("#saveCustomEntry").click()
+            self.assertEqual((await (await cleared.value).json())["item"].get("natural_text", ""), "")
+            await self.expect(page.locator("#customDialog")).to_be_hidden()
+            await page.locator("#confirmPool").click()
+            await self.switch_profile("krea2")
+
+        await page.locator("#kreaCastClothing").click()
+        await page.locator("#addCustom").click()
+        await page.locator("#customTitle").fill("Olive jacket")
+        await page.locator("#customPrompt").fill("olive jacket")
+        await page.locator("#customNaturalText").fill("An olive jacket with a high collar.")
+        await page.locator("#saveCustomEntry").click()
+        custom = page.locator("#poolGrid article").filter(has_text="Olive jacket")
+        await self.expect(custom).to_be_visible()
+        await custom.get_by_role("checkbox").uncheck()
+        await custom.locator(".item-edit").click()
+        await self.expect(page.locator("#customNaturalText")).to_have_value("An olive jacket with a high collar.")
+        await page.locator("#customNaturalText").fill("")
+        await page.locator("#saveCustomEntry").click()
+        await self.expect(page.locator("#customDialog")).to_be_hidden()
+        await self.expect(custom.get_by_role("checkbox")).not_to_be_checked()
+        await custom.locator(".item-edit").click()
+        await self.expect(page.locator("#customNaturalText")).to_have_value("")
+        await self.expect(page.locator("#customPrompt")).to_have_value("olive jacket")
+
     async def test_single_and_random_tag_and_motif_drawers_have_identical_bounds(self):
         page = self.page
         widths = (1440, 800, 390)

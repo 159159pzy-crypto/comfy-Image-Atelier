@@ -1101,9 +1101,8 @@ class BatchManager:
         ]
 
     def prepare_cast_sources(self, settings: dict, regeneration: dict | None = None, *, rules=None) -> dict[str, list] | None:
-        sources = krea_cast.prepare_sources(settings, self.catalog, self.krea_motifs, regeneration)
-        krea_cast.apply_motif_rules(sources, settings, rules if rules is not None else self.prompt_rules)
-        return sources
+        return krea_cast.prepare_sources(settings, self.catalog, self.krea_motifs, regeneration,
+                                         rules=rules if rules is not None else self.prompt_rules)
 
     def _resolve_prompt(
         self, settings: dict[str, Any], prompt_seed: int, *, draw_session: DrawSession | None = None,
@@ -1215,6 +1214,8 @@ class BatchManager:
         if settings.get("krea_cast", {}).get("enabled"):
             if mode == "settings_reroll":
                 previous_ids = krea_cast.previous_ids(regeneration.get("original_selection"))
+                if previous := krea_cast.previous_combination(regeneration.get("original_selection")):
+                    previous_ids["krea_cast.combination"] = previous
         elif settings["model_profile"] == "krea2":
             return None
         else:

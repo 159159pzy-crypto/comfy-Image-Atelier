@@ -355,7 +355,7 @@ def test_fixed_card_name_position_and_wardrobe_preserve_authored_prose(profile):
     assert payload["prompt"][encoder]["inputs"]["text"] == prompt
     metadata = payload["extra_data"]["extra_pnginfo"]["anima_random_webui"]
     assert metadata["resolved_prompt_full"] == metadata["resolved_selection"]["krea_cast"][0]["final_prompt"] == prompt
-    cfg["krea_cast"]["motif_fixed"] = "{{outfit}}"
+    cfg["krea_cast"]["motif_composition_fixed"] = "{{outfit}}"
     full = resolve(None, None, cfg)["full_prompt"]
     assert all(line in full for line in wardrobe.splitlines())
 
@@ -389,7 +389,7 @@ def test_partial_outfits_keep_adjacent_modifiers_and_unlimited_recognized_pieces
     prompt = resolve(None, None, cfg)["full_prompt"]
     assert "blue and white shoes" in prompt and "jacket" not in prompt and "buttons" not in prompt
     cfg["krea_cast"].update(character_fixed="Ari wears a blue and white jacket", clothing_mode="off",
-                            motif_fixed="{{character}} {{outfit:upper}}")
+                            motif_composition_fixed="{{character}} {{outfit:upper}}")
     assert "wears a blue and white jacket" in resolve(None, None, cfg)["full_prompt"]
     cfg["krea_cast"].update(clothing_mode="fixed", clothing_fixed=", ".join(f"jacket {i}" for i in range(15)))
     assert "jacket 14" in resolve(None, None, cfg)["full_prompt"]

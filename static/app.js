@@ -164,6 +164,11 @@ const ui = Object.fromEntries(
     "customCategory",
     "customTraits",
     "customPrompt",
+    "customMetadata",
+    "customNaturalField",
+    "customNaturalText",
+    "customNaturalHint",
+    "saveCustomEntry",
     "customGroupChecks",
     "deleteCustom",
     "loraSummary",
@@ -484,6 +489,7 @@ const poolSelectionStats = new Map();
 let poolTotalsRequest = 0;
 let editingCustom = null;
 let customEditorSession = 0;
+let customEditOpener = null;
 let customPromptPreview = null;
 let customWriteBusy = false;
 let customCharacterController = null;
@@ -634,7 +640,8 @@ async function requestFavorites(path, options = {}) {
 const STORAGE_CONTROLS = {
   history: "#startButton, #confirmReplay, #confirmVariant, #deleteRecord, #historyDeleteRecord, #historyDeleteFile",
   style_presets: "#savePreset, .preset-actions button",
-  custom_prompts: '#customForm button[type="submit"], #deleteCustom, #customGroupForm button[type="submit"], #deleteCustomGroup, #commitImport, [data-storage-write="custom_prompts"], [data-favorite-custom-write]',
+  custom_prompts: '#deleteCustom, #customGroupForm button[type="submit"], #deleteCustomGroup, #commitImport, [data-storage-write="custom_prompts"], [data-favorite-custom-write]',
+  catalog_natural_text: '[data-storage-write="catalog_natural_text"]',
   lora_triggers: '#loraTriggerForm button[type="submit"], #resetLoraTriggers',
   prompt_rules: '#promptRuleForm button[type="submit"], #deletePromptRule, .prompt-rule-actions input',
   favorite_extensions: '[data-favorite-extension-write]',
@@ -2943,11 +2950,18 @@ function renderDetail(record, sourceImage = null) {
     ? activeLoras.map((item) => `${escapeHtml(item.filename)} × ${escapeHtml(item.strength)}`).join("、")
     : "未使用";
   const drawn = Array.isArray(cast?.actors)
-    ? [`<span><b>母题</b>${escapeHtml(cast.motif_source_mode === "fixed" ? cast.motif?.text : cast.motif?.title || "关闭")}</span>`,
+    ? [`<span><b>母题</b>${escapeHtml(cast.motif?.title || (cast.motif_source_mode === "fixed" ? "固定母题" : "关闭"))}</span>`,
+       ...(cast.motif?.body_field ? [
+         `<span><b>本次正文</b>${cast.motif.body_field === "composition_text" ? `组合正文 · v${escapeHtml(cast.motif.composition_version || 1)}` : "原始正文"}</span>`,
+       ] : []),
+       ...((cast.motif?.effective_text || cast.motif?.text) ? [
+         `<details class="cast-history-body"><summary>查看使用的母题正文</summary><p>${escapeHtml(cast.motif.effective_text ?? cast.motif.text)}</p></details>`,
+       ] : []),
        ...cast.actors.map((actor, index) => {
-         const character = cast.character_mode === "fixed" ? actor.character?.text : actor.character?.title;
-         const outfit = cast.clothing_mode === "fixed" ? actor.outfit?.text : actor.outfit?.title;
-         return `<span><b>第 ${index + 1} 位</b>${escapeHtml(character || "未记录")} · ${escapeHtml(outfit || "人物原装")}</span>`;
+         const character = actor.written?.character || actor.character?.text || actor.character?.title;
+         const outfit = actor.written ? [...new Set(Object.values(actor.written.clothing || {}).filter(Boolean))].join(" / ")
+           : actor.outfit?.text || actor.outfit?.title;
+         return `<span><b>第 ${index + 1} 位</b>${escapeHtml([character, outfit].filter(Boolean).join(" · ") || "未记录")}</span>`;
        }),
        ...(cast.warnings || []).map(warning => `<span><b>装配提示</b>${escapeHtml(warning)}</span>`)].join("")
     : SECTIONS.map(section => `<span><b>${SECTION_META[section].label}</b>${(selected[section] || []).map(item => escapeHtml(item.title)).join("、") || "未使用"}</span>`).join("");
@@ -5426,7 +5440,13 @@ function renderPoolItems() {
         event.stopPropagation();
         openFavoriteDialog(item);
       });
-      article.querySelector(".item-edit").addEventListener("click", (event) => {
+      const edit = article.querySelector(".item-edit");
+      if (item.builtin && ["character", "clothing"].includes(activeSection)) {
+        edit.hidden = false;
+        edit.title = "编辑自然语言适配正文";
+        edit.setAttribute("aria-label", edit.title);
+      }
+      edit.addEventListener("click", (event) => {
         event.stopPropagation();
         openCustom(item);
       });
@@ -5434,6 +5454,7 @@ function renderPoolItems() {
     }),
   );
   updatePoolSelectionControls();
+  restoreCustomEditFocus();
   if (!picker) updateFavoriteSelectionButton();
 }
 
@@ -5903,7 +5924,7 @@ function setupCustomCharacter(item) {
   disposeCustomCharacter();
   const root = document.getElementById("customCharacterClassification");
   if (!root || typeof CharacterClassification === "undefined") return;
-  root.hidden = activeSection !== "character";
+  root.hidden = activeSection !== "character" || Boolean(item?.builtin);
   if (root.hidden) { root.replaceChildren(); return; }
   const session = customEditorSession, profile = currentProfile();
   customCharacterController = CharacterClassification.createController({
@@ -6009,14 +6030,35 @@ function attachImportCharacter(element, row, preview, select) {
   update();
 }
 
+function restoreCustomEditFocus() {
+  if (!customEditOpener || ui.customDialog.open || ui.poolGrid.inert || !ui.poolDrawer.classList.contains("open")) return;
+  if (document.activeElement !== document.body || customEditOpener.section !== activeSection) return;
+  const row = ui.poolGrid.querySelector('[data-item-id="' + CSS.escape(customEditOpener.id) + '"]');
+  (row?.querySelector(".item-edit") || ui.poolSearch).focus({ preventScroll: true });
+}
 function openCustom(item = null) {
+  customEditOpener = item && document.activeElement?.closest("#poolGrid .item-edit")
+    ? { section: activeSection, id: item.id } : null;
   customPromptPreview = null;
   ++customEditorSession;
   const error = document.getElementById("customMutationError");
   if (error) { error.hidden = true; error.textContent = ""; }
   invalidatePromptNormalization();
   editingCustom = item;
-  ui.customDialogTitle.textContent = item ? "编辑自定义项" : "新增自定义项";
+  const builtin = Boolean(item?.builtin);
+  ui.customDialogTitle.textContent = builtin ? "编辑内置词条适配正文" : item ? "编辑自定义项" : "新增自定义项";
+  ui.customTitle.readOnly = builtin;
+  ui.customPrompt.readOnly = builtin;
+  ui.customMetadata.hidden = builtin;
+  ui.customNaturalField.hidden = !["character", "clothing"].includes(activeSection);
+  ui.customNaturalText.value = item?.natural_text || "";
+  ui.customNaturalHint.textContent = activeSection === "character"
+    ? "描述人物身份、外貌和标志性配饰。留空时使用角色标签转换。"
+    : "描述整套穿搭，可写明上装、下装、鞋履等部位。留空时使用服装标签转换。";
+  ui.saveCustomEntry.dataset.storageWrite = builtin ? "catalog_natural_text" : "custom_prompts";
+  ui.saveCustomEntry.disabled = false;
+  ui.saveCustomEntry.removeAttribute("title");
+  protectStorageControls();
   ui.customId.value = item?.id || "";
   ui.customTitle.value = item?.title || "";
   ui.customSubtitle.value = item?.subtitle || "";
@@ -6043,8 +6085,9 @@ function openCustom(item = null) {
   );
   if (!leafGroups.length)
     ui.customGroupChecks.innerHTML = `<div class="inline-empty">尚未创建自定义分组，可在词池侧栏新建。</div>`;
-  ui.deleteCustom.hidden = !item;
+  ui.deleteCustom.hidden = !item || builtin;
   motionDialog(ui.customDialog, true);
+  if (builtin) ui.customNaturalText.focus({ preventScroll: true });
   if (typeof setupCustomCharacter === "function") setupCustomCharacter(item);
 }
 async function saveCustom(event) {
@@ -6054,6 +6097,17 @@ async function saveCustom(event) {
   const single = Boolean(globalThis.SinglePoolUI?.active());
   customWriteBusy = true;
   try {
+    if (editingCustom?.builtin) {
+      const { item } = await request("/api/catalog/natural-text", {
+        method: "PUT", body: JSON.stringify({ id: previousId, natural_text: ui.customNaturalText.value }),
+      });
+      if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, updatedItemIds: [item.id] });
+      if (session === customEditorSession && context.section === activeSection && context.model_profile === currentProfile(activeSection)) {
+        motionDialog(ui.customDialog, false);
+        toast(item.natural_text ? "适配正文已保存" : "已恢复标签转换");
+      }
+      return;
+    }
     let classified = null;
     if (context.section === "character" && typeof customCharacterController !== "undefined" && customCharacterController) {
       const controller = customCharacterController;
@@ -6079,11 +6133,13 @@ async function saveCustom(event) {
         .filter(Boolean),
       groupIds: [...ui.customGroupChecks.querySelectorAll("input:checked")].map((input) => input.value),
     };
+    const sharedEntry = ["character", "clothing"].includes(context.section);
+    if (sharedEntry) payload.natural_text = ui.customNaturalText.value;
     if (classified) Object.assign(payload, CharacterClassification.fields(classified));
     const item = previousId
       ? await request(`/api/custom-prompts/${previousId}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "PUT", body: JSON.stringify(payload) })
       : await request("/api/custom-prompts", { method: "POST", body: JSON.stringify(payload) });
-    if (!single && !globalThis.SinglePoolUI?.active() && session === customEditorSession && context.model_profile === currentProfile(activeSection) && context.section === activeSection && !selectionHas(activeSection, item.id)) toggleSelection(activeSection, item.id, true);
+    if ((!previousId || !sharedEntry) && !single && !globalThis.SinglePoolUI?.active() && session === customEditorSession && context.model_profile === currentProfile(activeSection) && context.section === activeSection && !selectionHas(activeSection, item.id)) toggleSelection(activeSection, item.id, true);
     if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, ...item, updatedItemIds: item.updatedItemIds || [item.id] });
     if (session !== customEditorSession || context.model_profile !== currentProfile(activeSection) || context.section !== activeSection) return;
     motionDialog(ui.customDialog, false);
@@ -6101,7 +6157,7 @@ async function saveCustom(event) {
   }
 }
 async function deleteCustomItem() {
-  if (customWriteBusy || !editingCustom || !confirm("删除这个自定义项，并同步移除关联收藏？收藏分组会保留。")) return;
+  if (customWriteBusy || !editingCustom || editingCustom.builtin || !confirm("删除这个自定义项，并同步移除关联收藏？收藏分组会保留。")) return;
   const context = { model_profile: currentProfile(activeSection), section: activeSection }, id = editingCustom.id, session = customEditorSession;
   customWriteBusy = true;
   try {
@@ -7026,6 +7082,10 @@ async function loadPromptRules() {
     return;
   }
   if (requestId !== promptRulesRequest || profile !== currentProfile()) return;
+  if (typeof kreaCastActive === "function" && kreaCastActive()) {
+    kreaCastView.compatibility = null;
+    renderKreaCast(); updateGenerationAvailability();
+  }
   promptRulesProfile = profile;
   promptRules = data.items || [];
   renderPromptRules();
@@ -7584,7 +7644,11 @@ ui.addCustom.addEventListener("click", () => openCustom());
 ui.importCustom.addEventListener("click", openImportDialog);
 ui.customForm.addEventListener("submit", saveCustom);
 for (const input of [ui.customTitle, ui.customSubtitle, ui.customSeries, ui.customPrompt]) input.addEventListener("input", customCharacterInputChanged);
-ui.customDialog.addEventListener("close", disposeCustomCharacter);
+ui.customDialog.addEventListener("close", () => { disposeCustomCharacter(); restoreCustomEditFocus(); });
+document.addEventListener("focusin", event => {
+  if (!customEditOpener || ui.customDialog.open || event.target.closest("#customDialog")) return;
+  if (event.target.closest(".item-edit")?.closest("[data-item-id]")?.dataset.itemId !== customEditOpener.id) customEditOpener = null;
+});
 ui.customDialog.addEventListener("cancel", disposeCustomCharacter);
 for (const id of ["reviewCharacters", "reviewPoolCharacters"]) document.getElementById(id)?.addEventListener("click", () => { void openCharacterReview().catch(error => toast(error.message)); });
 for (const button of document.querySelectorAll("[data-close-character-review]")) button.addEventListener("click", () => { ++characterReviewEpoch; motionDialog(document.getElementById("characterReviewDialog"), false); });
@@ -7619,7 +7683,7 @@ ui.manual_artist.addEventListener("keydown", (event) => {
 });
 for (const input of [ui.manual_artist, ui.quality_prompt, ui.extra_prompt, ui.negative_prompt, ui.customPrompt])
   input.addEventListener("blur", () => {
-    if (input === ui.customPrompt && activeSection === "character") return;
+    if (input === ui.customPrompt && (activeSection === "character" || editingCustom?.builtin)) return;
     normalizePromptElement(input);
   });
 ui.undoPromptNormalization.addEventListener("click", undoPromptNormalization);

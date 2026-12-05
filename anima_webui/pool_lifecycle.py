@@ -10,8 +10,6 @@ import asyncio
 import copy
 import hashlib
 import json
-import os
-import tempfile
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -22,6 +20,7 @@ from .catalog import CatalogError, SECTIONS
 from .comfy import ComfyError
 from .favorites import FAVORITES_EXTENSION_VERSION, _extension_section, favorite_key, sync_source_fields
 from .model_profiles import ModelProfileError, normalize_model_profile
+from .persistence import atomic_write_bytes as _atomic
 
 
 class PoolLifecycleError(RuntimeError):
@@ -39,20 +38,6 @@ def _digest(body: bytes | None) -> str | None:
 
 def _read(path: Path) -> bytes | None:
     return path.read_bytes() if path.exists() else None
-
-
-def _atomic(path: Path, body: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix="favorite-transaction-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(body)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, path)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
 
 
 def _copy_store(store: Any) -> Any:

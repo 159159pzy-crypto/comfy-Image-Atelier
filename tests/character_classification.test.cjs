@@ -151,7 +151,7 @@ test('rebuilding import rows during analysis preserves the manual draft', async 
 test('saving a character preserves raw text and captures the form after analysis finishes', async () => {
   const api=fixture(), ready=deferred(), saved=[];
   const value=key=>({value:key});
-  const ui={customPrompt:value('whale_girl'),customTitle:value('Old title'),customSubtitle:value(''),customGender:value('unknown'),customHair:value(''),customEye:value(''),customSeries:value(''),customCategory:value(''),customTraits:value(''),customGroupChecks:{querySelectorAll:()=>[]},customDialog:{}};
+  const ui={customPrompt:value('whale_girl'),customNaturalText:value('A voyager.'),customTitle:value('Old title'),customSubtitle:value(''),customGender:value('unknown'),customHair:value(''),customEye:value(''),customSeries:value(''),customCategory:value(''),customTraits:value(''),customGroupChecks:{querySelectorAll:()=>[]},customDialog:{}};
   let normalized=0;
   const controller={ensure:()=>ready.promise};
   const ctx=vm.createContext({ui,CharacterClassification:api,customWriteBusy:false,activeSection:'character',customEditorSession:1,editingCustom:{id:'custom:hero'},customCharacterController:controller,
@@ -164,5 +164,6 @@ test('saving a character preserves raw text and captures the form after analysis
   assert.equal(normalized,0);
   assert.equal(saved[0].title,'Latest title');
   assert.equal(saved[0].prompt,'whale_girl');
+  assert.equal(saved[0].natural_text,'A voyager.');
   assert.equal(saved[0].character_parts[0].text,'whale_girl');
 });

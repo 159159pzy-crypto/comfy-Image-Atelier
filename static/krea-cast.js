@@ -5,6 +5,7 @@ const kreaCastView = {
   dialogSerial: 0, page: 1, group: "", invalidCountFor: null, editingId: "", busy: false,
   expandedGroups: new Set(),
   validatedImport: null, importRevision: 0, importFile: null, fileLoading: false,
+  compatibility: null, compatibilityTimer: null,
 };
 const kreaCastLabels = { character: "人物", clothing: "服装", motif: "母题" };
 const kreaCastButtonIds = { character: "kreaCastCharacters", clothing: "kreaCastClothing", motif: "openKreaMotifs" };
@@ -26,7 +27,13 @@ function kreaCastSettings(value = {}) {
     settings[section + "_mode"] = ["off", "pool", "fixed"].includes(existing) ? existing : legacyOriginal ? "off" : "pool";
     settings[section + "_fixed"] = typeof value?.[section + "_fixed"] === "string" ? value[section + "_fixed"] : "";
   }
+  const migrated = typeof value?.motif_composition_fixed !== "string" && /\{\{[^{}]+\}\}/.test(settings.motif_fixed);
+  settings.motif_composition_fixed = migrated ? settings.motif_fixed : value?.motif_composition_fixed || "";
+  settings.motif_composition_version = migrated || value?.motif_composition_version === 1 ? 1 : 2;
   return settings;
+}
+function kreaFixedKey(section, settings) {
+  return section === "motif" && settings.character_mode !== "off" ? "motif_composition_fixed" : section + "_fixed";
 }
 function kreaCastActive() {
   return (currentProfile() === "krea2" || currentProfile() === "moss_image" && castElement("mossPromptSource")?.value === "krea_cards") && draft?.krea_cast?.enabled === true
@@ -57,6 +64,7 @@ function kreaCastFilterCandidates(section, keep) {
 }
 function kreaCastCatalogChanged(section, removed, refresh) {
   kreaCastView.totals.clear();
+  kreaCastView.compatibility = null;
   if (removed.length) {
     const ids = new Set(removed);
     kreaCastFilterCandidates(section, id => !ids.has(id));
@@ -70,14 +78,15 @@ function kreaCastCatalogChanged(section, removed, refresh) {
     }).catch(error => toast(error.message));
   }
 }
-function kreaCastCount(section, requireScene = draft.krea_cast.character_mode === "off") {
+function kreaCastCount(section, eligibleOnly = true) {
   const pool = draft.krea_cast[section + "_pool"];
   if (section === "motif") {
     if (!kreaCastView.library) return null;
+    if (eligibleOnly && kreaCastView.compatibility?.report) return kreaCastView.compatibility.report.eligible;
     const ids = pool.mode === "all" ? new Set(pool.excluded_ids) : includedPoolIds(pool);
     let total = 0;
     for (const item of kreaCastView.library.items) {
-      if (requireScene && !kreaMotifHasScene(item.text)) continue;
+      if (eligibleOnly && (draft.krea_cast.character_mode === "off" ? !kreaMotifHasScene(item.text) : !item.composition_text)) continue;
       if (pool.mode === "all" ? !ids.has(item.id) : ids.has(item.id)) total++;
     }
     return total;
@@ -130,7 +139,11 @@ function kreaCastAxisIssue(section) {
   if (section === "motif" && soloMotif && mode === "off") return "请开启人物或母题。";
   if (mode === "off" || (section === "clothing" && soloMotif)) return "";
   if (mode === "fixed") {
-    if (section === "motif") return kreaFixedMotifIssue(settings.motif_fixed) || (soloMotif && !kreaMotifHasScene(settings.motif_fixed) ? "人物已关闭，请在母题中填写可独立生成的正文。" : "");
+    if (section === "motif") {
+      const body = settings[kreaFixedKey(section, settings)] || "";
+      if (!soloMotif && !body.trim()) return "请填写固定母题的组合正文。";
+      return kreaFixedMotifIssue(body) || (soloMotif && !kreaMotifHasScene(body) ? "人物已关闭，请在母题中填写可独立生成的正文。" : "");
+    }
     const count = kreaCastLines(settings[section + "_fixed"]).length;
     if (!count) return section === "character" ? "请每行填写一位固定人物。" : "请填写固定服装。";
     const people = kreaCastPeople(settings);
@@ -141,7 +154,10 @@ function kreaCastAxisIssue(section) {
     if (kreaCastView.loadError) return kreaCastView.loadError;
     if (!kreaCastView.library) return "正在读取母题库。";
     if (!kreaCastView.library.items.length) return "母题库为空，请新建或导入母题。";
-    if (!kreaCastCount("motif")) return soloMotif ? "请至少选择一篇带独立正文的母题。" : "请至少选择一篇母题。";
+    const check = kreaCastView.compatibility;
+    if (check && !check.report) return "正在核对母题兼容条件。";
+    if (check?.report?.error) return check.report.error;
+    if (!kreaCastCount("motif")) return soloMotif ? "请至少选择一篇带独立正文的母题。" : "请至少选择一篇有组合正文的兼容母题。";
     return "";
   }
   if (section === "character" && (kreaCastView.invalidCountFor === settings || !Number.isSafeInteger(settings.people_count) || settings.people_count < 1)) return "请填写大于零的整数人数。";
@@ -151,6 +167,30 @@ function kreaCastAxisIssue(section) {
   if (section === "character" && entry.count < settings.people_count) return `需要 ${settings.people_count} 位不同人物，当前可用 ${entry.count} 位。`;
   if (section === "clothing" && !entry.count) return "请至少选择一套服装，或关闭服装卡使用人物原装。";
   return "";
+}
+function refreshKreaCompatibility() {
+  const cast = draft.krea_cast;
+  if (cast.motif_mode !== "pool" || !kreaCastView.library) {
+    kreaCastView.compatibility = null;
+    clearTimeout(kreaCastView.compatibilityTimer);
+    return;
+  }
+  const payload = {model_profile: currentProfile(), width: Number(castElement("width").value),
+    height: Number(castElement("height").value), krea_cast: cast, lora_managed_triggers: draft.managedTriggers || []};
+  if (payload.model_profile === "moss_image") payload.prompt_source = "krea_cards";
+  const body = JSON.stringify(payload);
+  if (kreaCastView.compatibility?.body === body) return;
+  clearTimeout(kreaCastView.compatibilityTimer);
+  const entry = {body, report: null};
+  kreaCastView.compatibility = entry;
+  kreaCastView.compatibilityTimer = setTimeout(async () => {
+    if (kreaCastView.compatibility !== entry) return;
+    try { entry.report = await request("/api/krea-cast/compatibility", {method: "POST", body}); }
+    catch (error) { entry.report = {eligible: 0, error: error.message}; }
+    if (kreaCastActive() && kreaCastView.compatibility === entry) {
+      renderKreaCast(); updateGenerationAvailability();
+    }
+  }, 160);
 }
 function kreaCastIssue() {
   if (!kreaCastActive()) return "";
@@ -187,6 +227,7 @@ function renderKreaCast() {
     return;
   }
   const settings = draft.krea_cast;
+  refreshKreaCompatibility();
   const people = kreaCastPeople(settings);
   const layout = initializeDimensionLayout(castElement("kreaCastAxes"));
   for (const section of Object.keys(kreaCastLabels)) {
@@ -210,14 +251,20 @@ function renderKreaCast() {
     if (paused) note.textContent = "人物关闭，穿搭已暂停";
     else if (section === "clothing") note.textContent = mode === "off" ? "使用人物原装" : mode === "pool" ? "每人一套，优先不同款" : "一行共用，多行逐人搭配";
     else if (section === "motif") {
-      const available = settings.character_mode === "off" && mode === "pool" ? kreaCastCount("motif") : total;
-      if (available !== total) note.textContent = `${available} 篇可独立生成`;
-      else note.textContent = mode === "off" ? "使用人物与穿搭生成" : mode === "pool" ? "每张抽一篇" : "使用固定母题";
+      const report = kreaCastView.compatibility?.report;
+      note.textContent = mode === "off" ? "使用人物与穿搭生成" : mode === "pool"
+        ? report ? `本次 ${report.eligible} 篇可用` : "正在核对兼容条件"
+        : settings.character_mode === "off" ? "固定原始正文" : "固定组合正文";
+      note.title = Object.entries(report?.reasons || {}).map(([reason, n]) => `${reason}（${n} 篇）`).join("\n");
     }
     else note.textContent = mode === "off" ? "仅使用母题" : mode === "fixed" ? `${people} 位固定人物` : "同图人物不重复";
     const input = row.querySelector("[data-fixed]");
     input.disabled = mode !== "fixed" || paused;
-    const value = settings[section + "_fixed"], valueChanged = input.value !== value;
+    const value = settings[kreaFixedKey(section, settings)] || "", valueChanged = input.value !== value;
+    if (section === "motif") {
+      const label = settings.character_mode === "off" ? "固定原始正文" : "固定组合正文";
+      input.placeholder = label; input.setAttribute("aria-label", label);
+    }
     if (valueChanged && !input.dimensionComposing) input.value = value;
     const issue = kreaCastAxisIssue(section);
     const status = row.querySelector("[role=status]");
@@ -244,7 +291,7 @@ async function loadKreaMotifs({ throwOnError = false } = {}) {
   kreaCastView.loading = request("/api/krea-motifs");
   try {
     const library = await kreaCastView.loading;
-    if (revision === kreaCastView.revision) kreaCastView.library = library;
+    if (revision === kreaCastView.revision) { kreaCastView.library = library; kreaCastView.compatibility = null; }
   } catch (error) {
     if (revision === kreaCastView.revision) kreaCastView.loadError = "母题库读取失败：" + error.message;
     if (throwOnError) throw error;
@@ -454,7 +501,9 @@ function kreaMotifLabel(item, groupNames, checkboxId, single, insertText) {
     for (const name of groupNames) groups.append(kreaCastNode("span", name));
     details.append(groups);
   }
-  details.append(kreaCastNode("span", item.text, "krea-prompt-body"));
+  const mixed = !single && draft.krea_cast.character_mode !== "off";
+  details.append(kreaCastNode("span", mixed && item.composition_text ? item.composition_text : item.text, "krea-prompt-body"));
+  if (mixed && !item.composition_text) details.append(kreaCastNode("small", "缺少组合正文，仅可独立使用。"));
   if (single && !insertText) details.append(kreaCastNode("small", "此母题仅含模板占位符，没有可插入的正文。"));
   if (!single && item.weight !== 1) details.append(kreaCastNode("em", `权重 ${item.weight}`));
   label.append(details);
@@ -469,7 +518,7 @@ function kreaMotifResults(library, folders, selection, { query, group, selectedO
     const checked = included(item.id);
     if (checked) selectedTotal++;
     if ((group && !folders.itemFolders.get(item.id).has(group)) || (favoritesOnly && !item.favorite) || (selectedOnly && !checked)) continue;
-    if (query && ![item.title, item.author, item.text, ...item.group_ids.map(id => folders.byId.get(id)?.label)]
+    if (query && ![item.title, item.author, item.text, item.composition_text, ...item.group_ids.map(id => folders.byId.get(id)?.label)]
       .some(value => value?.toLocaleLowerCase().includes(query))) continue;
     matches.push(item);
     if (checked) selectedMatches.push(item.id);
@@ -620,7 +669,17 @@ async function mutateKreaMotif(statusId, action) {
 }
 function updateKreaMotifSave() {
   const title = castElement("kreaMotifTitle"), text = castElement("kreaMotifText");
+  const min = castElement("motifPeopleMin"), max = castElement("motifPeopleMax");
+  max.setCustomValidity(min.value && max.value && min.valueAsNumber > max.valueAsNumber ? "最多人数须大于或等于最少人数" : "");
   castElement("kreaMotifSave").disabled = !title.value.trim() || !text.value.trim() || !castElement("kreaMotifWeight").validity.valid;
+}
+function selectMotifBodyTab(composition, focus = false) {
+  for (const [name, active] of [["Original", !composition], ["Composition", composition]]) {
+    const tab = castElement("motif" + name + "Tab");
+    tab.setAttribute("aria-selected", String(active)); tab.tabIndex = active ? 0 : -1;
+    castElement("motif" + name + "Panel").hidden = !active;
+    if (focus && active) tab.focus();
+  }
 }
 function openKreaMotifEditor(item = null) {
   kreaCastView.editingId = item?.id || "";
@@ -637,6 +696,14 @@ function openKreaMotifEditor(item = null) {
   castElement("kreaMotifSourceFiles").replaceChildren(...(item?.sources || []).map(name => kreaCastNode("li", name)));
   castElement("kreaMotifSourceNote").textContent = item?.source_note || "";
   castElement("kreaMotifText").value = item?.text || "";
+  castElement("kreaMotifComposition").value = item?.composition_text || "";
+  castElement("motifPeopleMin").value = item?.people_min ?? "";
+  castElement("motifPeopleMax").value = item?.people_max ?? "";
+  for (const [field, name] of [["aspects", "motifAspect"], ["required_zones", "motifZone"]]) {
+    for (const input of document.getElementsByName(name)) input.checked = !!item?.[field]?.includes(input.value);
+  }
+  castElement("motifConditions").open = false;
+  selectMotifBodyTab(false);
   castElement("kreaMotifWeight").value = item?.weight || 1;
   castElement("kreaMotifWeight").closest("label").hidden = singleKreaMotifs();
   castElement("kreaMotifEditorStatus").textContent = "";
@@ -707,7 +774,9 @@ function createKreaCastCard(section, label) {
   const input = row.querySelector("[data-fixed]");
   input.placeholder = {character: "每行一位人物，填写姓名及外貌", clothing: "一行全员共穿，多行按人物顺序搭配", motif: "填写母题正文，可使用 {{cast}}"}[section];
   function updateText() {
-    draft.krea_cast[section + "_fixed"] = input.value;
+    const key = kreaFixedKey(section, draft.krea_cast);
+    draft.krea_cast[key] = input.value;
+    if (key === "motif_composition_fixed") draft.krea_cast.motif_composition_version = 2;
     syncDimensionPromptHeight(input, { keepCaret: true });
     kreaCastChanged();
   }
@@ -749,6 +818,15 @@ function createKreaCastCard(section, label) {
 }
 function initializeKreaCast() {
   const on = (id, event, fn) => castElement(id).addEventListener(event, fn);
+  for (const id of ["width", "height"]) on(id, "input", () => { if (kreaCastActive()) kreaCastChanged(); });
+  for (const [id, comp] of [["motifOriginalTab", false], ["motifCompositionTab", true]]) {
+    on(id, "click", () => selectMotifBodyTab(comp));
+    on(id, "keydown", event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      selectMotifBodyTab(event.key === "End" || (event.key !== "Home" && !comp), true);
+    });
+  }
   on("kreaMotifsDialog", "close", () => {
     if (!castElement("kreaMotifsDialog").open && singleKreaMotifs()) SinglePoolUI.surfaceClosed();
   });
@@ -785,7 +863,7 @@ function initializeKreaCast() {
     updateKreaMotifSave();
   });
   on("kreaMotifInsertSlot", "click", () => {
-    const input = castElement("kreaMotifText");
+    const input = castElement("kreaMotifComposition");
     input.setRangeText(castElement("kreaMotifSlot").value, input.selectionStart, input.selectionEnd, "end");
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.focus();
@@ -794,8 +872,15 @@ function initializeKreaCast() {
     event.preventDefault();
     void mutateKreaMotif("kreaMotifEditorStatus", async session => {
       const id = kreaCastView.editingId;
+      const previous = kreaCastView.library?.items.find(item => item.id === id);
+      const composition = castElement("kreaMotifComposition").value;
+      const selected = name => Array.from(document.getElementsByName(name)).filter(input => input.checked).map(input => input.value);
       await motifRequest(id ? "/items/" + encodeURIComponent(id) : "/items", id ? "PATCH" : "POST", {
         title: castElement("kreaMotifTitle").value, text: castElement("kreaMotifText").value,
+        ...(!previous || composition !== previous.composition_text ? {composition_text: composition} : {}),
+        people_min: castElement("motifPeopleMin").valueAsNumber || null,
+        people_max: castElement("motifPeopleMax").valueAsNumber || null,
+        aspects: selected("motifAspect"), required_zones: selected("motifZone"),
         author: castElement("kreaMotifAuthor").value.trim(),
         weight: Number(castElement("kreaMotifWeight").value),
         group_ids: [...castElement("kreaMotifGroupChecks").querySelectorAll("input:checked")].map(input => input.value),

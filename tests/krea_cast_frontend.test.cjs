@@ -22,6 +22,18 @@ test("single motif insertion removes slots, keeps sentence punctuation and prese
   assert.equal(env.singleKreaMotifText("{{cast}}\n\n{{outfit:upper}}!"), "");
   assert.equal(env.singleKreaMotifText("{{character}}看见{{name}}。"), "看见。");
 });
+test("fixed motif drafts migrate once and keep explicitly cleared composition text", () => {
+  const {env} = setup();
+  const original = "Afternoon light.\n\n{{cast}}";
+  const old = env.kreaCastSettings({motif_fixed: original});
+  assert.equal(old.motif_fixed, original);
+  assert.equal(old.motif_composition_fixed, original);
+  assert.equal(old.motif_composition_version, 1);
+  const cleared = env.kreaCastSettings({...old, motif_composition_fixed: "", motif_composition_version: 2});
+  assert.equal(cleared.motif_composition_fixed, "");
+  assert.equal(cleared.motif_fixed, original);
+  assert.equal(env.kreaCastSettings({motif_fixed: "A quiet library."}).motif_composition_fixed, "");
+});
 test("Krea random drafts upgrade to three cards and keep independent candidate selections", () => {
   const {env} = setup();
   const defaults = env.kreaCastSettings({enabled: false});
@@ -117,7 +129,7 @@ test("selected-only motif paging clamps after the last page is removed and ignor
 test("generation readiness uses eligible distinct people and allows repeated outfits and motif reuse", () => {
   const {env, draft, view} = setup();
   draft.krea_cast = env.kreaCastSettings({enabled: true, people_count: 6});
-  view.library = {items: [{id: "station"}]};
+  view.library = {items: [{id: "station", text: "An empty station.", composition_text: "{{cast}} at the station."}]};
   const count = (section, value) => view.totals.set(env.kreaCastPoolKey(section, draft.krea_cast[section + "_pool"]), {count: value});
   count("character", 5);
   count("clothing", 1);

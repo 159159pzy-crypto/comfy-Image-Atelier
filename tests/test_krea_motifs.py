@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import tempfile
 import unittest
@@ -79,6 +80,45 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.data_dir / "krea_motifs.json").read_bytes(), before)
         self.assertEqual((await self.call("GET"))["items"], [created])
         await self.call("PATCH", "/items/" + created["id"], {"text": "{{not_known}}"}, 400)
+
+    async def test_dual_text_and_compatibility_across_edit_search_and_replace_import(self):
+        fields = {"title": "塔楼", "text": "A clockmaker in the tower.", "composition_text": "At the bell, {{cast}}.",
+                  "people_min": 2, "people_max": 3, "aspects": ["horizontal", "square"], "required_zones": ["upper"]}
+        item = await self.call("POST", "/items", fields, 201)
+        self.assertEqual(item["composition_version"], 2)
+        self.assertEqual((await self.call("GET", "?q=bell"))["items"], [item])
+        saved = await self.call("PATCH", "/items/" + item["id"], {"favorite": True})
+        self.assertEqual(saved, {**item, "favorite": True})
+        # A replace import from an old application preserves fields absent from its file.
+        body = {"format": "csv", "mode": "replace", "content": "title,text\n塔楼,A clockmaker in the tower.\n"}
+        replaced = (await self.call("POST", "/import", body))["items"][0]
+        self.assertEqual(replaced, item)
+        # Constraints left out of a newer import still participate in validation.
+        invalid = {**body, "content": "title,text,people_max\n塔楼,A clockmaker in the tower.,1\n"}
+        before = (self.data_dir / "krea_motifs.json").read_bytes()
+        await self.call("POST", "/import", invalid, 400)
+        self.assertEqual(before, (self.data_dir / "krea_motifs.json").read_bytes())
+        changed = await self.call("POST", "/import", {**body,
+            "content": "title,text,composition_text,people_max,aspects,required_zones\n塔楼,A clockmaker in the tower.,,4,vertical|square,upper|shoes\n"})
+        row = changed["items"][0]
+        self.assertEqual([row[k] for k in ("id", "composition_text", "people_min", "people_max", "aspects", "required_zones")],
+                         [item["id"], "", 2, 4, ["vertical", "square"], ["upper", "shoes"]])
+        self.assertEqual(KreaMotifStore(self.data_dir / "krea_motifs.json").list()["items"], [row])
+
+    async def test_legacy_template_and_validation_of_explicit_new_fields(self):
+        legacy = await self.call("POST", "/items", {"title": "Legacy", "text": "{{character}} in a garden."}, 201)
+        self.assertEqual((legacy["composition_text"], legacy["composition_version"]), (legacy["text"], 1))
+        path = "/items/" + legacy["id"]
+        self.assertEqual((await self.call("PATCH", path, {"title": "Renamed"}))["composition_version"], 1)
+        for fields in ({"composition_text": "{{missing}}"}, {"composition_text": 7}, {"composition_version": True},
+                       {"people_min": 0}, {"people_max": 1, "people_min": 2}, {"aspects": "square"},
+                       {"aspects": ["wide"]}, {"required_zones": [{}]}, {"required_zones": ["unknown"]}):
+            await self.call("PATCH", path, fields, 400)
+        revised = await self.call("PATCH", path, {"composition_text": "{{cast}} by the gate."})
+        self.assertEqual((revised["text"], revised["composition_version"]), (legacy["text"], 2))
+        cleared = await self.call("PATCH", path, {"composition_text": ""})
+        self.assertEqual(KreaMotifStore(self.data_dir / "krea_motifs.json").resolve_records()[0], cleared)
+        self.assertEqual(cleared["composition_text"], "")
 
     async def test_nested_folders_move_sibling_validation_and_recursive_delete_preserves_items(self):
         async def folder(name, parent=None):
@@ -390,6 +430,35 @@ class BundledMotifTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(json.loads(self.path.read_bytes())["version"], 3)
         self.assertEqual(KreaMotifStore(self.path).list()["count"], 3)
 
+    async def test_v3_migration_enriches_matching_defaults_preserving_custom_text_and_deletions(self):
+        defaults = []
+        for row in self.rows:
+            updated = {**row, "composition_text": "{{cast}} in reflected light.", "people_min": 2,
+                       "group_paths": [[name] for name in row["groups"]]}
+            del updated["groups"]
+            defaults.append(updated)
+        self.manifest.write_text(json.dumps({"version": 3, "items": defaults}), encoding="utf-8")
+        old = {"version": 3, "groups": [], "applied_defaults": ["study_one", "study_two"],
+               "items": [{"id": "study_one", "title": "Renamed", "text": self.rows[0]["text"], "favorite": True, "weight": 8},
+                         {"id": "custom", "title": "Personal", "text": "{{outfit}} under a tree."},
+                         {"id": "plain", "title": "Lake", "text": "A blue lake."}]}
+        self.path.write_text(json.dumps(old), encoding="utf-8")
+        original = self.path.read_bytes()
+        store = KreaMotifStore(self.path)
+        first, legacy, plain = store.resolve_records()
+        self.assertEqual(self.path.with_suffix(".json.v3.bak").read_bytes(), original)
+        self.assertEqual([first[k] for k in ("id", "title", "text", "favorite", "weight")],
+                         ["study_one", "Renamed", self.rows[0]["text"], True, 8])
+        self.assertEqual((first["composition_text"], first["composition_version"], first["people_min"]),
+                         (defaults[0]["composition_text"], 2, 2))
+        self.assertEqual((legacy["composition_text"], legacy["composition_version"]), (legacy["text"], 1))
+        self.assertEqual(plain["composition_text"], "")
+        await store.save_item({"composition_text": ""}, first["id"])
+        self.assertEqual(KreaMotifStore(self.path).resolve_records()[0]["composition_text"], "")
+        old["items"][0]["text"] = "A personal landscape."
+        self.path.write_text(json.dumps(old), encoding="utf-8")
+        self.assertEqual(KreaMotifStore(self.path).resolve_records()[0]["composition_text"], "")
+
     async def test_real_package_covers_and_author_search(self):
         with patch("anima_webui.krea_motifs.DEFAULTS_DIR", DEFAULTS_DIR):
             store = KreaMotifStore(self.path)
@@ -401,7 +470,13 @@ class BundledMotifTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({g["name"] for g in groups.values() if g["parentId"] is None}, {"晨曦光", "白垩光"})
         self.assertEqual(len(groups), 16)
         self.assertEqual(sum(len(item["sources"]) for item in items), 120)
+        originals = json.dumps({item["id"]: item["text"] for item in items}, sort_keys=True, ensure_ascii=False)
+        self.assertEqual(hashlib.sha256(originals.encode("utf-8")).hexdigest(),
+                         "6c0f509e9377a9c9f084c3a1652b18cfb5453bf801e113102c6f84e2d9b82c99")
+        self.assertEqual(len({item["composition_text"] for item in items}), len(items))
         for item in items:
+            self.assertTrue(item["composition_text"].strip(), item["id"])
+            self.assertEqual(item["composition_version"], 2)
             self.assertTrue(item["group_ids"])
             self.assertTrue(all(groups[g]["parentId"] is not None for g in item["group_ids"]))
             self.assertTrue(item["sources"])

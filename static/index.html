@@ -14,7 +14,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261204-pool-switch">
+  <link rel="stylesheet" href="/static/styles.css?v=20261204-cast-composition">
   <link rel="stylesheet" href="/static/single-layout.css?v=20261204-motif-pool">
   <link rel="stylesheet" href="/static/moss-layout.css?v=20261127-model-spacing">
   <link rel="stylesheet" href="/static/prompt-editor.css?v=20261204-dialog">
@@ -502,13 +502,30 @@
           <ul id="kreaMotifSourceFiles"></ul><p id="kreaMotifSourceNote"></p>
         </details>
         <div class="motif-text-section">
-          <label class="field"><span>母题正文 <small class="motif-required" aria-hidden="true">必填</small></span><textarea id="kreaMotifText" rows="7" required maxlength="20000" placeholder="清晨的车站笼在薄雾里。{{cast}} 平视构图，暖光从候车厅窗户斜照进来。"></textarea></label>
+          <div class="motif-body-tabs" role="tablist" aria-label="母题正文">
+            <button type="button" id="motifOriginalTab" role="tab" aria-selected="true" aria-controls="motifOriginalPanel">原始正文</button>
+            <button type="button" id="motifCompositionTab" role="tab" aria-selected="false" aria-controls="motifCompositionPanel" tabindex="-1">组合正文</button>
+          </div>
+          <div id="motifOriginalPanel" role="tabpanel" aria-labelledby="motifOriginalTab">
+            <label class="field"><span>原始正文 <small class="motif-required">人物关闭时使用 · 必填</small></span><textarea id="kreaMotifText" rows="7" required maxlength="20000" placeholder="清晨的车站笼在薄雾里，暖光从候车厅窗户斜照进来。"></textarea></label>
+          </div>
+          <div id="motifCompositionPanel" role="tabpanel" aria-labelledby="motifCompositionTab" hidden>
+          <label class="field"><span>组合正文 <small class="motif-required">人物开启时使用 · 留空仅可独立使用</small></span><textarea id="kreaMotifComposition" rows="7" maxlength="20000" placeholder="清晨的车站笼在薄雾里。{{cast}} 暖光掠过湿润的站台。"></textarea></label>
           <details class="krea-motif-help" open>
             <summary>人物和服装的插入位置</summary>
-            <p>在正文中放置光标，再插入占位符。例如 <code>{{cast}}</code> 代表整组人物与服装。省略占位符时，人物与服装会放在正文前。</p>
+            <p><code>{{cast}}</code> 写入每位人物及其穿搭。局部服装槽只写指定部位，适合特写。缺少的人物或整套服装会单独补齐。</p>
             <div class="motif-slot-tools">
               <select id="kreaMotifSlot" aria-label="母题占位符"><option value="{{cast}}">人物与服装</option><option value="{{character}}">人物</option><option value="{{outfit}}">服装</option><option value="{{outfit:upper}}">上装</option><option value="{{outfit:lower}}">下装</option><option value="{{outfit:dress}}">连身装</option><option value="{{outfit:legs}}">腿部</option><option value="{{outfit:shoes}}">鞋</option><option value="{{outfit:acc}}">配饰</option><option value="{{name}}">人物名字</option><option value="{{aspect}}">画幅</option></select>
               <button id="kreaMotifInsertSlot" type="button" class="button ghost compact">插入光标处</button>
+            </div>
+          </details>
+          </div>
+          <details class="krea-motif-help" id="motifConditions">
+            <summary>兼容条件</summary>
+            <div class="motif-conditions">
+              <div class="motif-count-range"><label class="field"><span>最少人数</span><input id="motifPeopleMin" type="number" min="1" step="1" placeholder="不限"></label><label class="field"><span>最多人数</span><input id="motifPeopleMax" type="number" min="1" step="1" placeholder="不限"></label></div>
+              <fieldset><legend>适用画幅（不选为不限）</legend><label><input type="checkbox" name="motifAspect" value="horizontal">横图</label><label><input type="checkbox" name="motifAspect" value="vertical">竖图</label><label><input type="checkbox" name="motifAspect" value="square">方图</label></fieldset>
+              <fieldset><legend>画面必需服装部位（可由不同人物提供）</legend><label><input type="checkbox" name="motifZone" value="upper">上装</label><label><input type="checkbox" name="motifZone" value="lower">下装</label><label><input type="checkbox" name="motifZone" value="dress">连身装</label><label><input type="checkbox" name="motifZone" value="legs">腿部</label><label><input type="checkbox" name="motifZone" value="shoes">鞋</label><label><input type="checkbox" name="motifZone" value="acc">配饰</label></fieldset>
             </div>
           </details>
         </div>
@@ -596,12 +613,13 @@
     </form>
   </dialog>
 
-  <dialog id="customDialog" class="compact-dialog">
+  <dialog id="customDialog" class="compact-dialog" aria-labelledby="customDialogTitle">
     <form id="customForm" method="dialog">
       <p id="customMutationError" class="field-hint" role="alert" hidden></p>
-      <div class="dialog-heading"><div><span class="kicker">CUSTOM ENTRY</span><h2 id="customDialogTitle">新增自定义项</h2></div><button id="closeCustom" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button></div>
+      <div class="dialog-heading"><h2 id="customDialogTitle">新增自定义项</h2><button id="closeCustom" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button></div>
       <input id="customId" type="hidden">
       <label class="field"><span>名称</span><input id="customTitle" type="text" maxlength="200" required></label>
+      <div id="customMetadata">
       <label class="field"><span>副标题</span><input id="customSubtitle" type="text" maxlength="300"></label>
       <label id="customGenderField" class="field"><span>角色性别</span><select id="customGender"><option value="unknown">未指定</option><option value="female">女性</option><option value="male">男性</option></select></label>
       <div id="customCharacterMeta" hidden>
@@ -614,9 +632,14 @@
         <label class="field"><span>细分 traits</span><input id="customTraits" type="text" maxlength="1000" placeholder="hand, pointing"></label>
       </div>
       <fieldset class="field group-fieldset"><legend>自定义分组（可多选）</legend><div id="customGroupChecks" class="favorite-groups"></div></fieldset>
+      </div>
       <label class="field"><span>提示词</span><textarea id="customPrompt" rows="6" maxlength="20000" required></textarea></label>
       <section id="customCharacterClassification" aria-label="角色标签分类" hidden></section>
-      <div class="dialog-actions"><button id="deleteCustom" class="button danger" type="button" hidden>删除</button><span></span><button id="cancelCustom" class="button ghost" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
+      <div id="customNaturalField" hidden>
+        <label class="field"><span>Krea 2 / MOSS 自然语言适配正文</span><textarea id="customNaturalText" rows="4" maxlength="20000" aria-describedby="customNaturalHint"></textarea></label>
+        <p id="customNaturalHint" class="field-hint"></p>
+      </div>
+      <div class="dialog-actions"><button id="deleteCustom" class="button danger" type="button" hidden>删除</button><span></span><button id="cancelCustom" class="button ghost" type="button">取消</button><button id="saveCustomEntry" class="button primary" data-storage-write="custom_prompts" type="submit">保存</button></div>
     </form>
   </dialog>
 
@@ -994,7 +1017,7 @@
   <script src="/static/moss-workbench.js?v=20261204-motif-pool" defer></script>
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
   <script src="/static/single-details.js?v=20261127-moss" defer></script>
-  <script src="/static/krea-cast.js?v=20261204-pool-switch" defer></script>
+  <script src="/static/krea-cast.js?v=20261204-cast-composition" defer></script>
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filters.js?v=20261115-filter-window" defer></script>
@@ -1006,7 +1029,7 @@
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20261204-pool-switch" defer></script>
+  <script src="/static/app.js?v=20261204-cast-composition" defer></script>
   <script src="/static/prompt-editor.js?v=20261204-dialog" defer></script>
 </body>
 </html>

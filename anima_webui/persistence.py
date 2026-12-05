@@ -5,11 +5,25 @@ from __future__ import annotations
 import os
 import logging
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
 
 logger = logging.getLogger(__name__)
+
+
+def atomic_write_bytes(path: Path, body: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(body)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
 
 
 class StorageReadOnlyError(RuntimeError):

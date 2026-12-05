@@ -61,6 +61,7 @@ class FakeComfy:
 
 STORE_FILES = {
     "history": "history.sqlite3",
+    "catalog_natural_text": "catalog_natural_text.json",
     "custom_prompts": "custom_prompts.json",
     "style_presets": "style_presets.json",
     "lora_triggers": "lora_trigger_overrides.json",
@@ -154,6 +155,9 @@ class StorageApiTests(unittest.IsolatedAsyncioTestCase):
         ):
             response = await self.client.get(endpoint)
             self.assertEqual(response.status, 200, (endpoint, await response.text()))
+        response = await self.client.put("/api/catalog/natural-text", json={"id": "character:example", "natural_text": ""})
+        self.assertEqual(response.status, 503)
+        self.assertEqual((await response.json())["store"], "catalog_natural_text")
         self.assert_sources_unchanged()
 
     async def test_invalid_custom_source_remains_read_only_after_application_restart(self):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import copy
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -183,3 +184,37 @@ class DrawSession:
 
     def recent_updates(self) -> dict[str, list[str]]:
         return {store_key: list(ids) for store_key, ids in self._updates.items()}
+
+    def fork(self) -> DrawSession:
+        """Try one recipe without consuming the batch's bags or recent history."""
+        child = copy.copy(self)
+        child._previous_ids = dict(self._previous_ids)
+        child._states = copy.deepcopy(self._states)
+        child._updates = copy.deepcopy(self._updates)
+        child._last_draw = dict(self._last_draw)
+        return child
+
+    def accept(self, child: DrawSession) -> None:
+        self._states = child._states
+        self._updates = child._updates
+        self._last_draw = child._last_draw
+        self._previous_ids = child._previous_ids
+
+    def prefer_offset(self, scope: str, ids: Sequence[str], weights: Mapping[str, int], offset: int) -> None:
+        """Offer a different unconsumed item, preserving the remainder of the weighted round."""
+        if not offset or len(ids) < 2:
+            return
+        state = self._state(scope, ids, weights)
+        self._start_round(scope, state, ids, weights)
+        index = state.cursor + offset % (len(state.order) - state.cursor)
+        state.order[state.cursor], state.order[index] = state.order[index], state.order[state.cursor]
+
+    def recent_combinations(self, key: str, window: int) -> list[str]:
+        previous = self._previous_ids.get("krea_cast.combination")
+        values = [*self._initial_recent.get(key, ()), *self._updates.get(key, ())]
+        if previous:
+            values.insert(len(self._initial_recent.get(key, ())), previous)
+        return values[-window:]
+
+    def record_combination(self, key: str, signature: str, window: int) -> None:
+        self._updates.setdefault(key, deque(maxlen=window)).append(signature)

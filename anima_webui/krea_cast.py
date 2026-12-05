@@ -11,6 +11,7 @@ from typing import Any
 from .catalog import split_prompt
 from .character_clothing_tags import is_character_clothing_tag
 from .draw import DrawSession
+from . import krea_combinations as combos
 from .workflow import WorkflowError
 
 
@@ -50,6 +51,7 @@ NUMERALS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eigh
 ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
 HORIZONTAL_ORDER = re.compile(r"\b(?:left[ -]+to[ -]+right|single row|horizontal row|side[ -]+by[ -]+side|shoulder[ -]+to[ -]+shoulder|in a row)\b|从左[到至]右|一字排开|并排", re.I)
 LABELS = {"character": "人物", "clothing": "服装", "motif": "母题"}
+ZONE_LABELS = {"upper": "上装", "lower": "下装", "dress": "连身装", "legs": "腿部", "shoes": "鞋", "acc": "配饰"}
 
 # Classify authored clothing phrases conservatively. A mention in a scene or
 # an action involving another person is not evidence that this person wears it.
@@ -61,7 +63,9 @@ CHINESE_GARMENTS = {
 }
 GARMENT_END = re.compile(r"\b(?:" + "|".join(ZONES.values()) + r")s?$", re.I)
 CN_GARMENT_END = re.compile("(?:" + "|".join(CHINESE_GARMENTS.values()) + ")$")
-PHRASE_BREAK = re.compile(r"[,，;；、]")
+OUTFIT_BREAK = re.compile(r"[,，;；、。！？\n]|(?<!\d)\.(?=\s|$)")
+OTHER_GARMENT = re.compile(r"\b(?:sees?|watches|holds?|carries|beside|next to|on (?:a|the) (?:rack|shelf))\b"
+                           r"|看见|看到|拿着|扶着|望向|衣架上|橱窗里", re.I)
 EN_OWNER = re.compile(r"^(?:(?P<who>[A-Z][\w'-]*(?: [A-Z][\w'-]*){0,2})\s+)?"
                       r"(?:(?:is )?wearing|wears|dressed in|clad in|in)\s+(?P<rest>.+)$")
 EN_OWNER_DETAIL = re.compile(r"^(?P<who>(?:[A-Z][\w'-]*(?: [A-Z][\w'-]*){0,2}|"
@@ -72,7 +76,8 @@ CN_OWNER = re.compile(r"^(?P<who>[\u4e00-\u9fff]{0,4}?)(?:身穿|身着|穿着|�
 CN_GARMENT_PHRASE = re.compile("^(?P<clothes>.*?(?:" + "|".join(CHINESE_GARMENTS.values()) +
                                "))(?P<action>的.+|(?:站|走|坐|微笑|望|挥手|拿着|看向|转身|倚|靠).*)?$")
 IDENTITY_ACCESSORY = re.compile(r"\b(?:glasses|goggles|hairbands?|headbands?|hairpins?|earrings?|necklaces?|"
-                                r"bracelets?|brooch(?:es)?|hair ribbons?|hair clips?)\b|眼镜|发夹|发箍|耳环", re.I)
+                                r"bracelets?|brooch(?:es)?|hair bows?|hair ribbons?|hair clips?|hair ornaments?)\b"
+                                r"|眼镜|发夹|发簪|发箍|发带|耳环|项链|胸针|手镯|头饰", re.I)
 ACTION = re.compile(r"\s+(?:stands?|walks?|waves?|holds?|carries|smiles?|looks?|sits?|leans?|turns?)\b"
                     r"|站在|走向|坐在|微笑|望向|挥手|拿着|看向|转身|倚在|靠着")
 EN_ADJECTIVES = re.compile(r"(?:(?:a|an|the|her|his|their|my|dark|light|pale|deep|bright|navy|red|blue|green|yellow|"
@@ -122,7 +127,9 @@ def _owned_clothes(clause: str, owner: str = "") -> tuple[str, list[str]]:
 
 def _project_clothing(text: str) -> dict[str, list[str]]:
     zones: dict[str, list[str]] = {}
-    for clause in PHRASE_BREAK.split(text):
+    for clause in OUTFIT_BREAK.split(text):
+        if OTHER_GARMENT.search(clause):
+            continue
         pieces = re.split(r"(\s+(?:and|with)\s+|搭配|配上|和)", clause.strip(), flags=re.I)
         phrase = pieces[0]
         visible = _clothing_zones(phrase)
@@ -183,8 +190,48 @@ def _fixed_name(text: str) -> str:
     return " ".join(words)
 
 
+def _subject_anchor(text: str, name: str) -> tuple[int, int] | None:
+    """Only a leading subject, optionally after a short scene-setting phrase."""
+    if not name:
+        return None
+    intro = re.match(r"^(?:(?:at|in|on|under|near|beside|across)\s+[^,.!?\n]{1,100},\s*|在[^，。！？\n]{1,50}，\s*)", text, re.I)
+    start = intro.end() if intro else 0
+    if text[start:start + len(name)].casefold() != name.casefold():
+        return None
+    end = start + len(name)
+    tail = text[end:]
+    if not tail or tail[0] in ",，.。!?！？;；:：、—":
+        return start, end
+    if re.match(r"\s+[a-z]", tail) or re.match(r"(?:正在|身穿|站|坐|读|走|是|有|留|穿|戴|微笑|望|看|挥|转|拿|倚|靠|注视)", tail):
+        return start, end
+    return None
+
+
+def _description_fields(parts: list[str], name: str = "") -> tuple[list[str], list[str]]:
+    appearance, accessories = [], []
+    for part in parts:
+        part = part.strip()
+        if not part or (name and part.casefold() == name.casefold()):
+            continue
+        anchor = _subject_anchor(part, name)
+        if anchor and anchor[0] == 0:
+            part = part[anchor[1]:].lstrip(" ,，—")
+        # An accessory embedded in a character clause may be independently
+        # classified when its connector makes the boundary explicit.
+        phrases = re.split(r"\s+(?:with|and)\s+|(?:佩戴着?|戴着|以及)", part, flags=re.I)
+        if (not any(IDENTITY_ACCESSORY.search(phrase) for phrase in phrases)
+                or not all(IDENTITY_ACCESSORY.search(phrase) or FEATURE.search(phrase) for phrase in phrases)):
+            phrases = [part]
+        for phrase in phrases:
+            phrase = phrase.strip()
+            if phrase:
+                (accessories if IDENTITY_ACCESSORY.search(phrase) else appearance).append(phrase)
+    return list(dict.fromkeys(appearance)), list(dict.fromkeys(accessories))
+
+
 def _fixed_person(line: str) -> dict:
     core, garments = [], []
+    uncertain_zones = []
     owner = ""
     separator = ""
     for index, raw in enumerate(re.split(r"([,，;；、])", line)):
@@ -197,13 +244,18 @@ def _fixed_person(line: str) -> dict:
             # The first phrase can be an alias that happens to name a garment.
             kept, removed = clause, []
         if kept:
+            if not IDENTITY_ACCESSORY.search(kept):
+                uncertain_zones.extend(_clothing_zones(kept))
             owner = owner or kept
             core.append((separator if core else "") + (raw.replace(clause, kept, 1) if removed else raw))
         garments.extend(removed)
     text = "".join(core).strip() or line
     outfit_text = _join(garments)
     name = _fixed_name(text)
+    appearance, signatures = _description_fields(OUTFIT_BREAK.split(text), name)
     return {"title": name or text, "name": name, "text": text, "source_text": line, "source": "fixed",
+            "confirmed_triggers": [], "effective_triggers": [], "appearance": appearance, "signature_accessories": signatures,
+            "uncertain_wardrobe_zones": list(dict.fromkeys(uncertain_zones)),
             "original_outfit": {"title": "角色原装", "text": outfit_text, "zones": _project_clothing(outfit_text),
                                "source_text": outfit_text, "original": True}}
 
@@ -243,7 +295,7 @@ def _suitable(text: str) -> bool:
 def eligible_item(section: str, item: dict) -> bool:
     if section not in {"character", "clothing", "motif"} or not item.get("id"):
         return False
-    fields = [item.get(key) or "" for key in ("title", "subtitle", "prompt", "text")]
+    fields = [item.get(key) or "" for key in ("title", "subtitle", "prompt", "text", "natural_text")]
     fields.extend(item.get("categories") or [])
     fields.extend(item.get("traits") or [])
     fields.extend(item.get("tags") or [])
@@ -279,7 +331,19 @@ def _garments(parts: list[str]) -> dict[str, list[str]]:
     return zones
 
 
-def _outfit(item: dict, *, original: bool = False) -> dict:
+def _effective_field(value: str, settings: dict | None, rules: Any) -> str:
+    if not rules or not value:
+        return value
+    effective, used = rules.normalize_text(value, "positive", model_profile=settings["model_profile"],
+                                          protected_lora_words=settings.get("lora_managed_triggers", []))
+    if not used.difference({"natural-whitespace"}):
+        return value
+    if not _suitable(effective) or INTERNAL.search(effective) or "{{" in effective or "}}" in effective:
+        raise WorkflowError("替换后的卡片内容包含内部 ID、占位符或不适用的内容")
+    return effective
+
+
+def _outfit(item: dict, *, original: bool = False, settings: dict | None = None, rules: Any = None) -> dict:
     parts = _parts(item)
     zones = _garments(parts)
     if original:
@@ -287,8 +351,28 @@ def _outfit(item: dict, *, original: bool = False) -> dict:
     else:
         # The full wardrobe is authored content. Zone detection is only a projection for close-ups.
         parts = [part for part in parts if not NON_GARMENT.fullmatch(part) and not COLOR.fullmatch(part)]
-    return {"id": item["id"], "title": "角色原装" if original else item["title"], "source_text": item.get("prompt", ""),
-            "text": _join(parts), "zones": zones, "original": original}
+    source = item.get("prompt", "")
+    text = _join(parts)
+    if not original:
+        natural = item.get("natural_text", "")
+        effective = _effective_field(natural or source, settings, rules)
+        if natural or effective != source:
+            text = effective
+        elif rules:
+            text = _join([_effective_field(part, settings, rules) for part in parts])
+        if settings or natural:
+            zones = _project_clothing(text)
+    return {"id": item["id"], "title": "角色原装" if original else item["title"], "source_text": source,
+            **({"natural_text": natural} if not original and natural else {}),
+            "text": text, "zones": zones, "original": original}
+
+
+def _confirmed_triggers(item: dict) -> list[str]:
+    if item.get("character_no_trigger"):
+        return []
+    if item.get("character_status") == "ready" and item.get("character_parts"):
+        return [part["text"] for part in item["character_parts"] if part["role"] == "trigger"]
+    return split_prompt(item.get("trigger")) if item.get("builtin") else []
 
 
 def _character(item: dict) -> dict:
@@ -317,7 +401,11 @@ def _character(item: dict) -> dict:
     features = list(dict.fromkeys([*canonical.values(), *kept]))
     identity = name + (" from " + work if work and work.casefold() != name.casefold() else "")
     text = identity + (", with " + _join(features[:10]) if features else "")
+    appearance, signatures = _description_fields(features)
+    confirmed = _confirmed_triggers(item)
     return {"id": item["id"], "title": item.get("title_zh") or item["title"], "name": name, "text": text,
+            "confirmed_triggers": confirmed, "effective_triggers": list(confirmed), "appearance": appearance,
+            "signature_accessories": signatures,
             "source_text": item.get("prompt", ""), "original_outfit": _outfit(item, original=True)}
 
 
@@ -354,9 +442,29 @@ def _merge_trait_color(features: list[str], kind: str, color: str) -> list[str]:
     return kept
 
 
-def _pool_person(item: dict) -> dict:
+def _pool_person(item: dict, settings: dict | None = None, rules: Any = None) -> dict:
     person = _character(item)
     identity = person["text"].partition(", with ")[0]
+    name = person["name"]
+    confirmed = person["confirmed_triggers"]
+    effective_triggers = []
+    for trigger in confirmed:
+        plain = _words(trigger)
+        effective = _effective_field(trigger, settings, rules)
+        if effective == trigger and plain != trigger:
+            effective = _effective_field(plain, settings, rules)
+        effective_triggers.append(effective)
+    if (confirmed and _words(confirmed[0]).casefold() == name.casefold()
+            and effective_triggers[0] not in {confirmed[0], _words(confirmed[0])}):
+        new_name = effective_triggers[0]
+    else:
+        new_name = _effective_field(name, settings, rules)
+        if effective_triggers and _words(confirmed[0]).casefold() == name.casefold():
+            effective_triggers[0] = new_name
+    work = identity[len(name):].removeprefix(" from ")
+    work = _effective_field(work, settings, rules)
+    identity = new_name + (" from " + work if work else "")
+    person["name"] = new_name
     triggers = []
     features = []
     garments = []
@@ -365,24 +473,85 @@ def _pool_person(item: dict) -> dict:
         # Explicitly confirmed triggers can themselves contain a garment name.
         # Only the feature portions of the card are eligible for garment removal.
         triggers = [_words(part["text"]) for part in parts if part["role"] == "trigger"]
-        triggers = [t for t in triggers if t and t.casefold() != person["name"].casefold()]
         raw = [_words(part["text"]) for part in parts if part["role"] == "feature"]
     else:
+        if not item.get("character_no_trigger"):
+            triggers = [_words(part) for part in split_prompt(item.get("trigger"))]
         raw = _parts(item)
+    trigger_keys = {trigger.casefold() for trigger in triggers}
+    confirmed_lookup = {_words(raw).casefold(): effective for raw, effective in zip(confirmed, effective_triggers)}
+    triggers = [confirmed_lookup[trigger.casefold()] if trigger.casefold() in confirmed_lookup
+                else _effective_field(trigger, settings, rules) for trigger in triggers
+                if trigger and trigger.casefold() != name.casefold()]
+    uncertain_zones = []
     for part in raw:
-        if not part or part.casefold() == person["name"].casefold() or re.fullmatch(r"\d+(?:girls?|boys?|others?)|solo", part, re.I):
+        if (not part or part.casefold() == name.casefold() or part.casefold() in trigger_keys
+                or re.fullmatch(r"\d+(?:girls?|boys?|others?)|solo", part, re.I)):
             continue
-        keep, removed = _owned_clothes(part, person["name"])
-        garments.extend(removed)
+        keep, removed = _owned_clothes(part, name)
+        garments.extend(_effective_field(piece, settings, rules) for piece in removed)
         if keep:
             features.append(keep)
+            if not IDENTITY_ACCESSORY.search(keep):
+                uncertain_zones.extend(_clothing_zones(keep))
     for key, field in (("hair", "hair"), ("eyes", "eye")):
         features = _merge_trait_color(features, key, _words(item.get(field)))
-    person["text"] = ", ".join(dict.fromkeys([identity, *triggers, *features]))
+    features = [_effective_field(part, settings, rules) for part in features]
+    appearance, signatures = _description_fields(features)
+    natural = item.get("natural_text", "")
+    if natural:
+        body = _fixed_person(_effective_field(natural, settings, rules))
+        description = body["text"]
+        # Other people, quotations and objects may legitimately mention the old
+        # name. Only synchronize the adapter's identifiable subject with the card.
+        old_anchor = _subject_anchor(description, name)
+        if new_name != name and old_anchor:
+            start, end = old_anchor
+            description = description[:start] + new_name + description[end:]
+        mentioned = _subject_anchor(description, new_name)
+        appearance, adapted_signatures = _description_fields(OUTFIT_BREAK.split(description), new_name)
+        signatures = list(dict.fromkeys([*signatures, *adapted_signatures]))
+        if not mentioned:
+            description = identity + ". " + description
+        elif work and work.casefold() not in description.casefold():
+            end = mentioned[1]
+            description = description[:end] + " from " + work + description[end:]
+        additional = [part for part in dict.fromkeys([*triggers, *signatures])
+                      if part.casefold() not in description.casefold()]
+        if additional:
+            end = " " if description.endswith((".", "!", "?", "。", "！", "？")) else ". "
+            description += end + "Identifying details include " + _join(additional) + "."
+        person["text"] = description
+        person["natural_text"] = natural
+        uncertain_zones = body["uncertain_wardrobe_zones"]
+        if body["original_outfit"]["text"]:
+            garments = [body["original_outfit"]["text"]]
+    else:
+        person["text"] = ", ".join(dict.fromkeys([identity, *triggers, *features]))
     original = _join(list(dict.fromkeys(garments)))
     person["original_outfit"].update(text=original, zones=_project_clothing(original))
+    person.update(appearance=appearance, signature_accessories=signatures, effective_triggers=effective_triggers,
+                  uncertain_wardrobe_zones=list(dict.fromkeys(uncertain_zones)))
     person["source"] = "pool"
     return person
+
+
+def materialize_card(section: str, item: dict, settings: dict, rules: Any = None) -> dict:
+    """Compile one shared or fixed source before filtering by its effective clothing."""
+    if item.get("source") == "fixed":
+        raw = item["source_text"]
+        effective = _effective_field(raw, settings, rules)
+        if section == "character" and effective != raw:
+            card = {**_fixed_person(effective), "effective_text": effective, "source_text": raw}
+        elif section == "clothing" and effective != raw:
+            card = {**item, "effective_text": effective, "text": effective, "zones": _project_clothing(effective)}
+        else:
+            card = dict(item)
+    elif section == "character":
+        card = _pool_person(item, settings, rules)
+    else:
+        card = _outfit(item, settings=settings, rules=rules)
+    return card
 
 
 def _axis_records(section: str, settings: dict, catalog: Any, motifs: Any) -> list[dict]:
@@ -421,6 +590,17 @@ def previous_ids(selection: Any) -> dict[str, str]:
             if isinstance(record, dict) and isinstance(record.get("id"), str) and not record.get("original")}
 
 
+def previous_combination(selection: Any) -> str | None:
+    recipe = _recipe(selection)
+    actors = recipe.get("actors")
+    if not isinstance(actors, list) or not isinstance(recipe.get("motif"), dict):
+        return None
+    if any(not isinstance(actor, dict) or not all(isinstance(actor.get(key), dict) for key in ("character", "outfit"))
+           for actor in actors):
+        return None
+    return combos.combination_signature(recipe)
+
+
 def _fixed_lines(cast: dict, section: str) -> list[str]:
     lines = [line.strip() for line in cast[section + "_fixed"].splitlines() if line.strip()]
     if not lines:
@@ -431,34 +611,175 @@ def _fixed_lines(cast: dict, section: str) -> list[str]:
     return lines
 
 
-def _usable_motifs(items: list[dict], cast: dict) -> list[dict]:
-    if cast["character_mode"] == "off":
-        items = [item for item in items if re.search(r"[^\W_]", SLOT.sub("", item.get("effective_text", item["text"])))]
-        if not items:
-            raise WorkflowError("人物关闭后，母题展开没有可生成的正文，请填写场景或更换母题")
-    return items
+def _card_modes(cast: dict) -> dict:
+    if cast.get("version") == 2:
+        return cast
+    return {**cast, "character_mode": "pool", "motif_mode": "pool",
+            "clothing_mode": "pool" if cast["outfit_mode"] == "pool" else "off",
+            "strip_character_clothing": True}
 
 
-def _prepare_cards(settings: dict, catalog: Any, motifs: Any) -> dict[str, list]:
-    cast = settings["krea_cast"]
+class CardSources(dict):
+    """One immutable input catalog per queued batch, including its zone coverage index."""
+
+    def __init__(self):
+        super().__init__()
+        self.report = {"eligible": 0, "total": 0, "reasons": {}, "error": ""}
+        self.plans = {}
+        self.masks = {}
+        self.projected = {}
+        self.motifs = []
+        self.cache_key = ""
+        self.rules = None
+
+
+def _project(axis, item, settings, rules):
+    if settings["krea_cast"].get("version") == 2 or item.get("natural_text"):
+        return materialize_card(axis, item, settings, rules)
+    if axis == "clothing":
+        return _outfit(item, settings=settings, rules=rules)
+    return _legacy_person(item, settings, rules)
+
+
+def _zone_plans(sources, settings, cast, count, requirements, rules):
+    if not requirements:
+        return {}
+    fixed = 0
+    mask_types = {"character": set(), "clothing": set()}
+    for axis in mask_types:
+        if axis == "character" and cast["clothing_mode"] != "off" and cast["strip_character_clothing"]:
+            continue
+        if axis not in sources:
+            continue
+        projections, masks = {}, {}
+        for item in sources[axis]:
+            key = combos.item_identity(item)
+            card = _project(axis, item, settings, rules)
+            mask = combos.outfit_mask(card["original_outfit"] if axis == "character" else card)
+            projections[key] = card
+            masks[key] = mask
+            if cast[axis + "_mode"] == "fixed":
+                fixed |= mask
+            else:
+                mask_types[axis].add(mask)
+        sources.projected[axis] = projections
+        sources.masks[axis] = masks
+    return {need: combos.coverage_plan(need, fixed, mask_types["character"], mask_types["clothing"], count)
+            for need in requirements}
+
+
+def _active_body(item, enabled):
+    original = item.get("text", "")
+    if not enabled:
+        return "text", original
+    if "composition_text" in item:
+        return "composition_text", item["composition_text"]
+    return "composition_text", original if SLOT.search(original) else ""
+
+
+def _filter_motifs(sources, settings, rules):
+    cast = _card_modes(settings["krea_cast"])
+    enabled = cast["character_mode"] != "off"
+    count = (len(sources.get("character", [])) if cast["character_mode"] == "fixed" else cast["people_count"])
+    orientation = _aspect(settings).split()[0]
+    candidates = []
+    reasons = Counter()
+    for item in sources.motifs:
+        body_field, body = _active_body(item, enabled)
+        if not body.strip():
+            reasons["缺少组合正文" if enabled else "缺少原始正文"] += 1
+            continue
+        if item.get("aspects") and orientation not in item["aspects"]:
+            reasons["画幅不符"] += 1
+            continue
+        if enabled and ((item.get("people_min") or 0) > count or
+                        (item.get("people_max") is not None and item["people_max"] < count)):
+            reasons["人数不符"] += 1
+            continue
+        effective = body
+        if rules:
+            effective, _ = rules.normalize_text(body, "positive", model_profile=settings["model_profile"],
+                                                protected_lora_words=settings.get("lora_managed_triggers", []))
+        try:
+            validate_template(effective)
+        except WorkflowError as error:
+            reasons[str(error)] += 1
+            continue
+        if not enabled and not re.search(r"[^\W_]", SLOT.sub("", effective)):
+            reasons["人物关闭后，母题展开没有可生成的正文"] += 1
+            continue
+        version = item.get("composition_version", 2 if "composition_text" in item else 1)
+        candidate = {**item, "body_field": body_field, "composition_version": version, "effective_text": effective}
+        if enabled:
+            candidate["composition_text"] = body
+        candidates.append(candidate)
+    sources.projected.clear()
+    sources.masks.clear()
+    requirements = {combos.zone_mask(item["required_zones"]) for item in candidates if enabled and item.get("required_zones")}
+    sources.plans = _zone_plans(sources, settings, cast, count, requirements, rules)
+    available_zones = 0
+    for masks in sources.masks.values():
+        for mask in masks.values():
+            available_zones |= mask
+    usable = []
+    for item in candidates:
+        need = combos.zone_mask(item.get("required_zones", ())) if enabled else 0
+        if need and sources.plans[need] is None:
+            missing = [ZONE_LABELS[zone] for zone in item["required_zones"] if not available_zones & combos.ZONE_BITS[zone]]
+            if missing:
+                reasons["服装部位不足（缺少" + "、".join(missing) + "）"] += 1
+            else:
+                zones = "、".join(ZONE_LABELS[zone] for zone in item["required_zones"])
+                reasons[f"当前 {count} 人的穿搭无法同时提供{zones}"] += 1
+        else:
+            usable.append(item)
+    report = sources.report
+    report.update(total=len(sources.motifs), eligible=len(usable), reasons=dict(reasons), error="")
+    if not usable and cast["motif_mode"] != "off":
+        detail = "；".join(f"{reason} {n} 项" for reason, n in reasons.items())
+        report["error"] = "没有兼容的母题候选：" + (detail or "请调整勾选或排除项")
+        raise WorkflowError(report["error"])
+    if cast["motif_mode"] != "off":
+        sources["motif"] = usable
+    sources.rules = rules
+    context = []
+    for axis in LABELS:
+        if axis in sources:
+            candidates = sorted((combos.item_identity(item), item.get("weight", 1)) for item in sources[axis])
+            context.append([axis, cast[axis + "_mode"], candidates])
+    strip = enabled and cast["clothing_mode"] != "off" and cast["strip_character_clothing"]
+    sources.cache_key = "krea_cast.combination|" + combos.digest([context, count if enabled else 0, strip])
+
+
+def _prepare_cards(settings: dict, catalog: Any, motifs: Any, sources: CardSources, rules=None) -> CardSources:
+    cast = _card_modes(settings["krea_cast"])
     people_mode = cast["character_mode"]
-    sources = {}
     if people_mode == "off" and cast["motif_mode"] == "off":
         raise WorkflowError("请开启人物或母题，当前所有有效池均已关闭")
     count = cast["people_count"]
-    for axis in LABELS:
+    # Count the user's selected motifs even when the cast or wardrobe makes the whole selection infeasible.
+    for axis in ("motif", "character", "clothing"):
         mode = cast[axis + "_mode"]
         if mode == "off" or (axis == "clothing" and people_mode == "off"):
             continue
         if mode == "pool":
             records = _axis_records(axis, settings, catalog, motifs)
+            if axis == "motif":
+                sources.report["total"] = len(records)
             if axis == "character" and len(records) < count:
                 raise WorkflowError(f"人物池需要 {count} 位，当前可用 {len(records)} 位")
             if not records:
                 raise _no_candidate(axis)
         elif axis == "motif":
-            validate_template(cast["motif_fixed"])
-            records = [{"title": "固定母题", "text": cast["motif_fixed"]}]
+            sources.report["total"] = 1
+            fixed = {"title": "固定母题", "text": cast["motif_fixed"]}
+            if "motif_composition_fixed" in cast:
+                fixed.update(composition_text=cast["motif_composition_fixed"],
+                             composition_version=cast.get("motif_composition_version", 2))
+            _, active = _active_body(fixed, people_mode != "off")
+            if active.strip():
+                validate_template(active)
+            records = [fixed]
         else:
             lines = _fixed_lines(cast, axis)
             if axis == "character":
@@ -469,29 +790,30 @@ def _prepare_cards(settings: dict, catalog: Any, motifs: Any) -> dict[str, list]
                     raise WorkflowError(f"固定服装需要 1 行或 {count} 行，当前有 {len(lines)} 行")
                 records = [{"title": line, "text": line, "source_text": line, "zones": _project_clothing(line),
                             "original": False, "source": "fixed"} for line in lines]
-        sources[axis] = _usable_motifs(records, cast) if axis == "motif" else records
+        sources[axis] = records
+    sources.motifs = sources.get("motif", [])
+    _filter_motifs(sources, settings, rules)
     return sources
 
 
-def prepare_sources(settings: dict, catalog: Any, motifs: Any, regeneration: dict | None = None) -> dict[str, list] | None:
+def prepare_sources(settings: dict, catalog: Any, motifs: Any, regeneration: dict | None = None, *, rules=None) -> CardSources | None:
     mode = (regeneration or {}).get("mode")
     cast = settings.get("krea_cast") or {}
     if not cast.get("enabled") or mode in {"replay", "prompt_variant"}:
         return None
     if mode == "content_redraw":
         raise WorkflowError("Krea 随机台不支持单项重抽")
-    if cast.get("version") == 2:
-        return _prepare_cards(settings, catalog, motifs)
-    sections = ["character", "motif"]
-    if cast["outfit_mode"] == "pool":
-        sections.append("clothing")
-    sources = {key: _axis_records(key, settings, catalog, motifs) for key in sections}
-    for key, records in sources.items():
-        if not records:
-            raise _no_candidate(key)
-    if len(sources["character"]) < cast["people_count"]:
-        raise WorkflowError(f"人物池只有 {len(sources['character'])} 位可用人物，无法抽取 {cast['people_count']} 位不同人物")
-    return sources
+    return _prepare_cards(settings, catalog, motifs, CardSources(), rules)
+
+
+def compatibility_report(settings: dict, catalog: Any, motifs: Any, *, rules=None) -> dict:
+    sources = CardSources()
+    if settings.get("krea_cast", {}).get("enabled"):
+        try:
+            _prepare_cards(settings, catalog, motifs, sources, rules)
+        except WorkflowError as error:
+            sources.report["error"] = str(error)
+    return sources.report
 
 
 def validate_sources(settings: dict, catalog: Any, motifs: Any, regeneration: dict | None = None) -> None:
@@ -499,34 +821,21 @@ def validate_sources(settings: dict, catalog: Any, motifs: Any, regeneration: di
 
 
 def apply_motif_rules(sources: dict[str, list] | None, settings: dict, rules: Any) -> None:
-    """Freeze the effective template separately from the user's original authored prose."""
-    if rules is None or not sources or "motif" not in sources:
-        return
-    protected = settings.get("lora_managed_triggers", [])
-    normalized = []
-    for item in sources["motif"]:
-        effective, _ = rules.normalize_text(item["text"], "positive", model_profile=settings.get("model_profile", "krea2"),
-                                            protected_lora_words=protected)
-        validate_template(effective)
-        normalized.append({**item, "effective_text": effective})
-    cast = settings["krea_cast"]
-    sources["motif"] = _usable_motifs(normalized, cast) if cast.get("version") == 2 else normalized
+    if sources is not None and rules is not sources.rules:
+        _filter_motifs(sources, settings, rules)
 
 
-def _draw(section: str, records: list[dict], count: int, session: DrawSession) -> tuple[list[dict], dict]:
+def _draw(section: str, records: list[dict], count: int, session: DrawSession, offset: int = 0) -> tuple[list[dict], dict]:
     scope = "krea_cast." + section
     weights = {item["id"]: item["weight"] for item in records if item.get("weight", 1) != 1}
+    if offset:
+        session.prefer_offset(scope, [item["id"] for item in records], weights, offset)
     result = []
     while len(result) < count:
         # When clothes are shared, exhaust the available wardrobe before repeating an outfit.
         result.extend(session.take(records, min(len(records), count - len(result)),
                                    key=lambda item: item["id"], weights=weights, scope=scope))
     return result, {**(session.last_draw(scope) or {"mode": "bag"}), "session_seed": session.session_seed}
-
-
-def _motif(item: dict) -> dict:
-    return {"id": item["id"], "title": item["title"], "text": validate_template(item["text"]),
-            "effective_text": item.get("effective_text", item["text"]), "weight": item.get("weight", 1)}
 
 
 def _aspect(settings: dict) -> str:
@@ -586,42 +895,54 @@ def _assemble(recipe: dict, settings: dict) -> dict:
         anchors = [f"The {ORDINALS[i]} person" if i < len(ORDINALS) else f"Person {i + 1}" for i in range(count)]
     clothing_slots = {name for name in slots if name.startswith("outfit")}
     cards = recipe.get("version") == 2
+    modern = (recipe["motif"].get("body_field") == "composition_text"
+              and recipe["motif"].get("composition_version") == 2)
     keep_original = cards and (recipe["clothing_mode"] == "off" or not recipe["strip_character_clothing"])
     characters = []
     embedded_original = []
     for index, actor in enumerate(actors):
         person = actor["character"]
-        use_raw = keep_original and not clothing_slots and (person.get("source") == "fixed" or "effective_text" in person)
+        use_raw = not modern and keep_original and not clothing_slots and (
+            person.get("source") == "fixed" or "effective_text" in person)
         identity = person.get("effective_text", person["source_text"]) if use_raw else person["text"]
-        if cards:
+        if cards or modern:
             actor["written"] = {"character": identity, "clothing": {}}
         separator = " — " if person.get("source") == "fixed" else " is "
         characters.append(anchors[index] + separator + identity)
         embedded_original.append(use_raw)
+        if cards and person.get("uncertain_wardrobe_zones"):
+            zones = "、".join(ZONE_LABELS[zone] for zone in person["uncertain_wardrobe_zones"])
+            warnings.append(f"第 {index + 1} 位人物的衣物归属不明确（{zones}），已保留原文")
+        chosen = actor["outfit"]
+        if cards and chosen.get("text") and not chosen.get("original") and not chosen.get("zones"):
+            warnings.append(f"第 {index + 1} 位人物的服装无法可靠识别部位，整套使用时保留完整描述")
 
     def garment_text(entry: dict, zone: str) -> str:
         if zone == "full":
             return entry["text"]
         zones = entry["zones"]
         parts = list(zones.get(zone, []))
-        if zone in {"upper", "lower"}:
+        include_dress = not modern or ("outfit:dress" not in slots and
+                                       not (zone == "lower" and "outfit:upper" in slots))
+        if zone in {"upper", "lower"} and include_dress:
             parts.extend(zones.get("dress", []))
-        return _join(parts)
+        return _join(list(dict.fromkeys(parts)))
 
     def outfit(index: int, zone: str = "full") -> str:
         actor = actors[index]
         entry = actor["outfit"]
         phrase = garment_text(entry, zone)
-        if not phrase and (not cards or zone != "full"):
-            warning = f"第 {index + 1} 位人物没有可写的服装部位（{zone}），已略过"
-            if warning not in warnings:
-                warnings.append(warning)
         if embedded_original[index] and entry.get("original"):
             phrase = ""
         elif keep_original and not embedded_original[index] and not entry.get("original"):
             original = garment_text(actor["character"]["original_outfit"], zone)
             phrase = _join(list(dict.fromkeys(filter(None, (original, phrase)))))
-        if cards:
+        if not phrase and (not cards or zone != "full"):
+            label = ZONE_LABELS.get(zone, zone) if modern else zone
+            warning = f"第 {index + 1} 位人物没有可写的服装部位（{label}），已略过"
+            if warning not in warnings:
+                warnings.append(warning)
+        if cards or modern:
             actor["written"]["clothing"][zone] = phrase
         return phrase
 
@@ -632,7 +953,7 @@ def _assemble(recipe: dict, settings: dict) -> dict:
         return description + (", wearing " + clothing if clothing else "") + "."
 
     def render(token: str) -> str:
-        if token == "cast" or (token == "character" and not clothing_slots):
+        if token == "cast" or (not modern and token == "character" and not clothing_slots):
             return "\n".join(dressed_character(i, outfit(i)) for i in range(count))
         if token == "character":
             return "\n".join(dressed_character(index, "") for index in range(count))
@@ -642,7 +963,7 @@ def _assemble(recipe: dict, settings: dict) -> dict:
             return _aspect(settings)
         zone = token.partition(":")[2] or "full"
         clothes = [outfit(i, zone) for i in range(count)]
-        if "character" not in slots and not clothing_slots.intersection(fragments):
+        if not modern and "character" not in slots and not clothing_slots.intersection(fragments):
             return "\n".join(dressed_character(i, clothes[i]) for i in range(count))
         return "\n".join(f"{anchors[i]} wears {phrase}." for i, phrase in enumerate(clothes) if phrase)
 
@@ -662,6 +983,14 @@ def _assemble(recipe: dict, settings: dict) -> dict:
         output = fragments["cast"] + "\n\n" + output
         if text:
             warnings.append("母题没有人物或服装槽位，已将人物搭配写在正文前面")
+    elif modern and "cast" not in slots:
+        if "character" not in slots:
+            fragments["character"] = render("character")
+            output = fragments["character"] + "\n\n" + output
+        elif not clothing_slots:
+            fragments["outfit"] = render("outfit")
+            if fragments["outfit"]:
+                output = output.rstrip() + "\n\n" + fragments["outfit"]
     extra = recipe["extra_prompt"]
     if extra:
         output += "\n" + extra
@@ -674,87 +1003,138 @@ def _assemble(recipe: dict, settings: dict) -> dict:
     return {"composer_prompt": output, "full_prompt": output, "selected": {"krea_cast": [recipe]}}
 
 
-def _card_recipe(cast: dict, sources: dict[str, list], session: DrawSession, settings: dict) -> dict:
+def _guided_draw(axis, sources, count, masks, session, offset):
+    """Use a preflight witness only when the normal bag proposal misses a required zone."""
+    records = sources[axis]
+    # A whole round already covers every witness. Keep that bag intact when clothes are shared.
+    if count >= len(records):
+        return _draw(axis, records, count, session, offset)
+    drawn = []
+    seen = set()
+    for mask in masks:
+        eligible = [row for row in records if row["id"] not in seen and
+                    sources.masks[axis][combos.item_identity(row)] == mask]
+        chosen, meta = _draw(f"{axis}.zones.{mask}", eligible, 1, session, offset)
+        drawn.extend(chosen)
+        seen.add(chosen[0]["id"])
+    if len(drawn) < count:
+        remaining = [row for row in records if row["id"] not in seen]
+        fill, meta = _draw(axis, remaining, count - len(drawn), session, offset)
+        drawn.extend(fill)
+    return drawn, meta
+
+
+def _card_recipe(cast, sources, session, settings, offsets):
     draws = {}
-
-    def pick(section: str, count: int) -> list[dict]:
-        records = sources.get(section, [])
-        if records and cast[section + "_mode"] == "pool":
-            records, draws[section] = _draw(section, records, count, session)
-        return records
-
-    people = pick("character", cast["people_count"])
-    if cast["character_mode"] == "pool":
-        people = [_pool_person(item) for item in people]
-    outfits = pick("clothing", len(people))
-    if cast["clothing_mode"] == "pool":
-        outfits = [_outfit(item) for item in outfits]
-        for item in outfits:
-            item["zones"] = _project_clothing(item["text"])
-    actors = []
-    for i, person in enumerate(people):
-        outfit = outfits[i % len(outfits)] if outfits else person["original_outfit"]
-        actors.append({"character": copy.deepcopy(person), "outfit": copy.deepcopy(outfit)})
-    motifs = pick("motif", 1)
     motif = {"title": "关闭", "text": ""}
-    if motifs:
+    if cast["motif_mode"] != "off":
+        motifs = sources["motif"]
+        if cast["motif_mode"] == "pool":
+            motifs, draws["motif"] = _draw("motif", motifs, 1, session, offsets.get("motif", 0))
         item = motifs[0]
-        motif = {key: item[key] for key in ("id", "title", "text", "effective_text") if key in item}
+        motif = {key: value for key, value in item.items() if key in {
+            "id", "title", "text", "composition_text", "composition_version", "effective_text", "body_field",
+            "people_min", "people_max", "required_zones", "aspects"}}
         motif["weight"] = item.get("weight", 1)
-    return {"version": 2, "people_count": len(people), "actors": actors, "motif": motif, "draw": draws,
-            "character_mode": cast["character_mode"], "clothing_mode": cast["clothing_mode"],
-            "motif_source_mode": cast["motif_mode"], "strip_character_clothing": cast["strip_character_clothing"],
-            "extra_prompt": str(settings.get("extra_prompt") or "").strip()}
 
+    need = combos.zone_mask(motif.get("required_zones", [])) if cast["character_mode"] != "off" else 0
 
-def _apply_actor_rules(actors: list[dict], settings: dict, rules: Any) -> None:
-    for actor in actors:
-        for axis in ("character", "outfit"):
-            entry = actor[axis]
-            raw = entry["source_text"]
-            if entry.get("original") or not raw:
-                continue
-            effective, used = rules.normalize_text(raw, "positive", model_profile=settings["model_profile"],
-                                                   protected_lora_words=settings.get("lora_managed_triggers", []))
-            if effective == raw or not used.difference({"natural-whitespace"}):
-                continue
-            if not _suitable(effective) or INTERNAL.search(effective):
-                raise WorkflowError("替换后的卡片内容包含内部 ID 或不适用的内容")
-            entry["effective_text"] = effective
+    def pick_actors(trial, witnesses=((), ())):
+        cards = {}
+        mask = 0
+        count = cast["people_count"]
+        for index, axis in enumerate(("character", "clothing")):
+            records = sources.get(axis, [])
+            if records and cast[axis + "_mode"] == "pool":
+                offset = offsets.get(axis, 0)
+                if witnesses[index]:
+                    records, draws[axis] = _guided_draw(axis, sources, count, witnesses[index], trial, offset)
+                else:
+                    records, draws[axis] = _draw(axis, records, count, trial, offset)
+            entries = []
+            for item in records:
+                key = combos.item_identity(item)
+                card = sources.projected.get(axis, {}).get(key)
+                entries.append(card if card is not None else _project(axis, item, settings, sources.rules))
+                mask |= sources.masks.get(axis, {}).get(key, 0)
+            cards[axis] = entries
             if axis == "character":
-                person = _fixed_person(effective)
-                entry.update({key: person[key] for key in ("name", "text", "original_outfit")})
-                if actor["outfit"].get("original"):
-                    actor["outfit"] = copy.deepcopy(person["original_outfit"])
-            else:
-                entry.update(text=effective, zones=_project_clothing(effective))
+                count = len(entries)
+        people, outfits = cards["character"], cards["clothing"]
+        return [{"character": copy.deepcopy(person),
+                 "outfit": copy.deepcopy(outfits[i % len(outfits)] if outfits else person["original_outfit"])}
+                for i, person in enumerate(people)], mask
+
+    if need:
+        trial = session.fork()
+        actors, mask = pick_actors(trial)
+        if mask & need == need:
+            session.accept(trial)
+        else:
+            actors, mask = pick_actors(session, sources.plans[need])
+            if mask & need != need:
+                raise WorkflowError("当前搭配无法满足母题所需服装部位")
+    else:
+        actors, _ = pick_actors(session)
+    recipe = {"version": 2 if cast.get("version") == 2 else 1, "people_count": len(actors),
+              "actors": actors, "motif": motif, "draw": draws, "extra_prompt": str(settings.get("extra_prompt") or "").strip()}
+    if recipe["version"] == 2:
+        recipe.update(character_mode=cast["character_mode"], clothing_mode=cast["clothing_mode"],
+                      motif_source_mode=cast["motif_mode"], strip_character_clothing=cast["strip_character_clothing"])
+    else:
+        recipe["outfit_mode"] = cast["outfit_mode"]
+    return recipe
+
+
+def _legacy_person(item: dict, settings: dict, rules: Any) -> dict:
+    person = _character(item)
+    if not rules:
+        return person
+    # Preserve the legacy description's ordering and its known wardrobe.
+    name = person["name"]
+    person["name"] = _effective_field(name, settings, rules)
+    text = _effective_field(person["text"], settings, rules)
+    if name and text.startswith(name) and name != person["name"]:
+        text = person["name"] + text[len(name):]
+    person["text"] = text
+    person["effective_triggers"] = [_effective_field(trigger, settings, rules) for trigger in person["confirmed_triggers"]]
+    original = person["original_outfit"]
+    effective = _effective_field(original["text"], settings, rules)
+    if effective != original["text"]:
+        original.update(text=effective, zones=_project_clothing(effective))
+    return person
 
 
 def resolve(settings: dict, seed: int, sources: dict[str, list], session: DrawSession | None = None,
             regeneration: dict | None = None, *, rules: Any = None) -> dict:
     session = session or DrawSession(session_seed=seed)
-    cast = settings["krea_cast"]
+    cast = _card_modes(settings["krea_cast"])
     if (regeneration or {}).get("mode") == "content_redraw":
         raise WorkflowError("Krea 随机台不支持单项重抽")
-    if cast.get("version") == 2:
-        recipe = _card_recipe(cast, sources, session, settings)
-    else:
-        count = cast["people_count"]
-        people, character_draw = _draw("character", sources["character"], count, session)
-        motifs, motif_draw = _draw("motif", sources["motif"], 1, session)
-        draw = {"character": character_draw, "motif": motif_draw}
-        outfits = []
-        if cast["outfit_mode"] == "pool":
-            items, draw["clothing"] = _draw("clothing", sources["clothing"], count, session)
-            outfits = [_outfit(item) for item in items]
-        actors = []
-        for i, item in enumerate(people):
-            person = _character(item)
-            actors.append({"character": person, "outfit": outfits[i] if outfits else copy.deepcopy(person["original_outfit"])})
-        recipe = {"version": 1, "people_count": count, "outfit_mode": cast["outfit_mode"],
-                  "actors": actors, "motif": _motif(motifs[0]), "draw": draw,
-                  "extra_prompt": str(settings.get("extra_prompt") or "").strip()}
-    if rules:
-        _apply_actor_rules(recipe["actors"], settings, rules)
-    recipe["prompt_seed"] = seed
-    return _assemble(recipe, settings)
+    if rules is not None and rules is not sources.rules:
+        apply_motif_rules(sources, settings, rules)
+    recent = session.recent_combinations(sources.cache_key, combos.COMBINATION_WINDOW)
+    movable = [axis for axis in LABELS if cast[axis + "_mode"] == "pool" and len(sources.get(axis, ())) > 1]
+    retry = bool(recent and movable)
+    best, best_age = None, -1
+    for attempt in range(combos.MAX_ATTEMPTS if retry else 1):
+        trial = session.fork() if retry else session
+        offsets = {}
+        if attempt:
+            axis = movable[(attempt - 1) % len(movable)]
+            offsets[axis] = 1 + (attempt - 1) // len(movable)
+        recipe = _card_recipe(cast, sources, trial, settings, offsets)
+        signature = combos.combination_signature(recipe)
+        age = next((index for index, item in enumerate(reversed(recent)) if item == signature), len(recent))
+        if age > best_age:
+            best, best_age = (trial, recipe, signature), age
+        if age == len(recent):
+            break
+    accepted, recipe, signature = best
+    recipe.update(prompt_seed=seed, combination_signature=signature)
+    resolved = _assemble(recipe, settings)
+    if accepted is not session:
+        session.accept(accepted)
+    if recipe["draw"]:
+        session.record_combination(sources.cache_key, signature, combos.COMBINATION_WINDOW)
+    return resolved

@@ -115,6 +115,12 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(motif).to_have_value(body)
         await self.mode("character", "fixed")
         await self.expect(people).to_have_value("Mara, silver hair\nOwen, wavy blond hair")
+        await self.expect(motif).to_have_value("")
+        await motif.fill("{{cast}} beside an open window.")
+        await self.mode("character", "off")
+        await self.expect(motif).to_have_value(body)
+        await self.mode("character", "fixed")
+        await self.expect(motif).to_have_value("{{cast}} beside an open window.")
         await self.expect(clothes).to_have_value("blue coat\nred jacket")
         await self.expect(strip).not_to_be_checked()
         await self.mode("motif", "off")
@@ -180,7 +186,8 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
             await self.expect(self.page.locator("#startButton")).to_be_enabled()
             payload = posts[-1]
             self.assertEqual(payload["extra_prompt"], prose)
-            self.assertEqual(payload["krea_cast"]["motif_fixed"], motif)
+            self.assertEqual(payload["krea_cast"]["motif_composition_fixed"], motif)
+            self.assertEqual(payload["krea_cast"]["motif_fixed"], "")
             settings = validate_settings({k: v for k, v in payload.items() if k not in {"seeds", "resource_replacements"}})
             sources = krea_cast.prepare_sources(settings, None, None)
             compiled = krea_cast.resolve(settings, 1, sources)["full_prompt"]

@@ -341,6 +341,7 @@ class PromptCatalog:
         self._items: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
         self._by_id: dict[str, dict[str, Any]] = {}
         self._official: dict[str, Any] = {}
+        self._natural_overrides: dict[str, str] = {}
         self._character_tagger_paths = list(character_tagger_paths) if character_tagger_paths is not None else None
         self._character_classifier: CharacterClassifier | None = None
         self.reload()
@@ -380,6 +381,19 @@ class PromptCatalog:
             entries = [self._to_entry(section, item) for item in source]
             self._items[section] = [item for item in entries if item]
             self._by_id.update({item["id"]: item for item in self._items[section]})
+        self.apply_natural_overrides(self._natural_overrides)
+
+    def apply_natural_overrides(self, values: dict[str, str]) -> None:
+        """Replace catalog records so a queued batch keeps its original sources."""
+        for key in ("character", "clothing"):
+            updated = []
+            for item in self._items[key]:
+                if item.get("builtin") and item.get("natural_text", "") != values.get(item["id"], ""):
+                    item = {**item, "natural_text": values.get(item["id"], "")}
+                    self._by_id[item["id"]] = item
+                updated.append(item)
+            self._items[key] = updated
+        self._natural_overrides = values
 
     def _to_entry(self, section: str, item: dict[str, Any]) -> dict[str, Any] | None:
         name = str(item.get("name_zh") or item.get("name") or "").strip()
@@ -479,6 +493,8 @@ class PromptCatalog:
             "builtin": False,
             "group_ids": list(item.get("groupIds") or []),
         }
+        if section in {"character", "clothing"} and item.get("natural_text"):
+            entry["natural_text"] = item["natural_text"]
         if section == "pose":
             entry["conflict_slots"] = pose_conflict_slots(entry)
         elif section == "character":
@@ -799,6 +815,8 @@ class PromptCatalog:
         result = {key: item.get(key) for key in keys}
         result["tags"] = item.get("tags") or []
         result["trigger"] = item.get("trigger") or []
+        if item.get("section") in {"character", "clothing"}:
+            result["natural_text"] = item.get("natural_text", "")
         for key in ("character_parts", "character_no_trigger", "character_status"):
             if key in item:
                 result[key] = copy.deepcopy(item[key])
@@ -812,6 +830,13 @@ class PromptCatalog:
         """Read-only candidate references. Catalog reloads replace the source records."""
         self._check_section(section)
         return self._selection_candidates(section, pool)
+
+    def snapshot_for_selection(self) -> "PromptCatalog":
+        """Share immutable entries while isolating queries from live catalog index updates."""
+        snapshot = copy.copy(self)
+        snapshot._by_id = self._by_id.copy()
+        snapshot._items = self._items.copy()
+        return snapshot
 
     @staticmethod
     def _check_section(section: str) -> None:

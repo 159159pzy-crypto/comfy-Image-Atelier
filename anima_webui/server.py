@@ -29,6 +29,7 @@ from .imported_images import ImportedImageService
 from .catalog import CatalogError, CharacterReviewRequired, PromptCatalog, SECTIONS, resolve_history_selection
 from .persistence import StorageReadOnlyError
 from .custom_prompts import CustomPromptStore
+from .catalog_natural_text import CatalogNaturalTextStore
 from .favorites import FavoriteSavePendingError, FavoritesService, FavoritesExtensionStore, favorite_key
 from .pool_lifecycle import PoolLifecycleError, PoolLifecycleService
 from .input_images import InputImageStore, MAX_IMAGE_BYTES
@@ -384,6 +385,7 @@ def create_app(
     history = HistoryStore(history_path or storage / "history.sqlite3")
     thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history)
     catalog = PromptCatalog(root, anima_tools_dir)
+    natural_texts = CatalogNaturalTextStore(storage / "catalog_natural_text.json", catalog)
     custom_prompts = CustomPromptStore(
         custom_prompts_path or storage / "custom_prompts.json", catalog,
         migration_journal_path=storage / "favorites-lifecycle-anima.json",
@@ -430,6 +432,7 @@ def create_app(
         *catalog.load_warnings,
         *history.load_warnings,
         *custom_prompts.load_warnings,
+        *natural_texts.load_warnings,
         *style_presets.load_warnings,
         *lora_trigger_overrides.load_warnings,
         *lora_library_store.load_warnings,
@@ -510,7 +513,7 @@ def create_app(
                 },
                 "storage_status": {
                     store.store_name: {**store.storage_status(), "path": str(store.path)}
-                    for store in (history, custom_prompts, style_presets, lora_trigger_overrides, lora_library_store, prompt_rules, krea_motifs, favorite_extensions, resource_usages)
+                    for store in (history, custom_prompts, natural_texts, style_presets, lora_trigger_overrides, lora_library_store, prompt_rules, krea_motifs, favorite_extensions, resource_usages)
                 },
                 "warnings": startup_warnings,
             }
@@ -596,6 +599,14 @@ def create_app(
 
     async def pool_query(request: web.Request) -> web.Response:
         return await _pool_query_response(request)
+
+    async def cast_compatibility(request: web.Request) -> web.Response:
+        settings = validate_settings(await _json_body(request))
+        report = await asyncio.to_thread(
+            krea_cast.compatibility_report, settings, catalog.snapshot_for_selection(), copy.copy(krea_motifs),
+            rules=prompt_rules.freeze(),
+        )
+        return web.json_response(report)
 
     async def pool_ids(request: web.Request) -> web.Response:
         return await _pool_query_response(request, ids_only=True)
@@ -702,6 +713,12 @@ def create_app(
         await pool_lifecycle.ensure_ready("anima")
         section = request.query.get("section") or None
         return web.json_response({"items": custom_prompts.list(section)})
+
+    async def update_natural_text(request: web.Request) -> web.Response:
+        body = await _json_body(request)
+        if set(body) != {"id", "natural_text"} or not isinstance(body["id"], str):
+            raise CatalogError("请提供词条 ID 和适配正文")
+        return web.json_response({"item": await natural_texts.update(body["id"], body["natural_text"])})
 
     async def create_custom_prompt(request: web.Request) -> web.Response:
         body = await _json_body(request)
@@ -2147,8 +2164,10 @@ def create_app(
     app.router.add_delete("/api/favorites/{section}/groups/{group_id}", delete_favorite_group)
     app.router.add_get("/api/pools/{section}", pool)
     app.router.add_post("/api/pools/{section}/query", pool_query)
+    app.router.add_post("/api/krea-cast/compatibility", cast_compatibility)
     app.router.add_post("/api/pools/{section}/ids", pool_ids)
     app.router.add_get("/api/custom-prompts", list_custom_prompts)
+    app.router.add_put("/api/catalog/natural-text", update_natural_text)
     app.router.add_post("/api/custom-prompts", create_custom_prompt)
     app.router.add_post("/api/custom-prompts/character-analysis", analyze_custom_character)
     app.router.add_put("/api/custom-prompts/{item_id}", update_custom_prompt)

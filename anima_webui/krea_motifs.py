@@ -20,11 +20,12 @@ from .pool_entries import MAX_GROUPS, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, MAX_PRO
 from .workflow import WorkflowError
 
 
-ITEM_FIELDS = {"title", "text", "weight", "favorite", "group_ids", "author", "adapted"}
-IMPORT_FIELDS = ("title", "text", "weight", "groups", "favorite", "author", "adapted")
+COMPOSITION_FIELDS = ("composition_text", "composition_version", "people_min", "people_max", "aspects", "required_zones")
+ITEM_FIELDS = {"title", "text", "weight", "favorite", "group_ids", "author", "adapted", *COMPOSITION_FIELDS}
+IMPORT_FIELDS = ("title", "text", "weight", "groups", "favorite", "author", "adapted", *COMPOSITION_FIELDS)
 DEFAULTS_DIR = Path(__file__).with_name("krea_defaults")
 DEFAULT_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
-STORE_VERSION = 3
+STORE_VERSION = 4
 RETIRED_DEFAULTS = {"cisnow_chalk_ceramic_archive", "cisnow_chalk_pearl_stage", "cisnow_chalk_glass_score"}
 PREVIOUS_TITLES = {
     "cisnow_dawn_1abe52e57e27": "豆包与展墙上的影子",
@@ -121,7 +122,41 @@ class _DefaultFolders:
         return list(dict.fromkeys(updated))
 
 
-def _item_fields(raw: Any, valid_groups: set[str]) -> dict[str, Any]:
+def _composition_fields(raw: dict, text: str, *, old_store: bool) -> dict[str, Any]:
+    from .krea_cast import SLOT, ZONES, validate_template
+
+    legacy = "composition_text" not in raw and SLOT.search(text) is not None
+    body = raw.get("composition_text", text if legacy else "")
+    if not isinstance(body, str):
+        raise WorkflowError("组合正文必须是文本，留空表示仅独立使用")
+    body = body.strip()
+    if body:
+        try:
+            body.encode("utf-8")
+            validate_template(body)
+        except ValueError as error:
+            raise WorkflowError(f"组合正文：{error}") from error
+    # An unadapted v1–v3 record remains recognizable if a failed migration is retried after an edit.
+    missing_old_body = old_store and "composition_text" not in raw
+    version = raw.get("composition_version", 1 if legacy or missing_old_body else 2)
+    if type(version) is not int or version not in (1, 2):
+        raise WorkflowError("组合正文版本必须为 1 或 2")
+    low, high = raw.get("people_min"), raw.get("people_max")
+    if any(v is not None and (type(v) is not int or v < 1) for v in (low, high)):
+        raise WorkflowError("适用人数必须是正整数，留空表示不限")
+    if low is not None and high is not None and low > high:
+        raise WorkflowError("最少人数不能超过最多人数")
+    result = {"composition_text": body, "composition_version": version, "people_min": low, "people_max": high}
+    for key, allowed, label in (("aspects", {"horizontal", "vertical", "square"}, "适用画幅"),
+                                ("required_zones", ZONES, "所需服装部位")):
+        values = raw.get(key, [])
+        if not isinstance(values, list) or any(not isinstance(v, str) or v not in allowed for v in values):
+            raise WorkflowError(f"{label}应为以下值组成的数组：{'、'.join(sorted(allowed))}")
+        result[key] = list(dict.fromkeys(values))
+    return result
+
+
+def _item_fields(raw: Any, valid_groups: set[str], *, old_store: bool = False) -> dict[str, Any]:
     from .krea_cast import validate_template
 
     _check_fields(raw, ITEM_FIELDS)
@@ -150,7 +185,8 @@ def _item_fields(raw: Any, valid_groups: set[str]) -> dict[str, Any]:
     ):
         raise WorkflowError("group_ids 必须是当前库中有效的分组 ID 数组")
     return {"title": entry["title"], "text": entry["prompt"], "weight": weight,
-            "favorite": favorite, "group_ids": list(dict.fromkeys(groups)), "author": author.strip(), "adapted": adapted}
+            "favorite": favorite, "group_ids": list(dict.fromkeys(groups)), "author": author.strip(), "adapted": adapted,
+            **_composition_fields(raw, entry["prompt"], old_store=old_store)}
 
 
 def _import_rows(file_format: str, content: Any) -> list[tuple[int, Any]]:
@@ -176,7 +212,7 @@ def _import_rows(file_format: str, content: Any) -> list[tuple[int, Any]]:
     reader = csv.DictReader(io.StringIO(content, newline=""), strict=True)
     headers = reader.fieldnames or []
     if len(set(headers)) != len(headers) or not {"title", "text"}.issubset(headers) or set(headers) - set(IMPORT_FIELDS):
-        raise WorkflowError("CSV 表头需要 title 和 text，可选 weight、groups、favorite、author、adapted")
+        raise WorkflowError("CSV 表头需要 title 和 text；可用字段：" + "、".join(IMPORT_FIELDS))
     rows = []
     try:
         for row in reader:
@@ -189,7 +225,7 @@ def _import_rows(file_format: str, content: Any) -> list[tuple[int, Any]]:
     return rows
 
 
-def _import_entry(raw: Any, file_format: str) -> dict[str, Any]:
+def _import_entry(raw: Any, file_format: str, previous: dict | None = None) -> dict[str, Any]:
     if isinstance(raw, dict) and None in raw:
         raise WorkflowError("CSV 此行列数多于表头，含逗号或换行的正文请使用双引号")
     _check_fields(raw, set(IMPORT_FIELDS))
@@ -211,8 +247,27 @@ def _import_entry(raw: Any, file_format: str) -> dict[str, Any]:
             if value not in {"true", "false", "1", "0"}:
                 raise WorkflowError(f"CSV 的 {name} 应为 true 或 false")
             fields[name] = value in {"true", "1"}
+        if fields.get("composition_version") in (None, ""):
+            fields.pop("composition_version", None)
+        for name in ("people_min", "people_max", "composition_version"):
+            if name not in fields:
+                continue
+            value = (fields[name] or "").strip()
+            if value and (not value.isascii() or not value.isdecimal()):
+                raise WorkflowError(f"CSV 的 {name} 应为整数")
+            fields[name] = int(value) if value else None
+        for name in ("aspects", "required_zones"):
+            if name in fields:
+                fields[name] = [v.strip() for v in (fields[name] or "").split("|") if v.strip()]
     elif not isinstance(groups, list):
         raise WorkflowError("JSON 的 groups 必须是分组名称数组")
+    if previous:
+        for name in ("author", "adapted", *COMPOSITION_FIELDS):
+            if name in raw:
+                continue
+            if name == "composition_version" and "composition_text" in raw and fields["composition_text"] != previous["composition_text"]:
+                continue
+            fields[name] = previous[name]
     names = [_group_name(name) for name in normalize_group_names(groups)]
     fields = _item_fields(fields, set())
     fields.pop("group_ids")
@@ -227,7 +282,7 @@ class MotifImportError(WorkflowError):
 
 def _read_defaults(directory: Path) -> dict[str, dict[str, Any]]:
     manifest = strict_json_loads((directory / "motifs.json").read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2):
+    if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2, 3):
         raise WorkflowError("内置母题包版本无效")
     rows = manifest.get("items")
     if not isinstance(rows, list) or len(rows) > MAX_PROMPTS:
@@ -237,13 +292,16 @@ def _read_defaults(directory: Path) -> dict[str, dict[str, Any]]:
     covers = (directory / "covers").resolve()
     for row in rows:
         folder_field = "groups" if manifest["version"] == 1 else "group_paths"
-        _check_fields(row, {"id", "title", "text", "author", "adapted", folder_field, "sources", "source_note", "cover"})
+        _check_fields(row, {"id", "title", "text", "author", "adapted", folder_field, "sources", "source_note", "cover",
+                            *COMPOSITION_FIELDS})
         key = row.get("id")
         if not isinstance(key, str) or not DEFAULT_ID.fullmatch(key) or key in entries:
             raise WorkflowError("内置母题 ID 无效或重复")
         if key in RETIRED_DEFAULTS:
             continue
         fields = _import_entry({k: v for k, v in row.items() if k in IMPORT_FIELDS}, "json")
+        if manifest["version"] == 3 and (not row.get("composition_text") or not fields["composition_text"]):
+            raise WorkflowError(f"内置母题 {key} 缺少组合正文")
         paths = [[name] for name in fields.pop("groups")] if manifest["version"] == 1 else row.get("group_paths")
         if not isinstance(paths, list) or not paths or len(paths) > MAX_GROUPS or any(
             not isinstance(p, list) or not 1 <= len(p) <= MAX_GROUPS for p in paths
@@ -293,7 +351,7 @@ class KreaMotifStore(StorageProtection):
             raw = strict_json_loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict) or type(raw.get("version")) is not int:
                 raise WorkflowError("缺少有效的母题库版本号")
-            if raw["version"] not in (1, 2, STORE_VERSION):
+            if raw["version"] not in (1, 2, 3, STORE_VERSION):
                 self._protect_storage(f"无法读取母题库版本 {raw['version']}，请使用对应版本的工作台")
                 return
             applied = raw.get("applied_defaults", []) if raw["version"] == 1 else raw.get("applied_defaults")
@@ -310,7 +368,8 @@ class KreaMotifStore(StorageProtection):
             groups = [{"id": g["id"], "name": _group_name(g.get("name")), "parentId": g.get("parentId")} for g in groups]
             _validate_tree(groups)
             ids = {g["id"] for g in groups}
-            items = [{"id": r["id"], **_item_fields({k: v for k, v in r.items() if k != "id"}, ids)} for r in items]
+            items = [{"id": r["id"], **_item_fields({k: v for k, v in r.items() if k != "id"}, ids,
+                                                    old_store=raw["version"] < 4)} for r in items]
             if len({r["text"].casefold() for r in items}) != len(items):
                 raise WorkflowError("母题库正文重复")
             self._state = {"version": raw["version"], "items": items, "groups": groups, "applied_defaults": applied}
@@ -328,7 +387,7 @@ class KreaMotifStore(StorageProtection):
         items = [item for item in state["items"] if item["id"] not in RETIRED_DEFAULTS]
         groups = list(state["groups"])
         folders = _DefaultFolders(groups)
-        if state["version"] < STORE_VERSION:
+        if state["version"] < 3:
             legacy_themes = {path[1] for row in self._defaults.values() for path in row["group_paths"] if len(path) == 2}
             legacy_folders = {(_default_group_id([name]), name) for name in legacy_themes}
             for index, item in enumerate(items):
@@ -344,6 +403,15 @@ class KreaMotifStore(StorageProtection):
             groups = [g for g in groups if g["id"] in used or g["parentId"] is not None
                       or (g["id"], g["name"]) not in legacy_folders]
             folders = _DefaultFolders(groups)
+        if state["version"] < 4:
+            for index, item in enumerate(items):
+                if item["composition_version"] != 1 or item["composition_text"]:
+                    continue
+                default = self._defaults.get(item["id"])
+                if item["id"] in applied and default and default["text"] == item["text"]:
+                    items[index] = {**item, **{k: default[k] for k in COMPOSITION_FIELDS}}
+                else:
+                    items[index] = {**item, "composition_version": 2}
         texts = {r["text"].casefold() for r in items}
         ids = {r["id"] for r in items}
         for key in pending:
@@ -411,7 +479,7 @@ class KreaMotifStore(StorageProtection):
         query = query.strip().casefold()
         items = self._state["items"]
         if query:
-            items = [r for r in items if any(query in r[k].casefold() for k in ("title", "text", "author"))]
+            items = [r for r in items if any(query in r[k].casefold() for k in ("title", "text", "composition_text", "author"))]
         return {"items": [self._public_item(r) for r in items], "groups": self.groups(), "count": len(items)}
 
     @serialized_mutation
@@ -436,6 +504,9 @@ class KreaMotifStore(StorageProtection):
                 raise KeyError(item_id)
             previous = {k: v for k, v in previous.items() if k != "id"}
         merged = {**previous, **fields}
+        if ("composition_text" in fields and "composition_version" not in fields and
+                (not fields["composition_text"] or fields["composition_text"] != previous.get("composition_text"))):
+            merged["composition_version"] = 2
         try:
             values = _item_fields(merged, {g["id"] for g in self._state["groups"]})
         except WorkflowError as error:
@@ -520,7 +591,9 @@ class KreaMotifStore(StorageProtection):
             total = len(rows)
             for row, raw in rows:
                 try:
-                    entry = _import_entry(raw, file_format)
+                    raw_text = raw.get("text") if isinstance(raw, dict) else None
+                    previous = replaced.get(raw_text.strip().casefold()) if isinstance(raw_text, str) else None
+                    entry = _import_entry(raw, file_format, previous)
                 except ValueError as error:
                     title = raw.get("title") if isinstance(raw, dict) else None
                     label = f"「{title[:200]}」" if isinstance(title, str) and title else ""
@@ -530,11 +603,6 @@ class KreaMotifStore(StorageProtection):
                 if key in seen:
                     duplicates += 1
                     continue
-                if key in replaced:
-                    # Older import files do not describe attribution on an otherwise identical motif.
-                    for field in ("author", "adapted"):
-                        if field not in raw:
-                            entry[field] = replaced[key][field]
                 seen.add(key)
                 imported_names.update(name.casefold() for name in entry["groups"])
                 entries.append(entry)
@@ -574,9 +642,11 @@ class KreaMotifStore(StorageProtection):
 
 
 def import_template(file_format: str) -> str:
-    example = {"title": "雨后的花房", "text": "At dusk, {{cast}} visits a glass greenhouse.\n"
-               "Raindrops on the glass scatter the last light.", "weight": 1, "groups": ["日常"], "favorite": False,
-               "author": "", "adapted": False}
+    example = {"title": "雨后的花房", "text": "At dusk a gardener pauses in a glass greenhouse.\n"
+               "Raindrops on the glass scatter the last light.",
+               "composition_text": "{{cast}}\nThe glass greenhouse glows at dusk. Raindrops scatter the last light.",
+               "composition_version": 2, "people_min": 1, "people_max": None, "aspects": ["horizontal", "vertical"],
+               "required_zones": [], "weight": 1, "groups": ["日常"], "favorite": False, "author": "", "adapted": False}
     if file_format == "json":
         return json.dumps({"items": [example]}, ensure_ascii=False, indent=2) + "\n"
     if file_format != "csv":
@@ -584,5 +654,8 @@ def import_template(file_format: str) -> str:
     buffer = io.StringIO(newline="")
     writer = csv.DictWriter(buffer, fieldnames=IMPORT_FIELDS)
     writer.writeheader()
-    writer.writerow({**example, "groups": "|".join(example["groups"]), "favorite": "false", "adapted": "false"})
+    row = {**example, "favorite": "false", "adapted": "false"}
+    for field in ("groups", "aspects", "required_zones"):
+        row[field] = "|".join(example[field])
+    writer.writerow(row)
     return "\ufeff" + buffer.getvalue()

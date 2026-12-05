@@ -236,10 +236,12 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_queued_frozen_sources_and_reroll_keep_their_own_motif_versions(self):
         manager = self.fixture.manager
-        response = await self.client.post("/api/krea-motifs/items", json={"title": "Lake", "text": "Morning at the lake."})
+        response = await self.client.post("/api/krea-motifs/items", json={"title": "Lake", "text": "Morning at the lake.",
+                                                                         "composition_text": "{{cast}} Morning at the lake."})
         motif_id = (await response.json())["id"]
         first = await self.generated("/api/batches", self.settings)
-        response = await self.client.patch(f"/api/krea-motifs/items/{motif_id}", json={"text": "Twilight at the lake."})
+        response = await self.client.patch(f"/api/krea-motifs/items/{motif_id}",
+                                           json={"composition_text": "{{cast}} Twilight at the lake."})
         self.assertEqual(response.status, 200, await response.text())
         second = await self.generated("/api/batches", self.settings)
         self.fixture.comfy.block = asyncio.Event()

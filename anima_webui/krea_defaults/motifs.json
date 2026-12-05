@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "items": [
     {
       "id": "cisnow_dawn_0a2bbfd6beec",
@@ -22,7 +22,8 @@
         "ComfyUI_temp_eapla_00050_.png"
       ],
       "cover": "cisnow_dawn_0a2bbfd6beec.webp",
-      "source_note": "ComfyUI_00011_.png 另启用了触发词 w10p 和预设 cinematic frame、k2 anime default。PNG 中只记录了预设名称。此处采用它与同组另一张图共有的基础正向提示词。"
+      "source_note": "ComfyUI_00011_.png 另启用了触发词 w10p 和预设 cinematic frame、k2 anime default。PNG 中只记录了预设名称。此处采用它与同组另一张图共有的基础正向提示词。",
+      "composition_text": "Look back down a white airport concourse from a low camera position. Frosted glass, repeated mullions and polished floor seams converge at a distant gate. Turn each subject slightly back into the light so the outline interrupts the vanishing lines.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_ffe0a2ffb92e",
@@ -43,7 +44,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00019_.png"
       ],
-      "cover": "cisnow_dawn_ffe0a2ffb92e.webp"
+      "cover": "cisnow_dawn_ffe0a2ffb92e.webp",
+      "composition_text": "In District Nine, towering slabs of poured concrete blot out the sky. Keep the cast small at the foot of the central structure. Use a few pinprick signal lights, weathered block lettering and layers of grainy ink to establish the scale of a brutalist expedition poster.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_d39344f4fe09",
@@ -64,7 +66,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00023_.png"
       ],
-      "cover": "cisnow_dawn_d39344f4fe09.webp"
+      "cover": "cisnow_dawn_d39344f4fe09.webp",
+      "composition_text": "Look straight down onto a tennis court at blue hour. The white service lines divide lavender shadows into sharply measured blocks. Bring the cast into the light near the centre, with a tennis ball and its tiny amber highlight suspended at the decisive moment.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_39a78f238b34",
@@ -85,7 +88,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00024_.png"
       ],
-      "cover": "cisnow_dawn_39a78f238b34.webp"
+      "cover": "cisnow_dawn_39a78f238b34.webp",
+      "composition_text": "Set the camera just above the concrete lip of an outdoor skate bowl. Suspend a skateboard above its hard-edged shadow and use the curve of the ramp to carry the eye through the cast. Bleached concrete, bright sun and a lightly misregistered screen print convey speed.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_9308897d4d5b",
@@ -102,7 +106,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00025_.png"
       ],
-      "cover": "cisnow_dawn_9308897d4d5b.webp"
+      "cover": "cisnow_dawn_9308897d4d5b.webp",
+      "composition_text": "Follow the crest of a volcanic ridge above a sea of clouds at sunrise. Keep the cast close to the ridgeline, small enough for the long foreground shadows and the breaks in the cloud deck to show the mountain's scale. Separate warm rock edges from lavender-grey distance.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_b0c76ce55ddb",
@@ -123,7 +128,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00026_.png"
       ],
-      "cover": "cisnow_dawn_b0c76ce55ddb.webp"
+      "cover": "cisnow_dawn_b0c76ce55ddb.webp",
+      "composition_text": "Leave a broad wall of an exhibition hall empty around the cast. An oblique shaft of late sunlight cuts across the floor and throws an improbably long, crisply edged shadow up the plaster. Restrict the brightest burnt orange to the edge where wall and floor meet.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_1abe52e57e27",
@@ -144,7 +150,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00027_.png"
       ],
-      "cover": "cisnow_dawn_1abe52e57e27.webp"
+      "cover": "cisnow_dawn_1abe52e57e27.webp",
+      "composition_text": "Face the cast toward the camera in a nearly empty gallery. Let a shadow climb the back wall, detach from it in angular folds, then scatter as dark paper birds along the ceiling. Dust suspended in a narrow beam reveals the space between the wall and the flock.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_88e951eff604",
@@ -161,7 +168,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00028_.png"
       ],
-      "cover": "cisnow_dawn_88e951eff604.webp"
+      "cover": "cisnow_dawn_88e951eff604.webp",
+      "composition_text": "Close the doors of a planetarium and dim its house lights. Project star charts across the dome, letting the markings descend over the cast and reflect faintly in the dark floor. Preserve a quiet patch of darkness around each face underneath the moving constellations.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_b6cc34987acc",
@@ -178,7 +186,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00029_.png"
       ],
-      "cover": "cisnow_dawn_b6cc34987acc.webp"
+      "cover": "cisnow_dawn_b6cc34987acc.webp",
+      "composition_text": "Build a seemingly endless flight of turning stone stairs around the cast. Look back across a landing toward a high opening where late amber light cuts through plum and forest-green shadows. Repeat the step edges into depth and let the lit plane mark the way out.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_93c7190fe6f3",
@@ -199,7 +208,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00031_.png"
       ],
-      "cover": "cisnow_dawn_93c7190fe6f3.webp"
+      "cover": "cisnow_dawn_93c7190fe6f3.webp",
+      "composition_text": "Stretch a colossal loom from the floor toward the unseen ceiling. Its warp lines lead past the cast into dark space, where pinpricks of starlight weave into the unfinished fabric. Catch just a few threads in gold so a constellation appears at the working edge.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_6f351dc17043",
@@ -220,7 +230,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00032_.png"
       ],
-      "cover": "cisnow_dawn_6f351dc17043.webp"
+      "cover": "cisnow_dawn_6f351dc17043.webp",
+      "composition_text": "Anchor an orbital elevator in a matte concrete terminal. Start low beside the cast at its base and follow the massive shaft through cloud strata into open sky. Cool recesses, small service structures and restrained screen-print grain give the tower weight.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_27d6f14d9361",
@@ -237,7 +248,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00033_.png"
       ],
-      "cover": "cisnow_dawn_27d6f14d9361.webp"
+      "cover": "cisnow_dawn_27d6f14d9361.webp",
+      "composition_text": "Place a vending machine beside a snow-covered country road. Hold the pool of amber light close to the cast and a steaming drink, then let long blue shadows travel across untouched snow. A few muted vermilion details break the stillness of the night.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_eee6e64ee594",
@@ -254,7 +266,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00034_.png"
       ],
-      "cover": "cisnow_dawn_eee6e64ee594.webp"
+      "cover": "cisnow_dawn_eee6e64ee594.webp",
+      "composition_text": "Suspend umbrellas at different heights in a quiet room. A half-open vermilion canopy close to the cast collects the last drops; the other umbrellas recede into layered shadow. Light the droplets individually so the room seems to hold the sound of rain.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_ac010dfe20aa",
@@ -275,7 +288,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00035_.png"
       ],
-      "cover": "cisnow_dawn_ac010dfe20aa.webp"
+      "cover": "cisnow_dawn_ac010dfe20aa.webp",
+      "composition_text": "Open a kite workshop onto a sea of clouds. Run slender spars, fine rigging and stitched paper from the foreground work surface into the bright sky beyond the cast. Keep vermilion marks sparse so the silhouette of the unfinished kite reads clearly.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_f4a01cf5555d",
@@ -292,7 +306,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00036_.png"
       ],
-      "cover": "cisnow_dawn_f4a01cf5555d.webp"
+      "cover": "cisnow_dawn_f4a01cf5555d.webp",
+      "composition_text": "Deep inside a glacier, suspend an amber mineral shard within reach of the cast. Frame the contact point with blue ice planes and let a narrow beam split into warm amber and cyan reflections. Give fractured surfaces crisp ink edges and the far cave a soft falloff.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_257c1bb1bbfc",
@@ -313,7 +328,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00037_.png"
       ],
-      "cover": "cisnow_dawn_257c1bb1bbfc.webp"
+      "cover": "cisnow_dawn_257c1bb1bbfc.webp",
+      "composition_text": "Set an ivory grand piano on an open salt flat. Catch the instant after the last note with the cast at the keyboard, lid and keys catching the last light. Draw a long blue-violet shadow across the salt toward the foreground and leave the horizon quiet.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_1ba31f99aca3",
@@ -334,7 +350,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00038_.png"
       ],
-      "cover": "cisnow_dawn_1ba31f99aca3.webp"
+      "cover": "cisnow_dawn_1ba31f99aca3.webp",
+      "composition_text": "Enter an abandoned glasshouse just after rain. Follow an overgrown aisle past beads on cracked panes toward foliage visible outside. Render leaf veins, damp metal frames and margins of botanical notation with the precision of a field journal.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_700dbe9e4ceb",
@@ -355,7 +372,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00039_.png"
       ],
-      "cover": "cisnow_dawn_700dbe9e4ceb.webp"
+      "cover": "cisnow_dawn_700dbe9e4ceb.webp",
+      "composition_text": "Hang a strip of photographic negatives across a darkroom. Bring it close enough to the cast for its tiny silver-white frames to catch the ruby safelight. Use trays, clips and a few wet reflections to build depth around the fragile strip.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_4b453d619d51",
@@ -376,7 +394,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00044_.png"
       ],
-      "cover": "cisnow_dawn_4b453d619d51.webp"
+      "cover": "cisnow_dawn_4b453d619d51.webp",
+      "composition_text": "Lean in toward a handcrafted zoetrope with a visible crank. A sequence of twelve illustrated frames slips past the viewing slits; a curved trail of light lifts the movement out of the cylinder. Keep the cast and the crank sharply drawn against the moving drum.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_ed88fcd09de9",
@@ -397,7 +416,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00045_.png"
       ],
-      "cover": "cisnow_dawn_ed88fcd09de9.webp"
+      "cover": "cisnow_dawn_ed88fcd09de9.webp",
+      "composition_text": "Set the cast on a low black stage beside a transparent cassette shell. Let loosened magnetic tape curl into open space like a final phrase on side B. Restrict colour to the small amber detail on the housing and print the black background with fine sleeve grain.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_928febb3594b",
@@ -418,7 +438,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00046_.png"
       ],
-      "cover": "cisnow_dawn_928febb3594b.webp"
+      "cover": "cisnow_dawn_928febb3594b.webp",
+      "composition_text": "Raise a vermilion diamond kite above a rooftop ledge. Lead its taut line from the foreground cast into the open sky, showing the kite's hand-cut seams against blue-grey cloud shadows. Keep the roofline low enough for the pull of the wind to read.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_bf718f2852c9",
@@ -439,7 +460,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00049_.png"
       ],
-      "cover": "cisnow_dawn_bf718f2852c9.webp"
+      "cover": "cisnow_dawn_bf718f2852c9.webp",
+      "composition_text": "Look down obliquely on a rain-wet rooftop water tank. Its circular rim cuts across a diagonal grid of roofs and pipes around the cast. A low sun buried in haze puts narrow amber reflections into pools on the otherwise cool metal.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_5ea74e062d06",
@@ -460,7 +482,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00001_.png"
       ],
-      "cover": "cisnow_dawn_5ea74e062d06.webp"
+      "cover": "cisnow_dawn_5ea74e062d06.webp",
+      "composition_text": "Catch a quiet turning dance in warm sidelight. Build the space from soft overlapping shadow shapes, suspended embers and uneven film leaks. Keep contours clear at the turn and let the edges of the print bleed into low, warm darkness.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_ec09a676da7c",
@@ -477,7 +500,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00002_.png"
       ],
-      "cover": "cisnow_dawn_ec09a676da7c.webp"
+      "cover": "cisnow_dawn_ec09a676da7c.webp",
+      "composition_text": "Frame the cast in close profile against a field of amber motion trails. Keep each face still and sharply registered while broad bands of shadow and exposure bleed drift into the open side of the image. Use a warm, slightly worn editorial print finish.\n\n{{character}}\n{{outfit:upper}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_02e104abc445",
@@ -498,7 +522,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00004_.png"
       ],
-      "cover": "cisnow_dawn_02e104abc445.webp"
+      "cover": "cisnow_dawn_02e104abc445.webp",
+      "composition_text": "Follow iron ribs through a forgotten glasshouse at dusk. A last band of amber backlight catches the cast between shadowed plant shelves and terracotta pots. Let broken highlights and flecks of ember colour interrupt the darker panes.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_b9c52d7b3ff3",
@@ -519,7 +544,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00005_.png"
       ],
-      "cover": "cisnow_dawn_b9c52d7b3ff3.webp"
+      "cover": "cisnow_dawn_b9c52d7b3ff3.webp",
+      "composition_text": "Look along an old sleeper carriage at twilight. Brass window rails and the soft edge of a berth frame the cast; through rain-speckled glass the landscape streaks by. Balance amber light from the compartment against the cooler passing dusk.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_c17fe4ada48a",
@@ -536,7 +562,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00006_.png"
       ],
-      "cover": "cisnow_dawn_c17fe4ada48a.webp"
+      "cover": "cisnow_dawn_c17fe4ada48a.webp",
+      "composition_text": "Look over the cast toward a backstage dressing mirror before an encore. A glass of tea and a compact catch the warm bulbs on the counter. Leave a narrow glimpse of the cooler stage beyond the doorway, secondary to the mirror and its reflected moment.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_1710f0c2e6eb",
@@ -557,7 +584,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00007_.png"
       ],
-      "cover": "cisnow_dawn_1710f0c2e6eb.webp"
+      "cover": "cisnow_dawn_1710f0c2e6eb.webp",
+      "composition_text": "Work beside a vintage letterpress in late sun. A freshly lifted sheet reveals the impression while loose paper edges and a wooden type tray lead toward the cast. Give raised metal letters small hard highlights and let the press cast a dense amber shadow.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_a504870fdd88",
@@ -574,7 +602,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00009_.png"
       ],
-      "cover": "cisnow_dawn_a504870fdd88.webp"
+      "cover": "cisnow_dawn_a504870fdd88.webp",
+      "composition_text": "Thread a fine crimson line through an oversized diamond-shaped engraving. The cast interrupts the boundary between a dense dark plate and an ivory field of delicate scrollwork. Show the thread passing alternately above and beneath the cut lines.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_9499b37c496f",
@@ -591,7 +620,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00010_.png"
       ],
-      "cover": "cisnow_dawn_9499b37c496f.webp"
+      "cover": "cisnow_dawn_9499b37c496f.webp",
+      "composition_text": "Pause beside a sorting bench in an old post office. An unposted envelope rests among worn pigeonholes under pendant lights. Keep the cast in the warm working light and allow small gold reflections in the rain-streaked street window.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_defa148c608f",
@@ -608,7 +638,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00011_.png"
       ],
-      "cover": "cisnow_dawn_defa148c608f.webp"
+      "cover": "cisnow_dawn_defa148c608f.webp",
+      "composition_text": "Use shelves of amber and green apothecary bottles to frame the cast at dusk. Transmitted window light paints small pools of gold across the old counter. Keep labels and the edges of the nearest glass legible while the far shelves fall into shadow.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_6f24ec6da54f",
@@ -629,7 +660,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00012_.png"
       ],
-      "cover": "cisnow_dawn_6f24ec6da54f.webp"
+      "cover": "cisnow_dawn_6f24ec6da54f.webp",
+      "composition_text": "Build an origami dome above a pale ground at first light. Graphite creases divide its paper skin into translucent facets; a few polygonal scraps in front of the cast repeat the geometry at a smaller scale. Reveal the folds through light on alternating planes.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_26874bd6220a",
@@ -650,7 +682,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00013_.png"
       ],
-      "cover": "cisnow_dawn_26874bd6220a.webp"
+      "cover": "cisnow_dawn_26874bd6220a.webp",
+      "composition_text": "Place the cast beneath a circular aperture in a chalk-white broadcast chamber. A shallow basin holds a second, inverted circle in its still water film. Isolate a ceramic sphere with one hard highlight and let the empty chalk surfaces carry the silence.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_ccac498ea5cb",
@@ -671,7 +704,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00014_.png"
       ],
-      "cover": "cisnow_dawn_ccac498ea5cb.webp"
+      "cover": "cisnow_dawn_ccac498ea5cb.webp",
+      "composition_text": "Look up from the bottom of a chalk well along a spiralling stair. Bare treads and amber deposits guide the eye toward the daylight opening beyond the cast. The continuous shadow of the stair winds independently down the inner wall.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_ca8562327201",
@@ -692,7 +726,8 @@
       "sources": [
         "ComfyUI_temp_eryli_00015_.png"
       ],
-      "cover": "cisnow_dawn_ca8562327201.webp"
+      "cover": "cisnow_dawn_ca8562327201.webp",
+      "composition_text": "Look through the wooden tail carriage of a winter tram. Low sun through repeating windows throws bands across the seats, the cast and the floorboards. Carry the rhythm toward the dark far end, with brass fittings as small warm highlights.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_4d28c262eabc",
@@ -713,7 +748,8 @@
       "sources": [
         "ComfyUI_temp_fgbua_00001_.png"
       ],
-      "cover": "cisnow_dawn_4d28c262eabc.webp"
+      "cover": "cisnow_dawn_4d28c262eabc.webp",
+      "composition_text": "Place the cast beside a blank wall and interrupt the edge of a raised shadow with one folded cobalt paper bird in flight. Show the crease where paper lifts clear of plaster, then keep the surrounding space broad, matte and lightly grained.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_bd40e453b71e",
@@ -734,7 +770,8 @@
       "sources": [
         "ComfyUI_temp_fgbua_00002_.png"
       ],
-      "cover": "cisnow_dawn_bd40e453b71e.webp"
+      "cover": "cisnow_dawn_bd40e453b71e.webp",
+      "composition_text": "String an enormous wind harp across a high plateau. Taut bronze strings pass the cast and cast long parallel shadows over the stone. Cool blue shade below the ridge makes the small sunlit contact points on the strings stand out.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_22abd43ad014",
@@ -755,7 +792,8 @@
       "sources": [
         "ComfyUI_temp_fgbua_00003_.png"
       ],
-      "cover": "cisnow_dawn_22abd43ad014.webp"
+      "cover": "cisnow_dawn_22abd43ad014.webp",
+      "composition_text": "Leave one string of a plateau wind harp broken. Let its loose end sag through a field of taut wires near the cast; their shadows run across the rock at different angles. Keep one fading amber glint at the break.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_fed12af16e52",
@@ -772,7 +810,8 @@
       "sources": [
         "ComfyUI_temp_fgbua_00004_.png"
       ],
-      "cover": "cisnow_dawn_fed12af16e52.webp"
+      "cover": "cisnow_dawn_fed12af16e52.webp",
+      "composition_text": "Light a winter street with the warm product window of a vending machine. Frame the cast and a hot drink within its spill; individual snowflakes cross the beam and wet paving reflects the light beyond the kerb. Let the street behind fall quiet.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_39a555e6a451",
@@ -789,7 +828,8 @@
       "sources": [
         "ComfyUI_temp_fgbua_00005_.png"
       ],
-      "cover": "cisnow_dawn_39a555e6a451.webp"
+      "cover": "cisnow_dawn_39a555e6a451.webp",
+      "composition_text": "After the school bell, look past an empty desk toward the cast in a still classroom. Late sun from tall windows draws long geometric patches across the tabletops. Hold the far side in deep blue-grey shadow and retain a little paper texture in the light.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_39049c7fa4fc",
@@ -810,7 +850,8 @@
       "sources": [
         "ComfyUI_temp_fgbua_00007_.png"
       ],
-      "cover": "cisnow_dawn_39049c7fa4fc.webp"
+      "cover": "cisnow_dawn_39049c7fa4fc.webp",
+      "composition_text": "Place the cast beside an open-air swimming pool under hard summer sun. A chilled drink can picks up a sharp highlight by the coping. Render the blue tile grid through wind-made ripples and separate the sunlit yellow highlights from the cool water.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_4c133e6a9755",
@@ -831,7 +872,8 @@
       "sources": [
         "ComfyUI_temp_fgbua_00012_.png"
       ],
-      "cover": "cisnow_dawn_4c133e6a9755.webp"
+      "cover": "cisnow_dawn_4c133e6a9755.webp",
+      "composition_text": "Raise a storm-monitoring tower above a remote basalt plateau. Concrete fins project long black shadows across the ground beside the cast. Let the dark weather front swallow the upper outlines and keep small industrial signal details close to the base.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_ca449df4f58b",
@@ -852,7 +894,8 @@
       "sources": [
         "ComfyUI_temp_fgbua_00013_.png"
       ],
-      "cover": "cisnow_dawn_ca449df4f58b.webp"
+      "cover": "cisnow_dawn_ca449df4f58b.webp",
+      "composition_text": "Set the cast on a rain-polished platform beside the last train before morning. Layer window reflections over the carriage interior without turning the reflections into additional passengers. Wet track lines pull the eye toward the first pale light.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_6d5ae9fe759e",
@@ -873,7 +916,8 @@
       "sources": [
         "ComfyUI_temp_gejln_00005_.png"
       ],
-      "cover": "cisnow_dawn_6d5ae9fe759e.webp"
+      "cover": "cisnow_dawn_6d5ae9fe759e.webp",
+      "composition_text": "Enter an abandoned celestial observatory at first light. Frame the cast with brass armillary rings and fractured glass lenses. A beam through the broken dome catches luminous dust, then glances across the worn graduations of the instrument.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_914aa4064030",
@@ -894,7 +938,8 @@
       "sources": [
         "ComfyUI_temp_hzonp_00001_.png"
       ],
-      "cover": "cisnow_dawn_914aa4064030.webp"
+      "cover": "cisnow_dawn_914aa4064030.webp",
+      "composition_text": "Work close to the floor of a dark studio, looking obliquely across an immense sheet of ivory paper. A fold rises by the cast like an architectural plane. Show paper fibres on the lit ridge and a long blue-grey shadow beneath its unsupported span.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_8ab7c82b28cb",
@@ -915,7 +960,8 @@
       "sources": [
         "ComfyUI_temp_mepmm_00001_.png"
       ],
-      "cover": "cisnow_dawn_8ab7c82b28cb.webp"
+      "cover": "cisnow_dawn_8ab7c82b28cb.webp",
+      "composition_text": "Place the cast near a tension wire below a huge silent parabolic dish. Cut the interior wall with the hard shadow of a window slit. Give the dish room to recede into pale negative space and use one vermilion signal mark to locate the receiver.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_eb73c66d78aa",
@@ -936,7 +982,8 @@
       "sources": [
         "ComfyUI_temp_mepmm_00002_.png"
       ],
-      "cover": "cisnow_dawn_eb73c66d78aa.webp"
+      "cover": "cisnow_dawn_eb73c66d78aa.webp",
+      "composition_text": "Unfold a printed atlas beside the cast. Its contour lines rise into small physical mountain ridges while the paper margins remain flat on the table. Keep the printed ink continuous where the relief begins and use raking light to reveal its height.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_84ea865c5a40",
@@ -957,7 +1004,8 @@
       "sources": [
         "ComfyUI_temp_mepmm_00003_.png"
       ],
-      "cover": "cisnow_dawn_84ea865c5a40.webp"
+      "cover": "cisnow_dawn_84ea865c5a40.webp",
+      "composition_text": "Set a freestanding queen chess piece opposite the cast on an open-air chessboard. Shoot low along the squares so the queen reads as carved material on a base. Long cool-violet shadows connect the opposing positions.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_bd366560f017",
@@ -978,7 +1026,8 @@
       "sources": [
         "ComfyUI_temp_mepmm_00006_.png"
       ],
-      "cover": "cisnow_dawn_bd366560f017.webp"
+      "cover": "cisnow_dawn_bd366560f017.webp",
+      "composition_text": "Catch the instant when the doors of a narrow mirrored lift part. Frame the cast between the real doorway and angled reflections; the opening admits a sliver of amber light. Preserve a deep shadow above the mirrored seams.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_566bcab8c548",
@@ -995,7 +1044,8 @@
       "sources": [
         "ComfyUI_temp_mepmm_00007_.png"
       ],
-      "cover": "cisnow_dawn_566bcab8c548.webp"
+      "cover": "cisnow_dawn_566bcab8c548.webp",
+      "composition_text": "Stage the cast in side view inside a black theatre. A small glass lantern at chest height makes the near scenery visible, catching its frame in amber. Suggest the scale of the unlit stage with faint overlapping flats and grainy darkness.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_98864228a8b3",
@@ -1012,7 +1062,8 @@
       "sources": [
         "ComfyUI_temp_mepmm_00008_.png"
       ],
-      "cover": "cisnow_dawn_98864228a8b3.webp"
+      "cover": "cisnow_dawn_98864228a8b3.webp",
+      "composition_text": "Look across a basalt plateau in the last light. Sparse branching ember lines glow below fractured slabs near the cast. A slit in the cloud admits rose-gold light across the rock while violet-blue shade fills the deeper cracks.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_f65f78d8acf7",
@@ -1033,7 +1084,8 @@
       "sources": [
         "ComfyUI_temp_mepmm_00009_.png"
       ],
-      "cover": "cisnow_dawn_f65f78d8acf7.webp"
+      "cover": "cisnow_dawn_f65f78d8acf7.webp",
+      "composition_text": "Pause over a manual typewriter with an unfinished draft still in the carriage. A hard side light picks out typebars, paper edge and the cast beside the machine. Let the unwritten part of the page open into the darkest part of the poster.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_256bbf3c3b15",
@@ -1054,7 +1106,8 @@
       "sources": [
         "ComfyUI_temp_nagog_00010_.png"
       ],
-      "cover": "cisnow_dawn_256bbf3c3b15.webp"
+      "cover": "cisnow_dawn_256bbf3c3b15.webp",
+      "composition_text": "Hang a broad sheet of pearl-white organza around the turn of the cast as a studio installation. Show overlapping translucent folds in motion, their edges catching thin silver highlights. Keep each face legible through the sweep of fabric and light.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_df542201c354",
@@ -1075,7 +1128,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00001_.png"
       ],
-      "cover": "cisnow_dawn_df542201c354.webp"
+      "cover": "cisnow_dawn_df542201c354.webp",
+      "composition_text": "Build a midnight sound map from dark glass panes behind the cast. Inked spectral lines cross their surfaces, separate at each glass edge and rejoin as reflections. Use the rhythm of the traces and floating graphic panels to make a poster without lettering.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_e1926bc5ee22",
@@ -1096,7 +1150,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00002_.png"
       ],
-      "cover": "cisnow_dawn_e1926bc5ee22.webp"
+      "cover": "cisnow_dawn_e1926bc5ee22.webp",
+      "composition_text": "Turn an acoustic map into an editorial cover. Glass layers carry fine spectral lines around the cast; reserve an uncluttered band for the two-line “ECHO / ATLAS” title. Distinguish the printed letters from their faint reflections in the map.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_244d28b456a7",
@@ -1117,7 +1172,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00003_.png"
       ],
-      "cover": "cisnow_dawn_244d28b456a7.webp"
+      "cover": "cisnow_dawn_244d28b456a7.webp",
+      "composition_text": "Set a winter relay station against a snow ridge. An amber signal lantern lights the immediate work area beside the cast, and one taut cable leads to three tiny lights on the distant ridge. Let wind-carved snow and sparse vermilion markings describe the cold.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_de62f29551df",
@@ -1138,7 +1194,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00004_.png"
       ],
-      "cover": "cisnow_dawn_de62f29551df.webp"
+      "cover": "cisnow_dawn_de62f29551df.webp",
+      "composition_text": "Set a prism sundial on a coastal observation platform. A thin bar of sunlight passes through the prism and divides into cyan and vermilion reflections beside the cast. Long architectural shadows run toward the sea.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_256ae1b8246f",
@@ -1159,7 +1216,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00005_.png"
       ],
-      "cover": "cisnow_dawn_256ae1b8246f.webp"
+      "cover": "cisnow_dawn_256ae1b8246f.webp",
+      "composition_text": "Look frontally into a paper shadow theatre. Frame the cast through nested cut and folded panels, leaving each face clear within the innermost opening. Distinguish each layer with narrow cast shadows, hand-cut edges and screen-printed colour.\n\n{{character}}\n{{outfit:upper}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_3fd0f1135cc6",
@@ -1180,7 +1238,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00006_.png"
       ],
-      "cover": "cisnow_dawn_3fd0f1135cc6.webp"
+      "cover": "cisnow_dawn_3fd0f1135cc6.webp",
+      "composition_text": "Stretch an enormous handmade kite diagonally across a seaside roof at sunrise. Lead its spars past the cast toward the bright horizon. Individual vermilion stitches and the pressure of wind against paper make its construction legible.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_b01201888c15",
@@ -1197,7 +1256,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00007_.png"
       ],
-      "cover": "cisnow_dawn_b01201888c15.webp"
+      "cover": "cisnow_dawn_b01201888c15.webp",
+      "composition_text": "Look low along a night-market lane after rain. Closed rolling shutters and folded umbrellas frame the cast, while a puddle carries the market lights underneath the scene. Use restrained magenta, warm amber and broken highlights on corrugated metal.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_512c34cf4f7b",
@@ -1214,7 +1274,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00008_.png"
       ],
-      "cover": "cisnow_dawn_512c34cf4f7b.webp"
+      "cover": "cisnow_dawn_512c34cf4f7b.webp",
+      "composition_text": "Place the cast amid copper grasses at the last sunset. Wind bends the blades in a common direction across the foreground, exposing bands of darker earth. Give the sinking sun a quiet, uninterrupted edge above the field.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_f3f2d24e8883",
@@ -1235,7 +1296,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00009_.png"
       ],
-      "cover": "cisnow_dawn_f3f2d24e8883.webp"
+      "cover": "cisnow_dawn_f3f2d24e8883.webp",
+      "composition_text": "Pause by an old carousel turning at dusk. Brushed brass poles and the carved profiles of its mounts frame the cast in staggered layers. Let the nearest antique-gold light bulbs stay sharp while the far arc drifts into motion.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_5b5d5befb21b",
@@ -1256,7 +1318,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00010_.png"
       ],
-      "cover": "cisnow_dawn_5b5d5befb21b.webp"
+      "cover": "cisnow_dawn_5b5d5befb21b.webp",
+      "composition_text": "After the cinema has emptied, leave a loose loop of film beside the cast. Dust crosses a single diagonal projector beam above the seats. Balance the small amber projector glow against the pale final frame on the screen.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_e86e40248f46",
@@ -1277,7 +1340,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00011_.png"
       ],
-      "cover": "cisnow_dawn_e86e40248f46.webp"
+      "cover": "cisnow_dawn_e86e40248f46.webp",
+      "composition_text": "At first light, bring the camera level with the waterline of a monumental indoor pool. The cast and architecture rise above it; below, a turquoise tile grid carries a calm, inverted reflection. Let the surface make a distinct seam between the two spaces.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_5212ef6ce44c",
@@ -1298,7 +1362,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00012_.png"
       ],
-      "cover": "cisnow_dawn_5212ef6ce44c.webp"
+      "cover": "cisnow_dawn_5212ef6ce44c.webp",
+      "composition_text": "Light a darkroom with a red safelight. Watch a blue night city emerge on a sheet in a developing tray beside the cast. Keep the city contained within the print, with its edges and a ripple of liquid clearly visible.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_a916ea5f3b85",
@@ -1315,7 +1380,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00013_.png"
       ],
-      "cover": "cisnow_dawn_a916ea5f3b85.webp"
+      "cover": "cisnow_dawn_a916ea5f3b85.webp",
+      "composition_text": "Stand among rectilinear cuts in a marble quarry. Sunlight enters a central split, picks out suspended marble dust and reaches the cast beside a small engraving tool. Use crisp shadows to distinguish the freshly sawn plane from weathered stone.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_93b8a447b1b4",
@@ -1336,7 +1402,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00014_.png"
       ],
-      "cover": "cisnow_dawn_93b8a447b1b4.webp"
+      "cover": "cisnow_dawn_93b8a447b1b4.webp",
+      "composition_text": "Cut the movement of the cast into a grid of overlapping colour blocks. Crop gestures and diagonal rhythms across cell edges like successive beats in a dance. Keep a continuous readable subject amid scattered ink strokes and spare registration marks.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_8c761634136f",
@@ -1357,7 +1424,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00015_.png"
       ],
-      "cover": "cisnow_dawn_8c761634136f.webp"
+      "cover": "cisnow_dawn_8c761634136f.webp",
+      "composition_text": "Set the viewpoint low at a chalk-white pool as a fingertip breaks the waterline. A chrome ladder and a row of floats repeat in the reflection; at the far end the floats dissolve into cobalt rectangles and halftone. Keep the tile contact and the first ripple sharp.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_505222f289f5",
@@ -1378,7 +1446,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00016_.png"
       ],
-      "cover": "cisnow_dawn_505222f289f5.webp"
+      "cover": "cisnow_dawn_505222f289f5.webp",
+      "composition_text": "Create an anamorphic poster whose bevelled printed frame breaks outward. Let the cast project through the rupture into the viewer's space. Use small cyan and vermilion offsets on the torn edges and a precise cast shadow to sell the change in depth.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_41d57f04fafd",
@@ -1395,7 +1464,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00018_.png"
       ],
-      "cover": "cisnow_dawn_41d57f04fafd.webp"
+      "cover": "cisnow_dawn_41d57f04fafd.webp",
+      "composition_text": "Suspend the cast weightlessly among sheets of liquid glass. Make reflections curve in opposite directions across successive transparent surfaces, with silver edges defining their thickness. Leave clear gaps so the suspended action remains readable.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_c52906d5aa51",
@@ -1416,7 +1486,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00019_.png"
       ],
-      "cover": "cisnow_dawn_c52906d5aa51.webp"
+      "cover": "cisnow_dawn_c52906d5aa51.webp",
+      "composition_text": "Design a Japanese music sleeve as overlapping manga panels. Set the cast across an expressive main panel and smaller cropped views of the same moment; use halftone shadows, black gutters and restrained lavender and pink misregistration to link them.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_233031230048",
@@ -1437,7 +1508,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00022_.png"
       ],
-      "cover": "cisnow_dawn_233031230048.webp"
+      "cover": "cisnow_dawn_233031230048.webp",
+      "composition_text": "In a dark celestial field, weave thin luminous filaments into a cobalt star seed near the cast. Let only the outermost threads and the nearest hands take the hard light. Keep the open sky quiet, with small icy-silver lettering near the margin.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_3ecf8dea21a3",
@@ -1454,7 +1526,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00024_.png"
       ],
-      "cover": "cisnow_dawn_3ecf8dea21a3.webp"
+      "cover": "cisnow_dawn_3ecf8dea21a3.webp",
+      "composition_text": "Print a portrait of the cast through fractured white and cobalt planes. Drag a dry brush across black ink so the paper grain breaks the strokes into static. Preserve sharp expression and reserve the brightest electric blue for a few contour edges.\n\n{{character}}\n{{outfit:upper}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_e7c507b13b36",
@@ -1471,7 +1544,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00026_.png"
       ],
-      "cover": "cisnow_dawn_e7c507b13b36.webp"
+      "cover": "cisnow_dawn_e7c507b13b36.webp",
+      "composition_text": "Catch the cast in a turn across a printed blue fault line. A broad matte-black field meets fractured cobalt and electric-blue shapes. Let fine paper grain bind the planes while the gesture crosses the break without losing its outline.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_b743c1a15888",
@@ -1488,7 +1562,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00027_.png"
       ],
-      "cover": "cisnow_dawn_b743c1a15888.webp"
+      "cover": "cisnow_dawn_b743c1a15888.webp",
+      "composition_text": "Make a close profile study cut by horizontal bands of black and ivory. Drag cobalt brush traces away from each silhouette into the open bands, leaving a tiny vermilion registration mark. Keep each face readable through the distressed screen-print texture.\n\n{{character}}\n{{outfit:upper}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_a63f1792c578",
@@ -1509,7 +1584,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00028_.png"
       ],
-      "cover": "cisnow_dawn_a63f1792c578.webp"
+      "cover": "cisnow_dawn_a63f1792c578.webp",
+      "composition_text": "Open a pixelated doorway in a garden at night. Place the cast between overlapping dark leaves and the illuminated threshold. Amber and pale-rose points coalesce at its centre and scatter into foliage around the edges.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_567c77a8b489",
@@ -1526,7 +1602,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00029_.png"
       ],
-      "cover": "cisnow_dawn_567c77a8b489.webp"
+      "cover": "cisnow_dawn_567c77a8b489.webp",
+      "composition_text": "Build a high-contrast interrupted-signal collage around the cast. Offset torn black-and-white strips across a halftone field, with a cobalt strip carrying movement across the gap. Set condensed lettering along a clean, intact edge.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_73b60ecd68c3",
@@ -1547,7 +1624,8 @@
       "sources": [
         "ComfyUI_temp_nngrg_00030_.png"
       ],
-      "cover": "cisnow_dawn_73b60ecd68c3.webp"
+      "cover": "cisnow_dawn_73b60ecd68c3.webp",
+      "composition_text": "In a late-autumn garden, catch the cast in the middle of a quiet dance. Ember-coloured leaves glow through dark foliage; diffuse, uneven film leaks soften the edge of the scene. Keep the turn clear within the shallow falloff of light.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_de60a120c1f0",
@@ -1568,7 +1646,8 @@
       "sources": [
         "ComfyUI_temp_pndgp_00046_.png"
       ],
-      "cover": "cisnow_dawn_de60a120c1f0.webp"
+      "cover": "cisnow_dawn_de60a120c1f0.webp",
+      "composition_text": "Make a record sleeve from a close profile and the broken grooves of a vinyl disc. Let a fracture interrupt the concentric lines, then carry the outline of the cast across the break like a visual echo. Print in chalk white, brushed silver and ink black.\n\n{{character}}\n{{outfit:upper}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_dawn_6dd4667a2bf8",
@@ -1585,7 +1664,8 @@
       "sources": [
         "krea2-baieguang_00001_.png"
       ],
-      "cover": "cisnow_dawn_6dd4667a2bf8.webp"
+      "cover": "cisnow_dawn_6dd4667a2bf8.webp",
+      "composition_text": "Inside a white optical chamber, look up the dish of a colossal segmented primary mirror. Set the cast at a loose hexagonal segment; tilt it so its reflection no longer lines up with its neighbours. One distant tile dissolves into cobalt pixels and halftone.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_63ba13890cae",
@@ -1606,7 +1686,8 @@
       "sources": [
         "ComfyUI_temp_bttco_00002_.png"
       ],
-      "cover": "cisnow_chalk_63ba13890cae.webp"
+      "cover": "cisnow_chalk_63ba13890cae.webp",
+      "composition_text": "Design a flat editorial research plate around a single rendered cross-section of a flooded glass cistern. Place the cast within the section so the meniscus and wall thickness establish scale. Crisp crop marks and a pale margin distinguish the diagram from its dimensional inset.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_ffea9db31c0b",
@@ -1624,7 +1705,8 @@
         "ComfyUI_temp_bttco_00003_.png",
         "ComfyUI_temp_bttco_00004_.png"
       ],
-      "cover": "cisnow_chalk_ffea9db31c0b.webp"
+      "cover": "cisnow_chalk_ffea9db31c0b.webp",
+      "composition_text": "Pass through a hanging curtain of fine glass filaments inside a white chamber. Shoot from slightly below the cast; tension draws the filaments aside, leaving a solitary loose strand trailing behind. Give this strand tiny beads and a thin cyan tint.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_8d6e270aafe6",
@@ -1645,7 +1727,8 @@
       "sources": [
         "ComfyUI_temp_bttco_00005_.png"
       ],
-      "cover": "cisnow_chalk_8d6e270aafe6.webp"
+      "cover": "cisnow_chalk_8d6e270aafe6.webp",
+      "composition_text": "Balance the cast on the crest of a great glass arch. A precise meridian divides two optical worlds, luminous white to one side and an inverse black rendering to the other. The polished floor reflects both the arch and the seam, keeping their geometry aligned.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_8f5af5111398",
@@ -1667,7 +1750,8 @@
         "ComfyUI_temp_bttco_00006_.png",
         "ComfyUI_temp_bttco_00007_.png"
       ],
-      "cover": "cisnow_chalk_8f5af5111398.webp"
+      "cover": "cisnow_chalk_8f5af5111398.webp",
+      "composition_text": "Divide a glass colonnade into three unequal exposures separated by two narrow physical glass gutters. Let the cast occupy one continuous space across the panels. Use refraction to displace details at the gutters while the colonnade passes from transparency to etched mirror.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_3215b769ee7a",
@@ -1688,7 +1772,8 @@
       "sources": [
         "ComfyUI_temp_bttco_00008_.png"
       ],
-      "cover": "cisnow_chalk_3215b769ee7a.webp"
+      "cover": "cisnow_chalk_3215b769ee7a.webp",
+      "composition_text": "Look steeply down through a transparent floor at a colossal glass root system. Branching roots spread beneath the cast like an architectural section. Use a cobalt registration plane to separate surface reflections from the deeper network.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_689cef0b105e",
@@ -1709,7 +1794,8 @@
       "sources": [
         "ComfyUI_temp_bttco_00010_.png"
       ],
-      "cover": "cisnow_chalk_689cef0b105e.webp"
+      "cover": "cisnow_chalk_689cef0b105e.webp",
+      "composition_text": "Set a colossal glass seed pod beside the cast at the moment its seam parts. Focus on the narrow gap between the two translucent lips; let the displaced husk cast overlapping shadows on a calibrated floor ring. Cobalt edge plates catch sharp pinpoints of light.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_cecd4e1b08b2",
@@ -1730,7 +1816,8 @@
       "sources": [
         "ComfyUI_temp_bttco_00011_.png"
       ],
-      "cover": "cisnow_chalk_cecd4e1b08b2.webp"
+      "cover": "cisnow_chalk_cecd4e1b08b2.webp",
+      "composition_text": "Place a translucent leaf between a probe and a white projection wall. As the probe traces a vein near the cast, cyan light advances through the branching channels. The enlarged wall shadow and separated contours on the floor reveal the leaf's thickness.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_132b075ed2c9",
@@ -1751,7 +1838,8 @@
       "sources": [
         "ComfyUI_temp_bttco_00012_.png"
       ],
-      "cover": "cisnow_chalk_132b075ed2c9.webp"
+      "cover": "cisnow_chalk_132b075ed2c9.webp",
+      "composition_text": "Form a corridor from five curled glass sepals. Follow its one-point perspective from a low, slightly off-axis camera toward a bright distant light box. Curled rims repeatedly cross the cast's path, laying narrow caustics on the floor.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_c74240462172",
@@ -1772,7 +1860,8 @@
       "sources": [
         "ComfyUI_temp_bttco_00013_.png"
       ],
-      "cover": "cisnow_chalk_c74240462172.webp"
+      "cover": "cisnow_chalk_c74240462172.webp",
+      "composition_text": "Suspend a cloud of tiny glass pollen grains above a floor emitter in a white chamber. Cut a readable path through the field around the cast. Show the change in density with isolated sharp grains in front and a faint optical haze farther away.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_0466a9f53898",
@@ -1789,7 +1878,8 @@
       "sources": [
         "ComfyUI_temp_bttco_00014_.png"
       ],
-      "cover": "cisnow_chalk_0466a9f53898.webp"
+      "cover": "cisnow_chalk_0466a9f53898.webp",
+      "composition_text": "Observe a scanned specimen through a thick partition. Keep the cast on the near side and backlight the specimen with a cold ceiling source on the far side. Angle the glass so its edge, a faint reflection and the scan plane occupy distinct layers.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_4a65953d6804",
@@ -1810,7 +1900,8 @@
       "sources": [
         "ComfyUI_temp_bttco_00015_.png"
       ],
-      "cover": "cisnow_chalk_4a65953d6804.webp"
+      "cover": "cisnow_chalk_4a65953d6804.webp",
+      "composition_text": "Finish a wall-sized diagnostic archive by sliding a glass plate into an empty socket. Put the cast at the installation point; show fingerprints, exposed connectors and the shifting alignment of the plates. Let the final opening in the grid carry the brightest light.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_ad8da90f1951",
@@ -1831,7 +1922,8 @@
       "sources": [
         "ComfyUI_temp_eapla_00048_.png"
       ],
-      "cover": "cisnow_chalk_ad8da90f1951.webp"
+      "cover": "cisnow_chalk_ad8da90f1951.webp",
+      "composition_text": "Build a tide archive above a white salt flat. A brass-railed carousel carries glass sample bottles at different levels, each holding a recorded tide line. Bring the cast close to one bay where a translucent aqua stain crosses the hard geometry.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_f92fc5220bb1",
@@ -1852,7 +1944,8 @@
       "sources": [
         "ComfyUI_temp_erscr_00013_.png"
       ],
-      "cover": "cisnow_chalk_f92fc5220bb1.webp"
+      "cover": "cisnow_chalk_f92fc5220bb1.webp",
+      "composition_text": "Set the cast before a colossal black aperture in a white hall. The disc absorbs detail at its centre while its thin silver rim catches the light. Build a second, inverted composition in the polished floor and keep an unbroken margin around the black shape.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_3d21093eb3dd",
@@ -1874,7 +1967,8 @@
         "ComfyUI_temp_flvjc_00001_.png",
         "ComfyUI_temp_zmmyf_00001_.png"
       ],
-      "cover": "cisnow_chalk_3d21093eb3dd.webp"
+      "cover": "cisnow_chalk_3d21093eb3dd.webp",
+      "composition_text": "Fold a monumental map into a constellation on a white cartographic field. Printed routes climb over raised facets, disappear behind a ridge and rejoin at silver registration points. Keep the cast readable between a near folded edge and a raised cobalt sector panel.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_3089178458c6",
@@ -1895,7 +1989,8 @@
       "sources": [
         "ComfyUI_temp_flvjc_00006_.png"
       ],
-      "cover": "cisnow_chalk_3089178458c6.webp"
+      "cover": "cisnow_chalk_3089178458c6.webp",
+      "composition_text": "Look obliquely down into a suspended mechanical corolla. Arrange petals around the cast in successive material stages, from rigid enamel to a clear glass bud with visible aqua veins. Let refracted cyan bands describe the intervals between petals.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_2b52b034cdc9",
@@ -1916,7 +2011,8 @@
       "sources": [
         "ComfyUI_temp_ixist_00001_.png"
       ],
-      "cover": "cisnow_chalk_2b52b034cdc9.webp"
+      "cover": "cisnow_chalk_2b52b034cdc9.webp",
+      "composition_text": "Stage the first opening of a transparent glass flower in a luminous white laboratory. Make the levitating bloom the point of contact with the cast. A tall cobalt panel behind the flower catches its thin shadow, separating delicate petals from the bright room.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_56ac8b23e236",
@@ -1937,7 +2033,8 @@
       "sources": [
         "ComfyUI_temp_ixist_00002_.png"
       ],
-      "cover": "cisnow_chalk_56ac8b23e236.webp"
+      "cover": "cisnow_chalk_56ac8b23e236.webp",
+      "composition_text": "Suspend an inverted iris inside a gravity research theatre. Concentric cobalt rings and a transparent tuning key bring the cast into the experiment. Lead the eye from the key toward the flower's light-absorbing black core and narrow acid-yellow halo.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_0ee58ef5d07c",
@@ -1958,7 +2055,8 @@
       "sources": [
         "ComfyUI_temp_ixist_00005_.png"
       ],
-      "cover": "cisnow_chalk_0ee58ef5d07c.webp"
+      "cover": "cisnow_chalk_0ee58ef5d07c.webp",
+      "composition_text": "Set an acoustic loom in zero gravity. Guide three tensioned sound threads through the working space of the cast and into a partly woven sheet. White architectural light picks out suspended crystal shuttles and silver edges; the loose weave casts a fine score-like shadow.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_52b751eff87d",
@@ -1975,7 +2073,8 @@
       "sources": [
         "ComfyUI_temp_ixist_00007_.png"
       ],
-      "cover": "cisnow_chalk_52b751eff87d.webp"
+      "cover": "cisnow_chalk_52b751eff87d.webp",
+      "composition_text": "Build a prism tide in a white refraction laboratory. Step glass surfaces through the space beside the cast and suspend a cobalt weight at the point of greatest deflection. Stair-like reflections measure the changing height of the optical wave.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_9c49c197fd2b",
@@ -1996,7 +2095,8 @@
       "sources": [
         "ComfyUI_temp_kvvae_00003_.png"
       ],
-      "cover": "cisnow_chalk_9c49c197fd2b.webp"
+      "cover": "cisnow_chalk_9c49c197fd2b.webp",
+      "composition_text": "Lay out a natural-history plate of blue butterflies and enlarged wing veins. Place the cast beside a specimen window, with precise vein diagrams arranged outside its border. Use cobalt ink, subtle bleed and fine registration marks to join scientific drawing with an editorial poster.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_524058d1ca26",
@@ -2017,7 +2117,8 @@
       "sources": [
         "ComfyUI_temp_kvvae_00004_.png"
       ],
-      "cover": "cisnow_chalk_524058d1ca26.webp"
+      "cover": "cisnow_chalk_524058d1ca26.webp",
+      "composition_text": "Cut an eclipse-shaped fissure above a mirror sea. A tide of translucent glass flows upward into it, reversing the expected direction of movement around the cast. Break the reflection of the dark circle into thin slivers where the sea begins to lift.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_5c2d2dd0c8f3",
@@ -2038,7 +2139,8 @@
       "sources": [
         "ComfyUI_temp_majdv_00001_.png"
       ],
-      "cover": "cisnow_chalk_5c2d2dd0c8f3.webp"
+      "cover": "cisnow_chalk_5c2d2dd0c8f3.webp",
+      "composition_text": "Look up from inside the mouth of a colossal transparent spiral shell. The cast sets a stretched membrane in motion along the inner ramp. Carry its waveform shadow up the curve as successive ribs diminish into the resonating chamber.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_d4eb095ef685",
@@ -2059,7 +2161,8 @@
       "sources": [
         "ComfyUI_temp_majdv_00002_.png"
       ],
-      "cover": "cisnow_chalk_d4eb095ef685.webp"
+      "cover": "cisnow_chalk_d4eb095ef685.webp",
+      "composition_text": "Look steeply upward from a black slab beneath a glass vault caught in the instant of fracture. A branching fault passes the cast and leaps between suspended fragments, ending as an aqua curve in open light. Carbon ribs and sharp caustics mark the structural breaks.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_9d7e3ac2c254",
@@ -2080,7 +2183,8 @@
       "sources": [
         "ComfyUI_temp_majdv_00003_.png"
       ],
-      "cover": "cisnow_chalk_9d7e3ac2c254.webp"
+      "cover": "cisnow_chalk_9d7e3ac2c254.webp",
+      "composition_text": "Design a cyanotype research sheet with a dimensional window cut into the printed page. A glass dendritic tree branches past the cast inside this window. Outside it, flatten the branches into blue survey lines, retaining paper fibre, screen-print grain and enamel registration marks.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_803ea8608704",
@@ -2102,7 +2206,8 @@
         "ComfyUI_temp_myqbf_00015_.png",
         "ComfyUI_temp_ttvib_00016_.png"
       ],
-      "cover": "cisnow_chalk_803ea8608704.webp"
+      "cover": "cisnow_chalk_803ea8608704.webp",
+      "composition_text": "Use a suspended glass corolla as a resonating instrument in a white cathedral-like hall. Silver radial spokes connect its petals around the cast. Build depth through overlapping glass rims and the pattern of vibrating light cast beneath the flower.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_798fb0db8bd2",
@@ -2123,7 +2228,8 @@
       "sources": [
         "ComfyUI_temp_myqbf_00018_.png"
       ],
-      "cover": "cisnow_chalk_798fb0db8bd2.webp"
+      "cover": "cisnow_chalk_798fb0db8bd2.webp",
+      "composition_text": "Set a Victorian chronometer in a white engine hall full of fog. Brass ribs and a rack of six photographic glass plates frame the cast at the mechanism. Let the moving escapement appear sharp against receding layers of mist and faint dial reflections.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_c51b78be5b15",
@@ -2144,7 +2250,8 @@
       "sources": [
         "ComfyUI_temp_zmmyf_00002_.png"
       ],
-      "cover": "cisnow_chalk_c51b78be5b15.webp"
+      "cover": "cisnow_chalk_c51b78be5b15.webp",
+      "composition_text": "Hold a drop test in a crystalline rain field. Arrange glass rods and suspended droplets at successive stages of their descent around the cast. Hard white glints register their positions while their displaced shadows form a second diagram on the floor.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_af466cd2b67d",
@@ -2166,7 +2273,8 @@
         "ComfyUI_temp_zmmyf_00003_.png",
         "ComfyUI_temp_zmmyf_00004_.png"
       ],
-      "cover": "cisnow_chalk_af466cd2b67d.webp"
+      "cover": "cisnow_chalk_af466cd2b67d.webp",
+      "composition_text": "Make a phonon wind tunnel visible through successive cross-sections of a wake. Set the cast at the experiment and let the far wake break into a frosted sheet marked with cobalt and black direction arrows. Keep the gaps between the sheets clear.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_6a07d3806579",
@@ -2187,7 +2295,8 @@
       "sources": [
         "ComfyUI_temp_zmmyf_00005_.png"
       ],
-      "cover": "cisnow_chalk_6a07d3806579.webp"
+      "cover": "cisnow_chalk_6a07d3806579.webp",
+      "composition_text": "Write a magnetic field into the air with a ferrofluid stylus. Draw a suspended black filament through the working space of the cast; the liquid gathers into pointed ridges where the field is strongest. Concentrate aqua light at the tip and leave the finished trace dark.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_6bd7a0d41a13",
@@ -2208,7 +2317,8 @@
       "sources": [
         "ComfyUI_temp_zmmyf_00008_.png"
       ],
-      "cover": "cisnow_chalk_6bd7a0d41a13.webp"
+      "cover": "cisnow_chalk_6bd7a0d41a13.webp",
+      "composition_text": "Build a suspended cathedral from overlapping mirror feathers. Let the cast occupy the depth between their vanes. A foreground glass plume enlarges the edge of a farther plume; cobalt enamel and paired highlights distinguish transmission from reflection.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_92c322dd7496",
@@ -2229,7 +2339,8 @@
       "sources": [
         "ComfyUI_temp_zmmyf_00009_.png"
       ],
-      "cover": "cisnow_chalk_92c322dd7496.webp"
+      "cover": "cisnow_chalk_92c322dd7496.webp",
+      "composition_text": "Look slightly upward along the keys of an orbital celesta. Place the cast within an astronomical mechanism where crystal keys and orbit tracks meet. Repeat the curve of the tracks in transparent parts and in the reflections of struck keys.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_f363d4d0313b",
@@ -2250,7 +2361,8 @@
       "sources": [
         "ComfyUI_temp_zmmyf_00010_.png"
       ],
-      "cover": "cisnow_chalk_f363d4d0313b.webp"
+      "cover": "cisnow_chalk_f363d4d0313b.webp",
+      "composition_text": "Look diagonally down into a colossal book suspended open in an archive. The cast moves between the leaves as wireframe pages cast delicate grids onto solid paper. Anchor their sweep to the cobalt binding and let successive pages thin out into open air.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_73bdd11efe60",
@@ -2271,7 +2383,8 @@
       "sources": [
         "ComfyUI_temp_zmmyf_00011_.png"
       ],
-      "cover": "cisnow_chalk_73bdd11efe60.webp"
+      "cover": "cisnow_chalk_73bdd11efe60.webp",
+      "composition_text": "Build an opera stage from pearl-white arcades, dark navy scenery and a rising mirror tide. Look slightly upward past the cast into the reflected architecture. Royal-cobalt set pieces and elongated floor shadows provide depth as the tide crosses the stage.\n\n{{cast}}\nFrame: {{aspect}}."
     },
     {
       "id": "cisnow_chalk_a0b46655654a",
@@ -2292,7 +2405,8 @@
       "sources": [
         "ComfyUI_temp_zmmyf_00012_.png"
       ],
-      "cover": "cisnow_chalk_a0b46655654a.webp"
+      "cover": "cisnow_chalk_a0b46655654a.webp",
+      "composition_text": "Inside a double-cone hourglass sanctuary, run a fine thread of falling sand through the waist ring and past the cast. Gold calibration marks, cobalt enamel and four suspended glass droplets catch its passage. A mirror basin reverses the ring of towers in the white chamber.\n\n{{cast}}\nFrame: {{aspect}}."
     }
   ]
 }

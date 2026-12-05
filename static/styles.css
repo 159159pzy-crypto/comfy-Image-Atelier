@@ -925,6 +925,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .32); backdrop-filter: blur(8px); o
 .selection-summary > div { display: grid; gap: 7px; margin-top: 8px; }
 .selection-summary > div > span { display: grid; grid-template-columns: 45px 1fr; gap: 8px; color: var(--text); font-size: 10.5px; }
 .selection-summary b { color: var(--text-secondary); font-weight: 500; }
+.cast-history-body { font-size: 12px; }
+.cast-history-body summary { cursor: pointer; }
+.cast-history-body p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .detail-layout figure img[role="button"] { cursor: zoom-in; }
 .detail-layout figure img:focus-visible, .image-preview-image:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
 
@@ -1511,6 +1514,15 @@ dialog.pool-drawer[open] { transform: none; }
 .motif-form-body textarea { font-size: 14px; }
 .motif-form-body textarea { min-height: 8rem; line-height: 1.65; }
 .motif-text-section, .motif-file-field { min-width: 0; display: grid; gap: 10px; }
+.motif-body-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--separator); }
+.motif-body-tabs button { padding: 8px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.motif-body-tabs button[aria-selected="true"] { border-bottom-color: currentColor; color: var(--text); font-weight: 600; }
+#motifCompositionPanel > details { margin-top: 10px; }
+.motif-conditions { display: grid; gap: 14px; padding-bottom: 14px; }
+.motif-count-range { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.motif-conditions fieldset { border: 0; padding: 0; margin: 0; }
+.motif-conditions legend { font-size: 12px; margin-bottom: 5px; }
+.motif-conditions fieldset label { display: inline-flex; align-items: center; gap: 4px; margin: 3px 10px 3px 0; font-size: 13px; }
 .krea-motif-help {
   padding: 0 14px;
   border: 1px solid var(--separator);

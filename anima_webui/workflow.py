@@ -894,6 +894,7 @@ def validate_krea_cast(value: Any) -> dict[str, Any]:
     axes = ("character", "clothing", "motif")
     if version == 2:
         defaults = {**defaults, "enabled": True, "version": 2, "strip_character_clothing": True,
+                    "motif_composition_fixed": "", "motif_composition_version": 2,
                     **{axis + "_mode": "pool" for axis in axes},
                     **{axis + "_fixed": "" for axis in axes}}
     if value.keys() - defaults.keys() - {"version"}:
@@ -910,6 +911,13 @@ def validate_krea_cast(value: Any) -> dict[str, Any]:
                 raise WorkflowError(f"krea_cast.{axis}_mode 必须是 off、pool 或 fixed")
             # Keep dormant editor text byte-for-byte, including blank lines.
             _text(f"krea_cast.{axis}_fixed", result[axis + "_fixed"])
+        if "motif_composition_fixed" not in value and re.search(r"\{\{[^{}]+\}\}", result["motif_fixed"]):
+            result["motif_composition_fixed"] = result["motif_fixed"]
+            result["motif_composition_version"] = 1
+        _text("krea_cast.motif_composition_fixed", result["motif_composition_fixed"])
+        template_version = result["motif_composition_version"]
+        if type(template_version) is not int or template_version not in (1, 2):
+            raise WorkflowError("不支持的固定组合正文版本")
     elif result["outfit_mode"] not in ("pool", "original"):
         raise WorkflowError("服装模式必须是服装池或角色原装")
     for key in ("character_pool", "clothing_pool", "motif_pool"):
