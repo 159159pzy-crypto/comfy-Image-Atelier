@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 namespace Anima.Launcher.Core;
 
 public sealed record RuntimeArtifactHost(string PythonTag, string Generation, string Gpu, string VfxVersion, bool VcRuntime,
-    bool? TorchCuda = null);
+    bool? TorchCuda = null, string VfxArchiveSha256 = "");
 
 /// <summary>Freezes conditional native downloads before installation, without importing custom nodes.</summary>
 public static class RuntimeArtifactPlanning
@@ -22,9 +22,22 @@ public static class RuntimeArtifactPlanning
                 JsonSerializer.Serialize(new { Existing = Identity, Flux2 = SesquiRuntimePreparation.Flux2 }, JsonFile.Options))))
             : Identity;
 
+    public static bool MatchesIdentity(InstallationPlan plan)
+    {
+        if (plan.RuntimeArtifactsIdentity.Length == 0 || plan.RuntimeArtifactsIdentity == IdentityFor(plan.Features)) return true;
+        if (plan.ResourcePolicyVersion == 0 || plan.Features.Contains("nvidia")) return false;
+        // The VFX wheel changed, but previously reviewed plans without VSR have the same artifacts.
+        var previous = plan.Features.Contains(SetupFeatures.MossSesqui)
+            ? "09461283A7538D4526AD047ED648066D369C3DAA9E68EFA38C70445C8F8BAC0E"
+            : "63170BFA6E930FC2FAAA39F3612FA832032596EB9EC656591C6BC6CA2DD675F0";
+        return plan.RuntimeArtifactsIdentity == previous;
+    }
+
     public static void ValidateIdentity(InstallationPlan plan)
     {
-        if (plan.RuntimeArtifactsIdentity.Length > 0 && plan.RuntimeArtifactsIdentity != IdentityFor(plan.Features))
+        if (plan.Features.Contains("dlss") && plan.ResolvedRuntime is { } runtime && ManagedCudaHardware.UsesCuda132(runtime))
+            throw new InstallationPlanChangedException(NvidiaRuntimePreparation.DlssProvenanceMessage);
+        if (!MatchesIdentity(plan))
             throw new InstallationPlanChangedException("已确认计划的 NVIDIA/放大运行资源与当前安装包不同。已保留原安装现场与下载，请重新检查安装计划后继续。");
     }
 
@@ -32,6 +45,7 @@ public static class RuntimeArtifactPlanning
     {
         var tag = "cp" + string.Join("", runtime.PythonVersion.Split('.').Take(2));
         var version = "";
+        var vfxHash = "";
         var vc = false;
         bool? torchCuda = null;
         var torchGpu = "";
@@ -39,8 +53,13 @@ public static class RuntimeArtifactPlanning
         if (File.Exists(config.Python))
         {
             const string code = """
-import ctypes, importlib.metadata as m, json, sys
-try: vfx = m.version('nvidia-vfx')
+import ctypes, importlib.metadata as m, json, sys, sysconfig
+digest = ''
+try:
+    dist = m.distribution('nvidia-vfx')
+    vfx = dist.version
+    archive = json.loads(dist.read_text('direct_url.json') or '{}').get('archive_info', {})
+    digest = (archive.get('hashes', {}).get('sha256') or archive.get('hash', '').removeprefix('sha256=')).lower()
 except m.PackageNotFoundError: vfx = ''
 vc = False
 if sys.platform == 'win32':
@@ -53,13 +72,14 @@ try:
     cuda = torch.cuda.is_available()
     if cuda: gpu = torch.cuda.get_device_name(torch.cuda.current_device())
 except Exception: pass
-print(json.dumps(dict(pythonTag='cp'+str(sys.version_info.major)+str(sys.version_info.minor), generation='', gpu=gpu, vfxVersion=vfx, vcRuntime=vc, torchCuda=cuda)))
+tag = f'cp{sys.version_info.major}{sys.version_info.minor}' + ('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else '')
+print(json.dumps(dict(pythonTag=tag, generation='', gpu=gpu, vfxVersion=vfx, vfxArchiveSha256=digest, vcRuntime=vc, torchCuda=cuda)))
 """;
             var output = await Commands.Run(config.Python, ["-B", "-c", code], config.ComfyRoot, null, ct,
                 NvidiaRuntimePreparation.ProbeEnvironment(selection), timeout: TimeSpan.FromSeconds(30));
             var python = JsonSerializer.Deserialize<RuntimeArtifactHost>(output.Trim().Split('\n').Last(), JsonFile.Options)
                 ?? throw new InvalidDataException("无法读取运行库所需的 Python ABI。");
-            tag = python.PythonTag; version = python.VfxVersion; vc = python.VcRuntime;
+            tag = python.PythonTag; version = python.VfxVersion; vfxHash = python.VfxArchiveSha256; vc = python.VcRuntime;
             torchCuda = python.TorchCuda; torchGpu = python.Gpu;
         }
         else if (!fresh) throw new FileNotFoundException("导入环境的 Python 不存在。", config.Python);
@@ -94,7 +114,7 @@ print(json.dumps(dict(pythonTag='cp'+str(sys.version_info.major)+str(sys.version
             var match = Regex.Match(gpu, @"\bRTX\s*([345])\d{2,3}\b", RegexOptions.IgnoreCase);
             if (match.Success) generation = "rtx" + match.Groups[1].Value + "0";
         }
-        return new(tag, generation, gpu, version, vc, torchCuda);
+        return new(tag, generation, gpu, version, vc, torchCuda, vfxHash);
     }
 
     public static async Task<InstallationPlan> PrepareAsync(InstallationPlan plan, RuntimeManifest runtime, CancellationToken ct,
@@ -126,7 +146,7 @@ print(json.dumps(dict(pythonTag='cp'+str(sys.version_info.major)+str(sys.version
                 var wheel = NvidiaRuntimePreparation.WheelFor(host.PythonTag);
                 // Unsupported optional features remain selectable with a runtime issue;
                 // they do not prevent preparing the independent base environment.
-                if (needsVsr && wheel is not null && host.VfxVersion != wheel.Version)
+                if (needsVsr && wheel is not null && (host.VfxVersion != wheel.Version || host.VfxArchiveSha256 != wheel.Sha256))
                 {
                     artifacts.Add(wheel);
                     // The official wheel contains compressed SDK models; reserve the

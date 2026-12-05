@@ -140,7 +140,10 @@ public static class ComfyDependencyResolver
         reporter.Phase("resolving", "正在检查已安装依赖与固定版本");
         var (identity, installed, gpu) = await DependencyPlans.ReadEnvironmentAsync(config, ct);
         var bootstrap = snapshot.BootstrapConstraints ?? (managedRuntime is null ? [] : ManagedRuntimeBaseline.ExistingBootstrap(config, managedRuntime, installed));
+        var baseConstraints = snapshot.ManagedBaseConstraints ?? [];
         ManagedRuntimeBaseline.RequireVersions(bootstrap, installed, allowMissing: false, "受管环境的引导依赖与计划不同");
+        ManagedRuntimeBaseline.RequireVersions(baseConstraints, installed, allowMissing: true, "现有安装的基础依赖偏离固定版本");
+        ManagedRuntimeBaseline.RequireVersions(baseConstraints, snapshot.Constraints, allowMissing: true, "固定依赖记录与基础版本不同");
         if (bootstrap.Length > 0 && snapshot.BootstrapConstraints is null)
         {
             if (snapshot.Resolved)
@@ -148,8 +151,9 @@ public static class ComfyDependencyResolver
             else snapshot = snapshot with { BootstrapConstraints = bootstrap };
         }
         var bootstrapIdentity = bootstrap.Length == 0 ? "" : "\nMANAGED_BOOTSTRAP=" + string.Join("\n", bootstrap.Order(StringComparer.Ordinal));
-        bool SameBootstrap(ComfyDependencySnapshot value) => (value.BootstrapConstraints ?? []).Order(StringComparer.Ordinal)
-            .SequenceEqual(bootstrap.Order(StringComparer.Ordinal));
+        var baseIdentity = baseConstraints.Length == 0 ? "" : "\nMANAGED_BASE=" + string.Join("\n", baseConstraints.Order(StringComparer.Ordinal));
+        bool SameManagedLocks(ComfyDependencySnapshot value) => ManagedRuntimeBaseline.SameConstraints(value.BootstrapConstraints, bootstrap)
+            && ManagedRuntimeBaseline.SameConstraints(value.ManagedBaseConstraints, baseConstraints);
         var additional = (nodeRequirements ?? []).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
         var nodeIdentity = NodeRequirementsIdentity(additional, sam2Commit, logicalPaths);
         if (snapshot.Resolved)
@@ -164,7 +168,7 @@ public static class ComfyDependencyResolver
         }
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity + "\n" + snapshot.ComfyCommit + "\n" + snapshot.RequirementsText + "\n" + snapshot.ManagerRequirementsText
             + (snapshot.ComfySourceKind == "git" ? "" : "\nCOMFY_SOURCE=" + snapshot.ComfySourceKind)
-            + (nodeIdentity.Length == 0 ? "" : "\n" + nodeIdentity) + bootstrapIdentity
+            + (nodeIdentity.Length == 0 ? "" : "\n" + nodeIdentity) + bootstrapIdentity + baseIdentity
             + (checkWorkbench ? "\nWORKBENCH_CONTRACT_V1=" + workbench.Identity + "\n" + workbench.RequirementsText
                 + "\nWORKBENCH_DISTRIBUTION_V1=" + WorkbenchDistribution.Identity(workbenchDistribution) : "")))).ToLowerInvariant();
         var root = Path.Combine(cacheRoot, "dependency-plans", key);
@@ -178,7 +182,7 @@ public static class ComfyDependencyResolver
             var existing = JsonFile.Read<ComfyDependencySnapshot>(existingPath);
             if (checkWorkbench) existing = await WorkbenchDistribution.BindAsync(config, existing, ct, cacheRoot);
             if (!existing.Resolved || existing.PythonIdentity != identity || existing.ComfyCommit != snapshot.ComfyCommit || existing.ComfySourceKind != snapshot.ComfySourceKind
-                || existing.NodeRequirementsIdentity != nodeIdentity || !SameWorkbench(existing) || !SameBootstrap(existing))
+                || existing.NodeRequirementsIdentity != nodeIdentity || !SameWorkbench(existing) || !SameManagedLocks(existing))
                 throw new InvalidDataException("已有依赖快照身份不匹配，已保留原文件。");
             try
             {
@@ -197,7 +201,7 @@ public static class ComfyDependencyResolver
                 {
                     var reviewed = JsonFile.Read<ComfyDependencySnapshot>(saved);
                     if (checkWorkbench) reviewed = await WorkbenchDistribution.BindAsync(config, reviewed, ct, cacheRoot);
-                    if (reviewed.PythonIdentity != identity || reviewed.NodeRequirementsIdentity != nodeIdentity || reviewed.ComfyCommit != snapshot.ComfyCommit || reviewed.ComfySourceKind != snapshot.ComfySourceKind || !SameWorkbench(reviewed) || !SameBootstrap(reviewed))
+                    if (reviewed.PythonIdentity != identity || reviewed.NodeRequirementsIdentity != nodeIdentity || reviewed.ComfyCommit != snapshot.ComfyCommit || reviewed.ComfySourceKind != snapshot.ComfySourceKind || !SameWorkbench(reviewed) || !SameManagedLocks(reviewed))
                         throw new InvalidDataException("新检查的依赖快照身份不符。");
                     DependencyPlans.ValidateEnvironment(reviewed, installed);
                     reporter.Complete("已复用当前环境的依赖计划");
@@ -218,7 +222,9 @@ public static class ComfyDependencyResolver
         var workbenchRequirements = checkWorkbench ? Path.Combine(inputs, "workbench.txt") : null;
         if (workbenchRequirements is not null) File.WriteAllText(workbenchRequirements, workbench.RequirementsText);
         var gpuPins = gpu.Length > 0 ? gpu : snapshot.Constraints.Where(line => Regex.IsMatch(line, @"^(torch|torchvision|torchaudio)==", RegexOptions.IgnoreCase));
-        File.WriteAllLines(constraints, gpuPins.Concat(bootstrap));
+        var pinsForResolution = gpuPins.Concat(bootstrap);
+        File.WriteAllLines(constraints, baseConstraints.Length == 0 ? pinsForResolution
+            : ManagedRuntimeBaseline.CombineConstraints(pinsForResolution.Concat(baseConstraints)));
         string? sam2Directory = null;
         if (sam2Commit is not null && RequirementFiles(additional).Any(file => Installer.PinSam2(File.ReadAllText(file), sam2Commit) is not null))
         {
@@ -260,6 +266,7 @@ public static class ComfyDependencyResolver
             var pins = MergeConstraints(installed, report.RootElement);
             foreach (var pin in gpu) if (!pins.Contains(pin, StringComparer.OrdinalIgnoreCase)) throw new InvalidOperationException("依赖解析试图改变已有 GPU 版本，已中止。");
             ManagedRuntimeBaseline.RequireVersions(bootstrap, pins, allowMissing: false, "依赖解析试图改变受管引导依赖");
+            ManagedRuntimeBaseline.RequireVersions(baseConstraints, pins, allowMissing: true, "依赖解析试图改变受管环境的基础依赖");
             var packages = await DependencyPlans.ReadReportAsync(report.RootElement, ct, sam2Directory, sam2Commit);
             var resolved = snapshot with { Constraints = pins, Resolved = true, PythonIdentity = identity, NodeRequirementsIdentity = nodeIdentity,
                 PlanVersion = 1, PackageIndex = index, GitSource = gitSource, EnvironmentPackages = installed, Packages = packages,

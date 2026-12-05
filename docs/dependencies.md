@@ -22,6 +22,8 @@ SeedVR2 使用 ComfyUI 原生节点，提供 3B INT8 与 7B Sharp INT8 两个选
 
 在独立审计环境中运行 `python scripts/audit_installed_environment.py --python <受管解释器绝对路径> --output output/installed-audit.json`。它读取实际安装包与来源，核对 CUDA wheel 哈希，运行 `pip check` 并保存逐包公告查询结果。报告也会记录无公开查询结果或来源证据不足的包。
 
+VSR 使用 NVIDIA 正式版 `nvidia-vfx 0.2.0.0`。旧 `0.1.0.1` 的 Windows wheel 携带 TensorRT 10.9.0，落在厂商公告的受影响范围内。新版 Windows x64 wheel 移除了相应库。已有环境在用户执行针对 VSR 的补齐或修复时才会安装新包。 [NVIDIA 公告](https://github.com/NVIDIA/product-security/blob/main/2026/5921/5921.md) · [官方 VFX 发布](https://pypi.nvidia.com/nvidia-vfx/)
+
 源码运行的依赖范围来自 `pyproject.toml`。先在独立虚拟环境安装 `pip-audit`，再运行 `python scripts/audit_dependencies.py --source --output output/source-dependency-audit.json`。该模式解析当前可安装的运行依赖及传递依赖。两种审计均已接入 CI，报告作为构建附件保存。
 
 1.1.0 把 aiohttp 下限及托管锁定版本提升至 **3.14.5**，包含 3.14.4 的资源耗尽、初始请求超时及 Secure Cookie 修复，以及后续 WebSocket 兼容修复；参见 [上游更新日志](https://docs.aiohttp.org/en/stable/changes.html) 和 [资源耗尽公告](https://github.com/aio-libs/aiohttp/security/advisories/GHSA-2g87-pp6c-29x5)。Pillow 下限与托管图片处理基线统一为 **12.3**，multidict 保持 **6.9.1**。源码升级需要重新安装依赖；若既有 ComfyUI 环境有冲突，请使用独立工作台虚拟环境，不要忽略依赖冲突。旧版 ZIP 不会因源码清单变更自动更新。

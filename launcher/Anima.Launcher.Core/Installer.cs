@@ -577,6 +577,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         // Keep the already installed GPU ABI and any explicitly reviewed managed bootstrap
         // versions fixed while allowing other compatible requirements to resolve together.
         var bootstrap = activeDependencies?.BootstrapConstraints ?? [];
+        var baseConstraints = activeDependencies?.ManagedBaseConstraints ?? [];
         var restoreBootstrap = Array.Empty<string>();
         if (bootstrap.Length == 0 && config.ManagedComfy && !config.HasIsolatedWorkbench && manifest.BootstrapConstraints is not null)
         {
@@ -600,7 +601,9 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 await PythonRuntimeInstallation.ValidateManagedVenvAsync(scoped, runtime, ct);
             }
         }
-        File.WriteAllLines(Path.Combine(config.ComfyRoot, ".anima-constraints.txt"), ConstraintsFor(false, manifest, gpuPins).Concat(bootstrap));
+        var dependencyConstraints = ConstraintsFor(false, manifest, gpuPins).Concat(bootstrap);
+        File.WriteAllLines(Path.Combine(config.ComfyRoot, ".anima-constraints.txt"), baseConstraints.Length == 0 ? dependencyConstraints
+            : ManagedRuntimeBaseline.CombineConstraints(dependencyConstraints.Concat(baseConstraints)));
         if (restoreBootstrap.Length > 0) await Pip(config, restoreBootstrap, ct);
         if (ComfyDependencyResolver.RequirementFiles(nodes).Any(file => PinSam2(File.ReadAllText(file), manifest.Sam2Commit) is not null))
             await Pip(config, ["setuptools", "wheel"], ct);
@@ -819,15 +822,16 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         config = plan.CreateConfig();
         var fresh = plan.Fresh;
         var managedBootstrap = fresh ? manifest.BootstrapConstraints : null;
+        var managedBase = fresh ? manifest.ManagedBaseConstraints ?? [] : [];
         var fixedGpu = fresh ? ManagedRuntimeBaseline.GpuConstraints(manifest) : [];
         if (managedBootstrap is not null)
         {
             var hardware = await ManagedCudaHardware.CheckAsync(config, manifest, ct);
             if (hardware.Any(issue => issue.Blocking))
                 throw new InstallationPlanChangedException(string.Join("\n", hardware.Where(issue => issue.Blocking).Select(issue => issue.Message)));
-            if (activeDependencies is null || !(activeDependencies.BootstrapConstraints ?? []).Order(StringComparer.Ordinal)
-                .SequenceEqual(managedBootstrap.Order(StringComparer.Ordinal)))
-                throw new InstallationPlanChangedException("安装计划缺少新建受管环境的固定引导依赖，请重新检查。");
+            if (activeDependencies is null || !ManagedRuntimeBaseline.SameConstraints(activeDependencies.BootstrapConstraints, managedBootstrap)
+                || !ManagedRuntimeBaseline.SameConstraints(activeDependencies.ManagedBaseConstraints, managedBase))
+                throw new InstallationPlanChangedException("安装计划缺少新建受管环境的固定引导依赖或基础依赖，请重新检查。");
             config.Python = Path.Combine(config.ComfyRoot, ".venv", "Scripts", "python.exe");
             await PythonRuntimeInstallation.ValidateManagedVenvAsync(config, PythonRuntimeInstallation.Resolve(manifest), ct);
             if (File.Exists(config.Python))
@@ -941,7 +945,8 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             EnsureConstraints(config, importedPins); // PIP_CONSTRAINT is injected into every pip call; the file must exist first.
             await Stage(config, "torch", "安装锁定 CUDA / PyTorch", async () =>
             {
-                await Pip(config, managedBootstrap ?? ["setuptools", "wheel"], ct);
+                await Pip(config, managedBootstrap is null ? ["setuptools", "wheel"]
+                    : managedBootstrap.Concat(managedBase.Where(pin => pin.StartsWith("pip==", StringComparison.Ordinal))), ct);
                 var wheels = new List<string>();
                 foreach (var wheel in manifest.TorchWheels)
                 {
@@ -1091,8 +1096,12 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         {
             await Commands.Run(config.Python, ["-c", "import aiohttp,yaml,torch; print('PyTorch:',torch.__version__); print('GPU:',torch.cuda.is_available())" + (fresh ? "; assert torch.cuda.is_available()" : "")], config.ComfyRoot, log, ct);
             if (managedBootstrap is not null)
-                ManagedRuntimeBaseline.RequireVersions(fixedGpu.Concat(managedBootstrap), await DependencyPlans.InventoryAsync(config, ct),
+            {
+                var installed = await DependencyPlans.InventoryAsync(config, ct);
+                ManagedRuntimeBaseline.RequireVersions(fixedGpu.Concat(managedBootstrap), installed,
                     allowMissing: false, "最终环境与固定 GPU 和引导依赖版本不同");
+                ManagedRuntimeBaseline.RequireVersions(managedBase, installed, allowMissing: true, "最终环境与固定基础依赖版本不同");
+            }
             // New feature installs validate their resolved dependency scope and the
             // running core. A failed optional package must not become a global gate.
             if (fresh && !featureScoped) await Commands.Run(config.Python, ["-m", "pip", "check"], config.ComfyRoot, log, ct);

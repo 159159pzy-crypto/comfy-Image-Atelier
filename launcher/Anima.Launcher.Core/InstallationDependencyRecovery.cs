@@ -23,8 +23,9 @@ public static class InstallationDependencyRecovery
         if (saved.ComfyCommit != expected.ComfyCommit || saved.RequirementsText != expected.RequirementsText
             || saved.ManagerRequirementsText != expected.ManagerRequirementsText)
             throw new InvalidDataException("续装依赖计划与已确认的 ComfyUI 版本不同。");
-        if (!(saved.BootstrapConstraints ?? []).Order(StringComparer.Ordinal).SequenceEqual((expected.BootstrapConstraints ?? []).Order(StringComparer.Ordinal)))
-            throw new InstallationPlanChangedException("续装依赖计划使用不同的 Python 引导依赖，已保留旧计划。");
+        if (!ManagedRuntimeBaseline.SameConstraints(saved.BootstrapConstraints, expected.BootstrapConstraints)
+            || !ManagedRuntimeBaseline.SameConstraints(saved.ManagedBaseConstraints, expected.ManagedBaseConstraints))
+            throw new InstallationPlanChangedException("续装依赖计划使用不同的 Python 引导依赖或基础依赖，已保留旧计划。");
         var frozenGpu = expected.Constraints.Where(pin => ManagedRuntimeBaseline.GpuPackages.Contains(pin.Split("==", 2)[0], StringComparer.OrdinalIgnoreCase));
         ManagedRuntimeBaseline.RequireVersions(frozenGpu, saved.Constraints, allowMissing: false, "续装依赖计划使用不同的 GPU 运行时，已保留旧计划");
     }

@@ -32,6 +32,8 @@ public static class ManagedRuntimeBaseline
 
     internal static void Validate(RuntimeManifest runtime)
     {
+        if (runtime.ManagedBaseConstraints is not null && runtime.BootstrapConstraints is null)
+            throw new InvalidDataException("受管依赖基线缺少固定的引导依赖。");
         if (runtime.BootstrapConstraints is not { } bootstrap) return; // Historical manifests did not lock these tools.
         if (bootstrap.Length == 0 || bootstrap.Any(pin => !Regex.IsMatch(pin, @"^[a-z0-9][a-z0-9.-]*==[A-Za-z0-9.+!-]+$")))
             throw new InvalidDataException("受管环境的引导依赖必须使用明确版本。");
@@ -40,7 +42,21 @@ public static class ManagedRuntimeBaseline
         if (versions.Count != bootstrap.Length || versions.Keys.Any(GpuPackages.Contains)
             || versions.Any(pair => !packages.TryGetValue(pair.Key, out var value) || value != pair.Value))
             throw new InvalidDataException("受管环境的引导依赖与运行时约束不一致。");
+        if (runtime.ManagedBaseConstraints is not { } baseConstraints) return;
+        if (baseConstraints.Length == 0 || baseConstraints.Any(pin => !Regex.IsMatch(pin, @"^[a-z0-9][a-z0-9.-]*==[A-Za-z0-9.+!-]+$")))
+            throw new InvalidDataException("受管环境的基础依赖必须使用明确版本。");
+        var basePins = DependencyPlans.Versions(baseConstraints);
+        if (basePins.Count != baseConstraints.Length || !basePins.ContainsKey("pip")
+            || DependencyPlans.Versions(GpuConstraints(runtime).Concat(bootstrap))
+                .Any(pair => !basePins.TryGetValue(pair.Key, out var value) || value != pair.Value))
+            throw new InvalidDataException("受管环境的基础依赖必须保留固定的 GPU、pip 和引导依赖版本。");
     }
+
+    internal static bool SameConstraints(IEnumerable<string>? left, IEnumerable<string>? right) =>
+        (left ?? []).Order(StringComparer.Ordinal).SequenceEqual((right ?? []).Order(StringComparer.Ordinal));
+
+    internal static string[] CombineConstraints(IEnumerable<string> pins) => DependencyPlans.Versions(pins)
+        .OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => $"{pair.Key}=={pair.Value}").ToArray();
 
     internal static void RequireVersions(IEnumerable<string> expected, IEnumerable<string> current, bool allowMissing, string description)
     {

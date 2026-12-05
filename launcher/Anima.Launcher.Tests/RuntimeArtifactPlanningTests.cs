@@ -49,6 +49,14 @@ internal static class RuntimeArtifactPlanningTests
             "legacy plans without a native snapshot do not silently gain new runtime downloads");
         await Reject(() => RuntimeArtifactPlanning.PrepareAsync(original with { RuntimeArtifactsIdentity = new string('0', 64) }, runtime, default, Host),
             "a different embedded native catalog refuses the stale plan and preserves the existing installation");
+        var oldVfxCatalog = original with { RuntimeArtifactsIdentity = "63170BFA6E930FC2FAAA39F3612FA832032596EB9EC656591C6BC6CA2DD675F0",
+            ResourcePolicyVersion = SetupFeatures.PolicyVersion, Features = ["base", "dlss"] };
+        Check(RuntimeArtifactPlanning.MatchesIdentity(oldVfxCatalog) && !RuntimeArtifactPlanning.MatchesIdentity(oldVfxCatalog with { Features = ["base", "nvidia"] }),
+            "old VFX runtime receipts require new review only for plans that selected VSR");
+        if (ManagedCudaHardware.UsesCuda132(runtime))
+            await Reject(() => RuntimeArtifactPlanning.PrepareAsync(original with { Features = ["dlss"] }, runtime, default,
+                    (_, _, _, _) => throw new Exception("DLSS provenance must be checked before any hardware probe")),
+                "fresh CUDA 13.2 review refuses the DLSS binaries lacking publisher verification before any native download");
         var withoutNvidia = await RuntimeArtifactPlanning.PrepareAsync(original, runtime, default,
             (_, _, _, _) => Task.FromResult(new RuntimeArtifactHost("cp311", "", "", "", false)));
         Check(withoutNvidia.FrozenRuntimeArtifacts.Select(item => item.Id).SequenceEqual([SesquiRuntimePreparation.Weight.Id]),

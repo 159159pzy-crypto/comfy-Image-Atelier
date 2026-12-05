@@ -25,11 +25,12 @@ internal static class ManagedRuntimeBaselineTests
         }).ToArray();
         var legacy = manifest with
         {
-            Nodes = [], Tools = [], PythonVersion = "3.11.9", PythonRuntime = null, BootstrapConstraints = null,
+            Nodes = [], Tools = [], PythonVersion = "3.11.9", PythonRuntime = null, BootstrapConstraints = null, ManagedBaseConstraints = null,
             TorchWheels = Wheels("cu128", "cp311", 'd'), TorchIndex = "https://download.pytorch.org/whl/cu128",
             PythonConstraints = ["torch==2.11.0+cu128", "torchvision==2.11.0+cu128", "torchaudio==2.11.0+cu128"]
         };
         var historicalPython = PythonRuntimeInstallation.Resolve(legacy);
+        string[] modernPins = ["torch==2.11.0+cu132", "torchvision==2.11.0+cu132", "torchaudio==2.11.0+cu132", "setuptools==84.2.1", "av==19.0.2", "wheel==0.48.0"];
         var modern = legacy with
         {
             PythonVersion = "3.14.10", PythonRuntime = historicalPython with
@@ -41,8 +42,8 @@ internal static class ManagedRuntimeBaselineTests
                 }
             },
             TorchWheels = Wheels("cu132", "cp314", 'a'), TorchIndex = "https://download.pytorch.org/whl/cu132",
-            PythonConstraints = ["torch==2.11.0+cu132", "torchvision==2.11.0+cu132", "torchaudio==2.11.0+cu132", "setuptools==84.2.1", "av==19.0.2", "wheel==0.48.0"],
-            BootstrapConstraints = ["setuptools==84.2.1", "av==19.0.2", "wheel==0.48.0"]
+            PythonConstraints = modernPins, BootstrapConstraints = ["setuptools==84.2.1", "av==19.0.2", "wheel==0.48.0"],
+            ManagedBaseConstraints = [.. modernPins, "pip==26.3", "numpy==2.5.5"]
         };
         Check(historicalPython.Version == "3.11.9" && historicalPython.Artifact.ExecutableSha256.Length == 0,
             "legacy plans without an inline archive resolve the historical Python 3.11.9 artifact and installation path");
@@ -75,6 +76,16 @@ internal static class ManagedRuntimeBaselineTests
         Check(fresh.ResolvedRuntime!.PythonVersion == modern.PythonVersion && fresh.Dependencies!.BootstrapConstraints!.SequenceEqual(modern.BootstrapConstraints!)
             && modern.BootstrapConstraints!.All(fresh.Dependencies.Constraints.Contains),
             "a newly reviewed empty root freezes all three bootstrap packages with the modern CUDA trio");
+        Check(fresh.Dependencies!.ManagedBaseConstraints!.SequenceEqual(modern.ManagedBaseConstraints!)
+            && modern.ManagedBaseConstraints!.All(fresh.Dependencies.Constraints.Contains),
+            "the managed base lock is present before the first dependency solve and is bound to the reviewed plan");
+        var priorModern = fresh.Dependencies with { ManagedBaseConstraints = null };
+        Reject<InstallationPlanChangedException>(() => InstallationDependencyRecovery.ValidateInputs(priorModern, fresh.Dependencies),
+            "a modern checkpoint without the full base lock cannot stand in for a newer approved plan");
+        Check(DependencyInstallation.PlanIdentity(fresh.Dependencies) != DependencyInstallation.PlanIdentity(priorModern),
+            "a different base lock cannot reuse prepared dependency work from the same environment");
+        Reject<InstallationPlanChangedException>(() => ManagedRuntimeBaseline.RequireVersions(["numpy==2.5.5"], ["numpy==2.5.4"],
+            allowMissing: true, "fixture"), "optional scope cannot authorize a different installed version of a base package");
         Reject<InstallationPlanChangedException>(() => InstallationDependencyRecovery.ValidateInputs(oldPlan.Dependencies!, fresh.Dependencies!),
             "a same-Comfy-commit old checkpoint cannot replace the modern managed dependency plan");
         var wrongGpu = fresh.Dependencies! with { Constraints = [.. oldPlan.Dependencies!.Constraints, .. modern.BootstrapConstraints!] };

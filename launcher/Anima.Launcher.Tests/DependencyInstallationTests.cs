@@ -219,6 +219,16 @@ internal static class DependencyInstallationTests
             var cache = Path.Combine(runtime, "cache");
             var coreOnly = await ComfyDependencyResolver.ResolveAsync(config, seed, cache, ct, Log, environment: env, dependencyProgress: Progress);
             Check(coreOnly.Constraints.Contains("anima-fixture-shared==2.0"), id + " real offline pip initially selects the latest compatible shared package");
+            if (id == "uv-environment")
+            {
+                string[] locked = ["anima-fixture-shared==1.0", "anima-fixture-unused==1.0"];
+                var frozenCore = await ComfyDependencyResolver.ResolveAsync(config, seed with { ManagedBaseConstraints = locked },
+                    cache, ct, Log, environment: env, dependencyProgress: Progress);
+                Check(frozenCore.Constraints.Contains(locked[0]) && !frozenCore.Constraints.Contains(locked[1])
+                    && frozenCore.Packages.Single(package => package.Name == "anima-fixture-shared").Version == "1.0"
+                    && frozenCore.ManagedBaseConstraints!.SequenceEqual(locked),
+                    "managed base pins constrain real pip resolution, never install unrequested packages, and use a separate cache key");
+            }
             var node = Path.Combine(environment, "node-requirements.txt");
             File.WriteAllText(node, "anima-fixture-shared<2\n");
             var plan = await ComfyDependencyResolver.ResolveAsync(config, coreOnly, cache, ct, Log, [node], env, dependencyProgress: Progress);

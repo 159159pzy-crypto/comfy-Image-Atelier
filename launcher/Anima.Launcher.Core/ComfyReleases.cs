@@ -29,6 +29,8 @@ public sealed record ComfyDependencySnapshot(string ComfyCommit, string Requirem
     public string[]? ImportedPipRoots { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string[]? BootstrapConstraints { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ManagedBaseConstraints { get; init; }
     public DependencyPackage[] Packages { get; init; } = [];
     public string TransportIdentity { get; init; } = "";
 }

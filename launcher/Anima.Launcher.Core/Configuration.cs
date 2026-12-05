@@ -95,6 +95,8 @@ public sealed record RuntimeManifest(int SchemaVersion, string Version, string V
     public PythonRuntimeArtifact? PythonRuntime { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string[]? BootstrapConstraints { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ManagedBaseConstraints { get; init; }
 }
 public sealed record ModelItem(string Id, string Name, string Group, string Category, string RelativePath, string[] Aliases, long Size, string Sha256, string[] Urls, string License, string LicenseUrl)
 {

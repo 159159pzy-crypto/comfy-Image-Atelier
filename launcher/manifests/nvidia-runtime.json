@@ -3,30 +3,30 @@
   "vfxWheels": [
     {
       "id": "nvidia-vfx-cp310-cp310",
-      "url": "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.1.0.1-cp310-cp310-win_amd64.whl",
-      "size": 490399082,
-      "sha256": "76929a3198874d0fc76ad6ee3bfaa494c69aae36959cfaaea55804312d4ee6cd",
-      "executable": "nvidia_vfx-0.1.0.1-cp310-cp310-win_amd64.whl",
-      "fileName": "nvidia_vfx-0.1.0.1-cp310-cp310-win_amd64.whl",
-      "version": "0.1.0.1"
+      "url": "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp310-cp310-win_amd64.whl",
+      "size": 435809509,
+      "sha256": "19933666e3f5e325631ab7d8dd4c07146e729ef5a125d316525075a9bcec58fb",
+      "executable": "nvidia_vfx-0.2.0.0-cp310-cp310-win_amd64.whl",
+      "fileName": "nvidia_vfx-0.2.0.0-cp310-cp310-win_amd64.whl",
+      "version": "0.2.0.0"
     },
     {
       "id": "nvidia-vfx-cp311-cp311",
-      "url": "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.1.0.1-cp311-cp311-win_amd64.whl",
-      "size": 490398915,
-      "sha256": "ff7e3e65b4a6acd507c3c9dde0d8d881891b0643af80c4acc5b7d886463764bd",
-      "executable": "nvidia_vfx-0.1.0.1-cp311-cp311-win_amd64.whl",
-      "fileName": "nvidia_vfx-0.1.0.1-cp311-cp311-win_amd64.whl",
-      "version": "0.1.0.1"
+      "url": "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp311-cp311-win_amd64.whl",
+      "size": 435809365,
+      "sha256": "5aaf6a42bc6b6dbbf52fcb714194c994a6893cbbf7ada38bc2165a1f83e4a6fc",
+      "executable": "nvidia_vfx-0.2.0.0-cp311-cp311-win_amd64.whl",
+      "fileName": "nvidia_vfx-0.2.0.0-cp311-cp311-win_amd64.whl",
+      "version": "0.2.0.0"
     },
     {
       "id": "nvidia-vfx-cp312-abi3",
-      "url": "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.1.0.1-cp312-abi3-win_amd64.whl",
-      "size": 490396952,
-      "sha256": "b6cfaff5f435ad18329a1e1c1ac3ceb36f2aa6cfb0774d271c0bcc3aeaf31c53",
-      "executable": "nvidia_vfx-0.1.0.1-cp312-abi3-win_amd64.whl",
-      "fileName": "nvidia_vfx-0.1.0.1-cp312-abi3-win_amd64.whl",
-      "version": "0.1.0.1"
+      "url": "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl",
+      "size": 435807359,
+      "sha256": "cebaa12411f7e22b39293205c5c4d07b8073d14ca1e0e7727ee4375207a36445",
+      "executable": "nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl",
+      "fileName": "nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl",
+      "version": "0.2.0.0"
     }
   ],
   "sevenZipBootstrap": {

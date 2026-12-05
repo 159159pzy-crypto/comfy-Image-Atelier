@@ -16,6 +16,7 @@ public sealed record NvidiaRuntimeProbe(bool Supported, string Generation, strin
 {
     public string DeviceIdentity { get; init; } = "";
     public int DeviceCount { get; init; }
+    public string VfxArchiveSha256 { get; init; } = "";
 }
 public sealed record NvidiaRuntimeStatus(bool Supported, bool Ready, string Generation, string Detail)
 {
@@ -29,6 +30,8 @@ public sealed record NvidiaRuntimeStatus(bool Supported, bool Ready, string Gene
     public string TorchVersion { get; init; } = "";
     public string DeviceIdentity { get; init; } = "";
     public string DeviceSelection { get; init; } = "";
+    public string DriverIdentity { get; init; } = "";
+    public string VfxWheelSha256 { get; init; } = "";
     public DateTimeOffset CheckedUtc { get; init; }
     public string[] Features { get; init; } = ["nvidia", "dlss"];
 }
@@ -36,6 +39,7 @@ public sealed record NvidiaRuntimeStatus(bool Supported, bool Ready, string Gene
 /// <summary>Prepare fixed native assets, then prove VFX and DLSS can execute on this machine.</summary>
 public static class NvidiaRuntimePreparation
 {
+    internal const string DlssProvenanceMessage = "此版本的 DLSS 5 运行文件未通过发布者签名验证。请选择 VSR 或其他放大方式，基础生图可以继续使用。";
     private static readonly string[] BothFeatures = ["dlss", "nvidia"];
     private static readonly Regex VfxRequirement = new(@"(?m)^[ \t]*nvidia[-_]vfx(?:[ \t]*[<>=!~][^\r\n#;]*)?[ \t]*(?:#[^\r\n]*)?\r?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Lazy<NvidiaRuntimeManifest> Manifest = new(() =>
@@ -73,7 +77,8 @@ public static class NvidiaRuntimePreparation
         && status.DeviceIdentity == probe.DeviceIdentity
         && status.PythonTag == probe.PythonTag && status.TorchVersion == probe.TorchVersion
         && SelectedFeatures(features).All(status.Features.Contains)
-        && probe.VcRuntime && (!SelectedFeatures(features).Contains("nvidia") || WheelFor(probe.PythonTag)?.Version == probe.VfxVersion);
+        && probe.VcRuntime && (!SelectedFeatures(features).Contains("nvidia") || WheelFor(probe.PythonTag) is { } wheel
+            && probe.VfxVersion == wheel.Version && probe.VfxArchiveSha256 == wheel.Sha256 && status.VfxWheelSha256 == wheel.Sha256);
 
     private static string StatePath(LauncherConfig config, string runtimeRoot, IEnumerable<string>? features = null)
     {
@@ -111,11 +116,16 @@ public static class NvidiaRuntimePreparation
                 StatePath(config, runtimeRoot) }.Distinct(StringComparer.OrdinalIgnoreCase).FirstOrDefault(File.Exists);
             if (path is null) return null;
             var status = JsonFile.Read<NvidiaRuntimeStatus>(path);
-            return status.ComfyRoot.Equals(Path.GetFullPath(config.ComfyRoot), StringComparison.OrdinalIgnoreCase)
+            var sameEnvironment = status.ComfyRoot.Equals(Path.GetFullPath(config.ComfyRoot), StringComparison.OrdinalIgnoreCase)
                 && status.Python.Equals(Path.GetFullPath(config.Python), StringComparison.OrdinalIgnoreCase)
                 && status.PythonIdentity == InterpreterIdentity(config.Python)
                 && status.DeviceSelection == SelectionIdentity(DeviceSelection(config))
-                && selected.All(status.Features.Contains) ? status : null;
+                && selected.All(status.Features.Contains);
+            if (!sameEnvironment) return null;
+            if (status.Ready && (status.DriverIdentity != ManagedCudaHardware.DriverIdentity()
+                || selected.Contains("nvidia") && status.VfxWheelSha256 != WheelFor(status.PythonTag)?.Sha256))
+                return status with { Ready = false, Detail = "NVIDIA 驱动或 VFX 运行库的验证记录已过期，请重新检查所选功能。" };
+            return status;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ArgumentException) { return null; }
     }
@@ -179,13 +189,17 @@ public static class NvidiaRuntimePreparation
         var selected = SelectedFeatures(features);
         if (selected.Length == 0) throw new ArgumentException("至少选择一个 NVIDIA 功能。", nameof(features));
         config = config.Clone();
+        if (selected.Contains("dlss") && config.ManagedComfy && File.Exists(config.Python)
+            && RuntimeDependencies.InstalledPackages(config.Python).GetValueOrDefault("torch")?.StartsWith("2.15.0+cu132", StringComparison.OrdinalIgnoreCase) == true)
+            throw new InvalidOperationException(DlssProvenanceMessage);
         var selection = DeviceSelection(config);
         var probe = await ProbeAsync(config, runtimeRoot, ct);
         var status = new NvidiaRuntimeStatus(probe.Supported, false, probe.Generation,
             probe.Supported ? "正在准备 NVIDIA 运行库。" : "当前设备不支持 RTX 30/40/50 的 N 卡放大与 DLSS；基础生图仍可使用。")
         { ComfyRoot = Path.GetFullPath(config.ComfyRoot), Python = Path.GetFullPath(config.Python), PythonIdentity = InterpreterIdentity(config.Python),
             PythonTag = probe.PythonTag, TorchVersion = probe.TorchVersion, Gpu = probe.Gpu, DeviceIdentity = probe.DeviceIdentity,
-            DeviceSelection = SelectionIdentity(selection), CheckedUtc = DateTimeOffset.UtcNow, Features = selected };
+            DeviceSelection = SelectionIdentity(selection), DriverIdentity = ManagedCudaHardware.DriverIdentity(),
+            CheckedUtc = DateTimeOffset.UtcNow, Features = selected };
         var statePath = StatePath(config, runtimeRoot, features);
         JsonFile.Write(statePath, status);
         if (!probe.Supported) { log(status.Detail); return status; }
@@ -203,11 +217,12 @@ public static class NvidiaRuntimePreparation
             if (selected.Contains("nvidia"))
             {
                 var wheel = WheelFor(probe.PythonTag) ?? throw new InvalidOperationException("当前 Python ABI 没有已验证的 NVIDIA VFX 运行库；保留现有 Python 与 Torch。");
-                if (probe.VfxVersion != wheel.Version)
+                if (probe.VfxVersion != wheel.Version || probe.VfxArchiveSha256 != wheel.Sha256)
                 {
                     var file = await ArtifactCache.FetchAsync(runtimeRoot, wheel, config, downloads, progress, ct);
-                    await Commands.Run(config.Python, ["-m", "pip", "install", "--no-index", "--no-deps", "--disable-pip-version-check", file], config.ComfyRoot, log, ct, timeout: TimeSpan.FromMinutes(5));
+                    await Commands.Run(config.Python, ["-m", "pip", "install", "--force-reinstall", "--no-index", "--disable-pip-version-check", file], config.ComfyRoot, log, ct, timeout: TimeSpan.FromMinutes(5));
                 }
+                status = status with { VfxWheelSha256 = wheel.Sha256 };
             }
             var node = "";
             if (selected.Contains("dlss"))
@@ -238,6 +253,7 @@ public static class NvidiaRuntimePreparation
             var script = await Script(runtimeRoot, ct);
             var arguments = new List<string> { "-B", script, "--state-dir", Path.GetDirectoryName(statePath)!, "--generation", probe.Generation,
                 "--device-identity", probe.DeviceIdentity, "--torch-version", probe.TorchVersion, "--python-tag", probe.PythonTag };
+            if (selected.Contains("nvidia")) arguments.AddRange(["--vfx-version", WheelFor(probe.PythonTag)!.Version, "--vfx-sha256", status.VfxWheelSha256]);
             if (selected.Contains("dlss")) arguments.AddRange(["--dlss-root", node]);
             arguments.Add("--features"); arguments.AddRange(selected);
             var result = await Commands.Run(config.Python, arguments.ToArray(), config.ComfyRoot, log, ct, ProbeEnvironment(selection), timeout: TimeSpan.FromMinutes(5));

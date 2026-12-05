@@ -467,7 +467,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         var selection = ComfyLaunchArguments.NvidiaDevices(config.ComfyArguments, Environment.GetEnvironmentVariable("CUDA_VISIBLE_DEVICES"));
         var fingerprint = string.Join("\n", python, File.GetLastWriteTimeUtc(python).Ticks,
             File.Exists(pythonConfig) ? File.ReadAllText(pythonConfig) : "", torch, versions.GetValueOrDefault("triton-windows"),
-            versions.GetValueOrDefault("xformers"), versions.GetValueOrDefault("mslk"), ManagedCudaHardware.DriverApiVersion(),
+            versions.GetValueOrDefault("xformers"), versions.GetValueOrDefault("mslk"), ManagedCudaHardware.DriverIdentity(),
             Environment.GetEnvironmentVariable("CUDA_DEVICE_ORDER"), selection.Visibility);
         return Path.Combine(cache, "gpu-kernels", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint))));
     }

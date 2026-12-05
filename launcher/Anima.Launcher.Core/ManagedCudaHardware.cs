@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Anima.Launcher.Core;
@@ -101,6 +102,14 @@ public static class ManagedCudaHardware
         if (!OperatingSystem.IsWindows()) return 0;
         try { return GetDriverVersion(out var version) == 0 ? version : 0; }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) { return 0; }
+    }
+
+    internal static string DriverIdentity()
+    {
+        if (!OperatingSystem.IsWindows()) return "";
+        var driver = Path.Combine(Environment.SystemDirectory, "nvcuda.dll");
+        var version = File.Exists(driver) ? FileVersionInfo.GetVersionInfo(driver).FileVersion : "";
+        return $"{DriverApiVersion()}|{version}";
     }
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

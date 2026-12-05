@@ -240,7 +240,7 @@ public static class SetupRouting
         if (step is not (SetupStep.Complete or SetupStep.Assistant)) return new(step);
         var plan = saved!.ReviewedPlan;
         if (plan is null || !TargetsMatch(current, new LauncherConfig { ComfyRoot = plan.ComfyRoot }, false)
-            || plan.RuntimeArtifactsIdentity.Length > 0 && plan.RuntimeArtifactsIdentity != RuntimeArtifactPlanning.IdentityFor(plan.Features))
+            || !RuntimeArtifactPlanning.MatchesIdentity(plan))
             return new(SetupStep.Location, RequiresRepairReview: true);
         return new(step);
     }

@@ -156,7 +156,8 @@ public static class InstallationPlanner
         // A review alone can leave a snapshot on disk. A new user review of
         // an untouched root should choose the current baseline, leaving any
         // frozen download owner and existing cache contents available separately.
-        if (newReview && runtime.BootstrapConstraints is not null && saved is { Completed: false, Runtime.BootstrapConstraints: null }
+        if (newReview && runtime.BootstrapConstraints is not null && saved is { Completed: false } &&
+            (saved.Runtime.BootstrapConstraints is null || runtime.ManagedBaseConstraints is not null && saved.Runtime.ManagedBaseConstraints is null)
             && !Directory.Exists(plan.ComfyRoot + ".anima-installing")
             && (!Directory.Exists(plan.ComfyRoot) || !Directory.EnumerateFileSystemEntries(plan.ComfyRoot).Any()))
             saved = null;
@@ -186,7 +187,7 @@ public static class InstallationPlanner
                         TorchVersion = saved.Runtime.TorchVersion, TorchVisionVersion = saved.Runtime.TorchVisionVersion,
                         TorchAudioVersion = saved.Runtime.TorchAudioVersion, TorchIndex = saved.Runtime.TorchIndex,
                         TorchWheels = saved.Runtime.TorchWheels, PythonConstraints = saved.Runtime.PythonConstraints,
-                        BootstrapConstraints = saved.Runtime.BootstrapConstraints };
+                        BootstrapConstraints = saved.Runtime.BootstrapConstraints, ManagedBaseConstraints = saved.Runtime.ManagedBaseConstraints };
                 else throw new InvalidDataException("已保存的稳定版本安装计划身份不匹配。");
             }
             if (runtime.BootstrapConstraints is not null)
@@ -223,7 +224,8 @@ public static class InstallationPlanner
                 }
             }
             if (runtime.BootstrapConstraints is { } bootstrap)
-                dependencies = dependencies with { BootstrapConstraints = bootstrap, Constraints = [.. dependencies.Constraints, .. bootstrap] };
+                dependencies = dependencies with { BootstrapConstraints = bootstrap, ManagedBaseConstraints = runtime.ManagedBaseConstraints,
+                    Constraints = ManagedRuntimeBaseline.CombineConstraints(dependencies.Constraints.Concat(bootstrap).Concat(runtime.ManagedBaseConstraints ?? [])) };
             runtime = PreserveExistingNodeVersions(plan.ComfyRoot, runtime);
             var missingNodes = Installer.PlanNodes(plan.ComfyRoot, runtime).Where(node => !Directory.Exists(node.Directory)).Select(node => node.Repository).ToArray();
             var versions = await ResolveInstallVersionsAsync(missingNodes, nodeReleases, ct);

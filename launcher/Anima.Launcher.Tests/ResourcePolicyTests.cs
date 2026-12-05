@@ -163,7 +163,8 @@ internal static class ResourcePolicyTests
         var noFeatures = await RuntimeArtifactPlanning.PrepareAsync(plan, runtime, default, Probe);
         Check(noFeatures.FrozenRuntimeArtifacts.Length == 0 && probes == 0, "disabled enhancements have no runtime downloads or hardware probe");
         var vsr = await RuntimeArtifactPlanning.PrepareAsync(plan with { Features = ["nvidia"] }, runtime, default, Probe);
-        var dlss = await RuntimeArtifactPlanning.PrepareAsync(plan with { Features = ["dlss"] }, runtime, default, Probe);
+        var historical = runtime with { TorchWheels = [] };
+        var dlss = await RuntimeArtifactPlanning.PrepareAsync(plan with { Features = ["dlss"], ResolvedRuntime = historical }, historical, default, Probe);
         var catalog = NvidiaRuntimePreparation.Catalog();
         Check(vsr.FrozenRuntimeArtifacts.Any(item => catalog.VfxWheels.Any(wheel => wheel.Sha256 == item.Sha256))
             && vsr.FrozenRuntimeArtifacts.All(item => item.Sha256 != catalog.DlssArchive.Sha256), "VSR budget contains VFX only");
@@ -178,12 +179,14 @@ internal static class ResourcePolicyTests
         var previous = new NvidiaRuntimeStatus(true, true, "rtx40", "legacy verified")
         {
             ComfyRoot = Path.GetFullPath(config.ComfyRoot), Python = Path.GetFullPath(config.Python), Gpu = "RTX 4090",
-            PythonIdentity = $"{Path.GetFullPath(config.Python)}|{interpreter.Length}|{interpreter.LastWriteTimeUtc.Ticks}"
+            PythonIdentity = $"{Path.GetFullPath(config.Python)}|{interpreter.Length}|{interpreter.LastWriteTimeUtc.Ticks}",
+            PythonTag = "cp311", DriverIdentity = ManagedCudaHardware.DriverIdentity(),
+            VfxWheelSha256 = NvidiaRuntimePreparation.WheelFor("cp311")!.Sha256
         };
         JsonFile.Write(Path.Combine(stateDirectory, "status.json"), previous);
         Check(NvidiaRuntimePreparation.ReadStatus(config, config.RuntimeRoot, ["nvidia"]) is { Ready: true }
             && NvidiaRuntimePreparation.ReadStatus(config, config.RuntimeRoot, ["dlss"]) is { Ready: true },
-            "legacy combined NVIDIA verification remains readable for each selected capability");
+            "combined NVIDIA verification remains readable for each selected capability");
         JsonFile.Write(Path.Combine(stateDirectory, "status-nvidia.json"), previous with { Ready = false, Features = ["nvidia"] });
         Check(NvidiaRuntimePreparation.ReadStatus(config, config.RuntimeRoot, ["nvidia"]) is { Ready: false }
             && NvidiaRuntimePreparation.ReadStatus(config, config.RuntimeRoot, ["dlss"]) is { Ready: true },

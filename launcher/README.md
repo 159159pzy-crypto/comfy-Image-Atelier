@@ -98,7 +98,9 @@ Git 仓库校验通过后，启动器会在当前安装缓存中记住成功来�
 
 ## ComfyUI 版本与依赖修复
 
-新建环境使用启动器内置清单中的 ComfyUI 完整提交、Python 3.14.10、PyTorch 2.15.0 / torchvision 0.29.2 / torchaudio 2.11.1（CUDA 13.2），以及固定的 setuptools 84.2.1 和 PyAV 19.0.2。检查阶段按目标环境解析并固定依赖文件。暂停和重试先核对原计划的 Python ABI、CUDA 构建和 wheel 哈希。已安装环境的维护继续沿用自身的解释器和 GPU 依赖。
+新建环境使用 Python 3.14.10、PyTorch 2.15.0 / torchvision 0.29.2 / torchaudio 2.11.1（CUDA 13.2），以及固定的 setuptools 84.2.1 和 PyAV 19.0.2。检查阶段固定 ComfyUI 提交与经实装审计的基础依赖版本。首次联合解析会根据所选功能核对依赖范围、来源和文件哈希。暂停和重试核对原计划的 Python ABI、CUDA 构建和 wheel 哈希。已安装环境的维护继续沿用自身的解释器和 GPU 依赖。
+
+CUDA 13.2 候选版核验 VSR 所用的 NVIDIA VFX `0.2.0.0`。现有 DLSS 5 第三方运行文件未通过发布者签名验证，新受管环境的 DLSS 计划会在下载前提示此阻塞。VSR 可独立安装使用。 [NVIDIA DLSS 5 硬件范围](https://www.nvidia.com/en-us/geforce/news/where-winds-meet-dlss-5-3d-guided-neural-rendering-out-now/)
 
 新建环境和补齐缺失节点时，检查阶段把清单中适用于所选功能的节点提交写入安装计划。已有节点源码继续保留，节点升级使用单独的手动操作。完整固定项与模型来源可查阅 [启动器清单](manifests/launcher-manifest.json) 和 [模型清单](manifests/model-manifest.json)。
 

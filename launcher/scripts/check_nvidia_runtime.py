@@ -26,8 +26,12 @@ def probe() -> dict:
         if values.square().sum().item() != 25.0:
             raise RuntimeError("The selected CUDA device failed a basic calculation")
     match = re.search(r"\bRTX\s*([345])\d{2,3}\b", gpu, re.I)
+    vfx_hash = ""
     try:
-        vfx = importlib.metadata.version("nvidia-vfx")
+        distribution = importlib.metadata.distribution("nvidia-vfx")
+        vfx = distribution.version
+        archive = json.loads(distribution.read_text("direct_url.json") or "{}").get("archive_info", {})
+        vfx_hash = (archive.get("hashes", {}).get("sha256") or archive.get("hash", "").removeprefix("sha256=")).lower()
     except importlib.metadata.PackageNotFoundError:
         vfx = ""
     vc = False
@@ -43,12 +47,14 @@ def probe() -> dict:
     python_tag = f"cp{sys.version_info.major}{sys.version_info.minor}" + ("t" if sysconfig.get_config_var("Py_GIL_DISABLED") else "")
     return {"supported": supported, "generation": generation, "gpu": gpu, "deviceIdentity": identity, "deviceCount": count,
             "deviceIndex": index, "pythonTag": python_tag,
-            "pythonVersion": platform.python_version(), "torchVersion": torch.__version__, "vfxVersion": vfx, "vcRuntime": vc}
+            "pythonVersion": platform.python_version(), "torchVersion": torch.__version__, "vfxVersion": vfx,
+            "vfxArchiveSha256": vfx_hash, "vcRuntime": vc}
 
 
 def verify(dlss_root: Path | None, state_dir: Path | None, generation: str,
            features: tuple[str, ...] = ("nvidia", "dlss"), device_identity: str | None = None,
-           torch_version: str | None = None, python_tag: str | None = None) -> dict:
+           torch_version: str | None = None, python_tag: str | None = None, vfx_version: str = "0.2.0.0",
+           vfx_sha256: str | None = None) -> dict:
     import torch
     result = probe()
     if (not result["supported"] or result["generation"] != generation
@@ -59,7 +65,9 @@ def verify(dlss_root: Path | None, state_dir: Path | None, generation: str,
         raise RuntimeError("Python or PyTorch changed since the NVIDIA runtime check; check the installation again")
     outputs = {}
     if "nvidia" in features:
-        outputs.update(verify_vsr(torch, result.get("deviceIndex")))
+        if vfx_sha256 is not None and result.get("vfxArchiveSha256") != vfx_sha256:
+            raise RuntimeError("The installed NVIDIA VFX runtime lacks the verified wheel identity")
+        outputs.update(verify_vsr(torch, result.get("deviceIndex"), vfx_version))
     if "dlss" in features:
         if dlss_root is None or state_dir is None:
             raise RuntimeError("DLSS node and state directories are required")
@@ -67,9 +75,9 @@ def verify(dlss_root: Path | None, state_dir: Path | None, generation: str,
     return {**result, "ready": True, "features": list(features), **outputs}
 
 
-def verify_vsr(torch, device_index: int) -> dict:
+def verify_vsr(torch, device_index: int, expected_version: str) -> dict:
     import nvvfx
-    if nvvfx.__version__ != "0.1.0.1":
+    if nvvfx.__version__ != expected_version:
         raise RuntimeError("The installed NVIDIA VFX runtime does not match the installation plan")
     # Exercise the native SDK and its model assets. Import success alone is insufficient.
     with torch.cuda.device(device_index), nvvfx.VideoSuperRes(nvvfx.effects.QualityLevel.ULTRA) as effect:
@@ -114,11 +122,13 @@ def main() -> int:
     parser.add_argument("--device-identity")
     parser.add_argument("--torch-version")
     parser.add_argument("--python-tag")
+    parser.add_argument("--vfx-version", default="0.2.0.0")
+    parser.add_argument("--vfx-sha256")
     parser.add_argument("--features", nargs="+", choices=("nvidia", "dlss"), default=["nvidia", "dlss"])
     args = parser.parse_args()
     try:
         result = probe() if args.probe else verify(args.dlss_root, args.state_dir, args.generation, tuple(args.features),
-                                                  args.device_identity, args.torch_version, args.python_tag)
+                                                  args.device_identity, args.torch_version, args.python_tag, args.vfx_version, args.vfx_sha256)
     except Exception as error:
         print(json.dumps({"ready": False, "error": str(error)}, ensure_ascii=False))
         return 1

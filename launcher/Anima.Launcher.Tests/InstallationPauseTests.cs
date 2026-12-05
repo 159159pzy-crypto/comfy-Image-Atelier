@@ -24,7 +24,7 @@ internal static class InstallationPauseTests
         var sha = Convert.ToHexString(SHA256.HashData(bytes));
         var tool = new Artifact("uv", "https://qa.invalid/uv.zip", bytes.Length, sha, "uv.exe");
         // This synthetic plan ends after tool download and contains no GPU or bootstrap packages.
-        var manifest = shipped with { Tools = [tool], Nodes = [], TorchWheels = [], BootstrapConstraints = null };
+        var manifest = shipped with { Tools = [tool], Nodes = [], TorchWheels = [], BootstrapConstraints = null, ManagedBaseConstraints = null };
         var plan = new InstallationPlan(JsonSerializer.Serialize(config, JsonFile.Options), config.ComfyRoot, runtime,
             "anima", true, 0, 0, 0, []) { ResolvedRuntime = manifest };
         var file = ArtifactCache.PathFor(runtime, tool);

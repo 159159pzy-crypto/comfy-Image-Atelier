@@ -19,8 +19,8 @@ public static class OnboardingRuntimeAcceptance
 
     public static async Task Run(string repositoryRoot, string mode = "all", string? modelCacheRoot = null, string? applicationRoot = null)
     {
-        if (mode is not ("prepare" or "install" or "supplement" or "probe-nodes" or "models" or "verify" or "generate-base" or "generate-profiles" or "generate-prompts" or "generate-seedvr2" or "generate-face" or "generate-nvidia" or "verify-nvidia-result" or "all"))
-            throw new ArgumentException("Mode: prepare, install, supplement, probe-nodes, models, verify, generate-base, generate-profiles, generate-prompts, generate-seedvr2, generate-face, generate-nvidia, verify-nvidia-result, all");
+        if (mode is not ("prepare" or "install" or "supplement" or "probe-nodes" or "models" or "verify" or "repair-triton" or "verify-accelerators" or "generate-base" or "generate-profiles" or "generate-prompts" or "generate-seedvr2" or "generate-face" or "generate-triton-vae" or "generate-vsr" or "generate-nvidia" or "verify-nvidia-result" or "all"))
+            throw new ArgumentException("Mode: prepare, install, supplement, probe-nodes, models, verify, repair-triton, verify-accelerators, generate-base, generate-profiles, generate-prompts, generate-seedvr2, generate-face, generate-triton-vae, generate-vsr, generate-nvidia, verify-nvidia-result, all");
         repositoryRoot = Path.GetFullPath(repositoryRoot);
         applicationRoot = Path.GetFullPath(applicationRoot ?? repositoryRoot);
         if (modelCacheRoot == "-") modelCacheRoot = null;
@@ -178,6 +178,27 @@ public static class OnboardingRuntimeAcceptance
             }
             if (!File.Exists(configuration.Python) || !File.Exists(Path.Combine(configuration.ComfyRoot, "main.py")))
                 throw new IOException("Run the install stage before models or runtime acceptance.");
+            if (mode == "repair-triton")
+            {
+                await AssertIsolatedPaths(configuration, repositoryRoot, evidence, ct);
+                await services.StopOwnedAsync(ct: ct);
+                var installer = new Installer(state, currentRuntime, downloads, Log, progress);
+                await installer.RepairOptionalDependencies(configuration, ct);
+                var outcome = JsonFile.Read<OptionalDependencyStatus>(Safety.Under(configuration.RuntimeRoot, "optional-dependencies.json"));
+                JsonFile.Write(Safety.Under(evidence, "triton-repair.json"), outcome);
+                if (!outcome.Available) throw new IOException("Triton GPU verification failed: " + outcome.Detail);
+                result = "passed"; return;
+            }
+            if (mode == "verify-accelerators")
+            {
+                await AssertIsolatedPaths(configuration, repositoryRoot, evidence, ct);
+                await services.StopOwnedAsync(ct: ct);
+                var outcomes = await RuntimeDependencies.ProbeOptionalAccelerationAsync(configuration, ct);
+                JsonFile.Write(Safety.Under(evidence, "attention-probe.json"), outcomes);
+                if (outcomes.Any(item => item.Status != "verified"))
+                    throw new IOException("GPU attention verification failed: " + string.Join(", ", outcomes.Select(item => item.Name + "=" + item.Status)));
+                result = "passed"; return;
+            }
             if (mode == "probe-nodes")
             {
                 await AssertIsolatedPaths(configuration, repositoryRoot, evidence, ct);
@@ -320,7 +341,18 @@ public static class OnboardingRuntimeAcceptance
                 await Generate(http, configuration, defaults, "single-normal", "single", "normal", null, evidence, Log, Events, ct);
                 await Generate(http, configuration, defaults, "face-defaults", "single", "normal", "face_refine", evidence, Log, Events, ct);
             }
-            if (mode is "generate-nvidia" or "all")
+            if (mode == "generate-triton-vae")
+                await GenerateTritonVae(http, configuration, evidence, Log, ct);
+            if (mode is "generate-vsr" or "all")
+            {
+                var feature = await PrepareFeature("nvidia");
+                var status = await NvidiaRuntimePreparation.ValidateStatusAsync(configuration, configuration.RuntimeRoot, ct, feature.Features)
+                    ?? throw new IOException("The VSR feature plan did not save runtime verification evidence.");
+                JsonFile.Write(Safety.Under(evidence, "vsr-runtime.json"), status);
+                if (!status.Supported || !status.Ready) throw new IOException("VSR runtime is unavailable: " + status.Detail);
+                await Generate(http, configuration, defaults, "vsr-only", "single", "normal", "nvidia", evidence, Log, Events, ct, vsrOnly: true);
+            }
+            if (mode == "generate-nvidia")
             {
                 var feature = await PrepareFeature("nvidia", "dlss");
                 var nvidia = await NvidiaRuntimePreparation.ValidateStatusAsync(configuration, configuration.RuntimeRoot, ct, feature.Features)
@@ -479,7 +511,7 @@ public static class OnboardingRuntimeAcceptance
 
     private static async Task Generate(HttpClient http, LauncherConfig config, JsonObject defaults, string name, string workbench,
         string baseMode, string? enabledStage, string evidence, Action<string> log, Func<string[]> events, CancellationToken ct,
-        Func<Task>? releaseNativeLog = null)
+        Func<Task>? releaseNativeLog = null, bool vsrOnly = false)
     {
         var settings = (JsonObject)defaults.DeepClone();
         settings["count"] = 1; settings["workbench"] = workbench; settings["base_mode"] = baseMode;
@@ -487,7 +519,7 @@ public static class OnboardingRuntimeAcceptance
         settings["seeds"] = new JsonObject { ["sample_seed"] = 102631, ["prompt_seed"] = 102631 };
         if (workbench == "single") settings["single"]!["positive_prompt"] = settings["extra_prompt"]!.GetValue<string>();
         foreach (var stage in settings["upscalers"]!.AsObject())
-            stage.Value!["enabled"] = stage.Key == enabledStage || enabledStage == "nvidia" && stage.Key == "dlss";
+            stage.Value!["enabled"] = stage.Key == enabledStage || !vsrOnly && enabledStage == "nvidia" && stage.Key == "dlss";
         var request = settings.ToJsonString(JsonFile.Options);
         var requestHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(request)));
         var implementationHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(typeof(Installer).Assembly.Location, ct)));
@@ -546,6 +578,7 @@ public static class OnboardingRuntimeAcceptance
         {
             "seedvr2" => new[] { "SeedVR2Conditioning", "SeedVR2Preprocess", "SeedVR2PostProcessing" },
             "face_refine" => ["ForbiddenVisionFaceProcessorIntegrated"],
+            "nvidia" when vsrOnly => ["RTXVideoSuperResolution"],
             "nvidia" => ["RTXVideoSuperResolution", "DLSS5NeuralRender"],
             _ => baseMode == "dual_sampler" ? ["SesquiLatentUpscale", "KSamplerAdvanced"] : ["KSampler"]
         };
@@ -585,7 +618,16 @@ public static class OnboardingRuntimeAcceptance
             if (runtimeLines.Any(line => swallowedFailures.Any(line.Contains))) throw new IOException("Forbidden Vision swallowed an execution failure; see face runtime evidence.");
             await VerifyFaceChangedPixels(config, Safety.Under(evidence, "single-normal.png"), copy, evidence, ct);
         }
-        if (enabledStage == "nvidia")
+        if (vsrOnly)
+        {
+            var vsr = graph.Single(node => node.Value?["class_type"]?.GetValue<string>() == "RTXVideoSuperResolution").Key;
+            if (classes.Contains("DLSS5NeuralRender") || CachedNodes(comfyHistory[promptId]!).Contains(vsr)
+                || !graph.Any(node => node.Value?["class_type"]?.GetValue<string>() == "SaveImage"
+                    && DependsOn(graph, node.Key, vsr, []))
+                || runtimeLines.Any(line => line.Contains("VSR intermediate and bicubic final resize")))
+                throw new IOException("The persistent image did not execute the standalone native VSR path.");
+        }
+        else if (enabledStage == "nvidia")
         {
             // The SDK owns dlss_run.log exclusively for the process lifetime.
             // Save the completed HTTP/output proof first, then release our service.
@@ -606,6 +648,78 @@ public static class OnboardingRuntimeAcceptance
         return reader.ReadToEnd().Split('\n').Where(line => !string.IsNullOrWhiteSpace(line))
             .Select(line => Path.GetFileName(path) + ": " + DiagnosticRedaction.Text(line.TrimEnd('\r'))).ToArray();
     }
+
+    private static async Task GenerateTritonVae(HttpClient http, LauncherConfig config, string evidence, Action<string> log, CancellationToken ct)
+    {
+        var baselinePath = Safety.Under(evidence, "single-normal-comfy-history.json");
+        var baselineBytes = await File.ReadAllBytesAsync(baselinePath, ct);
+        var baseline = JsonNode.Parse(baselineBytes)!.AsObject().Single().Value!;
+        var graph = baseline["prompt"]![2]!.DeepClone().AsObject();
+        var decoder = graph.Single(node => node.Value?["class_type"]?.GetValue<string>() == "VAEDecodeTiled");
+        var inputs = decoder.Value!["inputs"]!.AsObject();
+        if (inputs["vae"] is not JsonArray { Count: 2 } vae || graph[vae[0]!.GetValue<string>()]?["class_type"]?.GetValue<string>() != "VAELoader")
+            throw new IOException("The baseline does not connect VAELoader directly to VAEDecodeTiled.");
+        const string patch = "atelier-acceptance-triton-vae";
+        graph.Add(patch, new JsonObject { ["class_type"] = "PatchTritonVAE", ["inputs"] = new JsonObject {
+            ["vae"] = vae.DeepClone(), ["fuse_norm_silu"] = true, ["channels_last"] = true, ["int8_conv"] = false, ["autotune"] = false,
+        } });
+        inputs["vae"] = new JsonArray(patch, 0);
+        var output = graph.Single(node => node.Value?["class_type"]?.GetValue<string>() == "SaveImage");
+        output.Value!["inputs"]!["filename_prefix"] = "AtelierAcceptance/triton-vae-" + Guid.NewGuid().ToString("N");
+        JsonFile.Write(Safety.Under(evidence, "triton-vae-graph.json"), graph);
+
+        var logPath = (ServiceManager.ReadLastServiceLog(Safety.Under(Root, "state"), "ComfyUI")
+            ?? throw new IOException("Missing ComfyUI log during Triton VAE acceptance.")).Path;
+        var logOffset = new FileInfo(logPath).Length;
+        using var submission = await http.PostAsJsonAsync(config.ComfyUrl + "/prompt", new JsonObject { ["prompt"] = graph }, ct);
+        var body = await submission.Content.ReadAsStringAsync(ct);
+        if (!submission.IsSuccessStatusCode) throw new IOException("Triton VAE prompt rejected: " + body);
+        var promptId = JsonNode.Parse(body)!["prompt_id"]!.GetValue<string>();
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            var history = (await Read(http, config.ComfyUrl + "/history/" + Uri.EscapeDataString(promptId), ct))[promptId];
+            if (history is null) continue;
+            JsonFile.Write(Safety.Under(evidence, "triton-vae-history.json"), history);
+            var logs = ReadLogSince(logPath, logOffset);
+            JsonFile.Write(Safety.Under(evidence, "triton-vae-runtime-lines.json"), logs);
+            if (history["status"]?["status_str"]?.GetValue<string>() != "success" || CachedNodes(history).Contains(patch)
+                || !logs.Any(line => System.Text.RegularExpressions.Regex.IsMatch(line, @"PatchTritonVAE: registered [1-9]\d* fused norm object patches")))
+                throw new IOException("Triton VAE did not execute with fused norm patches. See the saved graph history and ComfyUI log.");
+            var image = history["outputs"]![output.Key]!["images"]!.AsArray().Single()!;
+            if (image["type"]?.GetValue<string>() != "output") throw new IOException("Triton VAE did not save a persistent output image.");
+            var work = Safety.Under(config.ComfyRoot, "output");
+            var file = Safety.Under(work, Path.Combine(image["subfolder"]!.GetValue<string>(), image["filename"]!.GetValue<string>()));
+            var bytes = await File.ReadAllBytesAsync(file, ct);
+            if (bytes.Length < 24 || !bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+                throw new IOException("Triton VAE output is not a nonempty PNG.");
+            var width = BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16, 4));
+            var height = BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20, 4));
+            if (width <= 0 || height <= 0) throw new IOException("Triton VAE output dimensions are invalid.");
+            var copy = Safety.Under(evidence, "triton-vae.png");
+            await File.WriteAllBytesAsync(copy, bytes, ct);
+            JsonFile.Write(Safety.Under(evidence, "triton-vae-passed.json"), new { promptId, patch,
+                baselineSHA256 = Convert.ToHexString(SHA256.HashData(baselineBytes)),
+                output = new OutputProof(file, copy, bytes.LongLength, Convert.ToHexString(SHA256.HashData(bytes)), width, height) });
+            log($"GENERATION PASSED triton-vae: {width}x{height}; {copy}");
+            return;
+        }
+        throw new TimeoutException("Triton VAE prompt did not complete.");
+    }
+
+    private static bool DependsOn(JsonObject graph, string nodeId, string target, HashSet<string> seen)
+    {
+        if (nodeId == target) return true;
+        if (!seen.Add(nodeId) || graph[nodeId]?["inputs"] is not JsonObject inputs) return false;
+        return inputs.Any(input => input.Value is JsonArray { Count: 2 } link
+            && link[0] is JsonValue value && value.TryGetValue<string>(out var source) && graph.ContainsKey(source)
+            && DependsOn(graph, source, target, seen));
+    }
+
+    private static HashSet<string> CachedNodes(JsonNode history) => history["status"]!["messages"]!.AsArray()
+        .Where(message => message?[0]?.GetValue<string>() == "execution_cached")
+        .SelectMany(message => message![1]!["nodes"]!.AsArray()).Select(node => node!.GetValue<string>()).ToHashSet();
 
     private static async Task<(string Text, int Attempts)> ReadNativeLogAfterShutdown(string path, CancellationToken ct)
     {
@@ -676,18 +790,9 @@ public static class OnboardingRuntimeAcceptance
     {
         var vsr = graph.Single(node => node.Value?["class_type"]?.GetValue<string>() == "RTXVideoSuperResolution").Key;
         var dlss = graph.Single(node => node.Value?["class_type"]?.GetValue<string>() == "DLSS5NeuralRender").Key;
-        bool DependsOn(string nodeId, string target, HashSet<string> seen)
-        {
-            if (nodeId == target) return true;
-            if (!seen.Add(nodeId) || graph[nodeId]?["inputs"] is not JsonObject inputs) return false;
-            return inputs.Any(input => input.Value is JsonArray { Count: 2 } link
-                && link[0] is JsonValue value && value.TryGetValue<string>(out var source) && graph.ContainsKey(source)
-                && DependsOn(source, target, seen));
-        }
-        if (!DependsOn(dlss, vsr, []) || !graph.Any(node => node.Value?["class_type"]?.GetValue<string>() == "SaveImage"
-            && DependsOn(node.Key, dlss, []))) throw new IOException("NVIDIA nodes were not on the executed SaveImage dependency chain.");
-        var cached = history["status"]!["messages"]!.AsArray().Where(message => message?[0]?.GetValue<string>() == "execution_cached")
-            .SelectMany(message => message![1]!["nodes"]!.AsArray()).Select(node => node!.GetValue<string>()).ToHashSet();
+        if (!DependsOn(graph, dlss, vsr, []) || !graph.Any(node => node.Value?["class_type"]?.GetValue<string>() == "SaveImage"
+            && DependsOn(graph, node.Key, dlss, []))) throw new IOException("NVIDIA nodes were not on the executed SaveImage dependency chain.");
+        var cached = CachedNodes(history);
         if (cached.Contains(vsr) || cached.Contains(dlss)) throw new IOException("NVIDIA workflow acceptance must execute both native nodes without cached outputs.");
         var hostLogPath = Path.Combine(config.ComfyRoot, "custom_nodes", "DLSS5-Comfyui", "vendor", "dlss_run.log");
         if (!File.Exists(hostLogPath) || File.GetLastWriteTimeUtc(hostLogPath) < submittedAt.UtcDateTime)

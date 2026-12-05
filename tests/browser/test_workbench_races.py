@@ -8,6 +8,8 @@ import importlib
 import io
 import json
 import os
+import secrets
+import socket
 import sys
 import tempfile
 import unittest
@@ -47,6 +49,18 @@ class BrowserComfy(FakeComfy):
 def empty_motif_fixture(test):
     test.empty_motif_library = True
     return test
+
+
+def browser_test_socket(host: str, port: int, family: socket.AddressFamily) -> socket.socket:
+    # Windows may allocate a low ephemeral port that Chromium reserves for another protocol.
+    for _ in range(32):
+        listener = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            listener.bind((host, port or 49152 + secrets.randbelow(16384)))
+            return listener
+        except OSError:
+            listener.close()
+    raise OSError("Could not bind the browser fixture to a high loopback port")
 
 
 @unittest.skipUnless(os.environ.get("ANIMA_BROWSER_TESTS") == "1", "set ANIMA_BROWSER_TESTS=1 for Chromium integration")
@@ -89,7 +103,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
             return response
 
         self.app.middlewares.insert(0, gate_responses)
-        self.server = TestServer(self.app)
+        self.server = TestServer(self.app, socket_factory=browser_test_socket)
         await self.server.start_server()
         self.addAsyncCleanup(self.server.close)
         self.origin = str(self.server.make_url(""))

@@ -63,12 +63,15 @@ internal static class RuntimeCapabilityTests
             && NvidiaRuntimePreparation.WheelFor("cp312")!.FileName.Contains("cp312-abi3")
             && NvidiaRuntimePreparation.WheelFor("cp313")!.FileName.Contains("cp312-abi3")
             && NvidiaRuntimePreparation.WheelFor("cp39") is null, "imported interpreters select the correct official ABI without changing Python");
-        var probe = new NvidiaRuntimeProbe(true, "rtx40", "NVIDIA RTX 4060", "cp311", "3.11.9", "2.13", "0.1.0.1", true);
+        var wheel = NvidiaRuntimePreparation.WheelFor("cp311")!;
+        var probe = new NvidiaRuntimeProbe(true, "rtx40", "NVIDIA RTX 4060", "cp311", "3.11.9", "2.13", wheel.Version, true)
+            { VfxArchiveSha256 = wheel.Sha256 };
         var verified = new NvidiaRuntimeStatus(true, true, "rtx40", "verified")
-            { Gpu = probe.Gpu, PythonTag = probe.PythonTag, TorchVersion = probe.TorchVersion };
+            { Gpu = probe.Gpu, PythonTag = probe.PythonTag, TorchVersion = probe.TorchVersion, VfxWheelSha256 = wheel.Sha256 };
         Check(NvidiaRuntimePreparation.IsReadyFor(probe, verified)
             && !NvidiaRuntimePreparation.IsReadyFor(probe, null)
             && !NvidiaRuntimePreparation.IsReadyFor(probe with { VfxVersion = "wrong" }, verified)
+            && !NvidiaRuntimePreparation.IsReadyFor(probe with { VfxArchiveSha256 = "wrong" }, verified)
             && !NvidiaRuntimePreparation.IsReadyFor(probe with { Gpu = "NVIDIA RTX 4070" }, verified)
             && !NvidiaRuntimePreparation.IsReadyFor(probe with { TorchVersion = "2.15.0+cu132" }, verified)
             && !NvidiaRuntimePreparation.IsReadyFor(probe with { PythonTag = "cp314" }, verified)
