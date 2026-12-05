@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from datetime import date, timedelta
 
-from anima_webui.prompt_editor import ASSETS, PromptEditorDictionary, Tag, insertion, suitable
+from anima_webui.prompt_editor import ASSETS, PromptEditorDictionary, Tag, insertion
 
 
 def publish(editor, dictionaries):
@@ -143,40 +143,32 @@ def test_shared_alias_translation_updates_each_target_and_rolls_back(tmp_path):
     assert editor.search("animal_tails")[0]["zh"] == "尾巴"
 
 
-def test_general_creation_filter_and_custom_alias_safety(tmp_path):
-    for term in ("grape", "landscape", "葡萄", "晴朗天空", "classic", "canal", "glass", "分析图"):
-        assert suitable(term)
-    for term in ("nsfw_picture", "explicit_scene_(series)", "色情作品", "adult_only", "gory_scene",
-                 "dick_grayson_(explicit)", "naked_mole_rat_gory_scene"):
-        assert not suitable(term)
+def test_every_dictionary_label_and_alias_is_searchable(tmp_path):
     editor = PromptEditorDictionary(tmp_path)
-    publish(editor, [("filter.json", "tags", [
+    publish(editor, [("all.json", "tags", [
         {"tag": "atelierx_sun", "zh": "阳光", "aliases": ["daylightatelier", "nsfw_alias", "atelieralias_nsfw"]},
         {"tag": "atelierx_fog", "zh": "色情作品", "count": 999},
         {"tag": "atelierx_rain", "count": 1},
     ])])
-    assert [r["name"] for r in editor.search("atelierx", limit=2)] == ["atelierx_rain", "atelierx_sun"]
+    assert [r["name"] for r in editor.search("atelierx", limit=2)] == ["atelierx_fog", "atelierx_rain"]
     assert editor.search("daylightatelier")[0]["name"] == "atelierx_sun"
-    assert not editor.search("nsfw") and not editor.accept("atelierx_fog")
-    assert editor.search("atelieralias") == []
-    assert editor.search("grape") and editor.search("天空")
+    assert editor.search("nsfw_alias")[0]["name"] == "atelierx_sun"
+    assert editor.search("色情作品")[0]["name"] == "atelierx_fog"
+    assert "guro" in {r["name"] for r in editor.search("guro")}
+    assert editor.accept("guro")
 
 
-def test_local_filter_applies_to_bundled_and_previous_usage(tmp_path):
+def test_previously_hidden_entries_merge_and_keep_exact_counts(tmp_path):
     editor = PromptEditorDictionary(tmp_path)
-    blocked = "guro"
     with closing(editor._open()) as db:
-        assert db.execute("SELECT 1 FROM tags WHERE name=?", (blocked,)).fetchone()
+        assert db.execute("SELECT 1 FROM tags WHERE name='guro'").fetchone()
     publish(editor, [("overlay.json", "tags", [
-        {"tag": blocked, "zh": "测试占位", "aliases": ["atelier_old_alias"]},
+        {"tag": "guro", "zh": "测试占位", "aliases": ["atelier_old_alias"]},
         {"tag": "atelier_local", "count": 9223372036854775807},
     ])])
-    assert editor.accept("atelier_local")
-    with closing(sqlite3.connect(editor.root / "usage.sqlite")) as db, db:
-        db.execute("INSERT INTO usage VALUES (?,0,?,20)", (blocked, date.today().isoformat()))
-    for query in (blocked, "atelier_old_alias", "测试占位"):
-        assert blocked not in {row["name"] for row in editor.search(query, limit=30)}
-    assert not editor.accept(blocked)
+    assert editor.search("atelier_old_alias")[0]["name"] == "guro"
+    assert editor.search("测试占位")[0]["name"] == "guro"
+    assert editor.accept("guro")
     local = editor.search("atelier_local")[0]
     assert local["count_exact"] == "9223372036854775807"
 

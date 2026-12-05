@@ -34,6 +34,13 @@ class PromptEditorApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await (await self.client.post(base + "/accept", json={"name": "blue_eyes"})).json())["recorded"])
         self.assertEqual(self.comfy.submissions, [])
 
+    async def test_dictionary_entries_are_not_hidden_locally(self):
+        base = "/api/prompt-editor"
+        results = (await (await self.client.get(base + "/search", params={"q": "guro"})).json())["results"]
+        self.assertTrue(any(row["name"] == "guro" for row in results))
+        accepted = await self.client.post(base + "/accept", json={"name": "guro"})
+        self.assertTrue((await accepted.json())["recorded"])
+
     async def test_rejects_invalid_queries_and_corrupt_settings(self):
         base = "/api/prompt-editor"
         for query in ({"q": "x" * 257}, {"q": "x", "artist": "bad"}, {"profile": "unknown"}):

@@ -57,9 +57,11 @@ def test_build_keeps_source_names_counts_and_distinct_aliases(built_assets, tmp_
     assert manifest["source_union_count"] == 4
 
 
-def test_local_search_skips_hidden_bundled_rows_and_aliases_before_limit(built_assets, tmp_path, monkeypatch):
+def test_local_search_returns_every_bundled_row_and_alias(built_assets, tmp_path, monkeypatch):
     monkeypatch.setattr(prompt_editor, "ASSETS", built_assets)
     editor = prompt_editor.PromptEditorDictionary(tmp_path)
-    result, = editor.search("placeholder", limit=1)
-    assert (result["name"], result["alias"]) == ("nightwing", "placeholder_neighbor")
-    assert editor.accept("nightwing") and not editor.accept("nsfw_placeholder")
+    results = editor.search("placeholder")
+    assert {result["name"] for result in results} == {"nightwing", "nsfw_placeholder"}
+    nightwing = next(result for result in results if result["name"] == "nightwing")
+    assert nightwing["alias"] == "nsfw_placeholder"
+    assert editor.accept("nightwing") and editor.accept("nsfw_placeholder")

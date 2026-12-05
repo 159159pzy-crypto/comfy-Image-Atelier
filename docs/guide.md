@@ -216,7 +216,7 @@ Anima 默认开启。在支持权重的标签字段中，Ctrl+↑ 或 Ctrl+↓ �
 
 在同一设置区可调整候选数量、中文释义、别名搜索和权重步长。导入标签 CSV 使用 `标准名,分类,引用数,别名`，多个别名用英文逗号分隔，并用一对双引号包住整个别名单元格。翻译 CSV 使用 `英文标签或别名,中文释义`。两者都支持 UTF-8 和 UTF-8 BOM。移除自定义翻译后会重新显示上一份翻译。备份工作台数据时带上 `prompt-editor` 目录，可以一并保存设置、自定义字典和本地用词记录。
 
-内置字典随软件发行。启动器显示的 343,222 个词条包括两份上游合并后的 343,076 个标签，另有 146 个 Anima 专用控制词。工作台在本机筛选适合展示的候选，再按设置的数量列出。上游版本、文件摘要与许可见[字典清单](../anima_webui/prompt_editor_assets/manifest.json)、[ffdkj 许可](../anima_webui/prompt_editor_assets/LICENSE-ffdkj.txt)和 [TagComplete 许可](../anima_webui/prompt_editor_assets/LICENSE-TagComplete.txt)。
+内置字典随软件发行。启动器显示的 343,222 个词条包括两份上游合并后的 343,076 个标签，另有 146 个 Anima 专用控制词。工作台在本机按输入匹配全部词条，再按设置的数量列出。上游版本、文件摘要与许可见[字典清单](../anima_webui/prompt_editor_assets/manifest.json)、[ffdkj 许可](../anima_webui/prompt_editor_assets/LICENSE-ffdkj.txt)和 [TagComplete 许可](../anima_webui/prompt_editor_assets/LICENSE-TagComplete.txt)。
 
 ### 基础规范与 AI 重写
 
