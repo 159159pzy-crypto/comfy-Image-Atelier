@@ -23,17 +23,20 @@ PROMPT = {"title": "Library crop", "subtitle": "Midday light", "prompt": "a quie
 
 class FixtureProvider(BaseHTTPRequestHandler):
     calls = 0
+    stream_calls = 0
 
     def log_message(self, *args) -> None:
         pass
 
-    def send_json(self, data: dict) -> None:
-        body = json.dumps(data).encode()
+    def send_body(self, body: bytes, content_type: str) -> None:
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def send_json(self, data: dict) -> None:
+        self.send_body(json.dumps(data).encode(), "application/json")
 
     def do_GET(self) -> None:
         if self.path != "/v1/models":
@@ -50,8 +53,19 @@ class FixtureProvider(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         type(self).calls += 1
-        self.send_json({"id": "chatcmpl-atelier-test", "object": "chat.completion", "created": 0, "model": MODEL,
-                        "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps(PROMPT)},
+        metadata = {"id": "chatcmpl-atelier-test", "created": 0, "model": MODEL}
+        content = json.dumps(PROMPT)
+        if body.get("stream"):
+            type(self).stream_calls += 1
+            chunks = [({"role": "assistant"}, None), ({"content": content}, None), ({}, "stop")]
+            events = ["data: " + json.dumps({**metadata, "object": "chat.completion.chunk",
+                                           "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]})
+                      for delta, reason in chunks]
+            events.append("data: [DONE]")
+            self.send_body(("\n\n".join(events) + "\n\n").encode(), "text/event-stream")
+            return
+        self.send_json({**metadata, "object": "chat.completion",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
                                      "finish_reason": "stop"}],
                         "usage": {"prompt_tokens": 32, "completion_tokens": 20, "total_tokens": 52}})
 
@@ -119,7 +133,7 @@ def main() -> None:
             rewrite = finish_job(workbench, {"kind": "rewrite", "model_profile": "anima", "source_text": "A daylight library",
                                              "service_id": service_id, "model_name": MODEL,
                                              "template_id": "builtin:rewrite:anima:cinematic"})
-            if rewrite["result"]["pool_item"] != PROMPT or FixtureProvider.calls < 1:
+            if rewrite["result"]["pool_item"] != PROMPT or FixtureProvider.stream_calls < 1:
                 raise RuntimeError("The real rewrite path did not consume the fixture response.")
         finally:
             http(service_endpoint, "DELETE")
@@ -144,12 +158,14 @@ def main() -> None:
     model = "pixai-tagger-v0.9-timm"
     reverse = finish_job(workbench, {"kind": "reverse", "method": "tagger", "model_profile": "anima",
                                      "image_id": image_asset["id"], "tagger": {"model": model, "general_threshold": 0.15}})
-    if not reverse["result"]["text"].strip():
+    tagged = reverse["result"]
+    if tagged["method"] != "tagger" or tagged["recognition"]["model"] != model or not tagged["text"].strip():
         raise RuntimeError("The local Timm vision model produced no tags.")
 
     evidence = root / "evidence" / "managed-prompt-features.json"
     evidence.parent.mkdir(parents=True, exist_ok=True)
     evidence.write_text(json.dumps({"assistant": {"provider": "loopback protocol fixture", "requests": FixtureProvider.calls,
+                                                   "stream_requests": FixtureProvider.stream_calls,
                                                    "job": rewrite["id"], "result": rewrite["result"]},
                                     "reverse": {"model": model, "job": reverse["id"], "result": reverse["result"],
                                                 "input_sha256": hashlib.sha256(image_bytes).hexdigest()}},

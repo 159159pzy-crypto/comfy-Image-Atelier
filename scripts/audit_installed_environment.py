@@ -236,14 +236,16 @@ def scan_windows_vfx_tensorrt(dist: dict, vendor_wheels: list[dict], inventory: 
 
 def dlss_release_provenance(manifest: bytes) -> dict:
     data = json.loads(manifest)
-    rtx40 = next(item for item in data["dlssRuntimes"] if item["generation"] == "rtx40")
-    host = data["dlssHost"]
-    runtime = rtx40["dll"]
-    return {"component": "DLSS 5 native release eligibility", "vendor": DLSS_VENDOR,
-            "archive": rtx40["archive"]["url"], "archiveSHA256": rtx40["archive"]["sha256"],
-            "host": {**host, "authenticode": "NotSigned" if host["sha256"] == DLSS_UNSIGNED_HOST else "Unverified"},
-            "rtx40": {**runtime, "authenticode": "HashMismatch" if runtime["sha256"] == DLSS_RTX40_SIGNATURE_MISMATCH else "Unverified"},
-            "status": "blocked", "reason": "No vetted DLSS 5 release artifact is available for the required RTX 40 environment."}
+    rtx40 = next((item for item in data.get("dlssRuntimes", []) if item["generation"] == "rtx40"), None)
+    result = {"component": "DLSS 5 native release eligibility", "vendor": DLSS_VENDOR,
+              "status": "blocked", "reason": "No vetted DLSS 5 release artifact is available for the required RTX 40 environment."}
+    if rtx40:
+        host = data["dlssHost"]
+        runtime = rtx40["dll"]
+        result.update({"archive": rtx40["archive"]["url"], "archiveSHA256": rtx40["archive"]["sha256"],
+                       "host": {**host, "authenticode": "NotSigned" if host["sha256"] == DLSS_UNSIGNED_HOST else "Unverified"},
+                       "rtx40": {**runtime, "authenticode": "HashMismatch" if runtime["sha256"] == DLSS_RTX40_SIGNATURE_MISMATCH else "Unverified"}})
+    return result
 
 
 def vendor_index_match(artifact: dict, index: str) -> None:

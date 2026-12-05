@@ -319,7 +319,7 @@ public static class OnboardingRuntimeAcceptance
                 if (!File.Exists(fixture)) throw new FileNotFoundException("The managed prompt acceptance fixture is missing.", fixture);
                 await PrepareFeature("prompt-assistant", tagger);
                 await Commands.Run(configuration.Python,
-                    ["-I", "-B", fixture, "--comfy", configuration.ComfyUrl, "--workbench", configuration.WebUrl, "--workspace", Root],
+                    ["-I", "-B", "-X", "utf8", fixture, "--comfy", configuration.ComfyUrl, "--workbench", configuration.WebUrl, "--workspace", Root],
                     Root, Log, ct, timeout: TimeSpan.FromMinutes(8));
             }
 
