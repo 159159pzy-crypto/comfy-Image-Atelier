@@ -2,7 +2,7 @@
 
 ## 安装与使用
 
-当前启动器源码版本为 **1.8.5**，可按[开发与构建](#开发与构建)生成 Windows 程序。已有发布包可运行 `AnimaRandomStudio-Setup-win-x64.exe` 安装，也可直接打开 `AnimaRandomStudio.exe`。已有用户请先从托盘退出旧启动器，再打开新版。便携 ZIP 内含同一份 EXE，运行依赖自动提取到用户缓存。软件由 Anima Random Studio 更名，沿用原有 EXE 文件名、安装标识和数据目录。旧仓库版本用户需手动下载一次，之后可由启动器检查正式更新。[GitHub Releases](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)
+当前启动器版本为 **1.9.0**。运行 `AnimaRandomStudio-Setup-win-x64.exe` 安装，也可直接打开 `AnimaRandomStudio.exe`。已有用户请先从托盘退出旧启动器，再打开新版。便携 ZIP 内含同一份 EXE，运行依赖自动提取到用户缓存。软件由 Anima Random Studio 更名，沿用原有 EXE 文件名、安装标识和数据目录。旧仓库版本用户需手动下载一次，之后可由启动器检查正式更新。[GitHub Releases](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)
 
 安装版默认按用户安装到 `%LOCALAPPDATA%/Programs/AnimaRandomStudio`，也可选择其他位置；创建开始菜单入口，可选桌面快捷方式；卸载保留用户数据、模型和环境。
 
