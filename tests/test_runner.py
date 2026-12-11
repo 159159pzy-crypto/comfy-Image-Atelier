@@ -217,6 +217,7 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
             "anima_webui.runner.secrets.randbelow", side_effect=[99, 1, 88, 2, 77, 3],
         ):
             clock.now.side_effect = [
+                datetime(2026, 12, 4, 14, 31, 59),
                 datetime(2026, 12, 4, 14, 32, 5, 100000),
                 datetime(2026, 12, 4, 14, 32, 5, 900000),
                 datetime(2026, 12, 4, 14, 32, 20),
@@ -226,7 +227,7 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["completed"], 3)
         self.assertEqual([item["sequence"] for item in self.comfy.submissions], [1, 2, 3])
-        folder = f"AnimaRandom/2026-12-04/{result['id']}"
+        folder = "Comfy Image Atelier/Random/2026-12-04/14-31-59"
         prefixes = [item["filename_prefix"] for item in self.comfy.submissions]
         self.assertEqual(prefixes, [f"{folder}/143205-s99", f"{folder}/143206-s88", f"{folder}/143220-s77"])
         self.assertEqual(prefixes, sorted(prefixes))
@@ -234,13 +235,16 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_filename_clock_rolls_over_at_midnight_when_wall_clock_moves_back(self):
         with patch("anima_webui.runner.datetime") as clock:
-            clock.now.side_effect = [datetime(2026, 12, 4, 23, 59, 59), datetime(2026, 12, 4, 23, 59, 58)]
-            await self.manager.start({**DEFAULT_SETTINGS, "count": 2}, seeds={"sample_seed": 0, "prompt_seed": 1})
+            clock.now.side_effect = [
+                datetime(2026, 12, 4, 23, 59, 57), datetime(2026, 12, 4, 23, 59, 59),
+                datetime(2026, 12, 4, 23, 59, 58), datetime(2026, 12, 5, 0, 0, 5),
+            ]
+            await self.manager.start({**DEFAULT_SETTINGS, "count": 3}, seeds={"sample_seed": 0, "prompt_seed": 1})
             batch = await self.manager.wait()
         self.assertEqual(batch["status"], "completed")
+        folder = "Comfy Image Atelier/Random/2026-12-04/23-59-57"
         self.assertEqual([item["filename_prefix"] for item in self.comfy.submissions], [
-            f"AnimaRandom/2026-12-04/{batch['id']}/235959-s0",
-            f"AnimaRandom/2026-12-05/{batch['id']}/000000-s0",
+            f"{folder}/235959-s0", f"{folder}/000000-s0", f"{folder}/000005-s0",
         ])
 
     async def test_v3_each_image_and_replay_get_fresh_execution_identity_with_fixed_seeds(self):
@@ -259,10 +263,9 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
             replay = await self.manager.wait()
         submitted = self.comfy.submissions
         self.assertNotEqual(original["id"], replay["id"])
+        folder = "Comfy Image Atelier/Random/2026-12-04/14-32-05"
         self.assertEqual([item["filename_prefix"] for item in submitted], [
-            f"AnimaRandom/2026-12-04/{original['id']}/143205-s123456",
-            f"AnimaRandom/2026-12-04/{original['id']}/143206-s123456",
-            f"AnimaRandom/2026-12-04/{replay['id']}/143205-s123456",
+            f"{folder}/143205-s123456", f"{folder}/143206-s123456", f"{folder}-02/143205-s123456",
         ])
         contexts = [item["extra_data"]["extra_pnginfo"]["anima_random_webui"]["execution_context"] for item in submitted]
         self.assertEqual(len({item["execution_id"] for item in contexts}), 3)
@@ -298,6 +301,49 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
             contexts = [new_execution_context() for _ in range(3)]
         self.assertEqual([context["execution_nonce"] for context in contexts], [101, 102, 103])
         self.assertEqual(len({context["execution_id"] for context in contexts}), 3)
+
+    async def test_same_second_batch_folders_survive_restart(self):
+        settings = {**DEFAULT_SETTINGS, "count": 1}
+        seeds = {"sample_seed": 123, "prompt_seed": 456}
+        with patch("anima_webui.runner.datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 11, 14, 45, 30)
+            for _ in range(2):
+                await self.manager.start(settings, seeds=seeds)
+                self.assertEqual((await self.manager.wait())["status"], "completed")
+            await self.manager.shutdown()
+            await self.history.close()
+            self.history = HistoryStore(Path(self.temp.name) / "history.sqlite3")
+            self.manager = BatchManager(FakeTemplates(), self.history, self.comfy)
+            await self.manager.start(settings, seeds=seeds)
+            self.assertEqual((await self.manager.wait())["status"], "completed")
+        folder = "Comfy Image Atelier/Random/2026-12-11/14-45-30"
+        self.assertEqual([item["filename_prefix"] for item in self.comfy.submissions], [
+            f"{folder}/144530-s123", f"{folder}-02/144530-s123", f"{folder}-03/144530-s123",
+        ])
+        records = (await self.history.list_images())["items"]
+        self.assertEqual(len({record["batch_id"] for record in records}), 3)
+
+    async def test_queued_batch_uses_dispatch_day_and_cancelled_entry_uses_no_folder(self):
+        settings = {**DEFAULT_SETTINGS, "count": 1}
+        seeds = {"sample_seed": 123, "prompt_seed": 456}
+        self.comfy.block = asyncio.Event()
+        with patch("anima_webui.runner.datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 11, 23, 59, 58)
+            await self.manager.start(settings, seeds=seeds)
+            async with asyncio.timeout(3):
+                while not self.comfy.submissions:
+                    await asyncio.sleep(0)
+            queued = await self.manager.start(settings, seeds=seeds)
+            self.assertEqual(queued["status"], "queued")
+            clock.now.return_value = datetime(2026, 12, 12, 0, 0, 1)
+            cancelled = await self.manager.start(settings, seeds=seeds)
+            self.assertTrue(self.manager.remove_queued(cancelled["queue_id"]))
+            self.comfy.block.set()
+            self.assertEqual((await self.manager.wait())["status"], "completed")
+        self.assertEqual([item["filename_prefix"] for item in self.comfy.submissions], [
+            "Comfy Image Atelier/Random/2026-12-11/23-59-58/235958-s123",
+            "Comfy Image Atelier/Random/2026-12-12/00-00-01/000001-s123",
+        ])
 
     async def test_second_start_is_queued_and_runs_after_first(self):
         # 0.2.0 起,运行中再开批次不再 409,而是进入队列自动接续。

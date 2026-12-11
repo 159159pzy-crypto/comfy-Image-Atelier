@@ -23,12 +23,29 @@ from anima_webui.style_presets import PRESET_SETTING_KEYS, StylePresetStore  # n
 from anima_webui.workflow import (  # noqa: E402
     DEFAULT_SETTINGS,
     WorkflowError,
+    WorkflowTemplates,
     migrate_settings,
     validate_settings,
 )
 
 
 class ModelProfileContractTests(unittest.TestCase):
+    def test_all_profiles_forward_the_workbench_prefix_to_the_save_node(self):
+        templates = WorkflowTemplates.load(APP_DIR / "templates")
+        for profile in MODEL_PROFILE_IDS:
+            for bench, directory in (
+                ("single", "Single/2026-12-11"),
+                ("random", "Random/2026-12-11/14-45-30-02"),
+            ):
+                with self.subTest(profile=profile, workbench=bench):
+                    prefix = f"Comfy Image Atelier/{directory}/144530-s123456"
+                    settings = validate_settings({"model_profile": profile, "workbench": bench, "pipeline_version": 5,
+                                                  "single": {"positive_prompt": "landscape"}})
+                    payload = templates.submission(settings, 123456, 42, prefix, "test", 1, execution_nonce=1)
+                    saves = [node["inputs"]["filename_prefix"] for node in payload["prompt"].values()
+                             if node["class_type"] == "SaveImage"]
+                    self.assertEqual(saves, [prefix])
+
     def test_api_v2_template_has_attached_loader_contract_and_no_removed_nodes(self):
         template_path = APP_DIR / "templates" / "workflow_api_v2.json"
         self.assertTrue(template_path.is_file(), "v2 API template must be checked in")

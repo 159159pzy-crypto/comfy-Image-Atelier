@@ -5,7 +5,10 @@ import tempfile
 import unittest
 import struct
 import zlib
+from collections import Counter
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -34,6 +37,7 @@ class SingleComfy(FakeComfy):
         self.cancelled = []
         self.block = None
         self.prompt_failure = False
+        self.save_counts = Counter()
 
     async def resource_inventory(self):
         inventory = await super().resource_inventory()
@@ -67,7 +71,17 @@ class SingleComfy(FakeComfy):
         if OUTPUT_NODE in payload["prompt"]:
             return {"outputs": {OUTPUT_NODE: {"text": ["expanded final prompt"]}},
                     "status": {"status_str": "error" if self.prompt_failure else "success", "completed": not self.prompt_failure}}
-        return await super().wait_for_history(prompt_id, should_abort, missing_timeout)
+        [(node_id, save)] = [
+            (key, node) for key, node in payload["prompt"].items() if node["class_type"] == "SaveImage"
+        ]
+        prefix = save["inputs"]["filename_prefix"]
+        folder, name = prefix.rsplit("/", 1)
+        self.save_counts[prefix] += 1
+        history = await super().wait_for_history(prompt_id, should_abort, missing_timeout)
+        history["outputs"] = {node_id: {"images": [{
+            "filename": f"{name}_{self.save_counts[prefix]:05d}_.png", "subfolder": folder, "type": "output",
+        }]}}
+        return history
 
     async def upload_image(self, content, filename):
         self.uploads.append((content, filename))
@@ -214,8 +228,56 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(last["single_runtime"]["effective_positive"], saved["single_runtime"]["effective_positive"])
         for payload, image in zip(self.comfy.submissions, (saved, last)):
             [save] = [node for node in payload["prompt"].values() if node["class_type"] == "SaveImage"]
-            self.assertRegex(save["inputs"]["filename_prefix"],
-                             rf"^AnimaSingle/\d{{4}}-\d{{2}}-\d{{2}}/{image['batch_id']}/\d{{6}}-s{image['sample_seed']}$")
+            prefix = save["inputs"]["filename_prefix"]
+            self.assertRegex(prefix, rf"^Comfy Image Atelier/Single/\d{{4}}-\d{{2}}-\d{{2}}/\d{{6}}-s{image['sample_seed']}$")
+            folder, name = prefix.rsplit("/", 1)
+            self.assertEqual(image["subfolder"], folder)
+            self.assertEqual(image["filename"].rsplit("_", 2)[0], name)
+
+    async def test_v2_single_repeated_seed_gets_distinct_save_prefix_in_submission_day(self):
+        settings = {**self.settings(), "pipeline_version": 2}
+        records = []
+        with patch("anima_webui.runner.datetime") as clock:
+            for action, day, sample_seed in (("generate", 11, 123), ("replay", 11, 123),
+                                            ("generate", 11, 654), ("generate", 12, 123)):
+                clock.now.return_value = datetime(2026, 12, day, 23, 59, 59)
+                if action == "replay":
+                    response = await self.client.post(f"/api/history/{records[0]['id']}/regenerate", json={"mode": "replay"})
+                else:
+                    response = await self.client.post("/api/batches", json={
+                        **settings, "seeds": {"sample_seed": sample_seed, "prompt_seed": 1},
+                    })
+                self.assertEqual(response.status, 201, await response.text())
+                batch = await self.manager.wait()
+                self.assertEqual(batch["status"], "completed", batch)
+                records.append((await self.app[HISTORY_KEY].list_images())["items"][0])
+        folder = "Comfy Image Atelier/Single/2026-12-"
+        self.assertEqual([row["subfolder"] for row in records], [folder + day for day in ("11", "11", "11", "12")])
+        self.assertEqual([row["sample_seed"] for row in records], [123, 123, 654, 123])
+        self.assertEqual([records[i]["filename"] for i in (0, 2, 3)], [
+            "235959-s123_00001_.png", "235959-s654_00001_.png", "235959-s123_00001_.png",
+        ])
+        self.assertEqual(records[1]["filename"], "000000-s123_00001_.png")
+        self.assertNotEqual(records[1]["batch_id"], records[0]["batch_id"])
+
+    async def test_single_variants_crossing_midnight_use_each_images_date(self):
+        response = await self.client.post("/api/batches", json=self.settings())
+        self.assertEqual(response.status, 201, await response.text())
+        await self.manager.wait()
+        original = (await self.app[HISTORY_KEY].list_images())["items"][0]
+        with patch("anima_webui.runner.datetime") as clock:
+            clock.now.side_effect = [datetime(2026, 12, 11, 23, 59, 59), datetime(2026, 12, 12, 0, 0, 2)]
+            response = await self.client.post(f"/api/history/{original['id']}/regenerate", json={
+                "mode": "prompt_variant", "count": 2,
+            })
+            self.assertEqual(response.status, 201, await response.text())
+            batch = await self.manager.wait()
+        self.assertEqual(batch["status"], "completed", batch)
+        records = (await self.app[HISTORY_KEY].list_images())["items"][:2]
+        self.assertEqual({row["batch_id"] for row in records}, {batch["id"]})
+        self.assertEqual([row["subfolder"] for row in reversed(records)], [
+            "Comfy Image Atelier/Single/2026-12-11", "Comfy Image Atelier/Single/2026-12-12",
+        ])
 
     async def test_anima_hybrid_keeps_the_prose_boundary_through_normalization_and_generation(self):
         prose = 'Near the window, Original_Tag is printed on her badge. She holds her head high under warm light.'

@@ -6,10 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from aiohttp import FormData
+from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
+from anima_webui import image_location
+from anima_webui.comfy import ComfyClient
 from anima_webui.server import ARTWORK_DELETION_KEY, COMFY_KEY, IMPORTED_IMAGES_KEY, HISTORY_KEY, create_app
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 
@@ -63,6 +65,65 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["items"][0]["id"], self.ids[0])
         self.assertFalse(second["has_more"])
         await self.json("GET", "/api/history?folder_id=missing", status=404)
+
+    async def test_old_and_new_output_paths_support_view_reveal_favorites_and_independent_deletion(self):
+        root = Path(self.temp.name).resolve()
+        filename = "144530-s1_00001_.png"
+        single = "Comfy Image Atelier/Single/2026-12-11"
+        cases = [
+            ("single", "AnimaSingle/2026-12-10/abcdef012345", filename),
+            ("random", "AnimaRandom/2026-12-10/bcdef0123456", filename),
+            ("random", "Comfy Image Atelier/Random/2026-12-11/14-45-30-02", filename),
+            ("single", single, filename),
+            ("single", single, "144530-s1_00002_.png"),
+        ]
+        originals = {}
+        for sequence, (workbench, subfolder, name) in enumerate(cases, 1):
+            path = root / "output" / subfolder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with Image.new("RGB", (2, 2), (sequence, 0, 0)) as image:
+                image.save(path)
+            record = await self.history.add_image(
+                batch_id="artwork", sequence=sequence, prompt_id=f"stored-{sequence}",
+                image={"filename": name, "subfolder": subfolder, "type": "output"},
+                positive_prompt="test", negative_prompt="", sample_seed=1, prompt_seed=2,
+                settings={"workbench": workbench, "model_profile": "anima"},
+            )
+            originals[record["id"]] = path
+
+        async def view(request):
+            query = request.query
+            path = (root / query["type"] / query["subfolder"] / query["filename"]).resolve()
+            if path not in originals.values():
+                raise web.HTTPNotFound()
+            return web.FileResponse(path)
+
+        view_app = web.Application()
+        view_app.router.add_get("/view", view)
+        folder = (await self.json("POST", "/api/artwork-folders", {"name": "Mixed"}, status=201))["folder"]["id"]
+        await self.json("POST", "/api/artwork-folders/members", {
+            "image_ids": list(originals), "folder_ids": [folder], "action": "add"})
+        headers = {"Origin": str(self.client.make_url("/")).rstrip("/")}
+        async with TestServer(view_app) as view_server:
+            comfy = ComfyClient(str(view_server.make_url("/")).rstrip("/"))
+            self.addAsyncCleanup(comfy.close)
+            with patch.object(self.app[COMFY_KEY], "image_bytes", comfy.image_bytes), \
+                 patch.object(image_location, "IS_WINDOWS", True), patch.object(image_location, "verify_local_comfy"), \
+                 patch.object(image_location, "comfy_image_directory", side_effect=lambda stats, kind: root / kind), \
+                 patch.object(image_location, "_select_file") as select:
+                for image_id, path in originals.items():
+                    response = await self.client.get(f"/api/images/{image_id}")
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(await response.read(), path.read_bytes())
+                    await self.json("POST", f"/api/history/{image_id}/reveal", {}, headers=headers)
+                    select.assert_called_with(path)
+                deleted_id, deleted_path = originals.popitem()
+                result = await self.json("DELETE", f"/api/history/{deleted_id}?mode=file", headers=headers)
+                self.assertEqual(result["file_deleted_count"], 1)
+                self.assertFalse(deleted_path.exists())
+        self.assertTrue(all(path.is_file() for path in originals.values()))
+        favorites = await self.json("GET", f"/api/history?folder_id={folder}")
+        self.assertEqual({item["id"] for item in favorites["items"]}, set(originals))
 
     async def test_collection_crud_order_memberships_and_recent_history_contract(self):
         self.assertEqual(await self.json("GET", "/api/artwork-folders"), {"folders": [], "total": 0})

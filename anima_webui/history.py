@@ -10,7 +10,7 @@ import unicodedata
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -260,6 +260,10 @@ class HistoryStore(StorageProtection):
                 settings_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS output_path_reservations (
+                path TEXT PRIMARY KEY NOT NULL,
+                batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE
             );
             CREATE TABLE IF NOT EXISTS images (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -562,13 +566,54 @@ class HistoryStore(StorageProtection):
 
     def _create_batch(self, batch_id: str, total: int, settings: dict[str, Any]) -> dict[str, Any]:
         self.ensure_writable()
+        self._insert_batch(batch_id, total, settings)
+        self.connection.commit()
+        return self._get_batch(batch_id)
+
+    def _insert_batch(self, batch_id: str, total: int, settings: dict[str, Any]) -> None:
         timestamp = _now()
         self.connection.execute(
             "INSERT INTO batches (id, total, completed, status, error, settings_json, created_at, updated_at) VALUES (?, ?, 0, 'running', '', ?, ?, ?)",
             (batch_id, total, json.dumps(settings, ensure_ascii=False), timestamp, timestamp),
         )
+
+    def _try_reserve_output_path(self, batch_id: str, path: str) -> bool:
+        cursor = self.connection.execute(
+            "INSERT INTO output_path_reservations (path, batch_id) VALUES (?, ?) ON CONFLICT(path) DO NOTHING",
+            (path, batch_id),
+        )
+        return cursor.rowcount == 1
+
+    async def create_random_batch(self, batch_id: str, total: int, settings: dict[str, Any], base_folder: str) -> str:
+        self.ensure_writable()
+        return await self._call(self._create_random_batch, batch_id, total, settings, base_folder)
+
+    def _create_random_batch(self, batch_id: str, total: int, settings: dict[str, Any], base_folder: str) -> str:
+        self.ensure_writable()
+        self._insert_batch(batch_id, total, settings)
+        folder = base_folder
+        ordinal = 1
+        while not self._try_reserve_output_path(batch_id, folder):
+            ordinal += 1
+            folder = f"{base_folder}-{ordinal:02d}"
         self.connection.commit()
-        return self._get_batch(batch_id)
+        return folder
+
+    async def reserve_single_prefix(self, batch_id: str, directory: str, filename_time: datetime, sample_seed: int) -> str:
+        self.ensure_writable()
+        return await self._call(self._reserve_single_prefix, batch_id, directory, filename_time, sample_seed)
+
+    def _reserve_single_prefix(self, batch_id: str, directory: str, filename_time: datetime, sample_seed: int) -> str:
+        self.ensure_writable()
+        # Legacy workflows need a fresh SaveImage prefix even for repeated runs with identical seeds.
+        # A day's worth of HHMMSS values covers every possible prefix in the supplied directory.
+        for offset in range(24 * 60 * 60):
+            candidate_time = filename_time + timedelta(seconds=offset)
+            prefix = f"{directory}/{candidate_time:%H%M%S}-s{sample_seed}"
+            if self._try_reserve_output_path(batch_id, prefix):
+                self.connection.commit()
+                return prefix
+        raise WorkflowError("单图台当天相同种子的所有时间文件名均已使用")
 
     async def update_batch(
         self,

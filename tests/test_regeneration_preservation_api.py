@@ -55,7 +55,7 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         await self.history.create_batch("legacy", 1, settings)
         return await self.history.add_image(
             batch_id="legacy", sequence=1, prompt_id="legacy-prompt",
-            image={"filename": "legacy.png", "type": "output"},
+            image={"filename": "legacy.png", "subfolder": "AnimaRandom/2026-12-04/legacy", "type": "output"},
             positive_prompt=positive, negative_prompt="historical negative",
             sample_seed=123456, prompt_seed=98765, settings=settings,
             resolved_selection=selected, resolved_prompt=positive,
@@ -187,6 +187,11 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metadata["sample_seed"], image["sample_seed"])
         self.assertEqual(metadata["prompt_seed"], image["prompt_seed"])
         self.assertEqual(metadata["resolved_selection"], image["resolved_selection"])
+        [save] = [node for node in graph.values() if node["class_type"] == "SaveImage"]
+        self.assertRegex(save["inputs"]["filename_prefix"],
+                         rf"^Comfy Image Atelier/Random/\d{{4}}-\d{{2}}-\d{{2}}/\d{{2}}-\d{{2}}-\d{{2}}/\d{{6}}-s{image['sample_seed']}$")
+        self.assertNotEqual(self.manager.snapshot()["id"], image["batch_id"])
+        self.assertEqual(await self.history.get_image(image["id"]), image)
 
     async def test_effective_snapshot_conflict_also_rejects_preservation(self):
         image = await self.create_legacy_image(positive="1girl, beta, series, standing", character={

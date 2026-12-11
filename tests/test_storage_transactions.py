@@ -60,6 +60,23 @@ class HistoryTransactionTests(unittest.IsolatedAsyncioTestCase):
             ids = [row[0] for row in connection.execute("SELECT id FROM batches")]
         self.assertEqual(ids, ["successful"])
 
+    async def test_random_folder_and_batch_commit_together_across_connections(self):
+        folder = "Comfy Image Atelier/Random/2026-12-11/14-45-30"
+        await self.store._call(setattr, self.store.connection, "fail_commit", True)
+        with self.assertRaisesRegex(sqlite3.OperationalError, "commit I/O"):
+            await self.store.create_random_batch("failed", 1, {}, folder)
+        second_store = HistoryStore(self.path)
+        try:
+            with self.assertRaises(KeyError):
+                await second_store.get_batch("failed")
+            results = await asyncio.gather(
+                self.store.create_random_batch("first", 1, {}, folder),
+                second_store.create_random_batch("second", 1, {}, folder),
+            )
+            self.assertCountEqual(results, [folder, f"{folder}-02"])
+        finally:
+            await second_store.close()
+
     async def test_failed_prompt_job_commit_does_not_leak_into_next_request(self):
         jobs = PromptJobStore(self.store)
         await self.store._call(setattr, self.store.connection, "fail_commit", True)

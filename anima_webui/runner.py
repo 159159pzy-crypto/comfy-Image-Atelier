@@ -53,6 +53,7 @@ MEMORY_RELEASE_TIMEOUT = 5.0
 REGENERATION_MODES = {"replay", "prompt_variant", "content_redraw", "settings_reroll"}
 PROMPT_SECTIONS = ("character", "clothing", "pose", "background", "expression")
 MAX_EXECUTION_NONCE = 2**53 - 1
+OUTPUT_FOLDER = "Comfy Image Atelier"
 _last_execution_nonce = 0
 
 
@@ -1060,6 +1061,13 @@ class BatchManager:
         rules: PromptRuleStore | None = None,
     ) -> None:
         batch_id = uuid.uuid4().hex[:12]
+        random_folder = None
+        if settings["workbench"] == "random":
+            started_at = datetime.now()
+            base_folder = f"{OUTPUT_FOLDER}/Random/{started_at:%Y-%m-%d/%H-%M-%S}"
+            random_folder = await self.history.create_random_batch(batch_id, settings["count"], settings, base_folder)
+        else:
+            await self.history.create_batch(batch_id, settings["count"], settings)
         self.stop_requested = False
         self._clear_preview()
         self._submitted_node_stages = {}
@@ -1080,8 +1088,10 @@ class BatchManager:
             "settings": settings,
             "resource_resolution": resource_resolution,
         }
-        await self.history.create_batch(batch_id, settings["count"], settings)
-        self.task = asyncio.create_task(self._run(batch_id, settings, seeds, regeneration, binding_snapshot, resource_resolution, cast_sources, rules))
+        self.task = asyncio.create_task(self._run(
+            batch_id, settings, seeds, regeneration, binding_snapshot, resource_resolution, cast_sources, rules,
+            random_folder=random_folder,
+        ))
         self._ensure_monitor()
 
     def queue_snapshot(self) -> list[dict[str, Any]]:
@@ -1237,6 +1247,8 @@ class BatchManager:
         resource_resolution: dict[str, Any] | None = None,
         cast_sources: dict[str, list] | None = None,
         rules: PromptRuleStore | None = None,
+        *,
+        random_folder: str | None,
     ) -> None:
         draw_session = None
         try:
@@ -1252,7 +1264,11 @@ class BatchManager:
                     prompt_settings = {**settings, "lora_managed_triggers": natural_fields["lora_managed_triggers"]}
             single_runtime = await self._prepare_single_runtime(settings, regeneration) if settings.get("workbench") == "single" else None
             draw_session = self._new_draw_session(settings, seeds=seeds, regeneration=regeneration)
-            output_root = "AnimaSingle" if settings["workbench"] == "single" else "AnimaRandom"
+            # V2 pipelines and the original embedded template can cache SaveImage
+            # without executing it again when an identical prefix is submitted.
+            reserve_single_prefix = random_folder is None and (
+                settings["pipeline_version"] < 3 or not self._uses_v2_workflow()
+            )
             last_filename_time: datetime | None = None
             for sequence in range(1, settings["count"] + 1):
                 if self.stop_requested:
@@ -1359,11 +1375,16 @@ class BatchManager:
                     }
                     if selected.get("krea_cast"):
                         selected["krea_cast"][0]["final_prompt"] = full_prompt
-                filename_time = datetime.now().replace(microsecond=0)
+                submitted_at = datetime.now().replace(microsecond=0)
+                filename_time = submitted_at
                 if last_filename_time is not None and filename_time <= last_filename_time:
                     filename_time = last_filename_time + timedelta(seconds=1)
                 last_filename_time = filename_time
-                prefix = f"{output_root}/{filename_time:%Y-%m-%d}/{batch_id}/{filename_time:%H%M%S}-s{sample_seed}"
+                folder = random_folder or f"{OUTPUT_FOLDER}/Single/{submitted_at:%Y-%m-%d}"
+                if reserve_single_prefix:
+                    prefix = await self.history.reserve_single_prefix(batch_id, folder, filename_time, sample_seed)
+                else:
+                    prefix = f"{folder}/{filename_time:%H%M%S}-s{sample_seed}"
                 submission_args = (
                     effective_settings, sample_seed, prompt_seed, prefix, self.client_id, sequence
                 )
