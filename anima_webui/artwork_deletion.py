@@ -243,6 +243,11 @@ class ArtworkDeletionService:
                 confirmed.unlink()
                 deleted_file = True
             except FileNotFoundError:
+                if image_location.verified_legacy_output(record, stats) is not None:
+                    raise ImageLocationError(
+                        "原图位于只读的旧输出目录，已保留文件和记录。可选择「只删除记录」。",
+                        code="legacy_output_read_only",
+                    )
                 missing_file = True
             connection.commit()
         except ImageLocationError as error:

@@ -1,14 +1,19 @@
-"""Thumbnail source limits stop downloads without changing original-image reads."""
+"""Bounded reads of current ComfyUI images and historical workbench outputs."""
 from __future__ import annotations
 
 import asyncio
+from base64 import b64decode
 import gzip
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from anima_webui.comfy import ComfyClient, ComfyError, ComfyImageReadError
+from anima_webui.image_location import ImageLocationError
 
 
 class BoundedImageReadTests(unittest.IsolatedAsyncioTestCase):
@@ -125,3 +130,97 @@ class BoundedImageReadTests(unittest.IsolatedAsyncioTestCase):
         self.mode = "error"
         with self.assertRaisesRegex(ComfyError, "HTTP 404"):
             await self.client.image_bytes(self.record, max_bytes=32)
+
+    def legacy_output(self):
+        self.mode = "error"
+        self.record["id"] = 5746
+        self.client.status = AsyncMock(return_value={"system": {"os": "win32"}})
+        path = Path(self.enterContext(TemporaryDirectory())) / self.record["filename"]
+        path.write_bytes(b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        ))
+        return self.enterContext(patch("anima_webui.image_location.legacy_output_path", return_value=path))
+
+    async def assert_missing_original(self):
+        with self.assertRaisesRegex(ComfyError, "HTTP 404"):
+            await self.client.image_bytes(self.record)
+        with self.assertRaisesRegex(ComfyImageReadError, "找不到原图") as error:
+            await self.exported()
+        self.assertFalse(error.exception.retryable)
+
+    async def test_history_view_404_reads_exact_legacy_bytes_for_detail_thumbnail_and_export(self):
+        resolve = self.legacy_output()
+        path = resolve.return_value
+        original = path.read_bytes()
+        self.assertEqual(await self.client.image_bytes(self.record), (original, "image/png"))
+        resolve.assert_called_once_with(self.record, self.client.status.return_value, self.client.base_url)
+        self.assertEqual(await self.client.image_bytes(self.record, max_bytes=len(original)), (original, "image/png"))
+        self.assertEqual(await self.exported(limit=len(original)), original)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(len(self.queries), 3)
+
+    async def test_legacy_source_respects_thumbnail_and_export_limits(self):
+        resolve = self.legacy_output()
+        limit = resolve.return_value.stat().st_size - 1
+        with self.assertRaisesRegex(ComfyError, "大小限制"):
+            await self.client.image_bytes(self.record, max_bytes=limit)
+        with self.assertRaisesRegex(ComfyImageReadError, f"{limit} 字节") as error:
+            await self.exported(limit=limit)
+        self.assertFalse(error.exception.retryable)
+
+    async def test_export_timeout_includes_legacy_location_lookup(self):
+        self.legacy_output()
+        self.client.status.side_effect = self.release.wait
+        with self.assertRaisesRegex(ComfyImageReadError, "超过") as error:
+            await asyncio.wait_for(self.exported(timeout=0.2), timeout=2)
+        self.client.status.assert_awaited_once()
+        self.assertTrue(error.exception.retryable)
+
+    async def test_legacy_lookup_never_replaces_current_output_or_masks_upstream_failure(self):
+        resolve = self.legacy_output()
+        self.mode = "normal"
+        self.assertEqual(await self.client.image_bytes(self.record), (self.body, "image/webp"))
+        self.assertEqual(await self.exported(), self.body)
+        self.mode = "retry"
+        with self.assertRaisesRegex(ComfyError, "HTTP 503"):
+            await self.client.image_bytes(self.record)
+        with self.assertRaisesRegex(ComfyImageReadError, "HTTP 503") as error:
+            await self.exported()
+        self.assertTrue(error.exception.retryable)
+        # A 404 at the redirect destination is not a missing /view response.
+        self.mode = "redirect"
+        with self.assertRaisesRegex(ComfyError, "HTTP 404"):
+            await self.client.image_bytes(self.record)
+        with self.assertRaisesRegex(ComfyImageReadError, "HTTP 302"):
+            await self.exported()
+        resolve.assert_not_called()
+
+    async def test_legacy_lookup_requires_a_positive_history_id_and_output_type(self):
+        resolve = self.legacy_output()
+        self.record.pop("id")
+        await self.assert_missing_original()
+        for invalid in (0, -1, True, "5746"):
+            with self.subTest(invalid_id=invalid):
+                self.record["id"] = invalid
+                await self.assert_missing_original()
+        for kind in ("temp", "input"):
+            with self.subTest(kind=kind):
+                self.record.update(id=5746, file_type=kind)
+                await self.assert_missing_original()
+        self.record.pop("file_type")
+        await self.assert_missing_original()
+        resolve.assert_not_called()
+
+    async def test_unverified_or_missing_legacy_path_keeps_original_not_found_errors(self):
+        resolve = self.legacy_output()
+        resolve.side_effect = ImageLocationError("private location diagnostics")
+        await self.assert_missing_original()
+        resolve.side_effect = None
+        resolve.return_value.write_bytes(b"invalid image data")
+        await self.assert_missing_original()
+        resolve.return_value = resolve.return_value.with_name("missing.png")
+        await self.assert_missing_original()
+        resolve.return_value = None
+        await self.assert_missing_original()
+        self.client.status.side_effect = ComfyError("private status diagnostics")
+        await self.assert_missing_original()

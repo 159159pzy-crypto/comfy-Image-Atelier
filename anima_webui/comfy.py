@@ -3,15 +3,17 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import re
 from collections.abc import AsyncIterator, Callable
 from io import BytesIO
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urlencode, urlparse
 
 import aiohttp
 from PIL import Image, UnidentifiedImageError
 
+from . import image_location
 from .resource_classification import classify_resources, merge_inspected_loras
 from .workflow import WorkflowError, normalize_lora_path
 
@@ -20,7 +22,7 @@ HISTORY_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 8.0)
 HISTORY_RECOVERY_TIMEOUT = 60.0
 # A cold inspection can verify a multi-gigabyte published model on the peer.
 RESOURCE_INSPECTION_TIMEOUT = aiohttp.ClientTimeout(total=300, sock_connect=5)
-_LORA_PREVIEW_IMAGE_TYPES = {
+_IMAGE_TYPES = {
     "PNG": "image/png",
     "JPEG": "image/jpeg",
     "WEBP": "image/webp",
@@ -76,12 +78,32 @@ class ComfyMetadataPendingError(ComfyError):
 def _lora_preview_image_type(body: bytes) -> str:
     """Identify generic binary previews without changing their original bytes."""
     try:
-        with Image.open(BytesIO(body), formats=list(_LORA_PREVIEW_IMAGE_TYPES)) as image:
-            content_type = _LORA_PREVIEW_IMAGE_TYPES[image.format]
+        with Image.open(BytesIO(body), formats=list(_IMAGE_TYPES)) as image:
+            content_type = _IMAGE_TYPES[image.format]
             image.verify()
         return content_type
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
         raise ComfyError("LoRA 预览格式不支持") from error
+
+
+def _open_legacy_image(record: dict[str, Any], stats: dict[str, Any], url: str,
+                       max_bytes: int | None, size_error: str) -> tuple[BinaryIO, int, str] | None:
+    path = image_location.legacy_output_path(record, stats, url)
+    if path is None:
+        return None
+    stream = path.open("rb")
+    try:
+        size = os.fstat(stream.fileno()).st_size
+        if max_bytes is not None and size > max_bytes:
+            raise ComfyImageReadError(size_error, retryable=False)
+        # Identify the actual image, but preserve every byte of the original.
+        with Image.open(stream, formats=list(_IMAGE_TYPES)) as source:
+            mime = _IMAGE_TYPES[source.format]
+        stream.seek(0)
+        return stream, size, mime
+    except BaseException:
+        stream.close()
+        raise
 
 
 def validate_comfy_url(value: str) -> str:
@@ -931,20 +953,54 @@ class ComfyClient:
         )
         return f"{self.base_url}/view?{query}"
 
+    async def _legacy_image(self, image: dict[str, Any], max_bytes: int | None,
+                            size_error: str) -> tuple[BinaryIO, int, str] | None:
+        """Only a missing /view for a saved output can trigger a local lookup."""
+        if not image_location.is_history_output(image):
+            return None
+        try:
+            stats = await self.status()
+        except ComfyError:
+            return None
+        try:
+            return await asyncio.to_thread(_open_legacy_image, image, stats, self.base_url, max_bytes, size_error)
+        except (image_location.ImageLocationError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            return None
+
     async def stream_image(self, image: dict[str, Any], *, max_bytes: int, timeout: float) -> AsyncIterator[bytes]:
-        """Read one complete ordinary /view entity, without preview parameters or redirects."""
+        """Read the original without previews or redirects, including pre-isolation outputs."""
         if max_bytes < 1 or timeout <= 0:
             raise ValueError("image transfer limits must be positive")
         session = await self._get_session()
         limit = f"{max_bytes // (1024 * 1024)} MiB" if max_bytes % (1024 * 1024) == 0 else f"{max_bytes} 字节"
+        size_error = f"原图超过单图上限（{limit}）"
+        deadline = asyncio.get_running_loop().time() + timeout
         try:
             async with session.get(
                 self._image_url(image), headers={"Accept-Encoding": "identity"}, allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as response:
+                if response.status == 404:
+                    response.release()
+                    async with asyncio.timeout_at(deadline):
+                        local = await self._legacy_image(image, max_bytes, size_error)
+                    if local is None:
+                        raise ComfyImageReadError("ComfyUI 找不到原图", retryable=False)
+                    stream, remaining, _ = local
+                    with stream:
+                        while remaining:
+                            async with asyncio.timeout_at(deadline):
+                                chunk = await asyncio.to_thread(stream.read, min(remaining, 128 * 1024))
+                            if not chunk:
+                                raise ComfyImageReadError("原图读取不完整", retryable=True)
+                            remaining -= len(chunk)
+                            yield chunk
+                        if await asyncio.to_thread(stream.read, 1):
+                            raise ComfyImageReadError("原图大小已变化", retryable=True)
+                    return
                 if response.status != 200 or "Content-Range" in response.headers:
                     status = response.status
-                    reason = "ComfyUI 找不到原图" if status == 404 else f"ComfyUI 未返回完整原图（HTTP {status}）"
+                    reason = f"ComfyUI 未返回完整原图（HTTP {status}）"
                     raise ComfyImageReadError(reason, retryable=status in (408, 425, 429) or status >= 500)
                 if response.content_type in {"text/html", "application/json", "application/problem+json"}:
                     raise ComfyImageReadError("ComfyUI 返回了网页或错误信息", retryable=True)
@@ -954,7 +1010,6 @@ class ComfyClient:
                 if encoding not in {"identity", "gzip", "deflate", "br", "zstd"}:
                     raise ComfyImageReadError("ComfyUI 使用了无法读取的传输编码", retryable=False)
                 declared = response.content_length if encoding == "identity" else None
-                size_error = f"原图超过单图上限（{limit}）"
                 if declared is not None and declared > max_bytes:
                     raise ComfyImageReadError(size_error, retryable=False)
                 total = 0
@@ -969,6 +1024,8 @@ class ComfyClient:
             raise ComfyImageReadError(f"读取 ComfyUI 原图超过 {timeout:g} 秒", retryable=True) from error
         except aiohttp.ClientError as error:
             raise ComfyImageReadError("ComfyUI 连接中断或原图未传输完整", retryable=True) from error
+        except OSError as error:
+            raise ComfyImageReadError("历史原图读取失败", retryable=True) from error
 
     async def image_bytes(self, image: dict[str, Any], *, max_bytes: int | None = None) -> tuple[bytes, str]:
         """Read an original, optionally bounding the thumbnail source while downloading."""
@@ -977,6 +1034,16 @@ class ComfyClient:
         session = await self._get_session()
         try:
             async with session.get(self._image_url(image)) as response:
+                if response.status == 404 and not response.history:
+                    response.release()
+                    local = await self._legacy_image(image, max_bytes, "历史图片超过缩略图处理大小限制")
+                    if local is not None:
+                        stream, size, mime = local
+                        with stream:
+                            body = await asyncio.to_thread(stream.read, size + 1)
+                        if len(body) != size:
+                            raise ComfyError("历史原图读取不完整")
+                        return body, mime
                 if response.status >= 400:
                     raise ComfyError(f"读取图片失败: HTTP {response.status}")
                 if max_bytes is None:
@@ -993,6 +1060,8 @@ class ComfyClient:
                 return body, response.headers.get("Content-Type", "image/png")
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             raise ComfyError(f"读取图片失败: {error}") from error
+        except OSError as error:
+            raise ComfyError("历史原图读取失败") from error
 
 
 def extract_images(history_entry: dict[str, Any]) -> list[dict[str, Any]]:

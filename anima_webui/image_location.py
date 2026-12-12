@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import ntpath
 from pathlib import Path, PureWindowsPath
 import re
@@ -103,6 +104,50 @@ def recorded_image_path(directory: Path, record: dict[str, Any]) -> Path:
         raise ImageLocationError("原图文件不存在，可能已被移动或删除", code="image_file_missing", status=404) from None
     except (OSError, RuntimeError, ValueError):
         raise ImageLocationError("无法访问原图文件，请检查目录与文件权限") from None
+
+
+def is_history_output(record: dict[str, Any]) -> bool:
+    return record.get("file_type") == "output" and type(record.get("id")) is int and record["id"] > 0
+
+
+def verified_legacy_output(record: dict[str, Any], stats: dict[str, Any]) -> Path | None:
+    """Read-only lookup after verify_local_comfy. Never use this path for writes."""
+    if not is_history_output(record):
+        return None
+    current = comfy_image_directory(stats, "output")
+    if (current.name != "output" or current.parent.parent.name != "launch-only"
+            or current.parent.parent.parent.name != "workbench-runtime"):
+        return None
+    # Match ExternalLaunch.Review's per-installation, per-port sandbox. An
+    # arbitrary --output-directory must not opt a server into legacy reads.
+    argv = _system_argv(stats)
+    if "--port" not in argv or "--disable-all-custom-nodes" not in argv:
+        return None
+    index = argv.index("--port") + 1
+    if index >= len(argv) or not argv[index].isdigit():
+        return None
+    install = PureWindowsPath(argv[0]).parent
+    key = hashlib.sha256(f"{str(install).upper()}\n{argv[index]}".encode()).hexdigest()[:20]
+    if (current.parent.name != key or comfy_image_directory(stats, "input") != current.parent / "input"
+            or comfy_image_directory(stats, "temp") != current.parent / "temp" / "temp"):
+        return None
+    root = Path(install) / "output"
+    try:
+        path = recorded_image_path(root, record)
+    except ImageLocationError as error:
+        if error.code == "image_file_missing":
+            return None
+        raise
+    if not path.is_relative_to(root) or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}:
+        raise ImageLocationError("无法确认历史原图路径", code="invalid_image_location", status=400)
+    return path
+
+
+def legacy_output_path(record: dict[str, Any], stats: dict[str, Any], comfy_url: str) -> Path | None:
+    if not IS_WINDOWS:
+        return None
+    verify_local_comfy(comfy_url, stats)
+    return verified_legacy_output(record, stats)
 
 
 def _listening_process_ids(port: int) -> set[int]:
@@ -310,5 +355,12 @@ def reveal_image(record: dict[str, Any], stats: dict[str, Any], comfy_url: str) 
         raise ImageLocationError("打开所在文件夹仅支持 Windows 本机使用", code="image_reveal_unsupported")
     directory = comfy_image_directory(stats, record.get("file_type") or "output")
     verify_local_comfy(comfy_url, stats)
-    path = recorded_image_path(Path(directory), record)
+    try:
+        path = recorded_image_path(Path(directory), record)
+    except ImageLocationError as error:
+        if error.code != "image_file_missing":
+            raise
+        path = verified_legacy_output(record, stats)
+        if path is None:
+            raise
     _select_file(path)

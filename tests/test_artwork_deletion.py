@@ -362,6 +362,20 @@ class ArtworkDeletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.directory / "alias.png").exists())
         self.assertEqual((await self.store.list_images())["total"], 2)
 
+    async def test_read_only_legacy_original_preserves_record_and_favorites(self):
+        image_id = await self.image(create=False)
+        old = self.directory.parent / "old.png"
+        old.write_bytes(b"legacy")
+        with mock.patch("anima_webui.image_location.verified_legacy_output", return_value=old):
+            result = await self.service.delete(image_id, "file")
+        self.assertEqual(result["results"][0]["code"], "legacy_output_read_only")
+        self.assertEqual((result["deleted_count"], result["file_deleted_count"]), (0, 0))
+        self.assertEqual((await self.store.get_image(image_id))["id"], image_id)
+        self.assertEqual(await self.membership_count(), 1)
+        self.thumbnails.discard.assert_not_awaited()
+        self.assertEqual((await self.service.delete(image_id, "record"))["deleted_count"], 1)
+        self.assertEqual(old.read_bytes(), b"legacy")
+
     async def test_missing_file_completes_but_unavailable_root_preserves_record(self):
         image_id = await self.image(create=False)
         result = await self.service.delete(image_id, "file")

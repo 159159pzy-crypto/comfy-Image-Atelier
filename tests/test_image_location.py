@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path, PureWindowsPath
 import subprocess
@@ -13,6 +14,56 @@ def stats(*args, main=r"C:\Comfy UI\main.py"):
 
 
 class ImageLocationTests(unittest.TestCase):
+    def isolated_runtime(self, install, port="8188"):
+        key = hashlib.sha256(f"{str(install).upper()}\n{port}".encode()).hexdigest()[:20]
+        runtime = install.parent / "工坊" / "workbench-runtime" / "launch-only" / key
+        return stats("--port", port, "--disable-all-custom-nodes",
+                     "--output-directory", str(runtime / "output"),
+                     "--input-directory", str(runtime / "input"),
+                     "--temp-directory", str(runtime / "temp"), main=str(install / "main.py"))
+
+    def test_custom_output_and_mismatched_launcher_identity_never_search_other_roots(self):
+        install = PureWindowsPath(r"C:\Comfy UI")
+        record = {"id": 1, "filename": "a.png", "file_type": "output"}
+        unrelated = [stats(), stats("--output-directory", r"D:\workbench-runtime\launch-only\other\output")]
+        for index, value in ((0, r"C:\different\main.py"), (2, "8199"), (3, "--disable-auto-launch"),
+                             (5, r"D:\elsewhere\output"), (7, r"D:\elsewhere\input"), (9, r"D:\elsewhere\temp")):
+            runtime = self.isolated_runtime(install)
+            runtime["system"]["argv"][index] = value
+            unrelated.append(runtime)
+        with mock.patch.object(location, "recorded_image_path") as lookup:
+            for runtime in unrelated:
+                with self.subTest(runtime=runtime):
+                    self.assertIsNone(location.verified_legacy_output(record, runtime))
+            with mock.patch.object(location, "IS_WINDOWS", True), self.assertRaises(location.ImageLocationError):
+                location.legacy_output_path(record, self.isolated_runtime(install), "http://remote:8188")
+            lookup.assert_not_called()
+
+    @unittest.skipUnless(location.IS_WINDOWS, "Windows workbench output layout")
+    def test_launch_only_reveal_prefers_current_then_exact_old_record(self):
+        with tempfile.TemporaryDirectory() as temp:
+            install = Path(temp).resolve() / "Comfy UI"
+            runtime = self.isolated_runtime(install)
+            url = "http://127.0.0.1:8188"
+            record = {"id": 5746, "filename": "image.png", "file_type": "output", "subfolder": "单图\\batch"}
+            current = Path(location.comfy_image_directory(runtime, "output")) / "单图" / "batch" / "image.png"
+            original = install / "output" / "单图" / "batch" / "image.png"
+            for path in (original, current):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"original")
+            with mock.patch.object(location, "verify_local_comfy") as verify, mock.patch.object(location, "_select_file") as select:
+                location.reveal_image(record, runtime, url)
+                select.assert_called_once_with(current)
+                current.unlink()
+                self.assertEqual(location.legacy_output_path(record, runtime, url), original)
+                location.reveal_image(record, runtime, url)
+                self.assertEqual(select.call_args, mock.call(original))
+                self.assertEqual(verify.call_count, 3)
+                for changed in ({"file_type": "temp"}, {"file_type": "input"}, {"id": 0}, {"subfolder": "other"}):
+                    self.assertIsNone(location.legacy_output_path({**record, **changed}, runtime, url))
+                with self.assertRaises(location.ImageLocationError):
+                    location.legacy_output_path({**record, "subfolder": ".."}, runtime, url)
+
     def test_default_and_overridden_directories_follow_comfy_semantics(self):
         for kind in ("output", "input", "temp"):
             with self.subTest(kind=kind):
