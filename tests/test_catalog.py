@@ -10,6 +10,7 @@ APP_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP_DIR))
 
 from anima_webui.catalog import CatalogError, PromptCatalog, compose_people_tags, resolve_history_selection  # noqa: E402
+from anima_webui.catalog import EXPRESSION_DATA  # noqa: E402
 from anima_webui.custom_prompts import CUSTOM_DATA_VERSION, MAX_GROUPS_PER_SECTION, CustomPromptStore  # noqa: E402
 from anima_webui.draw import DrawSession  # noqa: E402
 from anima_webui.history import HistoryStore  # noqa: E402
@@ -231,6 +232,19 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.catalog.search("character", gender="1girl")["total"], 2)
         genders = {item["value"]: item["count"] for item in result["facets"]["gender"]}
         self.assertEqual(genders, {"1boy": 1, "1girl": 2})
+
+    def test_builtin_expression_ids_are_indexed_with_plugin_catalog(self):
+        # 有插件时表情曾能列出却无法按 ID 查询；统一建索引后两者必须一致。
+        for item in EXPRESSION_DATA:
+            self.assertIsNotNone(self.catalog.get(f"expression:{item['id']}"))
+        self.assertEqual(self.catalog.search("expression")["pool_total"], len(EXPRESSION_DATA))
+        self.assertEqual(self.catalog.search("expression", categories=["愉悦"])["total"], 3)
+
+    def test_pose_tier_facet_is_absent_without_packaged_pools(self):
+        facets = self.catalog.facets("pose")
+        self.assertEqual(facets["tiers"], [])
+        self.assertEqual(self.catalog.search("pose", tier="1级 全年齢")["total"], 0)
+        self.assertEqual(self.catalog.search("pose", tier="")["total"], 4)
 
     def test_anima_pose_facets_traits_and_conflicts(self):
         filtered = self.catalog.search("pose", categories=["手势与手臂 (Gestures & Arms)"], traits=["hand", "pointing"])

@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 from anima_webui.catalog import PromptCatalog, SECTIONS
 from anima_webui.five_pool import append_loras, recover_legacy, render
 from anima_webui.history import HistoryStore
@@ -102,3 +104,26 @@ class FivePoolAssemblyTests(unittest.IsolatedAsyncioTestCase):
         assembly, issues = recover_legacy(settings, selected, old)
         self.assertEqual(set(issues), {"pose", "background"})
         self.assertEqual(render(assembly), old)
+
+    @pytest.mark.builtin_pools
+    def test_packaged_pose_and_expression_reach_the_rendered_prompt(self):
+        pose = self.catalog.get("pose:atelier-pose-L1-001")
+        expression = self.catalog.get("expression:atelier-expression-soft-smile")
+        self.assertIsNotNone(pose)
+        self.assertIsNotNone(expression)
+        settings = validate_settings({
+            **copy.deepcopy(self.base),
+            "random_pose": True, "random_pose_count": 1, "random_expression": True,
+            "pools": {
+                **copy.deepcopy(self.base["pools"]),
+                "pose": {"mode": "include", "ids": [pose["id"]], "excluded_ids": []},
+                "expression": {"mode": "include", "ids": [expression["id"]], "excluded_ids": []},
+            },
+        })
+        resolved = self.catalog.resolve_prompt(settings, 11)
+        self.assertIn(pose["prompt"], resolved["full_prompt"])
+        self.assertIn(expression["prompt"], resolved["full_prompt"])
+        self.assertNotIn(pose["title"], resolved["full_prompt"])
+        self.assertNotIn(pose["id"], resolved["full_prompt"])
+        self.assertNotIn(pose["tier"], resolved["full_prompt"])
+        self.assertEqual(render(resolved["assembly"]), resolved["full_prompt"])

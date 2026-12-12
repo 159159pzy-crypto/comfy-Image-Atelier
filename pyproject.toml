@@ -32,7 +32,7 @@ browser-test = [
 include = ["anima_webui*"]
 
 [tool.setuptools.package-data]
-"anima_webui" = ["tagger-models.json", "krea_defaults/motifs.json", "krea_defaults/covers/*.webp", "prompt_editor_assets/*"]
+"anima_webui" = ["tagger-models.json", "krea_defaults/motifs.json", "krea_defaults/covers/*.webp", "prompt_editor_assets/*", "pool_defaults/*.json"]
 "anima_webui._vendor.sd_prompt_reader" = ["LICENSE", "UPSTREAM.txt"]
 
 [tool.setuptools.data-files]

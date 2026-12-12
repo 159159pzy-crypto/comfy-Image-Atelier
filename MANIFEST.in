@@ -1,2 +1,4 @@
 include run.py
 include scripts/build_prompt_editor_dictionary.py
+include scripts/build_pool_defaults.py
+recursive-include anima_webui/pool_defaults *.json

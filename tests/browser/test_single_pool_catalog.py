@@ -5,7 +5,9 @@ from pathlib import Path
 import re
 import sys
 import unittest
+from unittest.mock import patch
 
+from anima_webui import builtin_pool_loader
 from anima_webui.server import CATALOG_KEY
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -405,3 +407,66 @@ class SinglePoolCatalogTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(page.locator("#kreaMotifsDialog[open] #kreaMotifList article").first).to_be_visible()
         await self.expect(motif).to_be_focused()
         self.assertEqual(await nav.evaluate("nav => nav.scrollLeft"), dimensions[2])
+
+@unittest.skipUnless(os.environ.get("ANIMA_BROWSER_TESTS") == "1", "set ANIMA_BROWSER_TESTS=1 for Chromium integration")
+class PackagedPoolBrowserTests(unittest.IsolatedAsyncioTestCase):
+    """The packaged 634-pose / 117-expression resources in the live drawer."""
+
+    async def asyncSetUp(self):
+        loader = builtin_pool_loader.load_pool_default
+        real = getattr(loader, "__wrapped__", loader)
+        with patch.object(builtin_pool_loader, "load_pool_default", real):
+            await _fixture.WorkbenchRaceTests.asyncSetUp(self)
+
+    asyncTearDown = _fixture.WorkbenchRaceTests.asyncTearDown
+    switch_profile = _fixture.WorkbenchRaceTests.switch_profile
+
+    async def open_random_pool(self, section):
+        page = self.page
+        await page.locator(f'[data-manage="{section}"]').click()
+        await self.expect(page.locator("#poolDrawer.open")).to_be_visible()
+        await self.expect(page.locator("#poolDrawer")).to_have_attribute("data-section", section)
+        await page.wait_for_function("poolResultContext === poolSelectionContext() && !ui.poolGrid.inert")
+
+    async def test_pose_rating_column_filters_packaged_poses(self):
+        page = self.page
+        await self.open_random_pool("pose")
+        await self.expect(page.locator("#poolMeta")).to_contain_text("匹配 636 项")
+        rating = page.locator("#poolSidebar .facet-section").filter(has_text="姿势分级")
+        await self.expect(rating).to_be_visible()
+        buttons = rating.locator("button")
+        await self.expect(buttons).to_have_count(5)
+        await self.expect(buttons.nth(0)).to_contain_text("1级 全年齢")
+        await self.expect(buttons.nth(4)).to_contain_text("5级 R-18(硬派)")
+        await buttons.nth(0).click()
+        await page.wait_for_function("poolResultContext === poolSelectionContext() && !ui.poolGrid.inert && poolItems.length > 0")
+        await self.expect(page.locator("#poolMeta")).to_contain_text("匹配 131 项")
+        await self.expect(page.locator("#poolPageLabel")).to_have_text("1 / 3")
+        await self.expect(buttons.nth(0)).to_have_class(re.compile(r"\bactive\b"))
+        await page.locator("#poolGrid article").first.locator("label").click()
+        await self.expect(page.locator("#poolSelectionLabel")).to_contain_text("已选择 · 1 项")
+        selected = await page.evaluate("draft.pools.pose.ids")
+        self.assertEqual(len(selected), 1)
+        self.assertTrue(selected[0].startswith("pose:atelier-pose-L1-"), selected)
+        await page.locator("#closePool").click()
+
+    async def test_expression_categories_merge_and_new_expression_is_insertable(self):
+        page = self.page
+        await page.locator("#singleWorkbenchTab").click()
+        prompt = page.locator("#single_positive_prompt")
+        await prompt.fill("Handwritten")
+        await page.locator("#singleFavoriteOpen").click()
+        await self.expect(page.locator("#poolDrawer.open")).to_be_visible()
+        await page.locator('#poolDrawer [data-pool-section="expression"]').click()
+        await page.wait_for_function("poolResultContext === poolSelectionContext() && !ui.poolGrid.inert")
+        category = page.locator("#poolSidebar .facet-section").filter(has_text="表情分类")
+        await self.expect(category).to_be_visible()
+        await self.expect(category.locator("button").filter(has_text="愉悦")).to_contain_text("21")
+        await page.locator("#poolSearch").fill("浅笑")
+        await page.wait_for_function("poolResultContext === poolSelectionContext() && !ui.poolGrid.inert && poolItems.some(item => item.title === '浅笑')")
+        card = page.locator("#poolGrid article").filter(has_text="浅笑")
+        await self.expect(card).to_have_count(1)
+        new_prompt = await page.evaluate("poolItems.find(item => item.title === '浅笑').prompt")
+        await card.locator("label").click()
+        await self.expect(prompt).to_have_value("Handwritten, " + new_prompt)
+        self.assertTrue(any(path.endswith("/api/pools/expression/query") for method, path in self.requests))

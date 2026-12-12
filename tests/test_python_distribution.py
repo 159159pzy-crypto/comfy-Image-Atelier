@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import tomllib
 
 from anima_webui import server
+from importlib.resources import files
 
 
 def test_python_distribution_declares_runtime_resources():
@@ -13,8 +14,13 @@ def test_python_distribution_declares_runtime_resources():
                 for pattern in config["data-files"][f"share/comfy-image-atelier/{folder}"]
                 for p in root.glob(pattern)}
     assert frontend <= included
+    assert "pool_defaults/*.json" in config["package-data"]["anima_webui"]
+    packaged = files("anima_webui") / "pool_defaults"
+    assert (packaged / "pose.json").is_file()
+    assert (packaged / "expression.json").is_file()
     manifest = (root / "MANIFEST.in").read_text("utf-8").splitlines()
-    assert {"include run.py", "include scripts/build_prompt_editor_dictionary.py"} <= set(manifest)
+    assert {"include run.py", "include scripts/build_prompt_editor_dictionary.py",
+            "include scripts/build_pool_defaults.py", "recursive-include anima_webui/pool_defaults *.json"} <= set(manifest)
 
 
 def test_wheel_and_source_resource_locations(tmp_path, monkeypatch):

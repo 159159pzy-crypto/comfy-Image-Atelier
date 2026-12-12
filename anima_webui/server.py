@@ -374,6 +374,7 @@ def create_app(
     resource_profiles_path: str | Path | None = None,
     prompt_replacements_path: str | Path | None = None,
     anima_tools_dir: str | Path | None = None,
+    builtin_pools: bool = True,
     trusted_hostnames: set[str] | frozenset[str] | None = None,
     data_dir: str | Path | None = None,
     resource_paths: dict[str, str] | None = None,
@@ -384,7 +385,7 @@ def create_app(
     client = comfy or ComfyClient()
     history = HistoryStore(history_path or storage / "history.sqlite3")
     thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history)
-    catalog = PromptCatalog(root, anima_tools_dir)
+    catalog = PromptCatalog(root, anima_tools_dir, builtin_pools=builtin_pools)
     natural_texts = CatalogNaturalTextStore(storage / "catalog_natural_text.json", catalog)
     custom_prompts = CustomPromptStore(
         custom_prompts_path or storage / "custom_prompts.json", catalog,
@@ -562,6 +563,7 @@ def create_app(
             hair=str(params.get("hair") or ""),
             eye=str(params.get("eye") or ""),
             series=str(params.get("series") or ""),
+            tier=str(params.get("tier") or ""),
             custom_group=custom_prompts.group_filter_ids(section, custom_group)
             if custom_group
             else "",
@@ -580,7 +582,7 @@ def create_app(
     async def pool(request: web.Request) -> web.Response:
         params: dict[str, Any] = {
             key: request.query.get(key, "")
-            for key in ("q", "gender", "hair", "eye", "series", "custom_group", "collection", "sort")
+            for key in ("q", "gender", "hair", "eye", "series", "tier", "custom_group", "collection", "sort")
         }
         params["page"] = request.query.get("page", "1")
         params["limit"] = request.query.get("limit", "48")

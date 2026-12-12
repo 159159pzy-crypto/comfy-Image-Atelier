@@ -1139,6 +1139,13 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             )
         ).json()
         self.assertEqual([item["id"] for item in excluded["items"]], ["pose:sit"])
+        self.assertEqual(payload["facets"]["tiers"], [])
+        tier_filtered = await (await self.client.post("/api/pools/pose/query", json={
+            "page": 1, "limit": 48, "tier": "1级 全年齢",
+        })).json()
+        self.assertEqual(tier_filtered["total"], 0)
+        legacy_tier = await (await self.client.get("/api/pools/pose", params={"tier": "1级 全年齢"})).json()
+        self.assertEqual(legacy_tier["total"], 0)
         bad = await self.client.post("/api/pools/pose/query", json={"page": "abc"})
         self.assertEqual(bad.status, 400)
 

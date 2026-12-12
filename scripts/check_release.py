@@ -43,6 +43,7 @@ def main() -> None:
     args = parser.parse_args()
     check_metadata()
     run(sys.executable, "scripts/check_release_content.py")
+    run(sys.executable, "scripts/build_pool_defaults.py", "--check")
     run(sys.executable, "launcher/scripts/export_model_profiles.py", "--check")
     run(sys.executable, "-m", "ruff", "check", "anima_webui", "tests", "scripts", "run.py", "generate_templates.py")
     run(sys.executable, "-m", "compileall", "-q", "anima_webui", "tests", "scripts", "run.py", "generate_templates.py")

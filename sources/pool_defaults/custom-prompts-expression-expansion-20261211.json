@@ -1,0 +1,2389 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "section": "expression",
+      "title": "浅笑",
+      "prompt": "smile, closed mouth",
+      "subtitle": "Soft Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "smile",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "露齿而笑",
+      "prompt": "grin, teeth, open mouth",
+      "subtitle": "Toothy Grin",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "grin",
+        "teeth",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "咧嘴大笑",
+      "prompt": "laughing, open mouth, closed eyes",
+      "subtitle": "Open Laugh",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "laughing",
+        "open mouth",
+        "closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "眯眼笑",
+      "prompt": "smile, closed eyes",
+      "subtitle": "Squinting Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "smile",
+        "closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "眉眼弯弯",
+      "prompt": "^_^",
+      "subtitle": "Beaming Face",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "^_^"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "捂嘴偷笑",
+      "prompt": "giggling, hand over own mouth",
+      "subtitle": "Muffled Giggle",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "giggling",
+        "hand over own mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "笑出眼泪",
+      "prompt": "happy tears, closed eyes, smile",
+      "subtitle": "Happy Tears",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "happy tears",
+        "closed eyes",
+        "smile"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "含泪而笑",
+      "prompt": "tears, smile",
+      "subtitle": "Smile Through Tears",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "tears",
+        "smile"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "喜极而泣",
+      "prompt": "happy tears, crying, open mouth",
+      "subtitle": "Tears Of Joy",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "happy tears",
+        "crying",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "眼睛发亮",
+      "prompt": "sparkling eyes, open mouth",
+      "subtitle": "Sparkling Eyes",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "sparkling eyes",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "星星眼",
+      "prompt": "star-shaped pupils, sparkling eyes",
+      "subtitle": "Starry Eyes",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "star-shaped pupils",
+        "sparkling eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "眼中爱心",
+      "prompt": "heart-shaped pupils, smile",
+      "subtitle": "Heart Eyes",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "heart-shaped pupils",
+        "smile"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "满眼期待",
+      "prompt": "excited, sparkling eyes",
+      "subtitle": "Eager Look",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "excited",
+        "sparkling eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "满心欢喜",
+      "prompt": "happy, closed eyes, blush",
+      "subtitle": "Joyful Face",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "happy",
+        "closed eyes",
+        "blush"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "腮红甜笑",
+      "prompt": "smile, blush, closed mouth",
+      "subtitle": "Sweet Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "smile",
+        "blush",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "虎牙一笑",
+      "prompt": "fang, smile, open mouth",
+      "subtitle": "Fang Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "fang",
+        "smile",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "灿烂一笑",
+      "prompt": "smile, teeth, closed eyes",
+      "subtitle": "Radiant Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "smile",
+        "teeth",
+        "closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "怦然心动",
+      "prompt": "lovestruck, blush, smile",
+      "subtitle": "Lovestruck",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愉悦表情"
+      ],
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "lovestruck",
+        "blush",
+        "smile"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "脸颊泛红",
+      "prompt": "blush",
+      "subtitle": "Light Blush",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "blush"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "满脸通红",
+      "prompt": "full-face blush, closed eyes",
+      "subtitle": "Deep Blush",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "full-face blush",
+        "closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "鼻尖泛红",
+      "prompt": "nose blush, closed mouth",
+      "subtitle": "Nose Blush",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "nose blush",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "羞怯别开脸",
+      "prompt": "shy, looking away, blush",
+      "subtitle": "Shy Away",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "shy",
+        "looking away",
+        "blush"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "低头脸红",
+      "prompt": "blush, looking down",
+      "subtitle": "Blush Looking Down",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "blush",
+        "looking down"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "遮脸害羞",
+      "prompt": "covering face, blush",
+      "subtitle": "Hide Face",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "covering face",
+        "blush"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "捂嘴含羞",
+      "prompt": "hand over own mouth, blush, looking away",
+      "subtitle": "Shy Behind Hand",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "hand over own mouth",
+        "blush",
+        "looking away"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "难为情",
+      "prompt": "embarrassed, blush, sweatdrop",
+      "subtitle": "So Embarrassed",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "embarrassed",
+        "blush",
+        "sweatdrop"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "慌张脸红",
+      "prompt": "flustered, blush, sweatdrop",
+      "subtitle": "Flustered Blush",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "flustered",
+        "blush",
+        "sweatdrop"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "偷瞄",
+      "prompt": "sideways glance, blush, light blush",
+      "subtitle": "Sidelong Peek",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "sideways glance",
+        "blush",
+        "light blush"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "羞怯微笑",
+      "prompt": "shy, smile, closed mouth",
+      "subtitle": "Shy Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "shy",
+        "smile",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "手托脸颊脸红",
+      "prompt": "hand on own cheek, blush, sideways glance",
+      "subtitle": "Cheek Rest Blush",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "hand on own cheek",
+        "blush",
+        "sideways glance"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "轻轻脸红",
+      "prompt": "light blush, closed mouth, looking away",
+      "subtitle": "Faint Blush",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "羞涩表情"
+      ],
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "light blush",
+        "closed mouth",
+        "looking away"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "默默流泪",
+      "prompt": "tears, closed mouth",
+      "subtitle": "Silent Tears",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "tears",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "潸然泪下",
+      "prompt": "crying, streaming tears, closed eyes",
+      "subtitle": "Streaming Tears",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "crying",
+        "streaming tears",
+        "closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "睁眼哭泣",
+      "prompt": "crying with eyes open, tears",
+      "subtitle": "Crying Eyes Open",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "crying with eyes open",
+        "tears"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "一滴清泪",
+      "prompt": "single tear, closed eyes",
+      "subtitle": "Single Tear",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "single tear",
+        "closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "眼含泪光",
+      "prompt": "tears, closed mouth, looking at viewer",
+      "subtitle": "Tearful Gaze",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "tears",
+        "closed mouth",
+        "looking at viewer"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "哭到发抖",
+      "prompt": "crying, trembling, open mouth",
+      "subtitle": "Shaking Cry",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "crying",
+        "trembling",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "低落神情",
+      "prompt": "sad, frown, looking down",
+      "subtitle": "Low Spirits",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "sad",
+        "frown",
+        "looking down"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "蹙眉",
+      "prompt": "frown, furrowed brow",
+      "subtitle": "Pained Frown",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "frown",
+        "furrowed brow"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "悲伤微笑",
+      "prompt": "sad smile, tears",
+      "subtitle": "Sad Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "sad smile",
+        "tears"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "强颜欢笑",
+      "prompt": "forced smile, closed mouth",
+      "subtitle": "Forced Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "forced smile",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "眼神空洞",
+      "prompt": "empty eyes, expressionless",
+      "subtitle": "Hollow Eyes",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "empty eyes",
+        "expressionless"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "落寞",
+      "prompt": "sad, looking away, closed mouth",
+      "subtitle": "Forlorn",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "sad",
+        "looking away",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "孤寂",
+      "prompt": "lonely, looking down, closed mouth",
+      "subtitle": "Lonely Look",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "lonely",
+        "looking down",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "痛苦神情",
+      "prompt": "grimace, frown",
+      "subtitle": "Pained Face",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "悲伤表情"
+      ],
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "grimace",
+        "frown"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "眉头紧皱",
+      "prompt": "frown, furrowed brow, angry",
+      "subtitle": "Angry Brow",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "frown",
+        "furrowed brow",
+        "angry"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "怒视",
+      "prompt": "glaring, angry",
+      "subtitle": "Hard Glare",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "glaring",
+        "angry"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "怒不可遏",
+      "prompt": "angry, anger vein, clenched teeth",
+      "subtitle": "Furious Face",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "angry",
+        "anger vein",
+        "clenched teeth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "咬牙切齿",
+      "prompt": "clenched teeth, frown",
+      "subtitle": "Gritted Teeth",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "clenched teeth",
+        "frown"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "皱眉不悦",
+      "prompt": "scowl",
+      "subtitle": "Scowling",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "scowl"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "嘟嘴生气",
+      "prompt": "pout, angry",
+      "subtitle": "Angry Pout",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "pout",
+        "angry"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "恼火",
+      "prompt": "annoyed, half-closed eyes",
+      "subtitle": "Annoyed Eyes",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "annoyed",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "冷眼侧目",
+      "prompt": "sideways glance, narrowed eyes",
+      "subtitle": "Cold Side Glance",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "sideways glance",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "怒吼",
+      "prompt": "screaming, open mouth, angry",
+      "subtitle": "Screaming Anger",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "screaming",
+        "open mouth",
+        "angry"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "大声斥责",
+      "prompt": "shouting, open mouth, furrowed brow",
+      "subtitle": "Shouting",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "shouting",
+        "open mouth",
+        "furrowed brow"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "冷笑",
+      "prompt": "smirk, narrowed eyes",
+      "subtitle": "Cold Smirk",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "smirk",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "狞笑",
+      "prompt": "evil grin, narrowed eyes",
+      "subtitle": "Savage Grin",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "evil grin",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "气到发抖",
+      "prompt": "trembling, clenched teeth, angry",
+      "subtitle": "Trembling Rage",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "愤怒表情"
+      ],
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "trembling",
+        "clenched teeth",
+        "angry"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "睁大眼睛",
+      "prompt": "wide-eyed, open mouth",
+      "subtitle": "Wide Eyes",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "wide-eyed",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "一脸惊讶",
+      "prompt": "surprised, :o",
+      "subtitle": "Astonished",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "surprised",
+        ":o"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "惊愕",
+      "prompt": "surprised, wide-eyed, sweatdrop",
+      "subtitle": "Aghast",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "surprised",
+        "wide-eyed",
+        "sweatdrop"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "目瞪口呆",
+      "prompt": "blank stare, open mouth",
+      "subtitle": "Stunned Stare",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "blank stare",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "呆立呆滞",
+      "prompt": "dazed, o_o",
+      "subtitle": "Dazed Out",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "dazed",
+        "o_o"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "歪头疑惑",
+      "prompt": "head tilt, confused",
+      "subtitle": "Head Tilt",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "head tilt",
+        "confused"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "受惊",
+      "prompt": "scared, sweatdrop, wide-eyed",
+      "subtitle": "Startled",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "scared",
+        "sweatdrop",
+        "wide-eyed"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "惊骇",
+      "prompt": "horrified, wide-eyed, open mouth",
+      "subtitle": "Shocked Horror",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "horrified",
+        "wide-eyed",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "惊得发抖",
+      "prompt": "scared, trembling, open mouth",
+      "subtitle": "Trembling Startle",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "scared",
+        "trembling",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "困惑皱眉",
+      "prompt": "confused, frown, head tilt",
+      "subtitle": "Confused Frown",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "confused",
+        "frown",
+        "head tilt"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "凝视",
+      "prompt": "staring, wide-eyed",
+      "subtitle": "Fixed Stare",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "staring",
+        "wide-eyed"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "怔住",
+      "prompt": "wide-eyed, closed mouth, sweatdrop",
+      "subtitle": "Stunned Still",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "惊讶表情"
+      ],
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "wide-eyed",
+        "closed mouth",
+        "sweatdrop"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "冒冷汗",
+      "prompt": "sweatdrop, nervous",
+      "subtitle": "Sweatdrop",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "sweatdrop",
+        "nervous"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "满头冷汗",
+      "prompt": "nervous sweating, sweatdrop",
+      "subtitle": "Cold Sweat",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "nervous sweating",
+        "sweatdrop"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "尴尬陪笑",
+      "prompt": "nervous smile, sweatdrop",
+      "subtitle": "Awkward Laugh Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "nervous smile",
+        "sweatdrop"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "紧张咬牙",
+      "prompt": "nervous, clenched teeth",
+      "subtitle": "Nervous Teeth",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "nervous",
+        "clenched teeth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "手足无措",
+      "prompt": "panicking, sweatdrop, open mouth",
+      "subtitle": "Panicking",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "panicking",
+        "sweatdrop",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "慌乱",
+      "prompt": "flustered, sweatdrop, looking away",
+      "subtitle": "Flustered Look",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "flustered",
+        "sweatdrop",
+        "looking away"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "忐忑",
+      "prompt": "worried, looking down, closed mouth",
+      "subtitle": "Uneasy Look",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "worried",
+        "looking down",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "紧张颤抖",
+      "prompt": "trembling, nervous, closed mouth",
+      "subtitle": "Nerves On Edge",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "trembling",
+        "nervous",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "深呼吸稳住",
+      "prompt": "sigh, closed mouth, sweatdrop",
+      "subtitle": "Steadying Sigh",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "sigh",
+        "closed mouth",
+        "sweatdrop"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "不知所措",
+      "prompt": "confused, sweatdrop, wavy mouth",
+      "subtitle": "Helpless Look",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "confused",
+        "sweatdrop",
+        "wavy mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "心虚",
+      "prompt": "sweatdrop, looking away, nervous smile",
+      "subtitle": "Guilty Look",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "sweatdrop",
+        "looking away",
+        "nervous smile"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "焦虑",
+      "prompt": "worried, frown, sweatdrop",
+      "subtitle": "Anxious",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "紧张表情"
+      ],
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "worried",
+        "frown",
+        "sweatdrop"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "目光坚定",
+      "prompt": "determined, closed mouth",
+      "subtitle": "Firm Gaze",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "坚定表情"
+      ],
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "determined",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "认真神情",
+      "prompt": "serious, looking at viewer",
+      "subtitle": "Serious Face",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "坚定表情"
+      ],
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "serious",
+        "looking at viewer"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "锐利目光",
+      "prompt": "glaring, narrowed eyes",
+      "subtitle": "Sharp Stare",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "坚定表情"
+      ],
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "glaring",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "咬紧牙关",
+      "prompt": "clenched teeth, determined, sweatdrop",
+      "subtitle": "Clenched Resolve",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "坚定表情"
+      ],
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "clenched teeth",
+        "determined",
+        "sweatdrop"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "凝视前方",
+      "prompt": "staring, determined",
+      "subtitle": "Forward Stare",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "坚定表情"
+      ],
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "staring",
+        "determined"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "自信满满",
+      "prompt": "confident, smile, closed mouth",
+      "subtitle": "Confident",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "坚定表情"
+      ],
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "confident",
+        "smile",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "严肃注视",
+      "prompt": "serious, frown, closed mouth",
+      "subtitle": "Stern Look",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "坚定表情"
+      ],
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "serious",
+        "frown",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "咬牙忍泪",
+      "prompt": "determined, clenched teeth, tears",
+      "subtitle": "Holding It In",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "坚定表情"
+      ],
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "determined",
+        "clenched teeth",
+        "tears"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "不屈",
+      "prompt": "determined, frown, narrowed eyes",
+      "subtitle": "Unyielding",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "坚定表情"
+      ],
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "determined",
+        "frown",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "吐舌",
+      "prompt": "tongue out",
+      "subtitle": "Tongue Out",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "tongue out"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "俏皮眨眼",
+      "prompt": "one eye closed, smile",
+      "subtitle": "Wink",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "one eye closed",
+        "smile"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "眨眼吐舌",
+      "prompt": ";p",
+      "subtitle": "Cheeky Face",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        ";p"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "猫嘴",
+      "prompt": ":3",
+      "subtitle": "Cat Mouth",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        ":3"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "坏笑",
+      "prompt": "smirk, closed mouth",
+      "subtitle": "Smirk",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "smirk",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "邪恶笑容",
+      "prompt": "evil smile, narrowed eyes",
+      "subtitle": "Evil Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "evil smile",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "得意神情",
+      "prompt": "smug, half-closed eyes",
+      "subtitle": "Smug Face",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "smug",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "舔嘴唇",
+      "prompt": "licking lips, half-closed eyes",
+      "subtitle": "Licking Lips",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "licking lips",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "打哈欠",
+      "prompt": "yawning, closed eyes",
+      "subtitle": "Yawn",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "yawning",
+        "closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "嫌弃",
+      "prompt": "disgust, half-closed eyes",
+      "subtitle": "Disgusted",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "disgust",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "病娇笑意",
+      "prompt": "yandere, empty eyes, smile",
+      "subtitle": "Yandere Smile",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "yandere",
+        "empty eyes",
+        "smile"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "若有所思",
+      "prompt": "thinking, closed mouth, looking down",
+      "subtitle": "In Thought",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "thinking",
+        "closed mouth",
+        "looking down"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "挑眉",
+      "prompt": "raised eyebrow, closed mouth",
+      "subtitle": "Raised Brow",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "raised eyebrow",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "流鼻血",
+      "prompt": "nosebleed, closed eyes",
+      "subtitle": "Nosebleed",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "nosebleed",
+        "closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "兴味索然",
+      "prompt": "bored, half-closed eyes",
+      "subtitle": "Bored",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "bored",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "搞怪脸",
+      "prompt": ">_<, open mouth",
+      "subtitle": "Goofy Face",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "个性表情"
+      ],
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        ">_<",
+        "open mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "面无表情",
+      "prompt": "expressionless, closed mouth",
+      "subtitle": "Expressionless",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "expressionless",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "闭目养神",
+      "prompt": "closed eyes, closed mouth",
+      "subtitle": "Eyes Closed",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "closed eyes",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "淡然",
+      "prompt": "half-closed eyes, closed mouth",
+      "subtitle": "Half-Lidded",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "half-closed eyes",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "沉静凝视",
+      "prompt": "expressionless, looking at viewer",
+      "subtitle": "Quiet Stare",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "expressionless",
+        "looking at viewer"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "睡眼惺忪",
+      "prompt": "sleepy, half-closed eyes",
+      "subtitle": "Sleepy Eyes",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "sleepy",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "放空",
+      "prompt": "empty eyes, blank stare",
+      "subtitle": "Spaced Out",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "empty eyes",
+        "blank stare"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "轻叹",
+      "prompt": "sigh, closed eyes",
+      "subtitle": "Quiet Sigh",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "sigh",
+        "closed eyes"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "冷静",
+      "prompt": "narrowed eyes, closed mouth",
+      "subtitle": "Composed",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "narrowed eyes",
+        "closed mouth"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "眼神柔和",
+      "prompt": "half-closed eyes, smile",
+      "subtitle": "Soft Gaze",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "half-closed eyes",
+        "smile"
+      ]
+    },
+    {
+      "section": "expression",
+      "title": "沉思",
+      "prompt": "thinking, closed eyes, closed mouth",
+      "subtitle": "Pensive",
+      "gender": "unknown",
+      "hair": "",
+      "eye": "",
+      "copyright": "",
+      "groups": [
+        "平静表情"
+      ],
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "thinking",
+        "closed eyes",
+        "closed mouth"
+      ]
+    }
+  ]
+}

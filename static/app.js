@@ -564,7 +564,7 @@ function defaultView() {
     language: "zh",
     selectedOnly: false,
     scrollTop: 0,
-    filters: { gender: "", hair: "", eye: "", series: "", categories: [], traits: [], collection: "", customGroup: "" },
+    filters: { gender: "", hair: "", eye: "", series: "", tier: "", categories: [], traits: [], collection: "", customGroup: "" },
   };
 }
 let poolViews = Object.fromEntries(SECTIONS.map((section) => [section, defaultView()]));
@@ -4802,6 +4802,7 @@ function poolQueryBody() {
     hair: view.filters.hair,
     eye: view.filters.eye,
     series: view.filters.series,
+    tier: view.filters.tier,
   };
 }
 async function loadPool({ throwOnError = false, preserveView = false, overviewCurrent = false } = {}) {
@@ -5343,6 +5344,10 @@ function renderPoolSidebar() {
   } else {
     const labels = NATIVE_FACET_LABELS[activeSection];
     nav.append(sidebarSection(labels.categories, poolFacets.categories, "categories", view.filters.categories, true));
+    // 内置姿势扩展按分级单独成栏，只列出源文件的分级值（1级 全年齢、2级 …）。
+    if (activeSection === "pose") {
+      nav.append(sidebarSection("姿势分级", poolFacets.tiers, "tier", view.filters.tier));
+    }
     nav.append(sidebarSection(labels.traits, poolFacets.traits, "traits", view.filters.traits, true));
   }
   ui.poolSidebar.replaceChildren(nav);

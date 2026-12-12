@@ -3,6 +3,8 @@ import copy
 import asyncio
 import unittest
 
+import pytest
+
 import test_single_backend as fixtures
 from anima_webui.server import HISTORY_KEY
 from anima_webui.workflow import WorkflowTemplates, migrate_settings, validate_settings
@@ -51,6 +53,37 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post('/api/batches', json=settings)
         self.assertEqual((await response.json())['total'], 1)
         await self.manager.wait()
+
+    @pytest.mark.builtin_pools
+    async def test_packaged_pose_survives_content_redraw(self):
+        catalog = self.manager.catalog
+        first_pose = catalog.get("pose:atelier-pose-L1-001")
+        second_pose = catalog.get("pose:atelier-pose-L1-002")
+        self.assertIsNotNone(first_pose)
+        self.assertIsNotNone(second_pose)
+        settings = validate_settings({
+            "workbench": "random", "count": 1, "random_pose": True, "random_pose_count": 1,
+            "pools": {"pose": {"mode": "include", "ids": [first_pose["id"], second_pose["id"]]}},
+            "loras": [], "quality_prompt": "", "manual_artist": "",
+        })
+        response = await self.client.post("/api/batches", json=settings)
+        self.assertEqual(response.status, 201, await response.text())
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        image = (await self.history.list_images())["items"][0]
+        original_id = image["resolved_selection"]["pose"][0]["id"]
+        expected_other = second_pose["id"] if original_id == first_pose["id"] else first_pose["id"]
+        response = await self.client.post(
+            f"/api/history/{image['id']}/regenerate",
+            json={"mode": "content_redraw", "count": 1, "sections": ["pose"]},
+        )
+        self.assertEqual(response.status, 201, await response.text())
+        batch_id = (await response.json())["id"]
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        results = [row for row in (await self.history.list_images())["items"] if row["batch_id"] == batch_id]
+        self.assertEqual(len(results), 1)
+        new_pose = results[0]["resolved_selection"]["pose"][0]
+        self.assertEqual(new_pose["id"], expected_other)
+        self.assertIn(new_pose["prompt"], results[0]["positive_prompt"])
 
     async def test_anima_fixed_seed_reproduces_separate_pose_and_expression_bags(self):
         body = {"count": 3, "seeds": {"sample_seed": 11, "prompt_seed": 0}, "random_pose": True,

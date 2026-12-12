@@ -53,6 +53,29 @@ def test_expression_survives_restart_and_keeps_upstream_untouched(tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.builtin_pools
+def test_packaged_expression_favorite_uses_local_extension_store(tmp_path):
+    """A packaged expression must be favoritable even when ComfyUI's plugin
+    silently discards expression writes."""
+    from anima_webui.catalog import PromptCatalog
+
+    async def run():
+        catalog = PromptCatalog(tmp_path / "app", None)
+        item = catalog.get("expression:atelier-expression-soft-smile")
+        assert item is not None
+        comfy = WhitelistedComfy()
+        original = copy.deepcopy(comfy.payload)
+        path = tmp_path / "favorite_extensions.json"
+        service = FavoritesService(comfy, catalog, FavoritesExtensionStore(path))
+        await service.update_item("expression", {"id": item["id"], "groupIds": ["default"]})
+        restored = FavoritesService(comfy, catalog, FavoritesExtensionStore(path))
+        assert item["favorite_key"] in (await restored.get("expression"))["favorite_keys"]
+        assert comfy.payload == original
+        assert comfy.writes == []
+
+    asyncio.run(run())
+
+
 def test_simultaneous_expression_updates_are_serialized(tmp_path):
     async def run():
         path = tmp_path / "favorite_extensions.json"

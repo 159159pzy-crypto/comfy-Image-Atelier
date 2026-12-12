@@ -8,6 +8,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from . import builtin_pool_loader
+from .builtin_pool_loader import POSE_TIERS
 from .character_clothing_tags import is_character_clothing_tag
 from .draw import DrawSession
 from .prompt_lex import split_tags
@@ -58,9 +60,28 @@ POSE_SLOT_LABELS = {
     "body_pose": "整体姿态",
     "interaction": "双人互动",
 }
-HAND_CATEGORIES = {"gestures & arms", "props & holding", "adjusting & dressing"}
-BODY_CATEGORIES = {"standing & dynamic", "sitting poses", "lying & prone"}
-INTERACTION_CATEGORIES = {"duo & interaction"}
+# Packaged pose resources use distinct canonical category values for each
+# source posture group.  They join the same hand/body/interaction inference as
+# the plugin categories, so multi-pose draws stay conflict-free.
+HAND_CATEGORIES = {
+    "gestures & arms", "props & holding", "adjusting & dressing",
+    "arms & upper body", "masturbation", "bondage", "oral & handjob",
+}
+BODY_CATEGORIES = {
+    "standing & dynamic", "sitting poses", "lying & prone",
+    "standing", "sitting", "lying", "kneeling", "squatting", "all fours",
+    "leaning", "dynamic", "pose detail", "arms & upper body", "feet focus",
+    "masturbation", "bondage", "mmf threesome", "ffm threesome", "yuri",
+    "yuri group", "group sex", "missionary", "cowgirl position",
+    "oral & handjob", "footjob", "standing sex", "complex position",
+    "from behind", "extreme position",
+}
+INTERACTION_CATEGORIES = {
+    "duo & interaction",
+    "mmf threesome", "ffm threesome", "yuri", "yuri group", "group sex",
+    "missionary", "cowgirl position", "oral & handjob", "footjob",
+    "standing sex", "complex position", "from behind", "extreme position",
+}
 HAND_TRAITS = {
     "hand", "hands", "arm", "arms", "finger", "fingers", "holding", "hold",
     "grab", "grabbing", "fist", "palm", "thumb", "thumbs", "pointing", "salute",
@@ -333,7 +354,8 @@ def _restore_history_item(
 
 class PromptCatalog:
     def __init__(self, app_dir: str | Path, tools_dir: str | Path | None = None,
-                 *, character_tagger_paths: Iterable[str | Path] | None = None):
+                 *, character_tagger_paths: Iterable[str | Path] | None = None,
+                 builtin_pools: bool = True):
         self.app_dir = Path(app_dir)
         self.discovery = discover_tools(self.app_dir, tools_dir)
         self.tools_dir = Path(self.discovery["path"]) if self.discovery["status"] == "available" else None
@@ -342,6 +364,7 @@ class PromptCatalog:
         self._by_id: dict[str, dict[str, Any]] = {}
         self._official: dict[str, Any] = {}
         self._natural_overrides: dict[str, str] = {}
+        self._load_builtin_pools = bool(builtin_pools)
         self._character_tagger_paths = list(character_tagger_paths) if character_tagger_paths is not None else None
         self._character_classifier: CharacterClassifier | None = None
         self.reload()
@@ -356,10 +379,18 @@ class PromptCatalog:
         self._items = {section: [] for section in SECTIONS}
         self._by_id = {}
         self._official = {}
-        self._items["expression"] = [self._to_entry("expression", item) for item in EXPRESSION_DATA]
-        self._items["expression"] = [item for item in self._items["expression"] if item]
+        packaged = self._read_packaged_pools()
+        expression: list[dict[str, Any]] = []
+        for item in EXPRESSION_DATA:
+            entry = self._to_entry("expression", item)
+            if entry:
+                expression.append(entry)
+        self._items["expression"] = self._merge_packaged_entries(
+            "expression", expression, packaged["expression"],
+        )
         if not self.tools_dir:
-            self._by_id.update({item["id"]: item for item in self._items["expression"]})
+            self._items["pose"] = self._merge_packaged_entries("pose", [], packaged["pose"])
+            self._rebuild_index()
             return
         js_dir = self.tools_dir / "js"
         official_path = js_dir / "character_official_data.json"
@@ -379,9 +410,58 @@ class PromptCatalog:
                 self.load_warnings.append(f"提示词数据文件无法读取: {js_dir / filename}: {error}")
                 source = []
             entries = [self._to_entry(section, item) for item in source]
-            self._items[section] = [item for item in entries if item]
-            self._by_id.update({item["id"]: item for item in self._items[section]})
+            entries = [item for item in entries if item]
+            if section == "pose":
+                entries = self._merge_packaged_entries("pose", entries, packaged["pose"])
+            self._items[section] = entries
+        self._rebuild_index()
         self.apply_natural_overrides(self._natural_overrides)
+
+    def _read_packaged_pools(self) -> dict[str, list[dict[str, Any]]]:
+        """Load the packaged pose/expression resources independently of the plugin.
+
+        A missing or invalid resource is skipped as a whole and reported through
+        ``load_warnings``; the other pool, the plugin catalog and user data stay
+        available.
+        """
+        packaged: dict[str, list[dict[str, Any]]] = {"pose": [], "expression": []}
+        if not self._load_builtin_pools:
+            return packaged
+        for section in (builtin_pool_loader.POSE_SECTION, builtin_pool_loader.EXPRESSION_SECTION):
+            entries, warning = builtin_pool_loader.load_pool_default(section)
+            if warning:
+                self.load_warnings.append(warning)
+            packaged[section] = entries
+        return packaged
+
+    def _merge_packaged_entries(
+        self, section: str, existing: list[dict[str, Any]], rows: Iterable[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Append packaged entries after the existing (plugin / legacy) ones.
+
+        The first definition of an ID wins; a collision is reported instead of
+        silently replacing a plugin or user-visible entry.
+        """
+        merged = list(existing)
+        by_id = {item["id"]: item for item in merged}
+        for row in rows:
+            entry = self._to_entry(section, row)
+            if not entry:
+                self.load_warnings.append(f"内置{section}池资源条目缺少可显示标题，已跳过: {row.get('id', '')}")
+                continue
+            if entry["id"] in by_id:
+                self.load_warnings.append(f"内置{section}池资源 ID 冲突，保留原条目: {entry['id']}")
+                continue
+            by_id[entry["id"]] = entry
+            merged.append(entry)
+        return merged
+
+    def _rebuild_index(self) -> None:
+        self._by_id = {
+            item["id"]: item
+            for section in SECTIONS
+            for item in self._items[section]
+        }
 
     def apply_natural_overrides(self, values: dict[str, str]) -> None:
         """Replace catalog records so a queued batch keeps its original sources."""
@@ -451,6 +531,9 @@ class PromptCatalog:
             "builtin": True,
         }
         if section == "pose":
+            tier = str(item.get("tier") or "").strip()
+            if tier:
+                entry["tier"] = tier
             entry["conflict_slots"] = pose_conflict_slots(entry)
         return entry
 
@@ -533,7 +616,7 @@ class PromptCatalog:
             if not item["id"].startswith("custom:"):
                 raise CatalogError("自定义项 ID 无效")
             self._items[item["section"]].append(item)
-        self._by_id = {item["id"]: item for section in SECTIONS for item in self._items[section]}
+        self._rebuild_index()
 
     def search(
         self,
@@ -546,6 +629,7 @@ class PromptCatalog:
         hair: str = "",
         eye: str = "",
         series: str = "",
+        tier: str = "",
         custom_group: str | Iterable[str] = "",
         favorite_keys: set[str] | None = None,
         favorites_only: bool = False,
@@ -599,6 +683,8 @@ class PromptCatalog:
                 entries = [item for item in entries if normalized_categories & {normalize_text(anima_category_value(value)) for value in item.get("categories") or []}]
             if trait_values:
                 entries = [item for item in entries if set(trait_values).issubset({normalize_text(value) for value in item.get("traits") or []})]
+            if tier:
+                entries = [item for item in entries if item.get("tier") == tier]
         if favorites_only and favorite_keys is not None:
             entries = [item for item in entries if item.get("favorite_key") in favorite_keys]
         if selection is not None:
@@ -682,7 +768,17 @@ class PromptCatalog:
         categories = counted("categories", normalize_category=True)
         order = {value: index for index, value in enumerate(ANIMA_CATEGORY_ORDER.get(section, []))}
         categories.sort(key=lambda item: (order.get(item["value"], len(order)), item["value"].lower()))
-        return {"categories": categories, "traits": counted("traits", limit=len(values) * 128)}
+        facets: dict[str, list[dict[str, Any]]] = {
+            "categories": categories,
+            "traits": counted("traits", limit=len(values) * 128),
+        }
+        if section == "pose":
+            counts = Counter(str(item["tier"]) for item in values if item.get("tier"))
+            facets["tiers"] = [
+                {"value": tier, "label": tier, "label_zh": tier, "count": counts[tier]}
+                for tier in POSE_TIERS if counts.get(tier)
+            ]
+        return facets
 
     def resolve_selection(
         self, section: str, selection: dict[str, Any], count: int, *, draw_session: DrawSession,
@@ -809,7 +905,7 @@ class PromptCatalog:
             "id", "raw_id", "favorite_key", "section", "title", "title_zh", "subtitle", "subtitle_zh",
             "prompt", "gender",
             "hair", "eye", "copyright", "post_count", "preview", "categories", "traits",
-            "conflict_slots", "source", "builtin",
+            "conflict_slots", "tier", "source", "builtin",
             "group_ids",
         )
         result = {key: item.get(key) for key in keys}

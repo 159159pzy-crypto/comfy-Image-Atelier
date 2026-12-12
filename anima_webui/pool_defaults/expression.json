@@ -1,0 +1,1594 @@
+{
+  "schema_version": 1,
+  "section": "expression",
+  "source": {
+    "file": "custom-prompts-expression-expansion-20261211.json",
+    "sha256": "78bc1528d0c658c41e2ab320216c2ffb44351099989abbe4ae111daa67c153d3",
+    "items": 117,
+    "generated_by": "scripts/build_pool_defaults.py",
+    "section": "expression"
+  },
+  "statistics": {
+    "items": 117,
+    "skipped_duplicates": [],
+    "categories": {
+      "愉悦": 18,
+      "羞涩": 13,
+      "悲伤": 14,
+      "愤怒": 13,
+      "惊讶": 12,
+      "紧张": 12,
+      "坚定": 9,
+      "个性": 16,
+      "平静": 10
+    },
+    "split_prompt_changes": []
+  },
+  "items": [
+    {
+      "id": "atelier-expression-soft-smile",
+      "name_zh": "浅笑",
+      "name": "Soft Smile",
+      "tags": "smile, closed mouth",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "smile",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-toothy-grin",
+      "name_zh": "露齿而笑",
+      "name": "Toothy Grin",
+      "tags": "grin, teeth, open mouth",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "grin",
+        "teeth",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-open-laugh",
+      "name_zh": "咧嘴大笑",
+      "name": "Open Laugh",
+      "tags": "laughing, open mouth, closed eyes",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "laughing",
+        "open mouth",
+        "closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-squinting-smile",
+      "name_zh": "眯眼笑",
+      "name": "Squinting Smile",
+      "tags": "smile, closed eyes",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "smile",
+        "closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-beaming-face",
+      "name_zh": "眉眼弯弯",
+      "name": "Beaming Face",
+      "tags": "^_^",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "^_^"
+      ]
+    },
+    {
+      "id": "atelier-expression-muffled-giggle",
+      "name_zh": "捂嘴偷笑",
+      "name": "Muffled Giggle",
+      "tags": "giggling, hand over own mouth",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "giggling",
+        "hand over own mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-happy-tears",
+      "name_zh": "笑出眼泪",
+      "name": "Happy Tears",
+      "tags": "happy tears, closed eyes, smile",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "happy tears",
+        "closed eyes",
+        "smile"
+      ]
+    },
+    {
+      "id": "atelier-expression-smile-through-tears",
+      "name_zh": "含泪而笑",
+      "name": "Smile Through Tears",
+      "tags": "tears, smile",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "tears",
+        "smile"
+      ]
+    },
+    {
+      "id": "atelier-expression-tears-of-joy",
+      "name_zh": "喜极而泣",
+      "name": "Tears Of Joy",
+      "tags": "happy tears, crying, open mouth",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "happy tears",
+        "crying",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-sparkling-eyes",
+      "name_zh": "眼睛发亮",
+      "name": "Sparkling Eyes",
+      "tags": "sparkling eyes, open mouth",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "sparkling eyes",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-starry-eyes",
+      "name_zh": "星星眼",
+      "name": "Starry Eyes",
+      "tags": "star-shaped pupils, sparkling eyes",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "star-shaped pupils",
+        "sparkling eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-heart-eyes",
+      "name_zh": "眼中爱心",
+      "name": "Heart Eyes",
+      "tags": "heart-shaped pupils, smile",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "heart-shaped pupils",
+        "smile"
+      ]
+    },
+    {
+      "id": "atelier-expression-eager-look",
+      "name_zh": "满眼期待",
+      "name": "Eager Look",
+      "tags": "excited, sparkling eyes",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "excited",
+        "sparkling eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-joyful-face",
+      "name_zh": "满心欢喜",
+      "name": "Joyful Face",
+      "tags": "happy, closed eyes, blush",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "happy",
+        "closed eyes",
+        "blush"
+      ]
+    },
+    {
+      "id": "atelier-expression-sweet-smile",
+      "name_zh": "腮红甜笑",
+      "name": "Sweet Smile",
+      "tags": "smile, blush, closed mouth",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "smile",
+        "blush",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-fang-smile",
+      "name_zh": "虎牙一笑",
+      "name": "Fang Smile",
+      "tags": "fang, smile, open mouth",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "fang",
+        "smile",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-radiant-smile",
+      "name_zh": "灿烂一笑",
+      "name": "Radiant Smile",
+      "tags": "smile, teeth, closed eyes",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "smile",
+        "teeth",
+        "closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-lovestruck",
+      "name_zh": "怦然心动",
+      "name": "Lovestruck",
+      "tags": "lovestruck, blush, smile",
+      "categories": [
+        "愉悦"
+      ],
+      "traits": [
+        "lovestruck",
+        "blush",
+        "smile"
+      ]
+    },
+    {
+      "id": "atelier-expression-light-blush",
+      "name_zh": "脸颊泛红",
+      "name": "Light Blush",
+      "tags": "blush",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "blush"
+      ]
+    },
+    {
+      "id": "atelier-expression-deep-blush",
+      "name_zh": "满脸通红",
+      "name": "Deep Blush",
+      "tags": "full-face blush, closed eyes",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "full-face blush",
+        "closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-nose-blush",
+      "name_zh": "鼻尖泛红",
+      "name": "Nose Blush",
+      "tags": "nose blush, closed mouth",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "nose blush",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-shy-away",
+      "name_zh": "羞怯别开脸",
+      "name": "Shy Away",
+      "tags": "shy, looking away, blush",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "shy",
+        "looking away",
+        "blush"
+      ]
+    },
+    {
+      "id": "atelier-expression-blush-looking-down",
+      "name_zh": "低头脸红",
+      "name": "Blush Looking Down",
+      "tags": "blush, looking down",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "blush",
+        "looking down"
+      ]
+    },
+    {
+      "id": "atelier-expression-hide-face",
+      "name_zh": "遮脸害羞",
+      "name": "Hide Face",
+      "tags": "covering face, blush",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "covering face",
+        "blush"
+      ]
+    },
+    {
+      "id": "atelier-expression-shy-behind-hand",
+      "name_zh": "捂嘴含羞",
+      "name": "Shy Behind Hand",
+      "tags": "hand over own mouth, blush, looking away",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "hand over own mouth",
+        "blush",
+        "looking away"
+      ]
+    },
+    {
+      "id": "atelier-expression-so-embarrassed",
+      "name_zh": "难为情",
+      "name": "So Embarrassed",
+      "tags": "embarrassed, blush, sweatdrop",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "embarrassed",
+        "blush",
+        "sweatdrop"
+      ]
+    },
+    {
+      "id": "atelier-expression-flustered-blush",
+      "name_zh": "慌张脸红",
+      "name": "Flustered Blush",
+      "tags": "flustered, blush, sweatdrop",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "flustered",
+        "blush",
+        "sweatdrop"
+      ]
+    },
+    {
+      "id": "atelier-expression-sidelong-peek",
+      "name_zh": "偷瞄",
+      "name": "Sidelong Peek",
+      "tags": "sideways glance, blush, light blush",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "sideways glance",
+        "blush",
+        "light blush"
+      ]
+    },
+    {
+      "id": "atelier-expression-shy-smile",
+      "name_zh": "羞怯微笑",
+      "name": "Shy Smile",
+      "tags": "shy, smile, closed mouth",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "shy",
+        "smile",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-cheek-rest-blush",
+      "name_zh": "手托脸颊脸红",
+      "name": "Cheek Rest Blush",
+      "tags": "hand on own cheek, blush, sideways glance",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "hand on own cheek",
+        "blush",
+        "sideways glance"
+      ]
+    },
+    {
+      "id": "atelier-expression-faint-blush",
+      "name_zh": "轻轻脸红",
+      "name": "Faint Blush",
+      "tags": "light blush, closed mouth, looking away",
+      "categories": [
+        "羞涩"
+      ],
+      "traits": [
+        "light blush",
+        "closed mouth",
+        "looking away"
+      ]
+    },
+    {
+      "id": "atelier-expression-silent-tears",
+      "name_zh": "默默流泪",
+      "name": "Silent Tears",
+      "tags": "tears, closed mouth",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "tears",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-streaming-tears",
+      "name_zh": "潸然泪下",
+      "name": "Streaming Tears",
+      "tags": "crying, streaming tears, closed eyes",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "crying",
+        "streaming tears",
+        "closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-crying-eyes-open",
+      "name_zh": "睁眼哭泣",
+      "name": "Crying Eyes Open",
+      "tags": "crying with eyes open, tears",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "crying with eyes open",
+        "tears"
+      ]
+    },
+    {
+      "id": "atelier-expression-single-tear",
+      "name_zh": "一滴清泪",
+      "name": "Single Tear",
+      "tags": "single tear, closed eyes",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "single tear",
+        "closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-tearful-gaze",
+      "name_zh": "眼含泪光",
+      "name": "Tearful Gaze",
+      "tags": "tears, closed mouth, looking at viewer",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "tears",
+        "closed mouth",
+        "looking at viewer"
+      ]
+    },
+    {
+      "id": "atelier-expression-shaking-cry",
+      "name_zh": "哭到发抖",
+      "name": "Shaking Cry",
+      "tags": "crying, trembling, open mouth",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "crying",
+        "trembling",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-low-spirits",
+      "name_zh": "低落神情",
+      "name": "Low Spirits",
+      "tags": "sad, frown, looking down",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "sad",
+        "frown",
+        "looking down"
+      ]
+    },
+    {
+      "id": "atelier-expression-pained-frown",
+      "name_zh": "蹙眉",
+      "name": "Pained Frown",
+      "tags": "frown, furrowed brow",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "frown",
+        "furrowed brow"
+      ]
+    },
+    {
+      "id": "atelier-expression-sad-smile",
+      "name_zh": "悲伤微笑",
+      "name": "Sad Smile",
+      "tags": "sad smile, tears",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "sad smile",
+        "tears"
+      ]
+    },
+    {
+      "id": "atelier-expression-forced-smile",
+      "name_zh": "强颜欢笑",
+      "name": "Forced Smile",
+      "tags": "forced smile, closed mouth",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "forced smile",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-hollow-eyes",
+      "name_zh": "眼神空洞",
+      "name": "Hollow Eyes",
+      "tags": "empty eyes, expressionless",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "empty eyes",
+        "expressionless"
+      ]
+    },
+    {
+      "id": "atelier-expression-forlorn",
+      "name_zh": "落寞",
+      "name": "Forlorn",
+      "tags": "sad, looking away, closed mouth",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "sad",
+        "looking away",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-lonely-look",
+      "name_zh": "孤寂",
+      "name": "Lonely Look",
+      "tags": "lonely, looking down, closed mouth",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "lonely",
+        "looking down",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-pained-face",
+      "name_zh": "痛苦神情",
+      "name": "Pained Face",
+      "tags": "grimace, frown",
+      "categories": [
+        "悲伤"
+      ],
+      "traits": [
+        "grimace",
+        "frown"
+      ]
+    },
+    {
+      "id": "atelier-expression-angry-brow",
+      "name_zh": "眉头紧皱",
+      "name": "Angry Brow",
+      "tags": "frown, furrowed brow, angry",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "frown",
+        "furrowed brow",
+        "angry"
+      ]
+    },
+    {
+      "id": "atelier-expression-hard-glare",
+      "name_zh": "怒视",
+      "name": "Hard Glare",
+      "tags": "glaring, angry",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "glaring",
+        "angry"
+      ]
+    },
+    {
+      "id": "atelier-expression-furious-face",
+      "name_zh": "怒不可遏",
+      "name": "Furious Face",
+      "tags": "angry, anger vein, clenched teeth",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "angry",
+        "anger vein",
+        "clenched teeth"
+      ]
+    },
+    {
+      "id": "atelier-expression-gritted-teeth",
+      "name_zh": "咬牙切齿",
+      "name": "Gritted Teeth",
+      "tags": "clenched teeth, frown",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "clenched teeth",
+        "frown"
+      ]
+    },
+    {
+      "id": "atelier-expression-scowling",
+      "name_zh": "皱眉不悦",
+      "name": "Scowling",
+      "tags": "scowl",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "scowl"
+      ]
+    },
+    {
+      "id": "atelier-expression-angry-pout",
+      "name_zh": "嘟嘴生气",
+      "name": "Angry Pout",
+      "tags": "pout, angry",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "pout",
+        "angry"
+      ]
+    },
+    {
+      "id": "atelier-expression-annoyed-eyes",
+      "name_zh": "恼火",
+      "name": "Annoyed Eyes",
+      "tags": "annoyed, half-closed eyes",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "annoyed",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-cold-side-glance",
+      "name_zh": "冷眼侧目",
+      "name": "Cold Side Glance",
+      "tags": "sideways glance, narrowed eyes",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "sideways glance",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-screaming-anger",
+      "name_zh": "怒吼",
+      "name": "Screaming Anger",
+      "tags": "screaming, open mouth, angry",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "screaming",
+        "open mouth",
+        "angry"
+      ]
+    },
+    {
+      "id": "atelier-expression-shouting",
+      "name_zh": "大声斥责",
+      "name": "Shouting",
+      "tags": "shouting, open mouth, furrowed brow",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "shouting",
+        "open mouth",
+        "furrowed brow"
+      ]
+    },
+    {
+      "id": "atelier-expression-cold-smirk",
+      "name_zh": "冷笑",
+      "name": "Cold Smirk",
+      "tags": "smirk, narrowed eyes",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "smirk",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-savage-grin",
+      "name_zh": "狞笑",
+      "name": "Savage Grin",
+      "tags": "evil grin, narrowed eyes",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "evil grin",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-trembling-rage",
+      "name_zh": "气到发抖",
+      "name": "Trembling Rage",
+      "tags": "trembling, clenched teeth, angry",
+      "categories": [
+        "愤怒"
+      ],
+      "traits": [
+        "trembling",
+        "clenched teeth",
+        "angry"
+      ]
+    },
+    {
+      "id": "atelier-expression-wide-eyes",
+      "name_zh": "睁大眼睛",
+      "name": "Wide Eyes",
+      "tags": "wide-eyed, open mouth",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "wide-eyed",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-astonished",
+      "name_zh": "一脸惊讶",
+      "name": "Astonished",
+      "tags": "surprised, :o",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "surprised",
+        ":o"
+      ]
+    },
+    {
+      "id": "atelier-expression-aghast",
+      "name_zh": "惊愕",
+      "name": "Aghast",
+      "tags": "surprised, wide-eyed, sweatdrop",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "surprised",
+        "wide-eyed",
+        "sweatdrop"
+      ]
+    },
+    {
+      "id": "atelier-expression-stunned-stare",
+      "name_zh": "目瞪口呆",
+      "name": "Stunned Stare",
+      "tags": "blank stare, open mouth",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "blank stare",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-dazed-out",
+      "name_zh": "呆立呆滞",
+      "name": "Dazed Out",
+      "tags": "dazed, o_o",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "dazed",
+        "o_o"
+      ]
+    },
+    {
+      "id": "atelier-expression-head-tilt",
+      "name_zh": "歪头疑惑",
+      "name": "Head Tilt",
+      "tags": "head tilt, confused",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "head tilt",
+        "confused"
+      ]
+    },
+    {
+      "id": "atelier-expression-startled",
+      "name_zh": "受惊",
+      "name": "Startled",
+      "tags": "scared, sweatdrop, wide-eyed",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "scared",
+        "sweatdrop",
+        "wide-eyed"
+      ]
+    },
+    {
+      "id": "atelier-expression-shocked-horror",
+      "name_zh": "惊骇",
+      "name": "Shocked Horror",
+      "tags": "horrified, wide-eyed, open mouth",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "horrified",
+        "wide-eyed",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-trembling-startle",
+      "name_zh": "惊得发抖",
+      "name": "Trembling Startle",
+      "tags": "scared, trembling, open mouth",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "scared",
+        "trembling",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-confused-frown",
+      "name_zh": "困惑皱眉",
+      "name": "Confused Frown",
+      "tags": "confused, frown, head tilt",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "confused",
+        "frown",
+        "head tilt"
+      ]
+    },
+    {
+      "id": "atelier-expression-fixed-stare",
+      "name_zh": "凝视",
+      "name": "Fixed Stare",
+      "tags": "staring, wide-eyed",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "staring",
+        "wide-eyed"
+      ]
+    },
+    {
+      "id": "atelier-expression-stunned-still",
+      "name_zh": "怔住",
+      "name": "Stunned Still",
+      "tags": "wide-eyed, closed mouth, sweatdrop",
+      "categories": [
+        "惊讶"
+      ],
+      "traits": [
+        "wide-eyed",
+        "closed mouth",
+        "sweatdrop"
+      ]
+    },
+    {
+      "id": "atelier-expression-sweatdrop",
+      "name_zh": "冒冷汗",
+      "name": "Sweatdrop",
+      "tags": "sweatdrop, nervous",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "sweatdrop",
+        "nervous"
+      ]
+    },
+    {
+      "id": "atelier-expression-cold-sweat",
+      "name_zh": "满头冷汗",
+      "name": "Cold Sweat",
+      "tags": "nervous sweating, sweatdrop",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "nervous sweating",
+        "sweatdrop"
+      ]
+    },
+    {
+      "id": "atelier-expression-awkward-laugh-smile",
+      "name_zh": "尴尬陪笑",
+      "name": "Awkward Laugh Smile",
+      "tags": "nervous smile, sweatdrop",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "nervous smile",
+        "sweatdrop"
+      ]
+    },
+    {
+      "id": "atelier-expression-nervous-teeth",
+      "name_zh": "紧张咬牙",
+      "name": "Nervous Teeth",
+      "tags": "nervous, clenched teeth",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "nervous",
+        "clenched teeth"
+      ]
+    },
+    {
+      "id": "atelier-expression-panicking",
+      "name_zh": "手足无措",
+      "name": "Panicking",
+      "tags": "panicking, sweatdrop, open mouth",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "panicking",
+        "sweatdrop",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-flustered-look",
+      "name_zh": "慌乱",
+      "name": "Flustered Look",
+      "tags": "flustered, sweatdrop, looking away",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "flustered",
+        "sweatdrop",
+        "looking away"
+      ]
+    },
+    {
+      "id": "atelier-expression-uneasy-look",
+      "name_zh": "忐忑",
+      "name": "Uneasy Look",
+      "tags": "worried, looking down, closed mouth",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "worried",
+        "looking down",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-nerves-on-edge",
+      "name_zh": "紧张颤抖",
+      "name": "Nerves On Edge",
+      "tags": "trembling, nervous, closed mouth",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "trembling",
+        "nervous",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-steadying-sigh",
+      "name_zh": "深呼吸稳住",
+      "name": "Steadying Sigh",
+      "tags": "sigh, closed mouth, sweatdrop",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "sigh",
+        "closed mouth",
+        "sweatdrop"
+      ]
+    },
+    {
+      "id": "atelier-expression-helpless-look",
+      "name_zh": "不知所措",
+      "name": "Helpless Look",
+      "tags": "confused, sweatdrop, wavy mouth",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "confused",
+        "sweatdrop",
+        "wavy mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-guilty-look",
+      "name_zh": "心虚",
+      "name": "Guilty Look",
+      "tags": "sweatdrop, looking away, nervous smile",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "sweatdrop",
+        "looking away",
+        "nervous smile"
+      ]
+    },
+    {
+      "id": "atelier-expression-anxious",
+      "name_zh": "焦虑",
+      "name": "Anxious",
+      "tags": "worried, frown, sweatdrop",
+      "categories": [
+        "紧张"
+      ],
+      "traits": [
+        "worried",
+        "frown",
+        "sweatdrop"
+      ]
+    },
+    {
+      "id": "atelier-expression-firm-gaze",
+      "name_zh": "目光坚定",
+      "name": "Firm Gaze",
+      "tags": "determined, closed mouth",
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "determined",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-serious-face",
+      "name_zh": "认真神情",
+      "name": "Serious Face",
+      "tags": "serious, looking at viewer",
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "serious",
+        "looking at viewer"
+      ]
+    },
+    {
+      "id": "atelier-expression-sharp-stare",
+      "name_zh": "锐利目光",
+      "name": "Sharp Stare",
+      "tags": "glaring, narrowed eyes",
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "glaring",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-clenched-resolve",
+      "name_zh": "咬紧牙关",
+      "name": "Clenched Resolve",
+      "tags": "clenched teeth, determined, sweatdrop",
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "clenched teeth",
+        "determined",
+        "sweatdrop"
+      ]
+    },
+    {
+      "id": "atelier-expression-forward-stare",
+      "name_zh": "凝视前方",
+      "name": "Forward Stare",
+      "tags": "staring, determined",
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "staring",
+        "determined"
+      ]
+    },
+    {
+      "id": "atelier-expression-confident",
+      "name_zh": "自信满满",
+      "name": "Confident",
+      "tags": "confident, smile, closed mouth",
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "confident",
+        "smile",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-stern-look",
+      "name_zh": "严肃注视",
+      "name": "Stern Look",
+      "tags": "serious, frown, closed mouth",
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "serious",
+        "frown",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-holding-it-in",
+      "name_zh": "咬牙忍泪",
+      "name": "Holding It In",
+      "tags": "determined, clenched teeth, tears",
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "determined",
+        "clenched teeth",
+        "tears"
+      ]
+    },
+    {
+      "id": "atelier-expression-unyielding",
+      "name_zh": "不屈",
+      "name": "Unyielding",
+      "tags": "determined, frown, narrowed eyes",
+      "categories": [
+        "坚定"
+      ],
+      "traits": [
+        "determined",
+        "frown",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-tongue-out",
+      "name_zh": "吐舌",
+      "name": "Tongue Out",
+      "tags": "tongue out",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "tongue out"
+      ]
+    },
+    {
+      "id": "atelier-expression-wink",
+      "name_zh": "俏皮眨眼",
+      "name": "Wink",
+      "tags": "one eye closed, smile",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "one eye closed",
+        "smile"
+      ]
+    },
+    {
+      "id": "atelier-expression-cheeky-face",
+      "name_zh": "眨眼吐舌",
+      "name": "Cheeky Face",
+      "tags": ";p",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        ";p"
+      ]
+    },
+    {
+      "id": "atelier-expression-cat-mouth",
+      "name_zh": "猫嘴",
+      "name": "Cat Mouth",
+      "tags": ":3",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        ":3"
+      ]
+    },
+    {
+      "id": "atelier-expression-smirk",
+      "name_zh": "坏笑",
+      "name": "Smirk",
+      "tags": "smirk, closed mouth",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "smirk",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-evil-smile",
+      "name_zh": "邪恶笑容",
+      "name": "Evil Smile",
+      "tags": "evil smile, narrowed eyes",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "evil smile",
+        "narrowed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-smug-face",
+      "name_zh": "得意神情",
+      "name": "Smug Face",
+      "tags": "smug, half-closed eyes",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "smug",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-licking-lips",
+      "name_zh": "舔嘴唇",
+      "name": "Licking Lips",
+      "tags": "licking lips, half-closed eyes",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "licking lips",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-yawn",
+      "name_zh": "打哈欠",
+      "name": "Yawn",
+      "tags": "yawning, closed eyes",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "yawning",
+        "closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-disgusted",
+      "name_zh": "嫌弃",
+      "name": "Disgusted",
+      "tags": "disgust, half-closed eyes",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "disgust",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-yandere-smile",
+      "name_zh": "病娇笑意",
+      "name": "Yandere Smile",
+      "tags": "yandere, empty eyes, smile",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "yandere",
+        "empty eyes",
+        "smile"
+      ]
+    },
+    {
+      "id": "atelier-expression-in-thought",
+      "name_zh": "若有所思",
+      "name": "In Thought",
+      "tags": "thinking, closed mouth, looking down",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "thinking",
+        "closed mouth",
+        "looking down"
+      ]
+    },
+    {
+      "id": "atelier-expression-raised-brow",
+      "name_zh": "挑眉",
+      "name": "Raised Brow",
+      "tags": "raised eyebrow, closed mouth",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "raised eyebrow",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-nosebleed",
+      "name_zh": "流鼻血",
+      "name": "Nosebleed",
+      "tags": "nosebleed, closed eyes",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "nosebleed",
+        "closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-bored",
+      "name_zh": "兴味索然",
+      "name": "Bored",
+      "tags": "bored, half-closed eyes",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        "bored",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-goofy-face",
+      "name_zh": "搞怪脸",
+      "name": "Goofy Face",
+      "tags": ">_<, open mouth",
+      "categories": [
+        "个性"
+      ],
+      "traits": [
+        ">_<",
+        "open mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-expressionless",
+      "name_zh": "面无表情",
+      "name": "Expressionless",
+      "tags": "expressionless, closed mouth",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "expressionless",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-eyes-closed",
+      "name_zh": "闭目养神",
+      "name": "Eyes Closed",
+      "tags": "closed eyes, closed mouth",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "closed eyes",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-half-lidded",
+      "name_zh": "淡然",
+      "name": "Half-Lidded",
+      "tags": "half-closed eyes, closed mouth",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "half-closed eyes",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-quiet-stare",
+      "name_zh": "沉静凝视",
+      "name": "Quiet Stare",
+      "tags": "expressionless, looking at viewer",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "expressionless",
+        "looking at viewer"
+      ]
+    },
+    {
+      "id": "atelier-expression-sleepy-eyes",
+      "name_zh": "睡眼惺忪",
+      "name": "Sleepy Eyes",
+      "tags": "sleepy, half-closed eyes",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "sleepy",
+        "half-closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-spaced-out",
+      "name_zh": "放空",
+      "name": "Spaced Out",
+      "tags": "empty eyes, blank stare",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "empty eyes",
+        "blank stare"
+      ]
+    },
+    {
+      "id": "atelier-expression-quiet-sigh",
+      "name_zh": "轻叹",
+      "name": "Quiet Sigh",
+      "tags": "sigh, closed eyes",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "sigh",
+        "closed eyes"
+      ]
+    },
+    {
+      "id": "atelier-expression-composed",
+      "name_zh": "冷静",
+      "name": "Composed",
+      "tags": "narrowed eyes, closed mouth",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "narrowed eyes",
+        "closed mouth"
+      ]
+    },
+    {
+      "id": "atelier-expression-soft-gaze",
+      "name_zh": "眼神柔和",
+      "name": "Soft Gaze",
+      "tags": "half-closed eyes, smile",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "half-closed eyes",
+        "smile"
+      ]
+    },
+    {
+      "id": "atelier-expression-pensive",
+      "name_zh": "沉思",
+      "name": "Pensive",
+      "tags": "thinking, closed eyes, closed mouth",
+      "categories": [
+        "平静"
+      ],
+      "traits": [
+        "thinking",
+        "closed eyes",
+        "closed mouth"
+      ]
+    }
+  ]
+}
