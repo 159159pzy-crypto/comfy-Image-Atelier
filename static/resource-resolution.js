@@ -265,7 +265,7 @@ function resourceUsageRoles(kind) {
     loras: [["anima.lora", "Anima"], ["krea2.lora", "Krea 2"], ["moss_image.lora", "MOSS-Image"]],
     upscale_models: [["upscale", "像素 / 脸部放大模型"]] }[kind] || [];
 }
-function renderResourceUsageItem(item, onSave = saveResourceUsage) {
+function renderResourceUsageItem(item, onSave = saveResourceUsage, draftValue) {
   const row = document.createElement("article"); row.className = "ownership-row";
   const copy = document.createElement("div"); copy.className = "ownership-row-copy";
   const name = document.createElement("strong"); name.textContent = item.name.replaceAll("\\", "/").split("/").pop();
@@ -305,6 +305,7 @@ function renderResourceUsageItem(item, onSave = saveResourceUsage) {
     if (allowed.has("anima.vae") && allowed.has("krea2.vae")) select.append(new Option("Anima / Krea 2 共用", "anima.vae,krea2.vae"));
     select.append(new Option("排除全部用途", "exclude"));
     select.value = manual ? [...item.manual_roles].sort().join(",") || "exclude" : "";
+    if (draftValue !== undefined && [...select.options].some(option => option.value === draftValue)) select.value = draftValue;
     const save = document.createElement("button"); save.type = "button"; save.className = "button ghost compact"; save.textContent = "保存用途";
     save.disabled = !select.value || !item.fingerprint; select.addEventListener("change", () => { save.disabled = !select.value || !item.fingerprint; });
     save.addEventListener("click", () => void onSave(item, select.value === "exclude" ? [] : select.value.split(","), row));

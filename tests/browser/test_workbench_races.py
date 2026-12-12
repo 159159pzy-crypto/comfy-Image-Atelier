@@ -153,6 +153,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_lora_selection_and_usage_without_manager(self):
         from test_local_lora_catalog import LocalOnlyPeer
+        from anima_webui.server import LORA_TRIGGER_OVERRIDES_KEY
 
         peer = LocalOnlyPeer(self.root)
         self.addAsyncCleanup(peer.close)
@@ -174,15 +175,25 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await add.click()
         await self.expect(add).to_have_attribute("aria-label", "移出当前配置 Local artist")
         await self.expect(card.locator(".lm-card-star")).to_be_disabled()
+        # Select a usage on the cached card before the fresh detail response arrives.
+        # A new trigger word proves the response was rendered before we try to save.
+        await self.app[LORA_TRIGGER_OVERRIDES_KEY].set(peer.filename, ["fresh-style"])
+        gate = self.hold("GET", "/api/lora-library/items/" + await card.get_attribute("data-lm-card"))
         await card.locator(".lm-card-open").click()
+        await self.entered(gate)
         detail = self.page.locator("#lmDetail")
         await self.expect(detail).to_contain_text("artist-style")
-        await detail.get_by_role("combobox", name="artist.safetensors 的用途").select_option("exclude")
+        usage = detail.get_by_role("combobox", name="artist.safetensors 的用途")
+        await usage.select_option("exclude")
+        await self.release(gate)
+        await self.expect(detail).to_contain_text("fresh-style")
+        await self.expect(usage).to_have_value("exclude")
         await detail.get_by_role("button", name="保存用途").click()
         await self.expect(detail).to_contain_text("手动用途：排除全部用途")
         await detail.get_by_role("button", name="恢复自动识别").click()
         await self.expect(card.locator(".lm-card-add")).to_be_visible()
         await self.expect(detail.get_by_role("button", name="恢复自动识别")).to_have_count(0)
+        await self.expect(usage).to_have_value("")
 
     async def choose_file(self, name):
         content = {"items": [{"section": "pose", "title": name, "prompt": f"pose {name}", "groups": ["Examples"]}]}
