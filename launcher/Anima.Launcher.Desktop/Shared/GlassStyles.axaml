@@ -1,0 +1,97 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:studio="using:Anima.Launcher">
+  <!-- Only stationary surfaces sample the backdrop. Scrolling panels use tinted fills. -->
+  <Style Selector="Border.GlassChrome">
+    <Setter Property="Background" Value="{DynamicResource StudioChromeBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource StudioEdgeBrush}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource GlassChromeShadow}"/>
+    <Setter Property="BackdropEffect" Value="{DynamicResource ChromeBlur}"/>
+    <Setter Property="BackdropEffectCache" Value="Retained"/>
+  </Style>
+  <Style Selector="Border.GlassRail">
+    <Setter Property="Background" Value="{DynamicResource GlassRailBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource GlassPanelEdgeBrush}"/>
+  </Style>
+
+  <!-- The presenter has the same intrinsic size and content bindings as the Fluent
+       button. Both optical layers are non-interactive and have no desired size. -->
+  <Style Selector="Button.StudioPrimaryButtonStyle, Button.StudioNavButtonStyle">
+    <Setter Property="ClipToBounds" Value="False"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Grid>
+          <Border Name="Lens" IsHitTestVisible="False" Background="{TemplateBinding Background}"
+                  CornerRadius="{TemplateBinding CornerRadius}"/>
+          <studio:GlassHighlight IsVisible="{DynamicResource GlassEnabled}"/>
+          <ContentPresenter Name="PART_ContentPresenter" Background="Transparent"
+                            Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                            Padding="{TemplateBinding Padding}" RecognizesAccessKey="True"
+                            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                            CornerRadius="{TemplateBinding CornerRadius}" />
+        </Grid>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="Button.StudioPrimaryButtonStyle /template/ Border#Lens">
+    <Setter Property="BoxShadow" Value="{DynamicResource GlassPrimaryShadow}"/>
+  </Style>
+  <Style Selector="Button.StudioPrimaryButtonStyle:pointerover /template/ Border#Lens">
+    <Setter Property="Background" Value="{DynamicResource GlassPrimaryHoverBrush}"/>
+  </Style>
+  <!-- The shared sliding pill is the only selected background, even while hovered. -->
+  <Style Selector="Button.StudioNavButtonStyle:not(.selected):pointerover /template/ Border#Lens">
+    <Setter Property="Background" Value="{DynamicResource GlassButtonBrush}"/>
+  </Style>
+  <Style Selector="Button.StudioPrimaryButtonStyle:pressed /template/ Border#Lens, Button.StudioNavButtonStyle:pressed /template/ Border#Lens">
+    <Setter Property="BoxShadow" Value="{DynamicResource GlassInsetShadow}"/>
+  </Style>
+  <Style Selector="Button.StudioPrimaryButtonStyle:pressed /template/ Border#Lens">
+    <Setter Property="Background" Value="{DynamicResource StudioAccentPressedBrush}"/>
+  </Style>
+  <Style Selector="Button.StudioPrimaryButtonStyle:disabled /template/ Border#Lens, Button.StudioNavButtonStyle:disabled /template/ Border#Lens">
+    <Setter Property="Background" Value="{DynamicResource StudioMutedBrush}"/>
+    <Setter Property="BoxShadow" Value="none"/>
+  </Style>
+  <Style Selector="Button.StudioPrimaryButtonStyle /template/ ContentPresenter#PART_ContentPresenter, Button.StudioNavButtonStyle /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BoxShadow" Value="none"/>
+  </Style>
+  <Style Selector="Button.StudioPrimaryButtonStyle:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource StudioOnAccentBrush}"/>
+  </Style>
+  <Style Selector="Button.StudioNavButtonStyle.selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+  </Style>
+  <Style Selector="Button:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BoxShadow" Value="0 0 0 1.5 #EEFFFFFF, 0 0 0 3.5 #006DDB"/>
+  </Style>
+
+  <Style Selector="ProgressBar">
+    <Setter Property="Foreground" Value="{DynamicResource GlassProgressBrush}"/>
+    <Setter Property="Background" Value="{DynamicResource StudioMutedBrush}"/>
+    <Setter Property="CornerRadius" Value="4"/>
+  </Style>
+  <Style Selector="TextBox /template/ Border#PART_BorderElement">
+    <Setter Property="BoxShadow" Value="{DynamicResource GlassInsetShadow}"/>
+  </Style>
+  <Style Selector="NumericUpDown">
+    <Setter Property="Background" Value="{DynamicResource GlassFieldBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource StudioPressedBrush}"/>
+  </Style>
+  <Style Selector="MenuFlyoutPresenter, FlyoutPresenter, ToolTip">
+    <Setter Property="Background" Value="{DynamicResource GlassMenuBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource StudioEdgeBrush}"/>
+    <Setter Property="CornerRadius" Value="18"/>
+    <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+  </Style>
+  <Style Selector="ComboBoxItem, MenuItem, ListBoxItem">
+    <Setter Property="CornerRadius" Value="12"/>
+  </Style>
+  <Style Selector="Expander">
+    <Setter Property="CornerRadius" Value="18"/>
+  </Style>
+  <Style Selector="ToggleSwitch /template/ Border#PART_SwitchKnob">
+    <Setter Property="BoxShadow" Value="{DynamicResource GlassLensShadow}"/>
+  </Style>
+</Styles>

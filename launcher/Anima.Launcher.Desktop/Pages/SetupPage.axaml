@@ -1,0 +1,347 @@
+<?xml version="1.0" encoding="utf-8"?>
+<local:LauncherPage x:Class="Anima.Launcher.Pages.SetupPage"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:studio="using:Anima.Launcher"
+    xmlns:local="using:Anima.Launcher.Pages"
+    AutomationProperties.AutomationId="SetupPage">
+    <Grid Margin="4,4,4,0" RowSpacing="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Border Classes="GlassRail" CornerRadius="16" Padding="16,12">
+            <Grid ColumnSpacing="12" AutomationProperties.AutomationId="SetupSteps">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="StepWelcome" Text="1  选择方式" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource StudioTextBrush}" />
+                <TextBlock x:Name="StepLocation" Grid.Column="1" Text="2  安装位置" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource StudioTextBrush}" />
+                <TextBlock x:Name="StepReview" Grid.Column="2" Text="3  检查确认" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource StudioTextBrush}" />
+                <TextBlock x:Name="StepInstalling" Grid.Column="3" Text="4  安装环境" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource StudioTextBrush}" />
+                <TextBlock x:Name="StepAssistant" Grid.Column="4" Text="5  提示词助手" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource StudioTextBrush}" />
+                <TextBlock x:Name="StepComplete" Grid.Column="5" Text="6  开始创作" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource StudioTextBrush}" />
+            </Grid>
+        </Border>
+
+        <ScrollViewer x:Name="BodyScroll" Grid.Row="1" HorizontalContentAlignment="Stretch" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="StepBody" Spacing="16" Margin="8,0,8,12" HorizontalAlignment="Stretch">
+                <studio:InfoBar x:Name="ErrorBar" IsOpen="False" Severity="Error"
+                    Title="需要处理" AutomationProperties.AutomationId="SetupError" />
+                <TextBlock x:Name="ErrorHelp" IsVisible="False" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupErrorHelp" />
+                <studio:InfoBar x:Name="NoticeBar" IsOpen="False" Severity="Informational"
+                    Classes="StudioInformationalInfoBarStyle"
+                    AutomationProperties.AutomationId="SetupNotice" />
+
+                <StackPanel x:Name="WelcomePanel" Spacing="22">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="选择开始方式" Classes="StudioHeadingStyle" />
+                        <TextBlock Text="工坊一次连接一套环境。你可以随时从「安装环境」重新进入向导。" Classes="StudioBodyStyle" />
+                    </StackPanel>
+                    <Grid x:Name="WelcomeChoices" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto"
+                          ColumnSpacing="16" RowSpacing="14" SizeChanged="WelcomeChoices_SizeChanged">
+                        <Button x:Name="InstallChoice" Classes="SetupChoice" Grid.Column="0"
+                                Click="Primary_Click" AutomationProperties.Name="第一次使用" AutomationProperties.AutomationId="InstallChoice">
+                            <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <Border Background="{DynamicResource StudioAccentSoftBrush}" Padding="11" CornerRadius="14" HorizontalAlignment="Left">
+                                        <PathIcon Width="22" Height="22" Foreground="{DynamicResource StudioAccentBrush}" Data="M10,1 L14,1 L14,11 L18,7 L20,9 L12,17 L4,9 L6,7 L10,11 Z M1,15 H4 V20 H20 V15 H23 V23 H1 Z"/>
+                                    </Border>
+                                    <PathIcon Grid.Column="1" Foreground="{DynamicResource StudioSecondaryBrush}" Width="16" Height="16"
+                                              Data="M 0,7 L 12,7 L 7,2 L 8.5,0.5 L 16,8 L 8.5,15.5 L 7,14 L 12,9 L 0,9 Z" />
+                                </Grid>
+                                <TextBlock Grid.Row="1" Text="第一次使用" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                                <TextBlock Grid.Row="2" Text="自动准备 ComfyUI、独立 Python、必要节点和 Anima 基础模型。其他功能可稍后安装。" TextWrapping="Wrap" Classes="StudioBodyStyle" />
+                                <TextBlock Grid.Row="3" Text="下一步选择位置，确认后再下载" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="{DynamicResource StudioAccentBrush}" />
+                            </Grid>
+                        </Button>
+                        <Button x:Name="ImportChoice" Classes="SetupChoice" Grid.Column="1"
+                                Click="Secondary_Click" AutomationProperties.Name="已有 ComfyUI 或秋叶整合包" AutomationProperties.AutomationId="ImportChoice">
+                            <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <Border Background="{DynamicResource StudioAccentSoftBrush}" Padding="11" CornerRadius="14" HorizontalAlignment="Left">
+                                        <PathIcon Width="22" Height="22" Foreground="{DynamicResource StudioAccentBrush}" Data="M1,3 H10 L13,6 H23 V10 H20 V8 H12 L9,5 H3 V18 L6,11 H25 L21,22 H1 Z"/>
+                                    </Border>
+                                    <PathIcon Grid.Column="1" Foreground="{DynamicResource StudioSecondaryBrush}" Width="16" Height="16"
+                                              Data="M 0,7 L 12,7 L 7,2 L 8.5,0.5 L 16,8 L 8.5,15.5 L 7,14 L 12,9 L 0,9 Z" />
+                                </Grid>
+                                <TextBlock Grid.Row="1" Text="已有 ComfyUI 或秋叶整合包" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                                <TextBlock Grid.Row="2" Text="选择已有文件夹，复用模型和节点。默认只连接，也可以单独授权工坊启动 ComfyUI。" TextWrapping="Wrap" Classes="StudioBodyStyle" />
+                                <TextBlock Grid.Row="3" Text="下一步核对目录、Python 和权限" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="{DynamicResource StudioAccentBrush}" />
+                            </Grid>
+                        </Button>
+                    </Grid>
+                    <Border Classes="StudioPanelStyle">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+                            <StackPanel Spacing="7">
+                                <TextBlock Text="这台电脑" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                                <TextBlock x:Name="SystemSummary" Text="正在检测系统和显卡…" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupSystemSummary" />
+                                <TextBlock x:Name="SystemAdvice" Classes="StudioBodyStyle" />
+                                <HyperlinkButton x:Name="HardwareGuide" Content="查看 ComfyUI 官方安装指南" NavigateUri="https://docs.comfy.org/installation/manual_install" IsVisible="False" />
+                            </StackPanel>
+                            <Button x:Name="DetectAgainButton" Grid.Column="1" Content="重新检测" Click="DetectAgain_Click" VerticalAlignment="Center" AutomationProperties.AutomationId="SetupDetectAgain" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel x:Name="LocationPanel" IsVisible="False" Spacing="20">
+                    <StackPanel Spacing="7">
+                        <TextBlock x:Name="LocationTitle" Text="给创作环境选一个位置。" Classes="StudioHeadingStyle" />
+                        <TextBlock x:Name="LocationDescription" Classes="StudioBodyStyle" />
+                    </StackPanel>
+                    <ContentControl x:Name="LocationFields" HorizontalContentAlignment="Stretch" Focusable="False">
+                    <StackPanel Spacing="18">
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="RootLabel" Text="安装文件夹" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="RootBox" TextChanged="Root_Changed" PlaceholderText="例如 D:\ComfyImageAtelier"
+                                    AutomationProperties.AutomationId="SetupRoot" AutomationProperties.Name="安装或导入目录" />
+                                <Button x:Name="PickRootButton" Grid.Column="1" Content="浏览…" Click="PickRoot_Click"
+                                    AutomationProperties.AutomationId="SetupPickRoot" AutomationProperties.Name="选择安装或导入文件夹" />
+                            </Grid>
+                            <SelectableTextBlock x:Name="ResolvedRoot" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupResolvedRoot" />
+                            <Button x:Name="ImportDetectedRoot" Content="导入这个已有环境" Click="ImportDetectedRoot_Click" IsVisible="False" />
+                            <TextBlock x:Name="DiskSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupDiskSummary" />
+                        </StackPanel>
+                        <StackPanel x:Name="ImportPythonPanel" Spacing="8" IsVisible="False">
+                            <TextBlock Text="选择你希望工坊管理的范围。三种方式都使用独立的工作台 Python。" Classes="StudioBodyStyle" />
+                            <TextBlock Text="已有 ComfyUI 的本机端口" Classes="BodyStrongTextBlockStyle" />
+                            <TextBox x:Name="ExternalComfyPort" TextChanged="Input_Changed"
+                                AutomationProperties.AutomationId="SetupImportPort" />
+                            <RadioButton GroupName="Access" x:Name="ConnectOnly" Content="仅连接（默认） · 请先用原启动器启动 ComfyUI"
+                                Click="ExternalRepair_Click" AutomationProperties.AutomationId="SetupConnectOnly" />
+                            <RadioButton GroupName="Access" x:Name="AllowLaunch" Content="仅允许启动 · 工坊可启动 ComfyUI，不改依赖和节点"
+                                Click="ExternalRepair_Click" AutomationProperties.AutomationId="SetupAllowLaunch" />
+                            <RadioButton GroupName="Access" x:Name="AllowExternalRepair" Content="允许补齐与维护 · 每次改动前预览并确认"
+                                Click="ExternalRepair_Click" AutomationProperties.AutomationId="SetupAllowRepair" />
+                            <SelectableTextBlock x:Name="DetectedPython" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupDetectedPython" />
+                            <Expander x:Name="PythonSettings" AutomationProperties.AutomationId="SetupPythonSettings" Header="手动指定 Python" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="留空可自动识别秋叶整合包、便携版和虚拟环境的 Python。" Classes="StudioBodyStyle" />
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <TextBox x:Name="PythonBox" PlaceholderText="python.exe" TextChanged="Python_Changed"
+                                            AutomationProperties.AutomationId="SetupPython" AutomationProperties.Name="Python 可执行文件" />
+                                        <Button Grid.Column="1" Content="浏览…" Click="PickPython_Click"
+                                            AutomationProperties.AutomationId="SetupPickPython" AutomationProperties.Name="选择 Python 文件" />
+                                    </Grid>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="下载来源" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                            <ComboBox x:Name="SourceBox" HorizontalAlignment="Stretch" SelectionChanged="Source_Changed"
+                                AutomationProperties.AutomationId="SetupSource" AutomationProperties.Name="下载来源" />
+                            <TextBlock Text="中国大陆优先会使用 ModelScope、第三方公共镜像和中科大 Python 包索引。若只希望使用官方站点，请选择「官方来源」。" Classes="StudioBodyStyle" />
+                        </StackPanel>
+                        <Border Background="{DynamicResource StudioAccentSoftBrush}" CornerRadius="14" Padding="16,13">
+                            <TextBlock x:Name="ModelSummary" Text="将准备 Anima 基础三件套与默认双采样使用的 Sesqui；其他功能按需选择。" Classes="StudioBodyStyle" />
+                        </Border>
+                        <Expander x:Name="AdvancedSettings" Header="高级下载设置" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="网络连接" Classes="BodyStrongTextBlockStyle" />
+                                <ComboBox x:Name="SetupNetworkMode" HorizontalAlignment="Stretch" SelectionChanged="NetworkMode_Changed" AutomationProperties.AutomationId="SetupNetworkMode">
+                                    <ComboBoxItem Content="使用系统代理" Tag="system" />
+                                    <ComboBoxItem Content="直连" Tag="direct" />
+                                    <ComboBoxItem Content="自定义 HTTP 代理" Tag="custom" />
+                                </ComboBox>
+                                <TextBlock Text="HTTP 代理地址" Classes="BodyStrongTextBlockStyle" />
+                                <TextBox x:Name="SetupProxy" PlaceholderText="http://127.0.0.1:7890" TextChanged="Input_Changed" AutomationProperties.AutomationId="SetupProxy" />
+                                <TextBlock Text="Git HTTPS 镜像模板" Classes="BodyStrongTextBlockStyle" />
+                                <TextBox x:Name="GitMirrorBox" PlaceholderText="HTTPS 前缀或包含 {url} 的模板"
+                                    TextChanged="Input_Changed" AutomationProperties.AutomationId="SetupGitMirror" />
+                                <TextBlock Text="Hugging Face 镜像" Classes="BodyStrongTextBlockStyle" />
+                                <TextBox x:Name="ModelMirrorBox" TextChanged="Input_Changed" AutomationProperties.AutomationId="SetupModelMirror" />
+                                <TextBlock Text="Python 包索引" Classes="BodyStrongTextBlockStyle" />
+                                <TextBox x:Name="PipBox" TextChanged="Input_Changed" AutomationProperties.AutomationId="SetupPipIndex" />
+                                <TextBlock Text="自定义 ComfyUI 仓库（须包含锁定提交）" Classes="BodyStrongTextBlockStyle" />
+                                <TextBox x:Name="RepositoryBox"
+                                    TextChanged="Input_Changed" AutomationProperties.AutomationId="SetupRepository" />
+                                <TextBlock Text="这些设置仅用于本项目。修改后会重新检查安装内容。" Classes="StudioBodyStyle" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                    </ContentControl>
+                </StackPanel>
+
+                <StackPanel x:Name="ReviewPanel" IsVisible="False" Spacing="18">
+                    <StackPanel Spacing="7">
+                        <TextBlock Text="核对本次操作" Classes="StudioHeadingStyle" />
+                        <TextBlock x:Name="ReviewSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupReviewSummary" />
+                    </StackPanel>
+                    <ProgressBar x:Name="CheckProgress" IsIndeterminate="True" IsVisible="False" AutomationProperties.AutomationId="SetupCheckProgress" />
+                    <StackPanel x:Name="IssuesPanel" Spacing="8" IsVisible="False">
+                        <TextBlock Text="检查结果" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                        <SelectableTextBlock x:Name="IssuesSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupPreflightIssues" />
+                        <Expander Header="查看完整检查结果与路径" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <SelectableTextBlock x:Name="IssuesDetails" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupPreflightDetails" />
+                        </Expander>
+                        <ContentControl x:Name="IssueActionsHost" HorizontalContentAlignment="Stretch" Focusable="False">
+                            <StackPanel x:Name="IssueActions" Spacing="8" />
+                        </ContentControl>
+                    </StackPanel>
+                    <Border Classes="StudioPanelStyle">
+                        <StackPanel Spacing="16">
+                            <TextBlock x:Name="ReviewMode" Text="安装完整环境" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                            <SelectableTextBlock x:Name="ReviewLocation" Classes="StudioBodyStyle" TextWrapping="Wrap" />
+                            <Border BorderBrush="{DynamicResource StudioSeparatorBrush}" BorderThickness="0,1,0,0" Padding="0,14,0,0">
+                                <StackPanel Spacing="7">
+                                    <TextBlock x:Name="DownloadEstimate" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource StudioTextBrush}" AutomationProperties.AutomationId="SetupDownloadEstimate" />
+                                    <TextBlock Text="这是可确定文件的剩余下载量；Python 依赖包会按需下载。" Classes="StudioBodyStyle" />
+                                    <TextBlock x:Name="ReuseSummary" Classes="StudioBodyStyle" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                    <Border Classes="StudioPanelStyle">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="本次准备的功能与模型" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                            <TextBlock x:Name="ReviewModelHelp" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupModelSelectionHelp" />
+                            <ContentControl x:Name="SetupModelChoicesHost" HorizontalContentAlignment="Stretch" Focusable="False">
+                                <StackPanel x:Name="SetupModelChoices" Spacing="14" AutomationProperties.AutomationId="SetupModelChoices" />
+                            </ContentControl>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel x:Name="DependencyReviewPanel" Spacing="8" IsVisible="False">
+                        <TextBlock Text="将补齐的插件与依赖" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                        <SelectableTextBlock x:Name="DependencyReviewSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupDependencyReview" />
+                        <Expander Header="查看依赖来源与路径" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <SelectableTextBlock x:Name="DependencyReviewDetails" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupDependencyDetails" />
+                        </Expander>
+                    </StackPanel>
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="磁盘空间" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                        <SelectableTextBlock x:Name="VolumeSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupVolumeSummary" />
+                    </StackPanel>
+                    <Expander Header="查看组件与路径详情" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                        <SelectableTextBlock x:Name="PlanContents" Classes="StudioBodyStyle" />
+                    </Expander>
+                </StackPanel>
+
+                <StackPanel x:Name="InstallingPanel" IsVisible="False" Spacing="18">
+                    <StackPanel Spacing="7">
+                        <TextBlock x:Name="InstallingTitle" Text="正在准备创作环境。" Classes="StudioHeadingStyle" />
+                        <TextBlock x:Name="InstallationHelp" Classes="StudioBodyStyle" />
+                        <Button x:Name="StopInstallingServicesButton" AutomationProperties.AutomationId="SetupInstallStopStarted" Content="停止本次启动的服务" IsVisible="False" Click="StopSetupServices_Click" />
+                    </StackPanel>
+                    <Border Classes="StudioPanelStyle">
+                        <StackPanel Spacing="13">
+                            <TextBlock x:Name="CurrentOperation" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource StudioTextBrush}" AutomationProperties.AutomationId="SetupCurrentOperation" />
+                            <StackPanel x:Name="BatchPanel" Spacing="8" IsVisible="False">
+                                <TextBlock x:Name="BatchDetails" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupBatchDetails" />
+                                <ProgressBar x:Name="BatchBar" Minimum="0" Maximum="100" AutomationProperties.AutomationId="SetupBatchProgress" />
+                                <TextBlock Text="当前资源" Classes="StudioBodyStyle" FontSize="12" />
+                            </StackPanel>
+                            <ProgressBar x:Name="FileProgress" Minimum="0" Maximum="100" IsIndeterminate="True" AutomationProperties.AutomationId="SetupFileProgress" />
+                            <SelectableTextBlock x:Name="TransferDetails" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupTransferDetails" />
+                            <TextBlock Text="模型下载显示整批与当前资源进度；安装依赖等步骤不计算整体百分比。" Classes="StudioBodyStyle" FontSize="12" />
+                        </StackPanel>
+                    </Border>
+                    <ItemsControl x:Name="StageList" AutomationProperties.AutomationId="SetupStageList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid ColumnSpacing="12" Margin="4,10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="28" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Marker}" FontSize="17" Foreground="{Binding Brush}" VerticalAlignment="Top" />
+                                    <StackPanel Grid.Column="1" Spacing="4">
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding Detail}" Classes="StudioBodyStyle" FontSize="12" />
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="2" Text="{Binding State}" FontSize="12" Foreground="{Binding Brush}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <StackPanel x:Name="AssistantPanel" IsVisible="False" Spacing="18">
+                    <TextBlock Text="连接你的提示词助手。" Classes="StudioHeadingStyle" />
+                    <TextBlock x:Name="AssistantStepInstructions" TextWrapping="Wrap" Classes="StudioBodyStyle" />
+                    <Button x:Name="RepairAssistantButton" Content="检查与修复提示词助手插件" Click="PrepareAssistant_Click" AutomationProperties.AutomationId="SetupAssistantRepair" />
+                    <ContentControl x:Name="AssistantHost" HorizontalContentAlignment="Stretch" />
+                </StackPanel>
+
+                <StackPanel x:Name="CompletePanel" IsVisible="False" Spacing="22">
+                    <StackPanel Spacing="8">
+                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" x:Name="CompletionIcon" Text="&#xE946;" FontSize="32" Foreground="{DynamicResource StudioAccentBrush}" HorizontalAlignment="Left" />
+                        <TextBlock x:Name="CompletionTitle" Text="正在确认创作环境。" Classes="StudioHeadingStyle" />
+                        <SelectableTextBlock x:Name="CompletionSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupCompletionSummary" />
+                    </StackPanel>
+                    <Border Background="{DynamicResource StudioAccentSoftBrush}" CornerRadius="18" Padding="20,17">
+                        <TextBlock x:Name="CompletionHelp" Text="确认模型状态后，可以准备基础模型或打开工作台。" Classes="StudioBodyStyle" />
+                    </Border>
+                    <StackPanel x:Name="ConfigurationIssuesPanel" IsVisible="False" Spacing="8">
+                        <TextBlock x:Name="ConfigurationIssuesTitle" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                        <SelectableTextBlock x:Name="ConfigurationIssuesSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupConfigurationIssues" />
+                    </StackPanel>
+                    <TextBlock x:Name="CompletionAssistantSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupAssistantSummary" />
+                    <Button x:Name="PrepareAssistantButton" AutomationProperties.AutomationId="SetupPrepareAssistant" Content="准备或配置提示词助手" Click="PrepareAssistant_Click" />
+                    <SelectableTextBlock x:Name="ServiceAddresses" AutomationProperties.AutomationId="SetupServiceAddresses" TextWrapping="Wrap" />
+                    <StackPanel Spacing="8">
+                        <Button Content="复制工作台地址" AutomationProperties.AutomationId="SetupCopyWorkbench" Click="CopyWorkbench_Click" />
+                        <Button x:Name="ManualOpenDone" Content="已手动打开，完成设置" Click="ManualOpenDone_Click" />
+                        <Button x:Name="StopSetupServicesButton" AutomationProperties.AutomationId="SetupStopStarted" Content="停止本次启动的服务" Click="StopSetupServices_Click" />
+                        <Button x:Name="RepairSetupButton" AutomationProperties.AutomationId="SetupRepair" Content="返回环境检查" Click="RepairSetup_Click" />
+                        <Button x:Name="SetupLogDirectoryButton" Content="打开日志目录" Click="OpenLogDirectory_Click" />
+                        <TextBlock Text="试生成模型" Classes="BodyStrongTextBlockStyle" />
+                        <ComboBox x:Name="SmokeModel" SelectedIndex="0">
+                            <ComboBoxItem Content="当前模型档案" />
+                            <ComboBoxItem Content="MOSS-Image SFT" Tag="sft" />
+                            <ComboBoxItem Content="MOSS-Image Base" Tag="base" />
+                        </ComboBox>
+                        <Button x:Name="SmokeButton" AutomationProperties.AutomationId="SetupSmoke" Content="试生成一张 512 × 512 图片" Click="Smoke_Click" />
+                        <Image x:Name="SmokePreview" AutomationProperties.AutomationId="SetupSmokePreview" MaxWidth="256" MaxHeight="256" HorizontalAlignment="Left" />
+                        <SelectableTextBlock x:Name="SmokeResult" AutomationProperties.AutomationId="SetupSmokeResult" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel x:Name="CompletionProgressPanel" IsVisible="False" Spacing="10">
+                        <TextBlock x:Name="CompletionOperationText" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupCompletionOperation" />
+                        <StackPanel x:Name="CompletionBatchPanel" Spacing="8" IsVisible="False">
+                            <TextBlock x:Name="CompletionBatchDetails" Classes="StudioBodyStyle" />
+                            <ProgressBar x:Name="CompletionBatchBar" Minimum="0" Maximum="100" AutomationProperties.AutomationId="SetupCompletionBatchProgress" />
+                        </StackPanel>
+                        <ProgressBar x:Name="CompletionProgress" Minimum="0" Maximum="100" IsIndeterminate="True" AutomationProperties.AutomationId="SetupCompletionProgress" />
+                        <TextBlock x:Name="CompletionTransfer" Classes="StudioBodyStyle" />
+                    </StackPanel>
+                    <StackPanel x:Name="MissingModelsPanel" Spacing="10" IsVisible="False">
+                        <TextBlock Text="基础模型" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                        <TextBlock x:Name="MissingModelsText" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupMissingModels" />
+                    </StackPanel>
+                    <Border x:Name="ModelReviewPanel" IsVisible="False" Classes="StudioPanelStyle">
+                        <StackPanel Spacing="14">
+                            <TextBlock Text="确认要准备的模型" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                            <TextBlock x:Name="ModelDownloadEstimate" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupModelDownloadEstimate" />
+                            <ContentControl x:Name="ModelReviewHost" HorizontalContentAlignment="Stretch" Focusable="False">
+                                <StackPanel x:Name="ModelReviewItems" Spacing="14" />
+                            </ContentControl>
+                            <TextBlock Text="点击「开始下载」才会下载。已验证的文件会复用；异常文件需要先手动处理。" Classes="StudioBodyStyle" />
+                            <Button x:Name="RecheckModelsButton" Content="重新检查模型" Click="RecheckModels_Click" HorizontalAlignment="Left" AutomationProperties.AutomationId="SetupRecheckModels" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Classes="GlassChrome" CornerRadius="18" BorderThickness="0,1,0,0" Padding="8,12,8,12">
+            <Grid RowSpacing="10">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="FooterHint" Classes="StudioBodyStyle" FontSize="12" VerticalAlignment="Center" AutomationProperties.AutomationId="SetupFooterHint" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"><HyperlinkButton Content="查看下载详情" Click="Downloads_Click" Padding="4,3" /><HyperlinkButton Content="查看日志" Click="Logs_Click" Padding="4,3" AutomationProperties.AutomationId="SetupLogs" /></StackPanel>
+                </Grid>
+                <Grid Grid.Row="1" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <Button x:Name="BackButton" Content="上一步" Click="Back_Click" VerticalAlignment="Center" AutomationProperties.AutomationId="SetupBack" />
+                    <Button x:Name="SecondaryButton" Grid.Column="1" Content="我已有 ComfyUI" HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Click="Secondary_Click" AutomationProperties.AutomationId="SetupSecondary" />
+                    <Button x:Name="PrimaryButton" Grid.Column="2" Content="安装完整环境" Click="Primary_Click"
+                        Classes="StudioPrimaryButtonStyle" AutomationProperties.AutomationId="SetupPrimary" />
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</local:LauncherPage>

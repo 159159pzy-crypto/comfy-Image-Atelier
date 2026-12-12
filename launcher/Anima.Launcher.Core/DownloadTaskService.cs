@@ -24,9 +24,9 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
     private bool closing;
     public event Action? Changed;
     public string? RecoveryWarning => store.LoadError;
-    public IReadOnlyList<DownloadTaskRecord> Tasks { get { lock (sync) return DownloadTaskIdentity.Copy(database.Tasks); } }
-    public IReadOnlyList<DownloadOwnerRecord> Owners { get { lock (sync) return DownloadTaskIdentity.Copy(database.Owners); } }
-    public DownloadTaskDatabase GetSnapshot() { lock (sync) return DownloadTaskIdentity.Copy(database); }
+    public IReadOnlyList<DownloadTaskRecord> Tasks { get { lock (sync) return database.Tasks.ConvertAll(task => task.Snapshot()); } }
+    public IReadOnlyList<DownloadOwnerRecord> Owners { get { lock (sync) return database.Owners.ConvertAll(owner => owner.Snapshot()); } }
+    public DownloadTaskDatabase GetSnapshot() { lock (sync) return database.Snapshot(); }
     public bool HasRunningTasks { get { lock (sync) return executions.Count > 0 || ownerExecutions.Count > 0; } }
 
     public DownloadTaskService(Downloads downloads, string stateDirectory, int maxConcurrent = 2, int maxDependencyConcurrent = 4,
@@ -47,6 +47,13 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         foreach (var task in database.Tasks.Where(t => !DownloadTaskIdentity.Terminal(t.Status)))
         {
             var interrupted = task.Status is DownloadTaskStatus.Queued or DownloadTaskStatus.Running or DownloadTaskStatus.Pausing;
+            if (!task.CancellationRequested && !interrupted && task.Speed is null && task.Connections is null && task.RetryAt is null)
+                continue;
+            // Progress ticks need no database write. On crash, recover a conservative byte count from
+            // the engine's own checkpoint, never from the length of a potentially sparse aria2 file.
+            if (task.Status is DownloadTaskStatus.Running or DownloadTaskStatus.Pausing
+                && IsLocalDestination(task.Destination))
+                task.Received = DownloadCheckpoint.RetainedBytes(task.Destination, task.Size, task.Sha256);
             if (task.CancellationRequested || interrupted)
             {
                 task.Status = task.CancellationRequested ? DownloadTaskStatus.Canceled : DownloadTaskStatus.Paused;
@@ -60,6 +67,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         foreach (var owner in database.Owners.Where(o => !DownloadTaskIdentity.Terminal(o.Status)))
         {
             var interrupted = owner.Status is DownloadTaskStatus.Queued or DownloadTaskStatus.Running or DownloadTaskStatus.Pausing;
+            if (!owner.CancellationRequested && !interrupted) continue;
             if (owner.CancellationRequested || interrupted)
             {
                 owner.Status = owner.CancellationRequested ? DownloadTaskStatus.Canceled : DownloadTaskStatus.Paused;
@@ -99,6 +107,15 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         }
         if (recovered) Save();
         downloads.Dispatcher = this;
+    }
+
+    private static bool IsLocalDestination(string destination)
+    {
+        if (!OperatingSystem.IsWindows()) return true;
+        var root = Path.GetPathRoot(destination);
+        if (root is not { Length: 3 } || !char.IsAsciiLetter(root[0])) return false;
+        try { return new DriveInfo(root).DriveType == DriveType.Fixed; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
     }
 
     public DownloadOwnerRecord RegisterOwner(string kind, string title, LauncherConfig configuration,
@@ -145,7 +162,7 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
             }
             if (previousReview is not null && ownerExecutions.ContainsKey(previousReview.Id))
                 throw new InvalidOperationException("请先暂停正在执行的环境安装，再确认新的方案。");
-            var before = previousReview is null ? null : DownloadTaskIdentity.Copy(database);
+            var before = previousReview is null ? null : database.Snapshot();
             try
             {
                 database.Owners.Add(record);
@@ -452,18 +469,18 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         lock (sync)
         {
             if (!executions.TryGetValue(execution.Id, out var active) || !ReferenceEquals(active, execution)
-                || execution.Cancellation.IsCancellationRequested || TaskRecord(execution.Id).AttemptId != execution.AttemptId) return;
+                || execution.Cancellation.IsCancellationRequested) return;
             var record = TaskRecord(execution.Id);
-            if (record.Status != DownloadTaskStatus.Running) return;
+            if (record.AttemptId != execution.AttemptId || record.Status != DownloadTaskStatus.Running) return;
             record.Received = Math.Clamp(value.Received, 0, record.Size); record.Phase = SafeError(value.Phase ?? value.Stage);
-            if (value.Source is not null && SafeError(value.Source) != record.Source) record.SourceRetryCount = 0;
+            var source = value.Source is null ? null : SafeError(value.Source);
+            if (source is not null && source != record.Source) record.SourceRetryCount = 0;
             if (value.Attempt is { } attempt) record.SourceRetryCount = Math.Max(0, attempt);
-            record.Engine = value.Engine; record.Source = value.Source is null ? null : SafeError(value.Source); record.RetryAt = value.RetryAt;
+            record.Engine = value.Engine; record.Source = source; record.RetryAt = value.RetryAt;
             record.Speed = execution.Speed.Sample(value.Phase, value.Speed, execution.Clock.Elapsed);
             value = value with { Speed = record.Speed };
             record.Connections = value.Connections; record.FailureCode = value.FailureCode;
             record.UpdatedAt = DateTimeOffset.UtcNow;
-            if (record.UpdatedAt - execution.LastSaved >= TimeSpan.FromSeconds(1)) { Save(); execution.LastSaved = record.UpdatedAt; }
             subscribers = execution.Subscribers.Values.Where(s => s.Progress is not null).Select(s => s.Progress!).ToArray();
         }
         var update = value with { TaskId = execution.Id };
@@ -645,9 +662,16 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
 
     public void SetOwnerPhase(string id, string phase, string detail)
     {
+        var nextPhase = SafeError(phase);
+        var nextDetail = SafeError(detail);
         lock (sync)
         {
-            var owner = Owner(id); owner.Phase = SafeError(phase); owner.Detail = SafeError(detail); Save();
+            var owner = Owner(id);
+            if (owner.Phase == nextPhase && owner.Detail == nextDetail) return;
+            var previous = (owner.Phase, owner.Detail);
+            owner.Phase = nextPhase; owner.Detail = nextDetail;
+            try { Save(); }
+            catch { (owner.Phase, owner.Detail) = previous; throw; }
         }
         Notify();
     }
@@ -843,7 +867,6 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Dictionary<string, Subscriber> Subscribers { get; } = new(StringComparer.Ordinal);
         public Task Work { get; set; } = Task.CompletedTask;
-        public DateTimeOffset LastSaved;
         public bool Started;
         public bool CancelRequested;
     }

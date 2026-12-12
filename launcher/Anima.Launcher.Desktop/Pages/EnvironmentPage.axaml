@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="utf-8"?>
+<local:LauncherPage x:Class="Anima.Launcher.Pages.EnvironmentPage"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Anima.Launcher.Pages"
+    xmlns:launch="using:Anima.Launcher">
+    <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="16" Margin="4,4,4,16" HorizontalAlignment="Stretch">
+            <StackPanel Spacing="5" Margin="8,0,8,4">
+                <TextBlock Text="ENVIRONMENT" Classes="StudioKickerStyle" />
+                <TextBlock Text="管理你的创作环境。" Classes="StudioHeadingStyle" />
+                <TextBlock Text="检查 ComfyUI、插件和自定义节点的更新，修复依赖并调整下载来源。新建或导入其他环境请打开安装向导。" Classes="StudioBodyStyle" />
+                <Button x:Name="OpenSetupButton" Content="新建 / 导入环境向导" Click="OpenSetup_Click" Margin="0,8,0,0" />
+            </StackPanel>
+            <Border x:Name="AccessPanel" Classes="StudioPanelStyle" IsVisible="{Binding IsReadOnly}" AutomationProperties.AutomationId="ExternalAccess">
+                <StackPanel Spacing="9">
+                    <TextBlock Text="已有 ComfyUI 的启动授权" FontWeight="SemiBold" FontSize="17" />
+                    <TextBlock Text="{Binding Summary}" Classes="StudioBodyStyle" AutomationProperties.AutomationId="LaunchPermissionStatus" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanLaunch}">
+                        <Button Content="仅启动 ComfyUI" Command="{Binding StartCommand}" AutomationProperties.AutomationId="StartExternalComfy" />
+                        <Button Content="撤销启动授权" Command="{Binding RevokeCommand}" AutomationProperties.AutomationId="RevokeLaunchPermission" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <Border x:Name="InstallationProgressPanel" IsVisible="False" Classes="StudioPanelStyle">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="环境安装任务" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                    <SelectableTextBlock x:Name="InstallationStatusText" Classes="StudioBodyStyle" AutomationProperties.AutomationId="EnvironmentInstallationStatus" />
+                    <ProgressBar x:Name="InstallationProgressBar" Minimum="0" Maximum="100" Height="5" AutomationProperties.AutomationId="EnvironmentInstallationProgress" />
+                    <TextBlock x:Name="InstallationTransferText" Classes="StudioBodyStyle" FontSize="12" />
+                    <ScrollViewer MaxHeight="110" HorizontalScrollBarVisibility="Disabled">
+                        <SelectableTextBlock x:Name="InstallationErrorText" Classes="StudioBodyStyle" />
+                    </ScrollViewer>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="PauseInstallationButton" Content="暂停安装" Click="PauseInstallation_Click" AutomationProperties.AutomationId="EnvironmentPauseInstallation" />
+                        <Button x:Name="ResumeInstallationButton" Content="继续安装" Click="ResumeInstallation_Click" AutomationProperties.AutomationId="EnvironmentResumeInstallation" />
+                        <Button x:Name="NewSourceInstallationButton" Content="使用已保存的新来源继续" Click="NewSourceInstallation_Click" IsVisible="False" />
+                        <HyperlinkButton Content="查看下载详情" Click="InstallationDetails_Click" AutomationProperties.AutomationId="EnvironmentDownloadDetails" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <Border x:Name="DependencyProgressPanel" IsVisible="False" Classes="StudioPanelStyle">
+                <StackPanel Spacing="10">
+                    <TextBlock x:Name="DependencyHeading" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource StudioTextBrush}" AutomationProperties.AutomationId="EnvironmentDependencyHeading" />
+                    <ProgressBar x:Name="DependencyProgressBar" Minimum="0" Maximum="100" Height="5" AutomationProperties.AutomationId="EnvironmentDependencyProgress" />
+                    <SelectableTextBlock x:Name="DependencyDetails" Classes="StudioBodyStyle" AutomationProperties.AutomationId="EnvironmentDependencyDetails" />
+                    <SelectableTextBlock x:Name="DependencyQuietNotice" Classes="StudioBodyStyle" AutomationProperties.AutomationId="EnvironmentDependencyQuietNotice" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="PauseDependencyButton" Content="暂停" Click="PauseDependency_Click" AutomationProperties.AutomationId="EnvironmentPauseDependency" />
+                        <Button x:Name="ResumeDependencyButton" Content="继续" Click="ResumeDependency_Click" AutomationProperties.AutomationId="EnvironmentResumeDependency" />
+                        <HyperlinkButton Content="查看日志" Click="DependencyLogs_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <launch:Card Header="这台电脑" IconGlyph="&#xE950;" Description="系统、显卡和磁盘">
+                <launch:Card.ActionContent>
+                    <TextBlock x:Name="SystemInfo" Text="正在检测系统…" Classes="StudioBodyStyle" MaxWidth="550" />
+                </launch:Card.ActionContent>
+            </launch:Card>
+            <Border Classes="StudioPanelStyle">
+                <ContentControl x:Name="ComfyMaintenancePanel" HorizontalContentAlignment="Stretch" Focusable="False">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="ComfyUI 稳定版更新" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                    <SelectableTextBlock x:Name="CurrentEnvironmentText" Classes="StudioBodyStyle" FontSize="12" />
+                    <Border Background="{DynamicResource StudioMutedBrush}" CornerRadius="12" Padding="14">
+                        <StackPanel Spacing="6">
+                            <SelectableTextBlock x:Name="ComfyCurrentVersionText" Classes="StudioBodyStyle" AutomationProperties.AutomationId="ComfyCurrentVersion" />
+                            <SelectableTextBlock x:Name="ComfyTargetVersionText" Classes="StudioBodyStyle" AutomationProperties.AutomationId="ComfyTargetVersion" />
+                            <HyperlinkButton x:Name="ComfyReleaseNotesButton" Content="查看官方发布说明" Click="ComfyReleaseNotes_Click" HorizontalAlignment="Left" AutomationProperties.AutomationId="ComfyReleaseNotes" />
+                        </StackPanel>
+                    </Border>
+                    <SelectableTextBlock x:Name="ComfyVersionStatus" Classes="StudioBodyStyle" AutomationProperties.AutomationId="ComfyUpdateStatus" />
+                    <TextBlock Text="仅保存原版本、必要配置和依赖清单，不复制完整 Python 或 Git。恢复源码后如需修复依赖，会提供明确入口。" Classes="StudioBodyStyle" FontSize="12" />
+                    <Grid ColumnSpacing="8" RowSpacing="8" HorizontalAlignment="Left">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <Button x:Name="CheckComfyButton" Content="检查更新" Click="CheckComfy_Click" AutomationProperties.AutomationId="CheckComfyUpdate" />
+                        <Button Grid.Column="1" x:Name="UpdateComfyButton" Content="更新 ComfyUI" Click="UpdateComfy_Click" AutomationProperties.AutomationId="ApplyComfyUpdate" />
+                        <Button Grid.Row="1" x:Name="RollbackComfyButton" Content="恢复上次版本" Click="RollbackComfy_Click" AutomationProperties.AutomationId="RestoreComfyUpdate" />
+                        <Button Grid.Row="1" Grid.Column="1" x:Name="RepairUpdateDependenciesButton" Content="修复更新依赖" Click="RepairUpdateDependencies_Click" AutomationProperties.AutomationId="RepairComfyUpdateDependencies" />
+                    </Grid>
+                    <Button x:Name="StartUpdatedWorkbenchButton" Content="启动工作台" Click="StartUpdatedWorkbench_Click" IsVisible="False" HorizontalAlignment="Left" AutomationProperties.AutomationId="StartUpdatedWorkbench" />
+                    <HyperlinkButton Content="查看更新日志" Click="DependencyLogs_Click" HorizontalAlignment="Left" />
+                    <SelectableTextBlock x:Name="OptionalDependencyStatusText" Classes="StudioBodyStyle" FontSize="12" />
+                    <HyperlinkButton x:Name="AdvancedComfyMaintenanceButton" Content="Manager 与可选组件维护" Click="RepairComfy_Click" HorizontalAlignment="Left" />
+                </StackPanel>
+                </ContentControl>
+            </Border>
+            <Border Classes="StudioPanelStyle">
+                <ContentControl x:Name="NodeMaintenancePanel" HorizontalContentAlignment="Stretch" Focusable="False">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="插件与自定义节点" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                        <TextBlock Text="检查已启用 Git 节点的最新版本，固定目标后再更新。更新前备份节点、Python 和配置；有本地修改的节点会保留并说明原因。" Classes="StudioBodyStyle" />
+                        <TextBlock Text="Manager 依赖遵循当前 ComfyUI 的兼容版本要求，可使用上方的依赖修复操作。" Classes="StudioBodyStyle" FontSize="12" />
+                        <SelectableTextBlock x:Name="NodeVersionStatus" Classes="StudioBodyStyle" />
+                        <Grid ColumnSpacing="8" RowSpacing="8" HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <Button Content="检查节点更新" Click="CheckNodes_Click" />
+                            <Button Grid.Column="1" x:Name="UpdateNodesButton" Content="备份并更新节点" Click="UpdateNodes_Click" />
+                            <Button Grid.Row="1" x:Name="RollbackNodesButton" Content="回退上次节点更新" Click="RollbackNodes_Click" />
+                        </Grid>
+                        <ItemsControl x:Name="NodeUpdateList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:CompileBindings="False">
+                                    <Border Background="{DynamicResource StudioMutedBrush}" CornerRadius="12" Padding="12" Margin="0,4,0,0">
+                                        <StackPanel Spacing="4">
+                                            <Grid ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource StudioTextBrush}" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Status}" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                                            </Grid>
+                                            <SelectableTextBlock Text="{Binding Version}" Classes="StudioBodyStyle" FontSize="12" />
+                                            <SelectableTextBlock Text="{Binding Detail}" Classes="StudioBodyStyle" FontSize="12" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ContentControl>
+            </Border>
+            <ContentControl x:Name="ConfigurationPanel" HorizontalContentAlignment="Stretch" Focusable="False">
+            <StackPanel Spacing="14">
+                <Border Classes="StudioPanelStyle">
+                    <StackPanel Spacing="16">
+                        <TextBlock Text="下载设置" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                        <Grid ColumnSpacing="18">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="7">
+                                <TextBlock Text="下载来源" Foreground="{DynamicResource StudioSecondaryBrush}" FontSize="12" />
+                                <ComboBox x:Name="SourceBox" HorizontalAlignment="Stretch" SelectionChanged="Source_Changed" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="7">
+                                <TextBlock Text="基础模型" Foreground="{DynamicResource StudioSecondaryBrush}" FontSize="12" />
+                                <Border Background="{DynamicResource StudioMutedBrush}" CornerRadius="12" Padding="13,9">
+                                    <TextBlock x:Name="ProfileText" Text="Anima · 底模 / 文本编码器 / VAE" FontSize="13" TextWrapping="Wrap" Foreground="{DynamicResource StudioTextBrush}" />
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Text="已存在的模型会复用，其他模型可在「模型资源」按需添加。" Classes="StudioBodyStyle" FontSize="11" />
+                        <TextBlock Text="网络连接" Classes="BodyStrongTextBlockStyle" />
+                        <ComboBox x:Name="NetworkModeBox" HorizontalAlignment="Stretch" SelectedIndex="0">
+                            <ComboBoxItem Content="系统代理" Tag="system" />
+                            <ComboBoxItem Content="直接连接" Tag="direct" />
+                            <ComboBoxItem Content="自定义 HTTP 代理" Tag="custom" />
+                        </ComboBox>
+                        <TextBlock Text="自定义代理地址" Classes="BodyStrongTextBlockStyle" />
+                        <TextBox x:Name="ProxyBox" PlaceholderText="http://127.0.0.1:7890" />
+                        <TextBlock Text="设置应用于下载、Git、uv 与 pip。系统 PAC 无法统一应用时会提示选择直连或明确的 HTTP 代理。暂停任务保留原设置。" Classes="StudioBodyStyle" FontSize="11" />
+                        <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Header="高级下载设置">
+                            <StackPanel Spacing="12" Margin="0,6,0,0">
+                                <TextBlock Text="Git HTTPS 镜像模板" Classes="BodyStrongTextBlockStyle" />
+                                <TextBox x:Name="GitMirrorBox" PlaceholderText="HTTPS 前缀或包含 {url} 的模板" TextChanged="Input_Changed" />
+                                <TextBlock Text="Hugging Face 镜像" Classes="BodyStrongTextBlockStyle" />
+                                <TextBox x:Name="HfMirrorBox" TextChanged="Input_Changed" />
+                                <TextBlock Text="Python 包索引" Classes="BodyStrongTextBlockStyle" />
+                                <TextBox x:Name="PipBox" TextChanged="Input_Changed" />
+                                <TextBlock Text="自定义 ComfyUI 仓库（须包含选定的官方稳定提交）" Classes="BodyStrongTextBlockStyle" />
+                                <TextBox x:Name="CustomRepoBox" TextChanged="Input_Changed" />
+                                <TextBlock Text="下载设置仅应用于本项目，不修改系统 Git / pip 配置。" Classes="StudioBodyStyle" FontSize="11" />
+                            </StackPanel>
+                        </Expander>
+                        <Button Content="保存下载设置" Click="SaveSources_Click" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+            </ContentControl>
+        </StackPanel>
+    </ScrollViewer>
+</local:LauncherPage>

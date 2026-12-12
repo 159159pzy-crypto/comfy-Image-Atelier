@@ -157,7 +157,9 @@ var testArtifacts = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_TEST_ROOT
 var work = Path.Combine(string.IsNullOrWhiteSpace(testArtifacts) ? Path.Combine(root, "output", "launcher-tests") : Path.GetFullPath(testArtifacts), Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(work);
 var count = 0;
-count += PromptEditorTests.Run(work);
+var fixtureGroup = args is ["--fixture-group", var selectedGroup] ? selectedGroup : null;
+if (fixtureGroup is not null) args = [];
+if (fixtureGroup is null or "core") count += PromptEditorTests.Run(work);
 if (args.Contains("--prompt-editor-only"))
 {
     Console.WriteLine($"{count} prompt editor checks passed."); return;
@@ -209,7 +211,7 @@ if (args.Contains("--download-progress-recovery-only"))
     count += await DownloadProgressRecoveryTests.Run(work);
     Console.WriteLine($"{count} download progress recovery checks passed; artifacts: {work}"); return;
 }
-count += ProductBrandingTests.Run(work);
+if (fixtureGroup is null or "core") count += ProductBrandingTests.Run(work);
 if (args.Contains("--branding-only"))
 {
     Console.WriteLine($"{count} product branding compatibility checks passed."); return;
@@ -454,17 +456,27 @@ if (args.Contains("--assistant-only"))
 }
 var suiteOptions = new HashSet<string>(StringComparer.Ordinal)
     { "--core-only", "--after-artifacts", "--resume-node-updates", "--tagger-only", "--recovery-only", "--live", "--owned", "--generate" };
-if (args.Any(argument => !suiteOptions.Contains(argument)))
-    throw new ArgumentException("Unknown test option. Select a documented test entry point; the default suite was not started: " + string.Join(" ", args));
-if (!args.Contains("--core-only"))
+for (var i = 0; i < args.Length; i++)
 {
-if (!args.Contains("--after-artifacts"))
-{
-if (!args.Contains("--resume-node-updates"))
+    if (!suiteOptions.Contains(args[i]))
+        throw new ArgumentException("Unknown test option. Select a documented test entry point; the default suite was not started: " + string.Join(" ", args));
+    if (args[i] == "--live" && (++i >= args.Length || args[i].StartsWith("--", StringComparison.Ordinal)))
+        throw new ArgumentException("Supply the ComfyUI root after --live.");
+}
+
+// The CLI and xUnit use the same checks. xUnit selects a group in a separate process because the
+// service, update, PAC and crash fixtures relaunch the entry assembly as a real Windows apphost.
+bool Includes(string name) => fixtureGroup is null || fixtureGroup == name;
+var beforeArtifacts = !args.Contains("--core-only") && !args.Contains("--after-artifacts");
+var beforeNodes = beforeArtifacts && !args.Contains("--resume-node-updates");
+if (beforeNodes && Includes("runtime"))
 {
     count += await DownloadSourceTests.Run(work, models);
     count += await ComfyLaunchArgumentsTests.Run(work, manifest);
     count += await RuntimeDependencyTests.Run(work);
+}
+if (beforeNodes && Includes("dependencies"))
+{
     count += await DependencyPackageSourceTests.Run(work);
     count += await InstallationSourcePreferenceTests.Run(work);
     count += await GitFetchTransferTests.Run(work);
@@ -472,60 +484,85 @@ if (!args.Contains("--resume-node-updates"))
     count += await DependencyTransferTests.Run(work);
     count += await DependencyInstallationTests.Run(work);
     count += await WorkbenchMetadataRegressionTests.Run(work, root);
+}
+if (beforeNodes && Includes("versions"))
+{
     count += await ComfyReleaseUpdateTests.Run(work, manifest);
     count += ComfyUpdatePresentationTests.Run();
     count += await ComfyUpdateProbeTests.Run(work);
     count += await NodeReleaseTests.Run(work, manifest);
 }
-else Console.WriteLine("Resuming after the previously verified download, launch argument, runtime dependency, ComfyUI update and node release groups.");
-count += await NodeUpdateTests.Run(work, manifest);
-count += await ModelPackageTests.Run(work, manifest, taggerModels);
-if (args.Contains("--tagger-only"))
+if (beforeArtifacts && Includes("nodes"))
 {
-    Console.WriteLine($"{count} tagger package checks passed; artifacts: {work}");
-    return;
+    if (!beforeNodes) Console.WriteLine("Resuming after the previously verified download, launch argument, runtime dependency, ComfyUI update and node release groups.");
+    count += await NodeUpdateTests.Run(work, manifest);
+    count += await ModelPackageTests.Run(work, manifest, taggerModels);
+    if (args.Contains("--tagger-only"))
+    {
+        Console.WriteLine($"{count} tagger package checks passed; artifacts: {work}");
+        return;
+    }
 }
-count += await ExternalConnectionTests.Run(root, work, manifest);
-count += await OnboardingTests.Run(work, manifest);
-count += await AkiPythonTests.Run(work, manifest);
-count += await ImportedPipHealthTests.Run(work, root);
-count += await FeaturePreparationTests.Run(work, manifest, models,
-    JsonFile.Read<ModelProfilesManifest>(Path.Combine(manifestDir, "model-profiles.json")));
-count += await SetupCompletionTests.Run(work);
-count += await ResourcePolicyTests.Run(work, manifest);
-count += await InstallationReadinessTests.Run(work, manifest);
-count += RuntimeCapabilityTests.Run(work, manifest);
-count += await SetupModelSelectionTests.Run(work, manifest, models,
-    JsonFile.Read<ModelProfilesManifest>(Path.Combine(manifestDir, "model-profiles.json")));
-count += await SetupImportTests.Run(work, root, manifest, models,
-    JsonFile.Read<ModelProfilesManifest>(Path.Combine(manifestDir, "model-profiles.json")));
-count += await ModelBatchProgressTests.Run();
-count += await DownloadEngineTests.Run(work);
-count += await DownloadRepresentationTests.Run(work);
-count += await DownloadProgressRecoveryTests.Run(work);
-count += await CommandProcessLifetimeTests.Run(work);
-count += await TaskStoreTests.Run(work);
-count += await ResourceOwnerTests.Run(work);
-count += ModelDownloadProjectionTests.Run(work);
-count += DownloadContextPresentationTests.Run(work);
-count += await TaskServiceTests.Run(work);
-count += await ArtifactNetworkTests.Run(work);
-count += await PacStartupTests.RunAsync(work, root);
-count += await EnvironmentOperationLeaseTests.Run(work);
-count += DownloadOwnerRecoveryTests.Run(work);
+if (beforeArtifacts && Includes("onboarding"))
+{
+    count += await ExternalConnectionTests.Run(root, work, manifest);
+    count += await OnboardingTests.Run(work, manifest);
+    count += await AkiPythonTests.Run(work, manifest);
+    count += await ImportedPipHealthTests.Run(work, root);
+    count += await FeaturePreparationTests.Run(work, manifest, models,
+        JsonFile.Read<ModelProfilesManifest>(Path.Combine(manifestDir, "model-profiles.json")));
+    count += await SetupCompletionTests.Run(work);
+    count += await ResourcePolicyTests.Run(work, manifest);
+    count += await InstallationReadinessTests.Run(work, manifest);
+    count += RuntimeCapabilityTests.Run(work, manifest);
+    count += await SetupModelSelectionTests.Run(work, manifest, models,
+        JsonFile.Read<ModelProfilesManifest>(Path.Combine(manifestDir, "model-profiles.json")));
+    count += await SetupImportTests.Run(work, root, manifest, models,
+        JsonFile.Read<ModelProfilesManifest>(Path.Combine(manifestDir, "model-profiles.json")));
+    count += await ModelBatchProgressTests.Run();
 }
-await ModelLibraryTests.RunAsync(models, work, Check);
-count += await ServiceStartupTests.Run(work);
-count += await ServiceLogConsumerTests.Run(work);
-count += await ReleaseRecoveryTests.Run(work, manifest);
-count += await LauncherUpdateTests.Run(work);
-count += await LauncherUpdateProcessTests.Run(work, manifest);
-count += await PromptAssistantTests.Run(work);
-if (args.Contains("--recovery-only"))
+if (beforeArtifacts && Includes("downloads"))
+{
+    count += await DownloadEngineTests.Run(work);
+    count += await DownloadRepresentationTests.Run(work);
+    count += await DownloadProgressRecoveryTests.Run(work);
+    count += await CommandProcessLifetimeTests.Run(work);
+    count += await TaskStoreTests.Run(work);
+    count += await ResourceOwnerTests.Run(work);
+    count += ModelDownloadProjectionTests.Run(work);
+    count += DownloadContextPresentationTests.Run(work);
+    count += await TaskServiceTests.Run(work);
+}
+if (beforeArtifacts && Includes("network"))
+{
+    count += await ArtifactNetworkTests.Run(work);
+    count += await PacStartupTests.RunAsync(work, root);
+    count += await EnvironmentOperationLeaseTests.Run(work);
+    count += DownloadOwnerRecoveryTests.Run(work);
+}
+if (!args.Contains("--core-only") && Includes("services"))
+{
+    await ModelLibraryTests.RunAsync(models, work, Check);
+    count += await ServiceStartupTests.Run(work);
+    count += await ServiceLogConsumerTests.Run(work);
+    count += await ReleaseRecoveryTests.Run(work, manifest);
+}
+if (!args.Contains("--core-only") && Includes("updates"))
+{
+    count += await LauncherUpdateTests.Run(work);
+    count += await LauncherUpdateProcessTests.Run(work, manifest);
+    count += await PromptAssistantTests.Run(work);
+}
+if (!args.Contains("--core-only") && args.Contains("--recovery-only"))
 {
     Console.WriteLine($"{count} recovery checks passed; artifacts: {work}");
     return;
 }
+if (fixtureGroup is not null && !Includes("core"))
+{
+    if (count < 1) throw new ArgumentException("Unknown or empty fixture group: " + fixtureGroup);
+    Console.WriteLine($"{count} checks passed; artifacts: {work}");
+    return;
 }
 Safety.Validate(manifest, models); Check(true, "shipped manifests validate");
 var requiredV2Classes = new[] { "PromptSelector", "QuickGroupManager", "ResolutionPreset", "PromptExpand", "KreaSeedVarianceEnhancer", "ModelPassThrough", "VRAM_Debug", "Lora Loader (LoraManager)", "Any Switch (rgthree)", "ComfyMathExpression" };

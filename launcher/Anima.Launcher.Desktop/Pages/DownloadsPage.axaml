@@ -1,0 +1,88 @@
+<local:LauncherPage
+    x:Class="Anima.Launcher.Pages.DownloadsPage"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:launch="using:Anima.Launcher"
+    xmlns:local="using:Anima.Launcher.Pages">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  HorizontalContentAlignment="Stretch">
+    <Grid RowSpacing="12" Margin="4,0,4,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel Spacing="7" Margin="8,0">
+            <HyperlinkButton x:Name="ReturnButton" Content="返回" Click="Return_Click" HorizontalAlignment="Left" Padding="0,4" AutomationProperties.AutomationId="DownloadsReturn" />
+            <TextBlock Text="下载任务" Classes="StudioHeadingStyle" />
+            <TextBlock Text="重启后可继续下载。暂停或取消会保留已下载的文件，可在任务详情中单独删除。" Classes="StudioBodyStyle" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button IsVisible="{Binding HasHistory}" Content="一键继续" Click="ContinueAll_Click" />
+                <Button IsVisible="{Binding HasHistory}" Content="全部暂停" Click="PauseAll_Click" />
+                <Button Content="网络设置" Click="Network_Click" />
+            </StackPanel>
+        </StackPanel>
+        <Border x:Name="EmptyDownloads" Grid.Row="1" Classes="StudioPanelStyle" IsVisible="{Binding !HasHistory}">
+            <StackPanel Spacing="7">
+                <TextBlock Text="还没有下载任务" FontSize="17" FontWeight="SemiBold" />
+                <TextBlock Text="从安装向导或「模型资源」开始下载后，可在这里查看进度、暂停或重试。" Classes="StudioBodyStyle" />
+            </StackPanel>
+        </Border>
+        <Border Grid.Row="1" Classes="StudioPanelStyle" IsVisible="{Binding HasHistory}">
+            <Grid ColumnSpacing="8">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <StackPanel Spacing="6">
+                    <TextBlock Text="批次" Classes="BodyStrongTextBlockStyle" />
+                    <ComboBox x:Name="OwnerBox" DisplayMemberBinding="{ReflectionBinding Title}" HorizontalAlignment="Stretch" SelectionChanged="Owner_Changed" AutomationProperties.Name="批次" />
+                </StackPanel>
+                <Button x:Name="ContinueOwnerButton" Grid.Column="1" Content="继续此批次" Click="ContinueOwner_Click" VerticalAlignment="Bottom" />
+                <ScrollViewer Grid.Row="1" Grid.ColumnSpan="2" MaxHeight="62" Margin="0,6,0,0">
+                    <SelectableTextBlock x:Name="OwnerStatusText" TextWrapping="Wrap" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                </ScrollViewer>
+            </Grid>
+        </Border>
+        <Border Grid.Row="2" Classes="StudioPanelStyle" IsVisible="{Binding HasFiles}">
+            <StackPanel Spacing="10">
+                <TextBlock Text="{Binding Summary}" FontWeight="SemiBold"/>
+                <ListBox x:Name="TaskList" ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected, Mode=TwoWay}" MinHeight="180" MaxHeight="480" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                          SelectionMode="Single" SelectionChanged="Task_Changed" AutomationProperties.Name="下载文件列表">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:CompileBindings="False">
+                            <Grid Margin="8,10" RowSpacing="5" HorizontalAlignment="Stretch">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource StudioTextBrush}" />
+                                <TextBlock Grid.Row="1" Text="{Binding Summary}" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                                <ProgressBar Grid.Row="2" launch:ProgressMotion.Status="{Binding Record.Status}"
+                                             Value="{Binding Percent}" Minimum="0" Maximum="100" Height="4" />
+                                <TextBlock Grid.Row="3" Text="{Binding Detail}" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </StackPanel>
+        </Border>
+        <StackPanel Grid.Row="3" Spacing="8">
+            <ScrollViewer MaxHeight="60" IsVisible="{Binding HasHistory}" VerticalScrollBarVisibility="Auto">
+                <SelectableTextBlock x:Name="SelectionText" Text="选择文件可查看状态与恢复操作。" Classes="StudioBodyStyle" />
+            </ScrollViewer>
+            <Grid x:Name="FileActions" ColumnSpacing="6" RowSpacing="6">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                <Button Content="暂停" Click="Pause_Click" HorizontalAlignment="Stretch" />
+                <Button Grid.Column="1" Content="原设置继续 / 重试" Click="Continue_Click" HorizontalAlignment="Stretch" />
+                <Button Grid.Column="2" Content="使用新来源继续" Click="NewSource_Click" HorizontalAlignment="Stretch" />
+                <Button Grid.Row="1" Content="取消（保留文件）" Click="Cancel_Click" HorizontalAlignment="Stretch" />
+                <Button Grid.Row="1" Grid.Column="1" Content="删除未完成文件…" Click="Delete_Click" HorizontalAlignment="Stretch" />
+                <Button Grid.Row="1" Grid.Column="2" Content="更多恢复操作" HorizontalAlignment="Stretch">
+                    <Button.Flyout>
+                        <MenuFlyout>
+                            <MenuItem Header="打开所在目录" Click="Open_Click" />
+                            <MenuItem Header="兼容模式重新下载…" Click="Compatibility_Click" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </Grid>
+            <SelectableTextBlock x:Name="Notice" TextWrapping="Wrap" Foreground="{DynamicResource StudioSecondaryBrush}" />
+        </StackPanel>
+    </Grid>
+    </ScrollViewer>
+</local:LauncherPage>

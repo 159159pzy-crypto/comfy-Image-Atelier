@@ -60,7 +60,13 @@ public sealed class LauncherConfig
     public bool LaunchArgumentsConfigured { get; set; }
     public string ComfyUrl => $"http://127.0.0.1:{ComfyPort}";
     public string WebUrl => $"http://127.0.0.1:{WebPort}";
-    public LauncherConfig Clone() => JsonSerializer.Deserialize<LauncherConfig>(JsonSerializer.Serialize(this, JsonFile.Options), JsonFile.Options)!;
+    public LauncherConfig Clone()
+    {
+        var copy = (LauncherConfig)MemberwiseClone();
+        // Preserve malformed legacy nulls for Validate() and copy the only mutable collection.
+        copy.ComfyArguments = ComfyArguments is null ? null! : [.. ComfyArguments];
+        return copy;
+    }
     public void Validate(bool validateArguments = true)
     {
         if (SchemaVersion != 1) throw new InvalidDataException("不支持此配置版本，请使用对应版本的启动器。");

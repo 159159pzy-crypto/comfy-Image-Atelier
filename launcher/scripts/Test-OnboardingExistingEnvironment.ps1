@@ -9,6 +9,7 @@ param(
     [switch]$VerifyExternalTree,
     [string]$RestartedStateDirectory,
     [switch]$ExitWithOwnedServices,
+    [switch]$LaunchOnly,
     [switch]$FromCompletion
 )
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,8 @@ if ($RestartedStateDirectory) {
         throw 'Installed launcher differs from the specified candidate.'
     }
 }
-if ($process -and $process.Path -ne $expected -and $process.Path -ne $activeCopy) { throw 'Unexpected candidate process.' }
+# A portable entry may exit immediately after passing control to the active copy.
+# Resolve that handoff first, then verify the path of the process that owns the UI.
 $null = [IO.Directory]::CreateDirectory($EvidenceDirectory)
 $trace = Join-Path $EvidenceDirectory 'wizard-actions.log'
 $desc = [Windows.Automation.TreeScope]::Descendants
@@ -40,6 +42,9 @@ do {
         if (!$process) { Start-Sleep -Milliseconds 250; continue }
         $LauncherProcessId = $process.Id
     }
+    $actual = $process.Path
+    if (!$actual -and $process.HasExited) { continue }
+    if (!$actual -or ($actual -ne $expected -and $actual -ne $activeCopy)) { throw 'Unexpected candidate process.' }
     $windowHandle = $process.MainWindowHandle
     if ($windowHandle -ne [IntPtr]::Zero) {
         $root = [Windows.Automation.AutomationElement]::FromHandle($windowHandle)
@@ -85,17 +90,24 @@ function SetField([string]$id,[string]$value) {
 }
 function GetTreeDigest {
     $base = (Get-Item -LiteralPath $ComfyRoot).FullName
-    $manifest = foreach ($entry in (Get-ChildItem -LiteralPath $base -Recurse -Force | Sort-Object FullName)) {
+    $hashes = [Collections.Generic.List[string]]::new()
+    $options = [System.IO.EnumerationOptions]::new()
+    $options.RecurseSubdirectories = $true
+    $options.AttributesToSkip = 0
+    $options.IgnoreInaccessible = $false
+    foreach ($entry in ([IO.DirectoryInfo]::new($base)).EnumerateFileSystemInfos('*',$options)) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Use an isolated copy without links: $entry" }
         $rel = $entry.FullName.Substring($base.Length)
-        if ($entry.PSIsContainer) { "D $rel" }
+        if ($entry.Attributes -band [IO.FileAttributes]::Directory) { $hashes.Add("D $rel") }
         else {
             $stream = [IO.File]::Open($entry.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read,
                 ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-            try { "F $rel $((Get-FileHash -Algorithm SHA256 -InputStream $stream).Hash)" }
+            try { $hashes.Add("F $rel " + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))) }
             finally { $stream.Dispose() }
         }
     }
-    return $manifest
+    $hashes.Sort([StringComparer]::Ordinal)
+    return $hashes
 }
 if ($ExitWithOwnedServices) {
     $more = WaitControl 'MoreActions' '更多操作' 30 '更多操作'
@@ -105,13 +117,21 @@ if ($ExitWithOwnedServices) {
     $filter = [Windows.Automation.AndCondition]::new($pidFilter,$name)
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     do {
-        $exitAction = [Windows.Automation.AutomationElement]::RootElement.FindFirst($desc,$filter)
+        $exitAction = $root.FindFirst($desc,$filter)
+        if (!$exitAction) { $exitAction = [Windows.Automation.AutomationElement]::RootElement.FindFirst($desc,$filter) }
         if ($exitAction) { break }
         Start-Sleep -Milliseconds 200
     } while ([DateTime]::UtcNow -lt $deadline)
     if (!$exitAction) { throw 'The candidate exit action did not appear.' }
     InvokeControl $exitAction
     if (!$process.WaitForExit(45000)) { throw 'Candidate did not finish exiting.' }
+    if ($LaunchOnly) {
+        if (Get-NetTCPConnection -State Listen -LocalPort $ComfyPort,$WorkbenchPort -ErrorAction SilentlyContinue) {
+            throw 'An owned service is still running.'
+        }
+        Record 'stopped both owned services and exited'
+        return
+    }
     $null = Invoke-RestMethod "http://127.0.0.1:$ComfyPort/system_stats" -TimeoutSec 5
     Record 'launcher exited via its menu and external ComfyUI remained online'
     return
@@ -125,7 +145,7 @@ if ($RestartedStateDirectory) {
     $web = "http://127.0.0.1:$WorkbenchPort"
     try { $health = Invoke-RestMethod "$web/api/launcher-health" -TimeoutSec 2 } catch { $health = $null }
     if (!$health) {
-        InvokeControl (WaitControl 'StartAllButton' '启动并打开工作台|打开创作工作台' 30 '启动并打开工作台')
+        InvokeControl (WaitControl 'StartAll' '启动并打开工作台|打开创作工作台' 30 '启动并打开工作台')
         $readyUntil = [DateTime]::UtcNow.AddMinutes(2)
         do {
             Start-Sleep -Milliseconds 500
@@ -154,6 +174,7 @@ if ($RestartedStateDirectory) {
 }
 if ($VerifyExternalTree) {
     if ($FromCompletion) { throw 'Tree verification requires starting before import.' }
+    Record 'started external tree inventory'
     $beforeImport = GetTreeDigest
 }
 if (!$FromCompletion) {
@@ -164,11 +185,22 @@ if (!$FromCompletion) {
     if ($repair.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'Off') {
         throw 'Acceptance requires read-only import.'
     }
-    $expander = WaitControl 'SetupPythonSettings' '手动指定 Python' 10 '手动指定 Python'
+    $connect = WaitControl 'SetupConnectOnly' '仅连接' 10
+    if (!$connect.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+        throw 'Expected connection only by default.'
+    }
+    $expander = WaitControl 'SetupPythonSettings' '.*' 10
     $expand = $expander.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     if ($expand.Current.ExpandCollapseState -ne 'Expanded') { $expand.Expand() }
     SetField 'SetupPython' $Python
+    if ($LaunchOnly) {
+        $launch = WaitControl 'SetupAllowLaunch' '仅允许启动' 10
+        $launch.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
     InvokeControl (WaitControl 'SetupPrimary' '检查并继续' 10)
+    if ($LaunchOnly) {
+        InvokeControl (WaitControl 'ConfirmLaunchOnly' '仅授权启动' 15 '仅授权启动')
+    }
     InvokeControl (WaitControl 'SetupPrimary' '连接|开始安装|准备工作台' 120)
 }
 $until = [DateTime]::UtcNow.AddMinutes(15)
@@ -183,9 +215,10 @@ do {
 } while ([DateTime]::UtcNow -lt $until)
 if (!$smoke -or !$smoke.Current.IsEnabled) { throw 'Manual generation action did not become available.' }
 if ($VerifyExternalTree) {
-    $changes = Compare-Object $beforeImport (GetTreeDigest)
+    Record 'checking external tree after import'
+    $changes = Compare-Object $beforeImport (GetTreeDigest) -CaseSensitive
     if ($changes) {
-        $changes | Out-File (Join-Path $EvidenceDirectory 'external-tree-diff.txt')
+        $changes | Out-File (Join-Path $EvidenceDirectory 'external-tree-diff.txt') -Width 4096
         throw 'External tree changed before generation; see external-tree-diff.txt.'
     }
     Record ("read-only import preserved paths and SHA-256 of all " + $beforeImport.Count + " entries")
@@ -219,5 +252,10 @@ if ($WorkbenchPort) {
         externalTreeEntriesChecked=if ($VerifyExternalTree) { $beforeImport.Count } else { 0 }
     } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $EvidenceDirectory 'first-image.json')
 }
-InvokeControl (WaitControl 'SetupPrimary' '打开工作台|启动工作台' 30)
+$next = WaitControl 'SetupPrimary' '打开工作台|启动工作台|检查基础模型' 45
+if ($next.Current.Name -eq '检查基础模型') {
+    InvokeControl $next
+    $next = WaitControl 'SetupPrimary' '打开工作台|启动工作台' 120
+}
+InvokeControl $next
 Record 'requested workbench opening'

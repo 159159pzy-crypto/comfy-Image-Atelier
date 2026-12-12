@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Anima.Launcher.Domain/Anima.Launcher.Domain.csproj" />
+  </ItemGroup>
+</Project>

@@ -117,7 +117,11 @@ public static class Inventory
         var result = await Commands.Run(python, new[] { "-B", script, root }.Concat(arguments ?? []).ToArray(), root, null, ct, timeout: TimeSpan.FromSeconds(30));
         return JsonSerializer.Deserialize<ProbeResult>(result, JsonFile.Options) ?? throw new InvalidDataException("模型路径探测失败。");
     }
-    public static async Task<List<ModelStatus>> Scan(ProbeResult probe, ModelManifest manifest, bool hashes, CancellationToken ct, bool reuseVerified = false)
+    public static Task<List<ModelStatus>> Scan(ProbeResult probe, ModelManifest manifest, bool hashes, CancellationToken ct, bool reuseVerified = false) =>
+        Scan(probe, manifest, hashes, ct, new ModelDirectoryIndex(manifest.Models), reuseVerified);
+
+    internal static async Task<List<ModelStatus>> Scan(ProbeResult probe, ModelManifest manifest, bool hashes,
+        CancellationToken ct, ModelDirectoryIndex directories, bool reuseVerified = false)
     {
         var results = new List<ModelStatus>();
         foreach (var item in manifest.Models)
@@ -155,21 +159,18 @@ public static class Inventory
                     var exact = Safety.Under(dir, name);
                     if (File.Exists(exact)) { found = exact; break; }
                     // Subfolders remain valid; identity is the full relative name returned to ComfyUI.
-                    if (Directory.Exists(dir))
-                    {
-                        var matches = Directory.EnumerateFiles(dir, Path.GetFileName(name), new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }).Take(2).ToArray();
-                        if (matches.Length == 1) { found = matches[0]; break; }
-                    }
+                    found = directories.UniqueFile(dir, Path.GetFileName(name), ct);
+                    if (found is not null) break;
                 }
                 if (found is not null) break;
             }
             var state = "缺失";
             if (found is not null)
             {
-                state = item.Size > 0 && new FileInfo(found).Length != item.Size ? "大小异常" : "已存在";
+                var file = new FileInfo(found);
+                state = item.Size > 0 && file.Length != item.Size ? "大小异常" : "已存在";
                 if (state == "已存在" && item.Sha256.Length == 64)
                 {
-                    var file = new FileInfo(found);
                     state = hashes ? await ModelFileVerification.CheckAsync(file, item.Size, item.Sha256, !reuseVerified, ct)
                         : ModelFileVerification.LastResult(file, item.Sha256) ?? state;
                 }

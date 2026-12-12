@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Anima.Launcher.ExternalAcceptance")]
+
 namespace Anima.Launcher.Core;
 
 public static class ExternalRepairBackup

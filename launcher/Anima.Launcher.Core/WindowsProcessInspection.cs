@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -15,7 +16,29 @@ internal static class WindowsProcessInspection
     private const uint ErrorInsufficientBuffer = 122;
     private const int MaximumTableBytes = 16 * 1024 * 1024;
     private const uint OwnerPidListeners = 3;
+    private const uint Synchronize = 0x00100000;
+    private const uint QueryLimitedInformation = 0x00001000;
+    private const uint WaitTimeout = 0x00000102;
+    private const uint StillActive = 259;
     internal sealed record Listener(IPAddress Address, int Port, int ProcessId);
+
+    // Occupancy does not require a unique or readable PID. An ambiguous listener still
+    // blocks a restart, while proving ownership for shutdown requires the stricter check below.
+    internal static Task<bool> HasLoopbackListenerAsync(int port, CancellationToken ct) => Task.Run(() =>
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            var listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+            ct.ThrowIfCancellationRequested();
+            return listeners.Any(item => item.Port == port && IsLocalBinding(item.Address));
+        }
+        catch (NetworkInformationException error)
+        {
+            throw new IOException($"无法确认本机端口 {port} 是否仍有服务监听，请稍后重试。", error);
+        }
+    }, ct);
 
     internal static Task<int> FindLoopbackListenerAsync(int port, CancellationToken ct = default) => Task.Run(() =>
     {
@@ -31,12 +54,19 @@ internal static class WindowsProcessInspection
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) { return 0; }
     }, ct);
 
-    internal static Task<int> FindParentProcessIdAsync(int processId, CancellationToken ct = default) => Task.Run(() =>
+    internal static Task<int> FindParentProcessIdAsync(int processId, CancellationToken ct = default,
+        long? startTimeUtcTicks = null) => Task.Run(() =>
     {
         ct.ThrowIfCancellationRequested();
         if (!OperatingSystem.IsWindows() || processId <= 0) return 0;
         try
         {
+            // Toolhelp may still list an exiting process. Hold one query-only handle across the
+            // snapshot, including the interval when an exit code exists before the handle signals.
+            using var child = OpenProcess(Synchronize | QueryLimitedInformation, false, (uint)processId);
+            if (child.IsInvalid || !IsActive(child)) return 0;
+            if (startTimeUtcTicks.HasValue && (!GetProcessTimes(child, out var created, out _, out _, out _)
+                || DateTime.FromFileTimeUtc(created).Ticks != startTimeUtcTicks.Value)) return 0;
             using var snapshot = CreateToolhelp32Snapshot(0x00000002, 0); // TH32CS_SNAPPROCESS
             if (snapshot.IsInvalid) return 0;
             var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>(), ExeFile = "" };
@@ -45,12 +75,16 @@ internal static class WindowsProcessInspection
             {
                 ct.ThrowIfCancellationRequested();
                 if (entry.ProcessId == processId)
-                    return entry.ParentProcessId is > 0 and <= int.MaxValue ? (int)entry.ParentProcessId : 0;
+                    return entry.Threads > 0 && entry.ParentProcessId is > 0 and <= int.MaxValue && IsActive(child)
+                        ? (int)entry.ParentProcessId : 0;
             } while (Process32NextW(snapshot, ref entry));
             return 0;
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) { return 0; }
     }, ct);
+
+    private static bool IsActive(SafeProcessHandle handle) => WaitForSingleObject(handle, 0) == WaitTimeout
+        && GetExitCodeProcess(handle, out var exitCode) && exitCode == StillActive;
 
     private static bool ReadListeners(AddressFamily family, ICollection<Listener> listeners, CancellationToken ct)
     {
@@ -94,15 +128,20 @@ internal static class WindowsProcessInspection
         return true;
     }
 
+    private static bool IsLocalBinding(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        return address.Equals(IPAddress.Loopback) || address.Equals(IPAddress.Any)
+            || address.Equals(IPAddress.IPv6Loopback) || address.Equals(IPAddress.IPv6Any);
+    }
+
     internal static int UniqueLoopbackOwner(IEnumerable<Listener> listeners, int port)
     {
         var owner = 0;
         foreach (var listener in listeners)
         {
             if (listener.Port != port || listener.ProcessId <= 0) continue;
-            var address = listener.Address.IsIPv4MappedToIPv6 ? listener.Address.MapToIPv4() : listener.Address;
-            if (!address.Equals(IPAddress.Loopback) && !address.Equals(IPAddress.Any)
-                && !address.Equals(IPAddress.IPv6Loopback) && !address.Equals(IPAddress.IPv6Any)) continue;
+            if (!IsLocalBinding(listener.Address)) continue;
             if (owner != 0 && owner != listener.ProcessId) return 0;
             owner = listener.ProcessId;
         }
@@ -127,6 +166,17 @@ internal static class WindowsProcessInspection
     [DllImport("iphlpapi.dll", ExactSpelling = true)]
     private static extern uint GetExtendedTcpTable([Out] byte[]? table, ref uint size, [MarshalAs(UnmanagedType.Bool)] bool order,
         uint family, uint tableClass, uint reserved);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetExitCodeProcess(SafeProcessHandle handle, out uint exitCode);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(SafeProcessHandle handle, out long created, out long exited,
+        out long kernelTime, out long userTime);
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint processId);
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup><Using Include="Xunit" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Anima.Launcher.Application/Anima.Launcher.Application.csproj" />
+    <ProjectReference Include="../Anima.Launcher.ComfyUI/Anima.Launcher.ComfyUI.csproj" />
+    <ProjectReference Include="../Anima.Launcher.Infrastructure/Anima.Launcher.Infrastructure.csproj" />
+    <ProjectReference Include="../Anima.Launcher.Tests/Anima.Launcher.Tests.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="LauncherFixture" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <!-- The integration fixtures relaunch their own apphost. Keep it separate from the xUnit runner. -->
+  <Target Name="ResolveLauncherFixture" AfterTargets="Build">
+    <WriteLinesToFile File="$(TargetDir)launcher-fixture.txt" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="@(LauncherFixture->'%(FullPath)');$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../..'))" />
+  </Target>
+</Project>

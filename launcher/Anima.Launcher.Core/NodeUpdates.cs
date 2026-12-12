@@ -528,7 +528,8 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         Exchange(Path.Combine(stage, "python"), backup.PythonDirectory, "failed-python");
         for (var index = 0; index < backup.Entries.Length; index++) Exchange(Path.Combine(stage, "nodes", index.ToString()), backup.Entries[index].Directory, "failed-node-" + index);
         foreach (var item in backup.ConfigurationPaths) Exchange(Safety.Under(Path.Combine(stage, "configuration"), item.RelativePath), Safety.Under(config.ComfyRoot, item.RelativePath), "failed-config-" + item.RelativePath);
-        RestoreOptional(constraints, backup.ConstraintsFile); JsonFile.Write(Path.Combine(stateDir, "launcher.json"), saved);
+        RestoreOptional(constraints, backup.ConstraintsFile, stage);
+        RestoreLauncherConfiguration(stateDir, saved);
         SaveBackup(config, backup with { Status = "rolled-back" }); Log("节点、完整 Python 与用户配置已恢复；失败目录保留于 " + stage);
     }
 }

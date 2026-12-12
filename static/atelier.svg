@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40" shape-rendering="crispEdges">
+  <title>Comfy 图像工坊 · 像素小画师</title>
+  <!-- One unit per pixel. The white keyline keeps the silhouette visible in dark mode. -->
+  <path fill="#1e1748" stroke="#fff" stroke-width="2" paint-order="stroke"
+        d="M5 2h4v1h2v1h2v1h1v1h2V5h7v1h2V5h1V4h2V3h2V2h4v1h1v2h1v3h1v6h-1v2h1v3h1v1h1v6h-1v2h-1v2h-2v2h-1v2h-1v1h-1v2h-1v1h-1v1h-5v-1h-2v1H14v-1h-3v1H6v-1H4v-2H3v-3H1v-4h1v-2H1v-8h1v-2h1v-3H2V8h1V5h1V3h1Z"/>
+  <!-- Hair and ears -->
+  <path fill="#839fff" d="M6 4h3v1h2v1h1v1h1v1h4V7h5v1h4V7h1V6h1V5h2V4h3v2h1v2h1v5h-1v3h1v4h-2v2h-2v2h-1v-3h-2v-1h-1v-1h-1v-3h-2v1h-1v1h-1v1h-1v-5h-2v2h-1v1h-1v1h-1v1h-1v1h-1v-4h-2v1h-1v1h-1v1H9v1H8v1H6v-1H4v-3h1v-4H4V8h1V6h1Z"/>
+  <path fill="#1e1748" d="M6 6h3v1h1v1h1v1h1v1h-1v1h-1v1H9v1H6Z M33 6h-3v1h-1v1h-1v1h-1v1h1v1h1v1h1v1h3Z"/>
+  <path fill="#ff89b4" d="M7 7h1v1h1v1h1v1H9v1H8v1H7Z M32 7h-1v1h-1v1h-1v1h1v1h1v1h1Z"/>
+  <path fill="#6256dc" d="M3 20h3v1h1v2H6v7h1v3h1v2h2v2H7v-1H5v-4H3v-2h1v-4H3Z M34 18h1v3h-2v1h-1v1h-1v1h-1v-3h-1v-1h3v-1h2Z"/>
+  <path fill="#b5efff" d="M7 17v-2h1v-2h2v-1h2v-1h3v1h-1v2h-2v1h-2v1H9v1Z M16 12v-2h1V9h4v2h-1v1Z"/>
+  <path fill="#fff" d="M27 11h1v2h2v1h-2v2h-1v-2h-2v-1h2Z"/>
+  <!-- Face -->
+  <path fill="#fff1df" d="M7 23h1v-1h2v-1h1v-1h1v-1h1v3h3v-1h1v-1h1v-1h1v-1h1v3h2v-1h1v-1h1v-1h1v2h1v1h1v1h1v1h1v5h-1v2h-1v2h-1v1h-1v1h-1v2h-2v1h-8v-1h-3v-1h-1v-1H9v-2H8v-2H7Z"/>
+  <path fill="#ff8ca6" d="M9 30h3v2H9Z M24 30h3v2h-3Z"/>
+  <path fill="#1e1748" d="M9 23h7v1h1v1h1v1h-1v3h-6v-5H9Z M21 25h1v-1h1v-1h2v1h1v1h1v2h-1v-1h-1v-1h-2v1h-1v1h-1Z M15 31h1v1h2v-1h1v1h2v-1h1v2h-1v1h-2v-1h-1v1h-2v-1h-1Z"/>
+  <path fill="#164895" d="M12 26h4v4h-4Z"/>
+  <path fill="#01c9ff" d="M11 28h1v1h4v-1h1v1h-1v1h-4v-1h-1Z"/>
+  <path fill="#fff" d="M13 24h2v1h1v1h-1v1h-2v-1h-1v-1h1Z"/>
+  <!-- Pencil -->
+  <path fill="#514d77" d="M36 21h1v2h-2v-1h1Z"/>
+  <path fill="#ffe0a6" d="M34 23h3v3h-2v-1h-3v-1h2Z"/>
+  <path fill="#ff6094" d="M32 26h2v1h2v1h-1v1h-1v1h-1v2h-1v1h-1v2h-1v1h-1v1h-2v-1h-1v-2h1v-1h1v-2h1v-1h1v-2h1v-1h1Z"/>
+  <path fill="#fff" d="M28 32h2v1h1v1h-2v-1h-1Z"/>
+</svg>

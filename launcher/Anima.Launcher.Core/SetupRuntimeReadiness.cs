@@ -208,6 +208,7 @@ public sealed class SetupRuntimeReadiness : IDisposable
                     var directory = ResolveModelsDirectory(stats.Value);
                     paths["forbidden_vision"] = directory is null ? [] : [Path.Combine(directory, "forbidden_vision")];
                 }
+                var directories = new ModelDirectoryIndex(models.Models);
                 foreach (var id in selected)
                 {
                     var model = models.Models.SingleOrDefault(model => model.Id == id);
@@ -216,7 +217,7 @@ public sealed class SetupRuntimeReadiness : IDisposable
                     { optional.Add(new("模型目录", "所选下载的目录尚未就绪：" + model.Category, id)); continue; }
                     try
                     {
-                        var scanned = await Inventory.Scan(new(config.ComfyRoot, config.Python, paths), new(models.SchemaVersion, [model]), true, ct);
+                        var scanned = await Inventory.Scan(new(config.ComfyRoot, config.Python, paths), new(models.SchemaVersion, [model]), true, ct, directories);
                         if (scanned.Single().Missing) optional.Add(new("模型完整性", model.Name + "：" + scanned.Single().State, id));
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

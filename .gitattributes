@@ -21,3 +21,4 @@ launcher/docs/launcher-onboarding-resource-acceptance-2026-11-15.md export-ignor
 docs/onboarding-1.5.1-validation.md export-ignore
 launcher/docs/onboarding-verification-2026-11-20.md export-ignore
 launcher/docs/onboarding-evidence-2026-11-20/** export-ignore
+launcher/docs/acceptance-2.0.md export-ignore

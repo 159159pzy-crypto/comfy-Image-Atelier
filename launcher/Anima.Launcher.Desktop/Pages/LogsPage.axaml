@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<local:LauncherPage x:Class="Anima.Launcher.Pages.LogsPage"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Anima.Launcher.Pages">
+    <Grid x:Name="LogGrid" Margin="4,4,4,8" RowSpacing="16" SizeChanged="Layout_SizeChanged">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <StackPanel x:Name="LogIntro" Spacing="5" Margin="8,0">
+            <TextBlock Text="ACTIVITY &amp; DIAGNOSTICS" Classes="StudioKickerStyle" />
+            <TextBlock Text="每一步，都看得见。" Classes="StudioHeadingStyle" />
+            <TextBlock Text="安装、下载与服务输出。这里保留最近 2,000 行，完整记录保存在日志文件夹。" Classes="StudioBodyStyle" />
+        </StackPanel>
+        <Grid Grid.Row="1" ColumnSpacing="12" RowSpacing="10" SizeChanged="Toolbar_SizeChanged">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+            <StackPanel x:Name="LogActions" Orientation="Horizontal" Spacing="8">
+                <Button Content="打开日志文件夹" Click="OpenDir_Click" />
+                <Button Content="复制日志" Click="Copy_Click" />
+                <Button Content="清空视图" Click="Clear_Click" />
+            </StackPanel>
+            <CheckBox x:Name="FollowTailBox" Grid.Column="1" Content="跟随最新" IsChecked="{Binding Follow, Mode=TwoWay}" VerticalAlignment="Center" FontSize="12" />
+        </Grid>
+        <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
+            <TextBox Text="{Binding Query, Mode=TwoWay}" PlaceholderText="搜索当前日志" AutomationProperties.Name="搜索日志" AutomationProperties.AutomationId="LogSearch" />
+            <CheckBox Grid.Column="1" Content="仅错误" VerticalAlignment="Center" IsChecked="{Binding ErrorsOnly, Mode=TwoWay}" />
+            <TextBlock Grid.Column="2" Text="{Binding ResultText}" VerticalAlignment="Center" Classes="CaptionTextBlockStyle" />
+            <Button Grid.Column="3" Content="清除筛选" Command="{Binding ResetCommand}" />
+        </Grid>
+        <Border Grid.Row="3" Classes="StudioPanelStyle" Padding="10">
+            <TextBox x:Name="LogBox" AutomationProperties.Name="当前日志" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                BorderThickness="0" Background="Transparent" Foreground="{DynamicResource StudioTextBrush}"
+                ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                FontFamily="Cascadia Mono, Consolas" FontSize="12" Padding="10" />
+        </Border>
+    </Grid>
+</local:LauncherPage>

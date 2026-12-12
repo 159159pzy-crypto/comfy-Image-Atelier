@@ -1,0 +1,12 @@
+<Solution>
+  <Project Path="Anima.Launcher.Application/Anima.Launcher.Application.csproj" />
+  <Project Path="Anima.Launcher.ComfyUI/Anima.Launcher.ComfyUI.csproj" />
+  <Project Path="Anima.Launcher.Contracts/Anima.Launcher.Contracts.csproj" />
+  <Project Path="Anima.Launcher.Core/Anima.Launcher.Core.csproj" />
+  <Project Path="Anima.Launcher.Desktop/Anima.Launcher.Desktop.csproj" />
+  <Project Path="Anima.Launcher.DesktopTests/Anima.Launcher.DesktopTests.csproj" />
+  <Project Path="Anima.Launcher.Domain/Anima.Launcher.Domain.csproj" />
+  <Project Path="Anima.Launcher.Infrastructure/Anima.Launcher.Infrastructure.csproj" />
+  <Project Path="Anima.Launcher.Tests/Anima.Launcher.Tests.csproj" />
+  <Project Path="Anima.Launcher.UnitTests/Anima.Launcher.UnitTests.csproj" />
+</Solution>

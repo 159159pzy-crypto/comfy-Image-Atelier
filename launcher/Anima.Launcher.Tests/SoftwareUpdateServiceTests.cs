@@ -71,8 +71,9 @@ internal static class SoftwareUpdateServiceTests
             var owned = JsonFile.Read<OwnedProcess[]>(Path.Combine(root, "processes.json")).Single();
             Check(!string.IsNullOrWhiteSpace(owned.ShutdownToken) && !File.Exists(startedMarker),
                 "failed startup retains ownership and shutdown credentials without starting ComfyUI");
-            Check(await services.TryStopWebUiWhenIdleAsync(failing, versions) == IdleShutdownResult.Stopped,
-                "a failed live candidate remains recoverable through authenticated idle shutdown");
+            var failedCandidateShutdown = await services.TryStopWebUiWhenIdleAsync(failing, versions);
+            Check(failedCandidateShutdown == IdleShutdownResult.Stopped,
+                $"a failed live candidate remains recoverable through authenticated idle shutdown ({failedCandidateShutdown})");
 
             // The bootstrap's generic command helper must also opt out of its
             // usual timeout/cancellation process-tree termination.

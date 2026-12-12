@@ -237,6 +237,12 @@ internal static class NodeUpdateTests
         await Rejected(() => coordinator.ApplyAsync(config, loaded, (_, _, _) => { Mutate(); throw new InvalidOperationException("injected dependency failure"); }, (_, _) => Task.CompletedTask, default),
             "dependency installation failure triggers complete automatic rollback");
         await Restored("Dependency failure");
+        Check(Directory.EnumerateFiles(state, "launcher.json.before-rollback-*")
+                .Any(file => JsonFile.Read<LauncherConfig>(file).Theme == "light")
+            && Directory.EnumerateDirectories(environment, ".anima-node-restore-*")
+                .Select(path => Path.Combine(path, "previous-settings", ".anima-constraints.txt"))
+                .Any(file => File.Exists(file) && File.ReadAllText(file) == "changed pins"),
+            "node rollback keeps the replaced launcher settings and local constraints for recovery");
         await Rejected(() => coordinator.ApplyAsync(config, loaded, (_, _, _) => Task.CompletedTask, (_, _) => { Mutate(); throw new InvalidOperationException("injected health failure"); }, default),
             "node health failure triggers complete automatic rollback");
         await Restored("Health failure");

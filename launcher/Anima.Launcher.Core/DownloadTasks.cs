@@ -49,6 +49,14 @@ public sealed class DownloadTaskRecord
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DownloadRequest Request() => new(Name, Urls.ToArray(), Destination, Size, Sha256)
     { TaskId = Id, Network = Network, PreferHttpClient = PreferHttpClient, TransferProfile = TransferProfile, Dependency = Dependency };
+
+    internal DownloadTaskRecord Snapshot()
+    {
+        var copy = (DownloadTaskRecord)MemberwiseClone();
+        copy.Urls = [.. Urls];
+        copy.OwnerIds = [.. OwnerIds];
+        return copy;
+    }
 }
 
 public sealed class DownloadOwnerRecord
@@ -78,6 +86,24 @@ public sealed class DownloadOwnerRecord
     public string Detail { get; set; } = "";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    internal DownloadOwnerRecord Snapshot()
+    {
+        var copy = (DownloadOwnerRecord)MemberwiseClone();
+        copy.Configuration = Configuration.Clone();
+        copy.CompletedModelIds = [.. CompletedModelIds];
+        copy.ResourceOwnerIds = new(ResourceOwnerIds, StringComparer.Ordinal);
+        copy.Payload = Payload?.Clone();
+        copy.Models = Array.ConvertAll(Models, intent => intent with
+        {
+            Model = intent.Model with
+            {
+                Aliases = [.. intent.Model.Aliases], Urls = [.. intent.Model.Urls],
+                Files = Array.ConvertAll(intent.Model.Files, file => file with { Urls = [.. file.Urls] })
+            }
+        });
+        return copy;
+    }
 }
 
 public sealed class DownloadTaskDatabase
@@ -85,6 +111,12 @@ public sealed class DownloadTaskDatabase
     public int SchemaVersion { get; set; } = 1;
     public List<DownloadTaskRecord> Tasks { get; set; } = [];
     public List<DownloadOwnerRecord> Owners { get; set; } = [];
+
+    internal DownloadTaskDatabase Snapshot() => new()
+    {
+        SchemaVersion = SchemaVersion, Tasks = Tasks.ConvertAll(task => task.Snapshot()),
+        Owners = Owners.ConvertAll(owner => owner.Snapshot())
+    };
 }
 
 internal static class DownloadTaskIdentity

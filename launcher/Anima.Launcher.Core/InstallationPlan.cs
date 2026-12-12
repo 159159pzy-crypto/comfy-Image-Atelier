@@ -555,7 +555,8 @@ public static class InstallationPlanner
         if (plan.FrozenProfile is not null)
             profiles = profiles with { Profiles = profiles.Profiles.Where(profile => profile.Id != plan.SelectedProfile).Append(plan.FrozenProfile).ToArray() };
         var selected = new ModelManifest(models.SchemaVersion, SelectedModels(plan, models, profiles));
-        var inventory = await Inventory.Scan(probe, selected, false, ct);
+        var directories = new ModelDirectoryIndex(models.Models);
+        var inventory = await Inventory.Scan(probe, selected, false, ct, directories);
         var artifacts = plan.Downloads.Where(a => !a.InEnvironment).ToList();
         long deferred = 0;
         foreach (var item in inventory.Where(item => item.Model.CanDownload))
@@ -591,7 +592,7 @@ public static class InstallationPlanner
         foreach (var model in models.Models.Where(model => previewIds.Contains(model.Id) && !included.Contains(model.Id)))
         {
             ct.ThrowIfCancellationRequested();
-            try { inventory.AddRange(await Inventory.Scan(probe, new(models.SchemaVersion, [model]), false, ct)); }
+            try { inventory.AddRange(await Inventory.Scan(probe, new(models.SchemaVersion, [model]), false, ct, directories)); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             { inventory.Add(new(model, "目录待确认", null, "")); }
         }
@@ -618,7 +619,7 @@ public static class InstallationPlanner
 
     public static async Task<InstallationPlan> RefreshSpaceEstimateAsync(InstallationPlan plan, CancellationToken ct)
     {
-        // Verification of multi-GB caches must not synchronously block WinUI.
+        // Verification of multi-GB caches must not synchronously block the desktop UI.
         return await Task.Run(async () =>
         {
             long environment = plan.DeferredModelBytes, runtime = 0, network = plan.DeferredModelBytes;

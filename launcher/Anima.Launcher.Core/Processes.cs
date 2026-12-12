@@ -3,6 +3,8 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Anima.Launcher.Contracts;
+using Anima.Launcher.ComfyUI;
 
 namespace Anima.Launcher.Core;
 
@@ -69,7 +71,11 @@ public static class Commands
 }
 
 public sealed class PortConflictException(int port) : Exception($"端口 {port} 被其他程序或其他目录的实例占用，请修改端口后重试。") { public int Port { get; } = port; }
-public sealed record OwnedProcess(int Pid, long StartTimeUtcTicks, string Executable, string Role, string? ShutdownToken = null);
+public sealed record OwnedProcess(int Pid, long StartTimeUtcTicks, string Executable, string Role, string? ShutdownToken = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public LaunchOnlyBinding? LaunchOnly { get; init; }
+}
 public enum IdleShutdownResult { Stopped, Busy, Unsupported, MissingToken, IdentityMismatch, Failed }
 
 public sealed class IdleShutdownException(IdleShutdownResult result) : IOException(result switch
@@ -84,11 +90,12 @@ public sealed class IdleShutdownException(IdleShutdownResult result) : IOExcepti
     public IdleShutdownResult Result { get; } = result;
 }
 
-public sealed partial class ServiceManager(string stateDir, Action<string> log, Downloads? workbenchDownloads = null)
+public sealed partial class ServiceManager(string stateDir, Action<string> log, Downloads? workbenchDownloads = null,
+    ILaunchPermissionStore? launchPermissions = null)
 {
     private readonly List<Process> owned = [];
     private readonly List<OwnedProcess> records = [];
-    private static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false }) { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
     public static async Task<JsonElement?> Json(string url, CancellationToken ct = default, TimeSpan? requestTimeout = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -104,7 +111,12 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         deadline.CancelAfter(TimeSpan.FromSeconds(2));
         try { using var client = new TcpClient(); await client.ConnectAsync("127.0.0.1", port, deadline.Token); return true; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch { return false; }
+        catch (Exception error) when (error is OperationCanceledException or SocketException or IOException)
+        {
+            // A full accept queue also causes ConnectAsync to time out. Before treating a
+            // service as stopped, check the OS snapshot with the caller's unexpired token.
+            return await WindowsProcessInspection.HasLoopbackListenerAsync(port, ct);
+        }
     }
     public static bool SameRoot(JsonElement stats, string root)
     {
@@ -228,7 +240,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         var process = ReadProcessIdentity(pid, "ComfyUI");
         if (process is null || SameExecutable(process.Executable, config.Python)
             || VenvBasePython(config.Python) is not { } basePython || !SameExecutable(process.Executable, basePython)) return (process, null);
-        var parent = await WindowsProcessInspection.FindParentProcessIdAsync(pid, ct);
+        var parent = await WindowsProcessInspection.FindParentProcessIdAsync(pid, ct, process.StartTimeUtcTicks);
         return (process, parent > 0 ? ReadProcessIdentity(parent, "ComfyUI launcher") : null);
     }
 
@@ -257,7 +269,9 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     /// <summary>Ensure ComfyUI is reachable: reuse a matching external instance or start a managed one, then verify nodes and write resource bindings.</summary>
     public async Task<ServiceLogSession?> StartComfy(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
     {
+        config = config.Clone();
         config.Validate();
+        if (config.ReadOnlyConnection) _ = ExternalWorkbench.RuntimeRoot(stateDir, config.ComfyRoot);
         if (!config.ReadOnlyConnection)
             log(ResourceInspectionExtension.Ensure(config, await PortOpen(config.ComfyPort, ct)).Message);
         var before = owned.Count;
@@ -266,20 +280,22 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         {
             if (await CheckComfyReuseAsync(config, ct))
             {
-                log("复用已有 ComfyUI（外部进程不会被停止）。");
+                log("已核对并复用运行中的 ComfyUI。外部进程将保持由原启动器管理。");
             }
             else
             {
-                if (config.ReadOnlyConnection)
-                    throw new IOException("请使用原整合包启动此 ComfyUI，然后重试只读连接：" + config.ComfyUrl);
                 // Optional compatibility patches are prepared by selected installation
                 // features. Starting the core service never edits dormant plugins.
-                var args = ComfyLaunchArguments.Build(config);
-                var env = PrepareRuntimeEnvironment(config);
-                var started = await StartProcess(config.Python, args, config.ComfyRoot, "ComfyUI", ct, env);
+                var launch = config.ReadOnlyConnection ? await RequireLaunchAsync(config, ct) : null;
+                IEnumerable<string> args = launch is null ? ComfyLaunchArguments.Build(config) : launch.Arguments;
+                var env = launch is null ? PrepareRuntimeEnvironment(config) : ExternalLaunch.PrepareRuntime(launch);
+                var binding = launch is null ? null : new LaunchOnlyBinding(launch.Root, config.ComfyPort, config.WebPort,
+                    config.AppRoot, config.DataDir, launch.Arguments.Skip(2).ToArray());
+                var started = await StartProcess(config.Python, args, config.ComfyRoot, "ComfyUI", ct, env, binding: binding);
                 session = started.Log;
                 await Ready(config.ComfyUrl + "/system_stats", started.Process, ct, "ComfyUI", session.Path);
                 if (!await CheckComfyReuseAsync(config, ct)) throw new IOException("新启动的 ComfyUI 在身份校验前已退出。");
+                if (binding is not null) await VerifyLaunchListenerAsync(records.Single(r => r.Pid == started.Process.Id), ct);
             }
             var nodes = await Json(config.ComfyUrl + "/object_info", ct) ?? throw new IOException("ComfyUI 节点清单不可读取。");
             // Check the full core contract; selected optional capabilities receive
@@ -343,8 +359,9 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         var before = owned.Count;
         try
         {
+            if (config.ReadOnlyConnection) await StartComfy(config, manifest, ct);
             var interpreter = !await PortOpen(config.WebPort, ct) ? await WorkbenchInterpreterAsync(config, manifest, ct) : null;
-            await StartComfy(config, manifest, ct);
+            if (!config.ReadOnlyConnection) await StartComfy(config, manifest, ct);
             if (!config.ReadOnlyConnection) await ModelMetadata.SynchronizePendingAsync(config, ct, log);
             var resourceFile = ExternalWorkbench.ResourceBindingsFile(stateDir, config);
             if (await PortOpen(config.WebPort, ct))
@@ -528,7 +545,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         }
         return bindings;
     }
-    private async Task<(Process Process, ServiceLogSession Log)> StartProcess(string exe, IEnumerable<string> args, string cwd, string role, CancellationToken ct, IDictionary<string, string>? env = null, string? shutdownToken = null, bool preserveOnFailure = false)
+    private async Task<(Process Process, ServiceLogSession Log)> StartProcess(string exe, IEnumerable<string> args, string cwd, string role, CancellationToken ct, IDictionary<string, string>? env = null, string? shutdownToken = null, bool preserveOnFailure = false, LaunchOnlyBinding? binding = null)
     {
         var candidates = ServiceLogCandidates(stateDir, role);
         var output = await Commands.Run(exe, ["-I", "-S", "-B", "-c", ServiceBootstrap, JsonSerializer.Serialize(candidates),
@@ -559,7 +576,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         try { module = process.MainModule?.FileName ?? exe; } catch { module = exe; }
         // The child may exit while its module is inspected; never re-read StartTime
         // outside the startup guard and replace the useful service failure with a runtime error.
-        owned.Add(process); records.Add(new(process.Id, started, module, role, shutdownToken)); Save();
+        owned.Add(process); records.Add(new(process.Id, started, module, role, shutdownToken) { LaunchOnly = binding }); Save();
         if (result.OpenErrors.Length > 0) log($"{role} 已改用备用日志：{session.Path}。原日志无法写入：{result.OpenErrors[0]}");
         log($"{role} 已启动；日志：{session.Path}");
         return (process, session);
@@ -632,6 +649,23 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     private void RollbackStarted(int before)
     {
         if (owned.Count <= before) return;
+        var pending = owned.Skip(before).Where(p => !p.HasExited).Select(p => p.Id).ToHashSet();
+        try
+        {
+            foreach (var record in records.Where(r => r.LaunchOnly is not null && pending.Contains(r.Pid)))
+                Task.Run(async () =>
+                {
+                    // A failed startup with no listener cannot have accepted a queue. Only this call's
+                    // freshly created process can take this path, never a recovered or reused service.
+                    if (await PortOpen(record.LaunchOnly!.Port)) await CheckLaunchOnlyStopAsync(record, default);
+                    else if (!ProcessStillMatches(record)) throw new IOException("启动身份已变化。");
+                }).GetAwaiter().GetResult();
+        }
+        catch (Exception error)
+        {
+            log("启动失败后未能确认所选服务空闲，保留进程和所属记录：" + error.Message);
+            return;
+        }
         foreach (var p in owned.Skip(before).ToArray())
         {
             if (Stop(p)) { owned.Remove(p); p.Dispose(); }
@@ -652,6 +686,8 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     public void StopStartedServices(IEnumerable<OwnedProcess> started)
     {
         var selected = started.ToHashSet();
+        foreach (var record in RunningOwned().Where(r => r.LaunchOnly is not null && selected.Contains(r)))
+            Task.Run(() => CheckLaunchOnlyStopAsync(record, default)).GetAwaiter().GetResult();
         foreach (var record in records.Where(selected.Contains).Reverse().ToArray())
         {
             var process = owned.FirstOrDefault(item => item.Id == record.Pid && !item.HasExited
@@ -892,9 +928,9 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
     }
 
-    private static async Task<OwnedProcess?> ReadWebUiParentAsync(int listenerPid, CancellationToken ct)
+    private static async Task<OwnedProcess?> ReadWebUiParentAsync(OwnedProcess listener, CancellationToken ct)
     {
-        var parentPid = await WindowsProcessInspection.FindParentProcessIdAsync(listenerPid, ct);
+        var parentPid = await WindowsProcessInspection.FindParentProcessIdAsync(listener.Pid, ct, listener.StartTimeUtcTicks);
         return parentPid > 0 ? ReadProcessIdentity(parentPid, "WebUI launcher") : null;
     }
 
@@ -902,14 +938,14 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     {
         var direct = records.SingleOrDefault(record => WebUiOwnerMatches(record, listener, listener));
         if (direct is not null) return new(direct, listener, null);
-        var parent = await ReadWebUiParentAsync(listener.Pid, ct);
+        var parent = await ReadWebUiParentAsync(listener, ct);
         var owner = records.SingleOrDefault(record => WebUiOwnerMatches(record, listener, listener, parent, parent));
         return owner is null ? null : new(owner, listener, parent);
     }
 
     private static async Task<bool> WebUiOwnerStillMatchesAsync(WebUiOwner owner, CancellationToken ct)
     {
-        var parent = owner.Parent is null ? null : await ReadWebUiParentAsync(owner.Listener.Pid, ct);
+        var parent = owner.Parent is null ? null : await ReadWebUiParentAsync(owner.Listener, ct);
         var listener = ReadProcessIdentity(owner.Listener.Pid, "WebUI");
         return WebUiOwnerMatches(owner.Record, owner.Listener, listener, owner.Parent, parent);
     }
@@ -1024,6 +1060,8 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     public async Task StopOwnedAsync(string? role = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        foreach (var record in RunningOwned().Where(r => r.LaunchOnly is not null && (role is null || role == r.Role)))
+            await CheckLaunchOnlyStopAsync(record, ct);
         var pids = records.Where(r => role is null || r.Role == role).Select(r => r.Pid).ToHashSet();
         var failed = new List<int>();
         try
@@ -1051,6 +1089,11 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     /// <summary>Stop only the managed processes of one role; external services are never touched.</summary>
     public void StopOwned(string role)
     {
+        if (records.Any(r => r.LaunchOnly is not null && r.Role == role))
+        {
+            Task.Run(() => StopOwnedAsync(role)).GetAwaiter().GetResult();
+            return;
+        }
         var pids = records.Where(r => r.Role == role).Select(r => r.Pid).ToHashSet();
         var failed = new List<int>();
         foreach (var p in owned.Where(p => pids.Contains(p.Id)).ToArray())
@@ -1064,6 +1107,11 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     }
     public void StopOwned()
     {
+        if (records.Any(r => r.LaunchOnly is not null))
+        {
+            Task.Run(() => StopOwnedAsync()).GetAwaiter().GetResult();
+            return;
+        }
         var failed = new List<int>();
         foreach (var p in owned.ToArray())
         {

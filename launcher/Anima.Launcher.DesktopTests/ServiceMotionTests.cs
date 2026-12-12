@@ -1,0 +1,133 @@
+using Anima.Launcher.Pages;
+using Anima.Launcher.ViewModels;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Media;
+using static Anima.Launcher.DesktopTests.DesktopFixture;
+
+namespace Anima.Launcher.DesktopTests;
+
+public sealed partial class DesktopTests
+{
+    [Theory]
+    [InlineData("dark")]
+    [InlineData("light")]
+    public Task ConnectedOverviewKeepsExternalServicesReadOnly(string theme) =>
+        desktop.RunAsync(async shell =>
+        {
+            // Deterministic documentation fixture. Neither start nor stop real services.
+            shell.CancelSetup();
+            await RenderPage<ServicesPage>(shell, capture: false);
+            shell.State.SetPresentationVisible(false);
+            var page = Page<ServicesPage>(shell);
+            var config = shell.State.Config;
+            config.ComfyRoot = @"E:\Atelier\ComfyUI";
+            config.ExternalEnvironmentMode = "readOnly";
+            var comfy = new ServiceInfo { Status = "external", Ours = true, Configured = true,
+                ArgumentsMatch = true, Running = true, Url = config.ComfyUrl };
+            var studio = new ServiceInfo { Status = "external", Ours = true, Configured = true,
+                ArgumentsMatch = true, Running = true, Url = config.WebUrl };
+            var vm = Assert.IsType<ServicesViewModel>(page.DataContext);
+            vm.Refresh(shell.State, comfy, studio, canLaunch: false);
+            foreach (var (name, info) in new[] { ("ComfyCard", comfy), ("StudioCard", studio) })
+            {
+                var card = Find<ServiceCard>(page, name);
+                card.Update(info, busy: false, canStart: false, animate: false);
+                Assert.True(Find<Button>(card, "OpenButton").IsEnabled);
+                Assert.False(Find<Button>(card, "StartButton").IsEnabled);
+                Assert.False(Find<Button>(card, "StopButton").IsEnabled);
+            }
+            Assert.Contains("仅连接", vm.EnvironmentLabel);
+            Assert.Equal("打开创作工作台", vm.PrimaryAction);
+            await LayoutAsync(shell);
+            using var frame = shell.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+            if (LayoutSnapshot.OutputDirectory is { } directory)
+                LayoutSnapshot.Save(Path.Combine(directory, "connected"), shell, page, frame);
+        }, theme: theme);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task OnlyChangesToServiceStatusAnimate(bool motion) =>
+        desktop.RunAsync(async shell =>
+        {
+            MotionPreferences.TransitionsOverride = motion;
+            shell.CancelSetup();
+            await RenderPage<ServicesPage>(shell, capture: false);
+            var card = Find<ServiceCard>(Page<ServicesPage>(shell), "ComfyCard");
+            var badge = Find<Border>(card, "StatusBadge");
+            var label = Find<TextBlock>(card, "StatusText");
+            var actions = Find<StackPanel>(card, "Actions");
+            Assert.Equal(1, Grid.GetRow(actions));
+            Assert.Equal(0, Grid.GetColumn(actions));
+            Assert.True(badge.Bounds.Top >= Find<TextBlock>(card, "NameText").Bounds.Bottom);
+
+            var info = new ServiceInfo { Configured = true, Status = "stopped" };
+            card.Update(info, busy: false, animate: false);
+            Assert.Null(badge.Transitions);
+            info.Status = "starting";
+            card.Update(info, busy: true);
+            Assert.Equal(motion, badge.Transitions is not null);
+            Assert.Equal(motion, label.Transitions is not null);
+            info.Status = "ready";
+            info.Managed = true;
+            card.Update(info, busy: false);
+            await WaitForUiAsync(shell, () =>
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                return badge.Opacity == 1 && !badge.IsAnimating(Visual.OpacityProperty)
+                    && !label.IsAnimating(TextBlock.ForegroundProperty);
+            });
+            Assert.Equal("已就绪", label.Text);
+            Assert.Equal(Assert.IsAssignableFrom<ISolidColorBrush>(shell.ThemeBrush("StudioSuccessBrush")).Color,
+                Assert.IsAssignableFrom<ISolidColorBrush>(label.Foreground).Color);
+
+            var transitions = badge.Transitions;
+            info.Detail = "另一次探测";
+            card.Update(info, busy: true);
+            Assert.Same(transitions, badge.Transitions);
+            Assert.False(badge.IsAnimating(Visual.OpacityProperty));
+            Assert.False(Find<Button>(card, "StopButton").IsEnabled);
+            info.Status = "external";
+            info.Managed = false;
+            card.Update(info, busy: false);
+            Assert.Equal("已就绪 · 外部服务", label.Text);
+            Assert.False(Find<Button>(card, "StopButton").IsEnabled);
+            shell.ApplyTheme("dark");
+            await LayoutAsync(shell);
+            Assert.Null(badge.Transitions);
+            Assert.Equal(1, badge.Opacity);
+        });
+
+    [Fact]
+    public Task SettingsPreviewValidatesLatestDraftAndCancelsOnLeave() =>
+        desktop.RunAsync(async shell =>
+        {
+            shell.CancelSetup();
+            shell.GoToPage(4);
+            var page = Page<SettingsPage>(shell);
+            var input = Find<TextBox>(page, "AdvancedArgumentsBox");
+            var preview = Find<TextBox>(page, "ArgumentsPreviewBox");
+            var error = Find<TextBlock>(page, "ArgumentsErrorText");
+            input.Text = "--port 12345";
+            page.SyncConfig();
+            await WaitForUiAsync(shell, () => error.IsVisible && error.Text?.Contains("--port") == true);
+            input.Text = "--preview-method auto";
+            page.SyncConfig();
+            input.Text = "--preview-method latent2rgb";
+            page.SyncConfig();
+            await WaitForUiAsync(shell, () => preview.Text?.Contains("--preview-method latent2rgb") == true);
+            Assert.False(error.IsVisible);
+            var previous = preview.Text;
+            input.Text = "--preview-method auto";
+            page.SyncConfig();
+            shell.GoToPage(3);
+            Assert.Equal(input.Text, shell.State.PendingSettingsFields?.ComfyArgumentsText);
+            shell.GoToPage(4);
+            var resumed = Find<TextBox>(Page<SettingsPage>(shell), "ArgumentsPreviewBox");
+            await WaitForUiAsync(shell, () => resumed.Text?.Contains("--preview-method auto") == true);
+            Assert.Equal(previous, preview.Text);
+        });
+}

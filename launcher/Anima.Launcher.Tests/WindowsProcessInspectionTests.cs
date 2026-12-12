@@ -106,10 +106,15 @@ internal static class WindowsProcessInspectionTests
             Check(await child.StandardOutput.ReadLineAsync(deadline.Token) == "ready", "native process fixture is ready");
             Check(await WindowsProcessInspection.FindParentProcessIdAsync(child.Id, deadline.Token) == Environment.ProcessId,
                 "Toolhelp reports the direct fixture parent without launching a shell");
+            var started = child.StartTime.ToUniversalTime().Ticks;
+            Check(await WindowsProcessInspection.FindParentProcessIdAsync(child.Id, deadline.Token, started) == Environment.ProcessId
+                && await WindowsProcessInspection.FindParentProcessIdAsync(child.Id, deadline.Token, started + 1) == 0,
+                "parent lookup is bound to the exact child creation time");
             await child.StandardInput.WriteLineAsync();
             await child.WaitForExitAsync(deadline.Token);
-            Check(child.ExitCode == 23 && await WindowsProcessInspection.FindParentProcessIdAsync(child.Id, deadline.Token) == 0,
-                "an exited process cannot contribute a stale parent identity");
+            var parentAfterExit = await WindowsProcessInspection.FindParentProcessIdAsync(child.Id, deadline.Token);
+            Check(child.ExitCode == 23 && parentAfterExit == 0,
+                $"an exited process cannot contribute a stale parent identity (self={Environment.ProcessId}, child={child.Id}, exit={child.ExitCode}, parent={parentAfterExit})");
         }
         finally
         {

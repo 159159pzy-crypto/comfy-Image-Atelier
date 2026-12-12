@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Anima.Launcher.Contracts;
 
 namespace Anima.Launcher.Core;
 
@@ -74,8 +75,9 @@ public static class ExternalWorkbench
         return root;
     }
 
-    private static bool InsideEnvironment(string path, string comfyRoot)
+    public static bool InsideEnvironment(string path, string comfyRoot)
     {
+        if (string.IsNullOrWhiteSpace(comfyRoot)) return false;
         static string ResolveDirectory(string value)
         {
             var full = Path.GetFullPath(value);
@@ -117,21 +119,29 @@ public static class ExternalWorkbench
     }
 
     public static async Task<InstallationPlan> ReviewConnectionAsync(LauncherConfig config, RuntimeManifest manifest,
-        string stateDirectory, CancellationToken ct)
+        string stateDirectory, CancellationToken ct, ILaunchPermissionStore? launchPermissions = null)
     {
         if (!config.ReadOnlyConnection) throw new InvalidOperationException("请选择只读连接。");
         config.Validate();
         ValidateDataDirectory(config);
         var root = RuntimeRoot(stateDirectory, config.ComfyRoot);
+        string[] findings;
         if (!await ServiceManager.CheckComfyReuseAsync(config, ct))
-            throw new IOException($"请先用原整合包启动所选 ComfyUI，再连接 {config.ComfyUrl}。");
-        var stats = await ServiceManager.Json(config.ComfyUrl + "/system_stats", ct)
-            ?? throw new IOException("无法读取所选 ComfyUI 的设备信息。");
-        var nodes = await ServiceManager.Json(config.ComfyUrl + "/object_info", ct);
-        if (nodes is not { ValueKind: JsonValueKind.Object })
-            throw new IOException("ComfyUI 节点清单尚未就绪。");
-        var findings = RuntimeCapabilities.StartupClasses(manifest).Where(id => !nodes.Value.TryGetProperty(id, out _))
-            .Select(id => "需要此节点的功能暂不可用：" + id).Prepend("已连接的计算后端：" + Backend(stats)).ToArray();
+        {
+            var request = await new ServiceManager(stateDirectory, _ => { }, launchPermissions: launchPermissions)
+                .RequireLaunchAsync(config, ct);
+            findings = ["已核对目录、Python 和仅启动授权。服务尚未启动，连接时再核对设备与节点。", request.Preview];
+        }
+        else
+        {
+            var stats = await ServiceManager.Json(config.ComfyUrl + "/system_stats", ct)
+                ?? throw new IOException("无法读取所选 ComfyUI 的设备信息。");
+            var nodes = await ServiceManager.Json(config.ComfyUrl + "/object_info", ct);
+            if (nodes is not { ValueKind: JsonValueKind.Object })
+                throw new IOException("ComfyUI 节点清单尚未就绪。");
+            findings = RuntimeCapabilities.StartupClasses(manifest).Where(id => !nodes.Value.TryGetProperty(id, out _))
+                .Select(id => "需要此节点的功能暂不可用：" + id).Prepend("已连接的计算后端：" + Backend(stats)).ToArray();
+        }
         return new(JsonSerializer.Serialize(config, JsonFile.Options), config.ComfyRoot, root, config.SelectedProfile, false,
             0, 0, 0, ConnectionStages().Select(stage => stage.Title).ToImmutableArray())
         {

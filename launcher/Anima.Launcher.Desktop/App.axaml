@@ -1,0 +1,218 @@
+<Application xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Anima.Launcher.App">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="StudioBackgroundBrush" Color="#ECEDF1"/>
+          <SolidColorBrush x:Key="StudioMutedBrush" Color="#19787880"/>
+          <SolidColorBrush x:Key="StudioPressedBrush" Color="#2B787880"/>
+          <SolidColorBrush x:Key="StudioTextBrush" Color="#1D1D1F"/>
+          <SolidColorBrush x:Key="StudioSeparatorBrush" Color="#1C3C3C43"/>
+          <SolidColorBrush x:Key="StudioAccentBrush" Color="#0071E3"/>
+          <SolidColorBrush x:Key="StudioAccentInkBrush" Color="#0059B4"/>
+          <SolidColorBrush x:Key="StudioAccentHoverBrush" Color="#0077ED"/>
+          <SolidColorBrush x:Key="StudioAccentPressedBrush" Color="#005BB5"/>
+          <SolidColorBrush x:Key="StudioAccentSoftBrush" Color="#170071E3"/>
+          <SolidColorBrush x:Key="StudioOnAccentBrush" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="StudioDangerBrush" Color="#C61C32"/>
+          <SolidColorBrush x:Key="StudioDangerSoftBrush" Color="#10E60025"/>
+          <SolidColorBrush x:Key="StudioSuccessBrush" Color="#146D37"/>
+          <SolidColorBrush x:Key="StudioSuccessSoftBrush" Color="#13248A3D"/>
+          <SolidColorBrush x:Key="StudioWarningBrush" Color="#985000"/>
+          <SolidColorBrush x:Key="StudioWarningSoftBrush" Color="#16FF9500"/>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="StudioBackgroundBrush" Color="#0A0A0D"/>
+          <SolidColorBrush x:Key="StudioMutedBrush" Color="#17EBEBF5"/>
+          <SolidColorBrush x:Key="StudioPressedBrush" Color="#29EBEBF5"/>
+          <SolidColorBrush x:Key="StudioTextBrush" Color="#F5F5F7"/>
+          <SolidColorBrush x:Key="StudioSeparatorBrush" Color="#17FFFFFF"/>
+          <SolidColorBrush x:Key="StudioAccentBrush" Color="#0A84FF"/>
+          <SolidColorBrush x:Key="StudioAccentInkBrush" Color="#85C3FF"/>
+          <SolidColorBrush x:Key="StudioAccentHoverBrush" Color="#409CFF"/>
+          <SolidColorBrush x:Key="StudioAccentPressedBrush" Color="#006EDB"/>
+          <SolidColorBrush x:Key="StudioAccentSoftBrush" Color="#380A84FF"/>
+          <SolidColorBrush x:Key="StudioOnAccentBrush" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="StudioDangerBrush" Color="#FF787A"/>
+          <SolidColorBrush x:Key="StudioDangerSoftBrush" Color="#24FF4B4B"/>
+          <SolidColorBrush x:Key="StudioSuccessBrush" Color="#54DC8B"/>
+          <SolidColorBrush x:Key="StudioSuccessSoftBrush" Color="#1C30D158"/>
+          <SolidColorBrush x:Key="StudioWarningBrush" Color="#FFBF62"/>
+          <SolidColorBrush x:Key="StudioWarningSoftBrush" Color="#1FFF9F0A"/>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme>
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Light" Accent="#0071E3" />
+        <ColorPaletteResources x:Key="Dark" Accent="#0A84FF" />
+      </FluentTheme.Palettes>
+    </FluentTheme>
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{DynamicResource StudioBackgroundBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/>
+      <Setter Property="FontSize" Value="14"/>
+    </Style>
+    <Style Selector="TextBlock.StudioHeadingStyle">
+      <Setter Property="FontSize" Value="28"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style Selector="TextBlock.StudioKickerStyle">
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioTertiaryBrush}"/>
+      <Setter Property="LetterSpacing" Value="1.2"/>
+    </Style>
+    <Style Selector="TextBlock.StudioBodyStyle, SelectableTextBlock.StudioBodyStyle">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioSecondaryBrush}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style Selector="TextBlock.StudioErrorTextStyle">
+      <Setter Property="Foreground" Value="{DynamicResource StudioDangerBrush}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style Selector="TextBlock.CaptionTextBlockStyle, SelectableTextBlock.CaptionTextBlockStyle">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioSecondaryBrush}"/>
+    </Style>
+    <Style Selector="TextBlock.BodyStrongTextBlockStyle">
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style Selector="Border.StudioPanelStyle">
+      <Setter Property="CornerRadius" Value="26"/>
+      <Setter Property="Padding" Value="24"/>
+      <Setter Property="Background" Value="{DynamicResource StudioSurfaceBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource GlassPanelEdgeBrush}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BoxShadow" Value="{DynamicResource GlassPanelShadow}"/>
+    </Style>
+    <Style Selector="Button">
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="CornerRadius" Value="22"/>
+      <Setter Property="Padding" Value="16,9"/>
+      <Setter Property="MinHeight" Value="38"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+      <Setter Property="Background" Value="{DynamicResource GlassButtonBrush}"/>
+    </Style>
+    <!-- Fluent scales the whole hit target when pressed. ButtonMotion moves only its face. -->
+    <Style Selector="Button:pressed">
+      <Setter Property="RenderTransform" Value="{x:Null}"/>
+    </Style>
+    <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource GlassHoverBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+    </Style>
+    <Style Selector="Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource GlassPressedBrush}"/>
+      <Setter Property="BoxShadow" Value="{DynamicResource GlassInsetShadow}"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+    </Style>
+    <Style Selector="Button.SetupChoice">
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+      <Setter Property="Background" Value="{DynamicResource StudioSurfaceBrush}"/>
+      <Setter Property="Padding" Value="22,20"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource StudioEdgeBrush}"/>
+      <Setter Property="CornerRadius" Value="26"/>
+    </Style>
+    <Style Selector="Button.SetupChoice /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BoxShadow" Value="{DynamicResource GlassPanelShadow}"/>
+    </Style>
+    <Style Selector="Button.SetupChoice:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource GlassPanelHoverBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource StudioAccentBrush}"/>
+    </Style>
+    <Style Selector="Button.SetupChoice:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource GlassPressedBrush}"/>
+      <Setter Property="BoxShadow" Value="{DynamicResource GlassInsetShadow}"/>
+    </Style>
+    <Style Selector="Button.StudioPrimaryButtonStyle">
+      <Setter Property="Background" Value="{DynamicResource GlassPrimaryBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioOnAccentBrush}"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="24,11"/>
+      <Setter Property="CornerRadius" Value="24"/>
+      <Setter Property="MinHeight" Value="44"/>
+    </Style>
+    <Style Selector="Button:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource StudioMutedBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioTertiaryBrush}"/>
+      <Setter Property="BoxShadow" Value="none"/>
+    </Style>
+    <Style Selector="HyperlinkButton">
+      <Setter Property="Foreground" Value="{DynamicResource StudioAccentInkBrush}"/>
+      <Setter Property="CornerRadius" Value="18"/>
+      <Setter Property="MinHeight" Value="34"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="12,7"/>
+    </Style>
+    <Style Selector="HyperlinkButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Foreground" Value="{DynamicResource StudioAccentHoverBrush}"/>
+    </Style>
+    <Style Selector="HyperlinkButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Foreground" Value="{DynamicResource StudioAccentPressedBrush}"/>
+    </Style>
+    <Style Selector="Button.StudioNavButtonStyle">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioSecondaryBrush}"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="Padding" Value="19,9"/>
+    </Style>
+    <Style Selector="Button.StudioNavButtonStyle.selected">
+      <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="TextBox, ComboBox, NumericUpDown">
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="MinHeight" Value="38"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style Selector="TextBox">
+      <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+      <Setter Property="Background" Value="{DynamicResource GlassFieldBrush}"/>
+      <Setter Property="SelectionBrush" Value="{DynamicResource GlassPrimaryBrush}"/>
+      <Setter Property="SelectionForegroundBrush" Value="{DynamicResource StudioOnAccentBrush}"/>
+      <Setter Property="PlaceholderForeground" Value="{DynamicResource StudioTertiaryBrush}"/>
+      <Setter Property="CaretBrush" Value="{DynamicResource StudioAccentBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource StudioPressedBrush}"/>
+    </Style>
+    <Style Selector="TextBox:not(:disabled) /template/ TextBlock#PART_Placeholder">
+      <Setter Property="Opacity" Value="1"/>
+    </Style>
+    <Style Selector="ComboBox">
+      <Setter Property="PlaceholderForeground" Value="{DynamicResource StudioTertiaryBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+      <Setter Property="Background" Value="{DynamicResource GlassFieldBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource StudioPressedBrush}"/>
+    </Style>
+    <Style Selector="ListBox">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="CornerRadius" Value="12"/>
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource StudioAccentSoftBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+    </Style>
+    <Style Selector="Expander">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    </Style>
+    <StyleInclude Source="avares://AnimaRandomStudio/Shared/GlassStyles.axaml"/>
+  </Application.Styles>
+</Application>

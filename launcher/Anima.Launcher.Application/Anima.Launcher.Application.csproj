@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Anima.Launcher.Contracts/Anima.Launcher.Contracts.csproj" />
+    <ProjectReference Include="../Anima.Launcher.Core/Anima.Launcher.Core.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="CommunityToolkit.Mvvm" />
+  </ItemGroup>
+</Project>

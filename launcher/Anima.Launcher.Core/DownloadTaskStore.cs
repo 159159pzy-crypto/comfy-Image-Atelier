@@ -33,7 +33,12 @@ public sealed class DownloadTaskStore
         {
             if (LoadError is not null) throw new IOException(LoadError);
             Validate(value);
-            JsonFile.Write(FilePath, value);
+            // Keep the v1 JSON and atomic rename, without a second full UTF-16 copy of large plans.
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+            var pending = FilePath + ".tmp";
+            using (var output = new FileStream(pending, FileMode.Create, FileAccess.Write, FileShare.None))
+                System.Text.Json.JsonSerializer.Serialize(output, value, JsonFile.Options);
+            File.Move(pending, FilePath, true);
         }
     }
 
@@ -42,16 +47,17 @@ public sealed class DownloadTaskStore
         if (value.SchemaVersion != 1 || value.Tasks is null || value.Owners is null
             || value.Tasks.Count > 10000 || value.Owners.Count > 10000)
             throw new InvalidDataException("不支持的下载任务记录。");
-        var ownerIds = new HashSet<string>(StringComparer.Ordinal);
+        var owners = new Dictionary<string, DownloadOwnerRecord>(StringComparer.Ordinal);
         foreach (var owner in value.Owners)
         {
-            if (owner is null || !Guid.TryParseExact(owner.Id, "N", out _) || !ownerIds.Add(owner.Id)
+            if (owner is null || !Guid.TryParseExact(owner.Id, "N", out _) || !owners.TryAdd(owner.Id, owner)
                 || !Enum.IsDefined(owner.Status) || string.IsNullOrWhiteSpace(owner.Kind)
                 || owner.Configuration is null || owner.Models is null || owner.CompletedModelIds is null || owner.ResourceOwnerIds is null)
                 throw new InvalidDataException("下载批次记录无效。");
-            if (owner.Models.Select(m => m.Model.Id).Distinct(StringComparer.Ordinal).Count() != owner.Models.Length
+            var modelIds = owner.Models.Select(m => m.Model.Id).ToHashSet(StringComparer.Ordinal);
+            if (modelIds.Count != owner.Models.Length
                 || owner.CompletedModelIds.Distinct(StringComparer.Ordinal).Count() != owner.CompletedModelIds.Count
-                || owner.CompletedModelIds.Any(id => !owner.Models.Any(m => m.Model.Id == id)))
+                || owner.CompletedModelIds.Any(id => !modelIds.Contains(id)))
                 throw new InvalidDataException("下载批次的模型身份或完成记录无效。");
             owner.Configuration.Validate();
             DownloadTaskIdentity.ValidatePayload(System.Text.Json.JsonSerializer.SerializeToElement(owner.Configuration, JsonFile.Options));
@@ -79,7 +85,7 @@ public sealed class DownloadTaskStore
             {
                 if (!owner.ResourceOwnerIds.TryGetValue(intent.Model.Id, out var childId))
                     throw new InvalidDataException("模型资源批次缺少子任务关联。");
-                var child = value.Owners.SingleOrDefault(item => item.Id == childId);
+                var child = owners.GetValueOrDefault(childId);
                 var expected = new DownloadOwnerRecord { Kind = "models", EnvironmentRoot = owner.EnvironmentRoot,
                     Configuration = owner.Configuration, Models = [intent], Payload = owner.Payload };
                 if (child is null || child.IsResourceGroup || child.Fingerprint != DownloadTaskIdentity.Owner(expected))
@@ -91,10 +97,11 @@ public sealed class DownloadTaskStore
         {
             if (task is null || !Guid.TryParseExact(task.Id, "N", out _) || !ids.Add(task.Id)
                 || !Enum.IsDefined(task.Status) || task.Attempts < 0 || task.SourceRetryCount < 0
-                || task.OwnerIds is null || task.OwnerIds.Any(id => !ownerIds.Contains(id)))
+                || task.OwnerIds is null || task.OwnerIds.Any(id => !owners.ContainsKey(id)))
                 throw new InvalidDataException("下载文件任务记录无效。");
-            DownloadTaskIdentity.Validate(task.Request());
-            if (task.Fingerprint != DownloadTaskIdentity.Artifact(task.Request()))
+            var request = task.Request();
+            DownloadTaskIdentity.Validate(request);
+            if (task.Fingerprint != DownloadTaskIdentity.Artifact(request))
                 throw new InvalidDataException("下载任务的目标或内容发生变化，请重新确认。");
         }
     }

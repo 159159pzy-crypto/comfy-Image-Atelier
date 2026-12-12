@@ -16,12 +16,12 @@ jobs:
   windows:
     needs: quality
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.405'
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
@@ -34,13 +34,15 @@ jobs:
           ./.venv/Scripts/python.exe -m pip --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: python launcher/scripts/export_model_profiles.py --check
+      - run: python launcher/scripts/validate_manifests.py
+      - run: python launcher/scripts/test_launcher_schemas.py
       - run: python launcher/scripts/test_bundle_manifest.py
+      - name: Restore pinned Avalonia launcher and test dependencies
+        run: dotnet restore launcher/Anima.Launcher.slnx --locked-mode
       - name: Audit launcher dependencies
         shell: pwsh
         run: |
-          dotnet restore launcher/Anima.Launcher.WinUI
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet list launcher/Anima.Launcher.WinUI package --vulnerable --include-transitive --format json > nuget-audit.json
+          dotnet package list --project launcher/Anima.Launcher.slnx --no-restore --vulnerable --include-transitive --format json > nuget-audit.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $audit = Get-Content nuget-audit.json -Raw | ConvertFrom-Json
           foreach ($project in $audit.projects) {
@@ -54,9 +56,21 @@ jobs:
       - name: Prepare verified download tools for launcher tests
         shell: pwsh
         run: ./launcher/scripts/Prepare-DownloadTools.ps1
-      - run: dotnet run -c Release --project launcher/Anima.Launcher.Tests
+      - name: Build the Avalonia desktop launcher
+        run: dotnet build launcher/Anima.Launcher.Desktop -c Release --no-restore
+      - name: Run Avalonia desktop tests
+        run: dotnet test launcher/Anima.Launcher.DesktopTests -c Release --no-restore --logger "trx;LogFileName=desktop.trx" --results-directory "${{ runner.temp }}/launcher-results"
+      - name: Run xUnit and all isolated Windows fixture groups
+        run: dotnet test launcher/Anima.Launcher.UnitTests -c Release --no-restore --logger "trx;LogFileName=launcher.trx" --results-directory "${{ runner.temp }}/launcher-results"
         env:
           ANIMA_LAUNCHER_TEST_ROOT: ${{ runner.temp }}/anima-launcher-tests
+      - name: Retain Windows test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: launcher-test-results
+          if-no-files-found: error
+          path: ${{ runner.temp }}/launcher-results/*.trx
       - name: Verify branding and owned shortcut migration
         shell: pwsh
         run: ./launcher/scripts/Test-LauncherBranding.ps1

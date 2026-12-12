@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<local:LauncherPage x:Class="Anima.Launcher.Pages.ModelsPage"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Anima.Launcher.Pages"
+    xmlns:launch="using:Anima.Launcher">
+    <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="16" Margin="4,4,4,16" HorizontalAlignment="Stretch">
+            <StackPanel Spacing="5" Margin="8,0">
+                <TextBlock Text="YOUR MODEL LIBRARY" Classes="StudioKickerStyle" />
+                <TextBlock Text="模型与灵感，放在一起。" Classes="StudioHeadingStyle" />
+                <TextBlock Text="基础模型按需下载，LoRA 随时添加。文件夹入口会读取当前 ComfyUI 的实际配置。" Classes="StudioBodyStyle" />
+            </StackPanel>
+            <Border Classes="StudioPanelStyle" Padding="22">
+                <StackPanel Spacing="12">
+                    <StackPanel x:Name="FolderActions" Orientation="Horizontal" Spacing="8" SizeChanged="FolderActions_SizeChanged">
+                        <Button Content="LoRA 文件夹" Tag="loras" Click="Folder_Click" />
+                        <Button Content="底模文件夹" Tag="diffusion_models" Click="Folder_Click" />
+                        <Button x:Name="MoreFoldersButton" Content="更多文件夹">
+                            <Button.Flyout>
+                                <MenuFlyout>
+                                    <MenuItem Header="Checkpoint 底模" Tag="checkpoints" Click="Folder_Click" />
+                                    <MenuItem Header="VAE" Tag="vae" Click="Folder_Click" />
+                                    <MenuItem Header="文本编码器" Tag="text_encoders" Click="Folder_Click" />
+                                    <MenuItem Header="本地反推模型" Tag="wd_taggers" Click="Folder_Click" />
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                    <TextBlock Text="Anima 底模放在 diffusion_models；LoRA 放在 loras。若配置了多个位置，点击后可选择目标文件夹。" Classes="StudioBodyStyle" FontSize="11" />
+                </StackPanel>
+            </Border>
+            <Border Classes="StudioPanelStyle" Padding="18">
+                <StackPanel Spacing="12">
+                    <ContentControl x:Name="ModelActions" HorizontalContentAlignment="Stretch" Focusable="False">
+                    <Grid x:Name="DownloadActionsGrid" ColumnSpacing="8" RowSpacing="10" SizeChanged="DownloadActions_SizeChanged">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="重新扫描" Click="Rescan_Click" />
+                            <Button Content="更多操作">
+                                <Button.Flyout>
+                                    <MenuFlyout>
+                                        <MenuItem Header="选择基础生成包" Click="SelectBase_Click" />
+                                        <MenuItem Header="完整哈希检查" Click="HashScan_Click" />
+                                        <Separator />
+                                        <MenuItem Header="生成一张测试图" Click="TestImage_Click" />
+                                        <MenuItem Header="试生成 MOSS-Image SFT" Tag="sft" Click="TestImage_Click" />
+                                        <MenuItem Header="试生成 MOSS-Image Base" Tag="base" Click="TestImage_Click" />
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
+                            <Button x:Name="DownloadButton" Content="仅下载模型" Click="Download_Click" />
+                        </StackPanel>
+                        <Button x:Name="PrepareFeaturesButton" Grid.Column="1" Content="一键准备完整功能" Click="PrepareFeatures_Click" Classes="StudioPrimaryButtonStyle" AutomationProperties.AutomationId="PrepareCompleteFeatures" />
+                    </Grid>
+                    </ContentControl>
+                    <TextBlock Text="完整功能准备会先列出模型、插件和运行文件，确认后统一补齐；仅下载模型保留原有独立文件下载方式。" Classes="StudioBodyStyle" FontSize="11" />
+                    <StackPanel x:Name="FeatureProgressPanel" Spacing="8" IsVisible="False">
+                        <TextBlock x:Name="FeatureStatusText" Classes="StudioBodyStyle" />
+                        <ProgressBar x:Name="FeatureProgressBar" Minimum="0" Maximum="100" Height="4" />
+                        <TextBlock x:Name="FeatureTransferText" Classes="StudioBodyStyle" FontSize="11" />
+                        <SelectableTextBlock x:Name="FeatureErrorText" TextWrapping="Wrap" Foreground="{DynamicResource StudioDangerBrush}" MaxLines="6" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="PauseFeatureButton" Content="暂停准备" Click="PauseFeature_Click" />
+                            <Button x:Name="ResumeFeatureButton" Content="继续准备" Click="ResumeFeature_Click" />
+                            <HyperlinkButton Content="查看任务详情" Click="FeatureDetails_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock x:Name="DownloadSummary" Classes="StudioBodyStyle" VerticalAlignment="Center" FontSize="11" />
+                        <HyperlinkButton Grid.Column="1" Content="查看全部下载" Click="AllDownloads_Click" AutomationProperties.AutomationId="ModelsAllDownloads" />
+                    </Grid>
+                    <TextBlock Text="本地反推为可选功能，推荐 PixAI 0.9。首次使用可选功能请使用完整功能准备；已有插件时可仅下载勾选模型。暂停或取消会保留进度。" Classes="StudioBodyStyle" FontSize="11" />
+                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
+                        <TextBox Text="{Binding Query, Mode=TwoWay}" PlaceholderText="搜索模型名称、分类或路径" AutomationProperties.Name="搜索模型" AutomationProperties.AutomationId="ModelSearch" />
+                        <ComboBox Grid.Column="1" SelectedIndex="{Binding Filter, Mode=TwoWay}" MinWidth="122" AutomationProperties.Name="筛选模型">
+                            <ComboBoxItem Content="全部模型" /><ComboBoxItem Content="缺少文件" />
+                            <ComboBoxItem Content="已有文件" /><ComboBoxItem Content="有下载记录" />
+                        </ComboBox>
+                        <Button Grid.Column="2" Content="清除筛选" Command="{Binding ResetCommand}" />
+                        <TextBlock Grid.Column="3" Text="{Binding ResultText}" Classes="CaptionTextBlockStyle" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock Text="{Binding EmptyMessage}" IsVisible="{Binding Empty}" Classes="StudioBodyStyle" Margin="0,12,0,4" />
+                    <Button x:Name="ModelSetupButton" Content="安装或导入 ComfyUI" Classes="StudioPrimaryButtonStyle"
+                            AutomationProperties.AutomationId="ModelSetup" Click="OpenSetup_Click" IsVisible="False" />
+                    <ListBox x:Name="ModelList" IsVisible="{Binding !Empty}" ItemsSource="{Binding VisibleModels}" SelectedItem="{Binding Selected, Mode=TwoWay}"
+                        SelectionMode="Single" MaxHeight="420" MinHeight="120" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.Styles>
+                            <Style Selector="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="8,10" />
+                                <Setter Property="CornerRadius" Value="12" />
+                            </Style>
+                        </ListBox.Styles>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="{Binding Heading}" IsVisible="{Binding HasHeading}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" Margin="0,4,0,6" />
+                                    <Grid DataContext="{Binding Model}" ColumnSpacing="12" RowSpacing="8">
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <CheckBox IsChecked="{Binding Selected, Mode=TwoWay}" IsEnabled="{Binding CanSelect, Mode=OneWay}" VerticalAlignment="Center" MinWidth="0" AutomationProperties.Name="{Binding Name}" />
+                                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource StudioTextBrush}" />
+                                            <TextBlock Text="{Binding PathText, Mode=OneWay}" FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource StudioTertiaryBrush}" ToolTip.Tip="{Binding PathText, Mode=OneWay}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Spacing="6" IsVisible="{Binding HasDownload, Mode=OneWay}">
+                                            <StackPanel Spacing="5" IsVisible="{Binding ShowTransfer, Mode=OneWay}">
+                                                <TextBlock Text="{Binding TransferText, Mode=OneWay}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                                                <ProgressBar launch:ProgressMotion.Status="{Binding Download.Status, Mode=OneWay}"
+                                                             Value="{Binding DownloadPercent, Mode=OneWay}" Minimum="0" Maximum="100" Height="4" AutomationProperties.Name="{Binding Name}" />
+                                                <TextBlock Text="{Binding DownloadError, Mode=OneWay}" IsVisible="{Binding HasDownloadError, Mode=OneWay}" MaxLines="3" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource StudioDangerBrush}" ToolTip.Tip="{Binding DownloadError, Mode=OneWay}" />
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button Content="{Binding DownloadActionText, Mode=OneWay}" IsVisible="{Binding HasDownloadAction, Mode=OneWay}" IsEnabled="{Binding CanDownloadAction, Mode=OneWay}" Click="ModelDownloadAction_Click" AutomationProperties.Name="{Binding DownloadActionText, Mode=OneWay}" />
+                                                <HyperlinkButton Content="查看下载详情" Click="ModelDownloadDetails_Click" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Spacing="4" VerticalAlignment="Center" MaxWidth="170">
+                                            <Border Background="{DynamicResource StudioMutedBrush}" CornerRadius="10" Padding="9,4">
+                                                <TextBlock Text="{Binding StateText, Mode=OneWay}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                                            </Border>
+                                            <TextBlock Text="{Binding SizeText}" FontSize="11" HorizontalAlignment="Right" Foreground="{DynamicResource StudioTertiaryBrush}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </StackPanel>
+            </Border>
+            <Expander IsVisible="{Binding !Empty}" Header="模型详情与来源" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="14">
+                    <SelectableTextBlock x:Name="Details" Text="选择一个模型查看来源、校验与授权。" Classes="StudioBodyStyle" />
+                    <StackPanel x:Name="DetailActions" Orientation="Horizontal" Spacing="8" SizeChanged="DetailActions_SizeChanged">
+                        <Button x:Name="OpenLocationButton" Content="打开所在文件夹" Click="OpenModelDir_Click" IsEnabled="False" />
+                        <Button x:Name="OpenLicenseButton" Content="查看来源与授权" Click="OpenLicense_Click" IsEnabled="False" />
+                    </StackPanel>
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</local:LauncherPage>

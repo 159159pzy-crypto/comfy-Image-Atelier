@@ -1,12 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../version.txt').Trim())</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <DebugType>embedded</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../Anima.Launcher.Domain/Anima.Launcher.Domain.csproj" />
+    <ProjectReference Include="../Anima.Launcher.Contracts/Anima.Launcher.Contracts.csproj" />
+    <ProjectReference Include="../Anima.Launcher.ComfyUI/Anima.Launcher.ComfyUI.csproj" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>

@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Anima.Launcher.ExternalAcceptance</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Anima.Launcher.Core/Anima.Launcher.Core.csproj" />
+    <ProjectReference Include="../../Anima.Launcher.Infrastructure/Anima.Launcher.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>

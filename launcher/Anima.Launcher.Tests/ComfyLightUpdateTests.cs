@@ -233,7 +233,14 @@ internal static class ComfyLightUpdateTests
         File.WriteAllBytes(database, [9, 8, 7]);
         File.WriteAllText(modelPaths, "legacy migrated model paths");
         File.WriteAllText(Path.Combine(root, "config.json"), "new legacy config");
+        var changedSource = File.ReadAllText(Path.Combine(root, "main.py"));
+        File.WriteAllText(Path.Combine(root, ".anima-constraints.txt"), "local pins after backup");
         await Coordinator().RollbackAsync(config, default);
+        var retired = Directory.EnumerateDirectories(root, ".anima-restore-*")
+            .Single(path => File.Exists(Path.Combine(path, "previous-settings", ".anima-constraints.txt")));
+        Check(File.ReadAllText(Path.Combine(retired, "previous-settings", ".anima-constraints.txt")) == "local pins after backup"
+            && Directory.EnumerateFiles(Path.Combine(retired, "changed-source"), "main.py-*").Any(file => File.ReadAllText(file) == changedSource),
+            "historical recovery retains replaced source and local constraint files outside the live tree");
         Check(await Git(root, "rev-parse", "HEAD") == before && File.ReadAllText(package) == "legacy old dependency"
             && File.ReadAllText(settings) == "original settings" && File.ReadAllBytes(database).SequenceEqual(new byte[] { 0, 1, 2, 3 })
             && File.ReadAllText(modelPaths) == "original model paths" && !File.Exists(Path.Combine(root, "config.json")),

@@ -1,0 +1,31 @@
+<Viewbox xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Anima.Launcher.AtelierMark">
+  <Viewbox.Resources>
+    <LinearGradientBrush x:Key="hair" StartPoint="0%,0%" EndPoint="0%,100%">
+      <GradientStop Color="#98ccff" Offset="0"/><GradientStop Color="#7686ff" Offset=".55"/><GradientStop Color="#6751d9" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="iris" StartPoint="0%,0%" EndPoint="0%,100%">
+      <GradientStop Color="#302657" Offset=".35"/><GradientStop Color="#37dbff" Offset="1"/>
+    </LinearGradientBrush>
+  </Viewbox.Resources>
+  <Canvas Width="100" Height="100">
+    <Path Data="M9 37Q6 22 13 7Q15 4 18 6L35 17Q47 13 58 16L74 5Q78 2 80 7Q85 18 84 33C94 51 84 64 91 76Q87 80 82 80L84 87Q75 91 63 88Q46 96 29 89Q18 92 8 86L11 79L4 76C10 65 2 52 9 37Z" StrokeJoin="Round" StrokeLineCap="Round" Stroke="#fff" StrokeThickness="8" Fill="#fff" />
+    <Path Data="M68 82L82 58L95 50L94 65L80 89Q76 96 70 92Q64 89 68 82Z" StrokeJoin="Round" StrokeLineCap="Round" Stroke="#fff" StrokeThickness="8" Fill="#fff" />
+    <Path Data="M9 37Q6 22 13 7Q15 4 18 6L35 17Q47 13 58 16L74 5Q78 2 80 7Q85 18 84 33C94 51 84 64 91 76Q87 80 82 80L84 87Q75 91 63 88Q46 96 29 89Q18 92 8 86L11 79L4 76C10 65 2 52 9 37Z" StrokeJoin="Round" StrokeLineCap="Round" Stroke="#26214e" StrokeThickness="5" Fill="{StaticResource hair}" />
+    <Path Data="M16 28L17 14L28 21ZM65 20L76 13L77 27Z" StrokeJoin="Round" StrokeLineCap="Round" Stroke="#39306c" StrokeThickness="3" Fill="#ff96bc" />
+    <Path Data="M10 48Q17 60 24 58L68 53Q79 52 84 44L79 83L59 87L17 85Z" StrokeJoin="Round" StrokeLineCap="Round" Fill="#4c43bc" />
+    <Path Data="M15 57Q26 54 32 38L33 51Q45 48 51 32Q52 42 47 49Q59 47 63 39Q68 51 78 54L77 66C76 82 62 91 46 91S16 82 15 66Z" StrokeJoin="Round" StrokeLineCap="Round" Stroke="#26214e" StrokeThickness="4" Fill="#fff4e9" />
+    <Path Data="M16 41Q22 26 39 23L33 30L36 30Q26 33 16 41ZM42 23L50 23L45 28L38 28Z" StrokeJoin="Round" StrokeLineCap="Round" Fill="#c5eaff" />
+    <Path Data="M68 25Q70 32 78 33Q70 34 68 41Q66 34 58 33Q66 32 68 25Z" StrokeJoin="Round" StrokeLineCap="Round" Fill="#fff" />
+    <Ellipse Canvas.Left="19.5" Canvas.Top="70.5" Width="10" Height="7" Fill="#ff9da6" />
+    <Ellipse Canvas.Left="61" Canvas.Top="69.5" Width="10" Height="7" Fill="#ff9da6" />
+    <Ellipse Canvas.Left="26" Canvas.Top="53.5" Width="16" Height="21" Fill="{StaticResource iris}" />
+    <Path Data="M23 56L28 55Q38 49 43 59Q36 55 29 61Q25 60 23 56Z" StrokeJoin="Round" StrokeLineCap="Round" Fill="#26214e" />
+    <Path Data="M34 56Q35 62 41 63Q35 64 34 70Q33 64 27 63Q33 62 34 56Z" StrokeJoin="Round" StrokeLineCap="Round" Fill="#fff" />
+    <Path Data="M54 65Q61 57 68 63" StrokeJoin="Round" StrokeLineCap="Round" Stroke="#26214e" StrokeThickness="5" />
+    <Path Data="M40 76Q43 81 47 76Q51 81 54 76" StrokeJoin="Round" StrokeLineCap="Round" Stroke="#26214e" StrokeThickness="3.5" />
+    <Path Data="M68 82L82 58L95 50L94 65L80 89Q76 96 70 92Q64 89 68 82Z" StrokeJoin="Round" StrokeLineCap="Round" Stroke="#26214e" StrokeThickness="5" Fill="#ff6994" />
+    <Path Data="M82 58L95 50L94 65Z" StrokeJoin="Round" StrokeLineCap="Round" Stroke="#26214e" StrokeThickness="3" Fill="#ffe0b1" />
+    <Path Data="M87 55L96 49L95 60Z" StrokeJoin="Round" StrokeLineCap="Round" Fill="#26214e" />
+    <Path Data="M73.6 77.4L81.2 81.9L79.2 85.3L71.6 80.8Z" StrokeJoin="Round" StrokeLineCap="Round" Fill="#fff" />
+  </Canvas>
+</Viewbox>

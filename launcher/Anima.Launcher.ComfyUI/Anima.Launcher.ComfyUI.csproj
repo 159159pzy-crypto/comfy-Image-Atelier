@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Anima.Launcher.Domain/Anima.Launcher.Domain.csproj" />
+    <EmbeddedResource Include="../manifests/launcher-manifest.json" LogicalName="known-nodes.json" />
+  </ItemGroup>
+</Project>

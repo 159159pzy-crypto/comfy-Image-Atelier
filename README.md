@@ -30,6 +30,16 @@ Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 与 A
 >
 > 项目原名 **Anima Random Studio**。仍在使用旧仓库版本的用户，请手动下载新版。版本变化见[发行说明](RELEASE_NOTES.md)。
 
+## 2.0.0 · 启动器
+
+新版沿用概览、安装环境、模型资源、日志和设置五个入口。第一次打开时可直接选择「我已有 ComfyUI」，也可新建独立环境。每次只管理一套环境。
+
+- 已有 ComfyUI 或绘世整合包默认仅连接。想从工坊一键启动时，选择「仅允许启动」，核对启动命令与节点后确认。
+- 需要补齐节点、模型或依赖时，选择「允许补齐与维护」，查看备份位置、下载量和磁盘需求。
+- 连接成功后可跳过提示词助手。完成页可用 512 × 512 试生成验证当前模型和工作台历史。
+
+[六步向导与维护](launcher/README.md) · [架构与配置](launcher/docs/architecture.md) · [本地验收记录](https://github.com/159159pzy-crypto/comfy-Image-Atelier/blob/main/launcher/docs/acceptance-2.0.md)
+
 ## 1.9.0 · 三卡搭配与离线提示词编辑
 
 在 Krea 2 和 MOSS-Image 三卡模式中，人物与服装共用 Anima 词库和收藏。可以给角色补写外貌、给服装补写材质，再选母题组成场景。需要给角色换装时，可勾选「剔除人物自带服装」。[三卡使用指南](docs/guide.md#krea-2-人物服装与母题)
@@ -318,9 +328,11 @@ Anima 与 Krea 2 的提示词收藏关联源词条：编辑或覆盖词条时同
 
 ## Windows 启动器：把安装、下载和日常运行一起管起来
 
-配套 **WinUI 3 原生启动器**，提供单 EXE、便携 ZIP 和安装包。运行时与应用资源随 EXE 内嵌，不用在旁边维护一堆 DLL；打开工作台、查看模型、管理服务和日志，都有统一入口。
+配套 **Avalonia 12 桌面启动器**，提供单 EXE、便携 ZIP 和安装包。运行时与应用资源随 EXE 内嵌，不用在旁边维护一堆 DLL；打开工作台、查看模型、管理服务和日志，都有统一入口。
 
-![Windows 启动器概览示例：创作入口、模型文件夹与双服务状态](docs/screenshots/anima-launcher-overview.png)
+启动器默认跟随 Windows 主题，也可以在「设置」中选择[浅色](docs/screenshots/launcher-2-overview-light.png)或深色。关闭 Windows 动画效果后，切页和向导换步会立即完成。
+
+![深色启动器示例，展示仅连接模式下的创作入口、模型文件夹和外部服务状态](docs/screenshots/launcher-2-overview.png)
 
 ### 新用户跟向导走，已有环境继续用
 
@@ -378,7 +390,7 @@ Anima 与 Krea 2 的提示词收藏关联源词条：编辑或覆盖词条时同
 | 磁盘空间 | 默认基础三件套及 Sesqui，另需环境、依赖与缓存空间；选装功能的下载和预留按本次选择计算，以安装预检为准 |
 | 默认地址 | Studio `http://127.0.0.1:8190`；ComfyUI `http://127.0.0.1:8188` |
 
-当前版本为 **1.9.0**。[本版说明](RELEASE_NOTES.md)
+本地启动器版本为 **2.0.0**。[本版说明](RELEASE_NOTES.md)
 
 ## 数据保存与源码运行
 

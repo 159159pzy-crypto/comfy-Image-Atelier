@@ -28,7 +28,7 @@ def check_metadata() -> str:
     manifest = json.loads((ROOT / "launcher/manifests/launcher-manifest.json").read_text(encoding="utf-8"))
     if manifest["version"] != version:
         raise ValueError("Launcher manifest version differs from release version")
-    identity = ET.parse(ROOT / "launcher/Anima.Launcher.WinUI/app.manifest").find("{urn:schemas-microsoft-com:asm.v1}assemblyIdentity")
+    identity = ET.parse(ROOT / "launcher/Anima.Launcher.Desktop/app.manifest").find("{urn:schemas-microsoft-com:asm.v1}assemblyIdentity")
     if identity is None or identity.attrib.get("version") != version + ".0":
         raise ValueError("Windows application manifest version differs from release version")
     for path in (ROOT / "templates").glob("*.json"):

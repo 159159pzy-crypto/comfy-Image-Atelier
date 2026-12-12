@@ -129,6 +129,7 @@ public sealed partial class ServiceManager
     public async Task ProbeComfyUpdateAsync(LauncherConfig config, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        config.RequireEnvironmentWrite();
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("隔离更新检查需要 Windows 进程身份验证。");
         ComfyUpdateProbe.ValidateForRoot(config);
         if (!File.Exists(config.Python)) throw new FileNotFoundException("找不到更新检查使用的 Python。", config.Python);

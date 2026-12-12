@@ -34,8 +34,6 @@ def export(assets: Path, output: Path) -> None:
         declared_path = (directory / declared).resolve()
         if declared and declared_path.is_relative_to(directory.resolve()) and declared_path.is_file():
             paths.add(declared_path)
-        if identity.startswith("H."):
-            paths.add(Path(__file__).resolve().parents[1] / "licenses/H.NotifyIcon.txt")
         entry = {"package": identity, "license": declared or metadata.get("licenseUrl", ""),
                  "project": metadata.get("projectUrl", ""), "authors": metadata.get("authors", ""),
                  "notice_files": sorted(path.name for path in paths)}
@@ -67,7 +65,6 @@ def export(assets: Path, output: Path) -> None:
         "This inventory covers launcher packages, runtime packs, the private Python requirement parser and offline prompt dictionaries.\n"
         "Not every listed package is redistributed. Original notices are reproduced below.\n"
         "ComfyUI, Python packages, custom nodes and models are downloaded separately and retain their own licenses.\n"
-        "H.NotifyIcon license source: https://github.com/HavenDV/H.NotifyIcon/blob/f7dc5cbb9b7a598236148af30b50d675d85c32c2/LICENSE.md\n"
     )
     (output / "THIRD-PARTY-NOTICES.txt").write_text(introduction + "\n".join(notices), encoding="utf-8")
     (output / "third-party-packages.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

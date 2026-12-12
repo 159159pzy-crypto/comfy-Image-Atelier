@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window x:Class="Anima.Launcher.MainWindow"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:studio="using:Anima.Launcher"
+    xmlns:chrome="using:Avalonia.Controls.Chrome"
+    ExtendClientAreaToDecorationsHint="True" ExtendClientAreaTitleBarHeightHint="32"
+    chrome:WindowDrawnDecorations.TitleBarDecorations="MinimizeButton,MaximizeButton,CloseButton"
+    Width="1160" Height="820" MinWidth="640" MinHeight="480" WindowStartupLocation="CenterScreen"
+    TextOptions.TextRenderingMode="Antialias"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ContentControl x:Name="RootInteraction" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+    <Grid x:Name="RootGrid" Background="{DynamicResource StudioBackgroundBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="32" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid Grid.RowSpan="4" IsVisible="{DynamicResource GlassEnabled}" IsHitTestVisible="False">
+            <Rectangle Fill="{DynamicResource FrostSky}" />
+            <Rectangle Fill="{DynamicResource FrostMist}" />
+        </Grid>
+        <Border Background="Transparent" chrome:WindowDecorationProperties.ElementRole="TitleBar" Margin="0,0,146,0">
+            <TextBlock Text="Comfy Image Atelier" IsHitTestVisible="False" Margin="22,0,0,0"
+                       VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource StudioTertiaryBrush}" />
+        </Border>
+        <Border x:Name="TopChrome" Grid.Row="1" Classes="GlassChrome" BorderThickness="1" CornerRadius="32" Margin="16,4,16,16" Padding="14,9">
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
+                    <studio:AtelierMark Width="44" Height="44" />
+                    <StackPanel x:Name="BrandCopy" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock Text="Comfy Image Atelier" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                        <TextBlock Text="Comfy 图像工坊" FontSize="10" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                    </StackPanel>
+                </StackPanel>
+                <Border x:Name="NormalNavigation" Grid.Column="1" Classes="GlassRail" BorderThickness="1" CornerRadius="25" Padding="3">
+                    <Grid>
+                        <studio:NavigationIndicator x:Name="NavIndicator" Background="{DynamicResource GlassLensBrush}"
+                                                    BoxShadow="{DynamicResource GlassLensShadow}" IsHitTestVisible="False"/>
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <Button x:Name="HomeNav" Content="概览" AutomationProperties.AutomationId="OverviewNav" Tag="0" Classes="StudioNavButtonStyle" Click="Nav_Click" />
+                            <Button x:Name="EnvironmentNav" Content="安装环境" Tag="1" Classes="StudioNavButtonStyle" Click="Nav_Click" />
+                            <Button x:Name="ModelsNav" Content="模型资源" Tag="2" Classes="StudioNavButtonStyle" Click="Nav_Click" />
+                            <Button x:Name="LogsNav" Content="日志" Tag="3" Classes="StudioNavButtonStyle" Click="Nav_Click" />
+                            <Button x:Name="SettingsNav" Tag="4" Classes="StudioNavButtonStyle" Click="Nav_Click" AutomationProperties.Name="设置" ToolTip.Tip="设置">
+                                <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE713;" FontSize="15" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <Button x:Name="SetupReturnButton" Grid.Column="1" Content="返回安装向导" Click="SetupReturn_Click" IsVisible="False" />
+            </Grid>
+        </Border>
+        <Grid Grid.Row="2">
+            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+            <studio:InfoBar x:Name="ConfigurationNotice" Severity="Warning" IsOpen="False" Margin="16,0,16,6" />
+            <ContentControl x:Name="ContentFrame" Grid.Row="1" Margin="16,0,16,12" ClipToBounds="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        </Grid>
+        <Border x:Name="TaskFooter" Grid.Row="3" Classes="GlassChrome" BorderThickness="1" CornerRadius="22" Margin="16,0,16,16" Padding="18,12">
+            <Grid RowSpacing="8" ColumnSpacing="12">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <StackPanel Spacing="3" VerticalAlignment="Center">
+                    <TextBlock x:Name="StatusText" Text="准备就绪" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                    <TextBlock x:Name="ProgressDetail" Text="" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource StudioTertiaryBrush}" IsVisible="False" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="RetryButton" Content="继续 / 重试" Click="Retry_Click" IsVisible="False" />
+                    <Button x:Name="PauseButton" Content="暂停" Click="Pause_Click" IsVisible="False" />
+                    <Button x:Name="CancelButton" Content="取消下载" Click="Cancel_Click" IsVisible="False" />
+                    <Button AutomationProperties.AutomationId="MoreActions" AutomationProperties.Name="更多操作" ToolTip.Tip="更多操作" Width="38" Height="38" Padding="0">
+                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE712;" FontSize="14" />
+                        <Button.Flyout>
+                            <MenuFlyout>
+                                <MenuItem Header="查看全部下载" Click="Downloads_Click" />
+                                <Separator />
+                                <MenuItem Header="打开工作台" Click="OpenWebUI_Click" />
+                                <MenuItem Header="打开 ComfyUI" Click="OpenComfy_Click" />
+                                <MenuItem Header="停止本程序服务" Click="Stop_Click" />
+                                <Separator />
+                                <MenuItem Header="重新检查模型和节点" Click="Rescan_Click" />
+                                <MenuItem Header="打开日志目录" Click="OpenLogs_Click" />
+                                <Separator />
+                                <MenuItem Header="退出（保留服务）" Click="ExitKeep_Click" />
+                                <MenuItem Header="停止服务并退出" Click="ExitStop_Click" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </StackPanel>
+                <ProgressBar x:Name="TaskProgress" Grid.Row="1" Grid.ColumnSpan="2" Height="4" Minimum="0" Maximum="100" Value="0" />
+            </Grid>
+        </Border>
+    </Grid>
+    </ContentControl>
+</Window>

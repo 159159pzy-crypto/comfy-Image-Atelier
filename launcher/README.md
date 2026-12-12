@@ -2,7 +2,7 @@
 
 ## 安装与使用
 
-当前启动器版本为 **1.9.0**。运行 `AnimaRandomStudio-Setup-win-x64.exe` 安装，也可直接打开 `AnimaRandomStudio.exe`。已有用户请先从托盘退出旧启动器，再打开新版。便携 ZIP 内含同一份 EXE，运行依赖自动提取到用户缓存。软件由 Anima Random Studio 更名，沿用原有 EXE 文件名、安装标识和数据目录。旧仓库版本用户需手动下载一次，之后可由启动器检查正式更新。[GitHub Releases](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)
+当前启动器版本为 **2.0.0**。运行 `AnimaRandomStudio-Setup-win-x64.exe` 安装，也可直接打开 `AnimaRandomStudio.exe`。已有用户请先从托盘退出旧启动器，再打开新版。便携 ZIP 内含同一份 EXE，运行依赖自动提取到用户缓存。软件由 Anima Random Studio 更名，沿用原有 EXE 文件名、安装标识和数据目录。旧仓库版本用户需手动下载一次，之后可由启动器检查正式更新。[GitHub Releases](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)
 
 安装版默认按用户安装到 `%LOCALAPPDATA%/Programs/AnimaRandomStudio`，也可选择其他位置；创建开始菜单入口，可选桌面快捷方式；卸载保留用户数据、模型和环境。
 
@@ -13,9 +13,9 @@
 首次打开且尚未配置环境时，启动器直接进入六步安装向导。已有环境的用户进入「概览」，「安装环境」进入维护页，可点击「新建 / 导入环境向导」重新打开向导。
 
 1. **选择方式**：启动器自动检测系统和显卡，也可点击「重新检测」。首次安装选择新建完整环境，准备独立 Python、Git、ComfyUI、基础节点、Anima 三件套及默认双采样使用的 Sesqui；需要 Windows 10 1809 或更新版本的 x64 系统，以及支持 CUDA 12.8 的 NVIDIA 驱动（570.65 或更新版本）。已经能运行 ComfyUI 时选择连接已有环境，继续使用现有安装目录。
-2. **安装位置**：新建环境选择用于存放环境的父文件夹，例如 `Atelier`。确认页面显示的目标为 `Atelier\ComfyUI`。若所选目录已经包含 ComfyUI，请按提示切换到导入。优先使用盘符下较短的本地路径；依赖构建和解压工具还会在运行盘使用短临时目录。首次默认「中国大陆优先」，保留官方来源；自定义镜像等选项在「高级下载设置」中。导入时选择含 `main.py` 的 ComfyUI 目录或便携版父目录，自动识别 `.venv`、`venv`、`python_embeded`，其他布局可展开「手动指定 Python」。先用原整合包启动 ComfyUI，填写它正在监听的本机端口。默认只读连接核对运行实例与目录，工作台使用启动器单独准备的 Python 环境。希望在已有环境中安装插件或依赖时，勾选「允许补齐此环境」并在下一步查看改动。确认后会先备份独立 Python、所选节点及受影响配置；备份目录内的「恢复说明.txt」列出目标路径和恢复方法。
+2. **安装位置**：新建环境选择用于存放环境的父文件夹，例如 `Atelier`。确认页面显示的目标为 `Atelier\ComfyUI`。若所选目录已经包含 ComfyUI，请按提示切换到导入。优先使用盘符下较短的本地路径；依赖构建和解压工具还会在运行盘使用短临时目录。首次默认「中国大陆优先」，保留官方来源；自定义镜像等选项在「高级下载设置」中。导入时选择含 `main.py` 的 ComfyUI 目录或便携版父目录，自动识别 `.venv`、`venv`、`python_embeded`，其他布局可展开「手动指定 Python」。填写 ComfyUI 使用的本机端口。选择「仅连接」时先用原启动器启动服务，也可选择「仅允许启动」并确认授权。默认只读连接核对运行实例与目录，工作台使用启动器单独准备的 Python 环境。希望在已有环境中安装插件或依赖时，选择「允许补齐与维护」并在下一步查看改动。确认后会先备份独立 Python、所选节点及受影响配置；备份目录内的「恢复说明.txt」列出目标路径和恢复方法。
 3. **检查确认**：点击「检查并继续」，查看安装内容、已知剩余下载量、可复用文件及各盘需预留空间。新建环境默认准备 Anima 基础三件套和 Sesqui；导入环境默认只连接基础环境，可直接使用已有兼容模型。SeedVR2、Krea 2、MOSS-Image、Spectrum、脸部细化、八种本地反推、提示词助手、VSR 和 DLSS 均为可选功能，默认不勾选；共享 VAE 只下载一次。VSR 和 DLSS 的节点、运行库与磁盘预算独立计算。可连续选择功能，选完后点击「检查所选内容」统一检查下载量、实际保存位置与空间，并列出待补齐的包、节点和运行文件。选择变化立即作废上次检查；纯功能项会说明节点与依赖需检查，不显示为零字节，Python 依赖包另按需下载。只读导入检查通过后点击「连接并准备工作台」。新装或修复按页面提示开始安装或准备模型。修改目录、下载来源或安装方式后必须重新检查。
-4. **安装环境**：查看工具、环境、节点、所选模型及最终检查的阶段状态。模型下载同时显示按字节计算的整批进度、当前资源进度、下载量及可计算时的速度；当前资源可能是单文件或完整反推模型包。收齐字节后继续显示校验状态，全部校验成功才到 100%；安装依赖等阶段显示进行中。可「暂停」、按原计划「继续」或失败后「重试」。退出重开只恢复待继续列表，点击继续后复用已校验资源与断点；环境已安装而模型未完成时只恢复模型阶段。保存网络设置不会改变在途安装，暂停任务可显式使用新来源继续，原版本保持固定；更换目录或模型成员需要重新检查并建立新计划。选择「允许补齐此环境」后，可按已确认的清单补齐节点、依赖与所选模型。必需模型及运行检查通过后，可选模型失败可重试或跳过剩余可选项，稍后再到模型资源页补齐。
+4. **安装环境**：查看工具、环境、节点、所选模型及最终检查的阶段状态。模型下载同时显示按字节计算的整批进度、当前资源进度、下载量及可计算时的速度；当前资源可能是单文件或完整反推模型包。收齐字节后继续显示校验状态，全部校验成功才到 100%；安装依赖等阶段显示进行中。可「暂停」、按原计划「继续」或失败后「重试」。退出重开只恢复待继续列表，点击继续后复用已校验资源与断点；环境已安装而模型未完成时只恢复模型阶段。保存网络设置不会改变在途安装，暂停任务可显式使用新来源继续，原版本保持固定；更换目录或模型成员需要重新检查并建立新计划。选择「允许补齐与维护」后，可按已确认的清单补齐节点、依赖与所选模型。必需模型及运行检查通过后，可选模型失败可重试或跳过剩余可选项，稍后再到模型资源页补齐。
 5. **提示词助手**：只读导入可点击「检查助手状态」查看现有重写能力，或「稍后配置」继续。需要安装插件时，点击「查看允许补齐的改动」，再通过导入检查确认具体改动。允许配置的环境可以点击「启动并配置」，启动或复用当前环境的 ComfyUI，再加载已有供应商或填写名称、协议、Base URL、API Key 和默认文本模型。支持 OpenAI 兼容服务及 Ollama；模型名可直接填写，只有点击「保存服务并获取模型列表」才向供应商请求列表。「保存并继续」保存并回读插件配置。没有重写模板时，可在表单中填写首个模板。工作台会检查已加载节点、纯模板能力、有效模型和模板；未通过时显示「已保存，待验证」及原因。也可跳过，直接进入下一步；跳过不影响基础生图，稍后可在设置中补配。
 6. **开始创作**：基础环境、词库与服务连接通过检查后可进入工作台；导入环境没有可用基础模型时持续显示具体待配置项，并提供「打开工作台配置模型」。重开时标明上次检查结果，启动前重新检查；环境已连接不会被当作已经可以生图。生成就绪由工作台统一资源解析接口检查实际启用功能，关闭模块的模型或节点缺失不阻断启动。所选官方下载仍严格检查大小和 SHA-256，不能用其他兼容文件冒充下载完成。选装功能失败可重试或跳过。点击「试生成一张 512 × 512 图片」会按当前模型档案实际生成，队列有任务时请待空闲再试。成功后本页显示图片，并保存在工作台历史记录。浏览器打开失败时，可复制本页的工作台地址手动访问，打开后点击「已手动打开，完成设置」。
 
@@ -25,7 +25,21 @@
 
 选择允许补齐时，导入支持在 ComfyUI 目录内刚创建、尚未安装依赖的独立 `.venv` 或 `venv`。检查确认使用标准库检查核心依赖，缺失时在安装环境阶段补齐；没有 `extra_model_paths.yaml` 时不要求 PyYAML。有额外模型配置但尚缺 PyYAML 时，预检先估算空间，依赖补齐后重新解析真实路径并检查目标磁盘，再下载模型。只读连接复用原实例的节点和 GPU，只在启动器管理的目录中准备工作台依赖。允许补齐时，若共享解释器需要写入依赖，检查页会提示选择本环境的独立 Python，或先用原整合包补齐。
 
-秋叶（绘世）整合包可直接选择含 `绘世启动器.exe` 的包目录、它的上一层解压目录或包内的 `ComfyUI`。标准布局的解释器为包目录下的 `python\python.exe`。选择「允许补齐此环境」后，启动器会检查解释器与安装目录归属，预览完整 Python 和所选节点的备份空间。步骤和目录示例见[用户指南](../docs/guide.md)。
+![首次选择安装或导入](../docs/screenshots/launcher-2-wizard.png)
+
+### 已有环境的三种权限
+
+| 选择 | 使用方式 | 对原环境的改动 |
+| --- | --- | --- |
+| 仅连接（默认） | 用原启动器打开 ComfyUI，再连接本机端口 | 工坊只准备自己的工作台 |
+| 仅允许启动 | 查看环境路径、Python、节点及启动命令后授权。以后可一键启动 | 工坊不会安装依赖、下载模型或更新节点 |
+| 允许补齐与维护 | 检查改动与所需空间，确认后执行 | 可修改已确认的依赖、节点和模型，修复前会备份受影响内容 |
+
+「仅允许启动」只适用于可信环境。ComfyUI 和第三方节点会执行本机代码，仍可能生成缓存或日志。工坊会跳过 Manager 和未核准的节点，独立存放运行数据。若无法隔离自动安装行为，或某个插件需要原启动器的环境，请改用「仅连接」。已在运行的外部服务不会被工坊停止。
+
+需要收回授权时，在「安装环境」选择「撤销启动授权」。目录、解释器、启动参数或受检节点变化后需重新核对。启动授权保存在本机记录中，复制 launcher.json 不会授予启动权限。
+
+秋叶（绘世）整合包可直接选择含 `绘世启动器.exe` 的包目录、它的上一层解压目录或包内的 `ComfyUI`。标准布局的解释器为包目录下的 `python\python.exe`。选择「允许补齐与维护」后，启动器会检查解释器与安装目录归属，预览完整 Python 和所选节点的备份空间。步骤和目录示例见[用户指南](../docs/guide.md)。
 
 允许补齐时，若需全新安装 LoRA Manager，启动器会在新节点目录启用插件自带的便携配置，让这一份模型索引保存在本环境。已有节点和显式设置继续使用原配置。环境中与所选功能无关的旧 Python 依赖问题会显示在日志里。新增的依赖冲突以及涉及本次功能的冲突需要处理后才能完成。
 
@@ -226,11 +240,18 @@ dotnet run -c Release --project launcher/Anima.Launcher.Tests -- --tagger-downlo
 
 ## 开发与构建
 
-需要 .NET 8 SDK、Python 3.11+、Node.js 和 PowerShell 7，在仓库根目录运行：
+见[启动器架构](docs/architecture.md)和[2.0 本地验收](https://github.com/159159pzy-crypto/comfy-Image-Atelier/blob/main/launcher/docs/acceptance-2.0.md)。
+
+需要 .NET 10 SDK（版本见 global.json）、Python 3.11+、Node.js 和 PowerShell 7，在仓库根目录执行以下步骤。构建脚本优先使用仓库下的 `tools/dotnet/dotnet.exe`，如未提供则使用系统 SDK。手工测试可在当前 PowerShell 会话里临时把该目录加到 PATH。
 
 ```powershell
+if (Test-Path ./tools/dotnet/dotnet.exe) { $env:PATH = "$(Resolve-Path ./tools/dotnet);$env:PATH" }
 python -m pip install -e '.[dev]'
+python launcher/scripts/validate_manifests.py
 python scripts/check_release.py
+dotnet restore launcher/Anima.Launcher.slnx --locked-mode
+dotnet test launcher/Anima.Launcher.DesktopTests -c Release --no-restore
+dotnet test launcher/Anima.Launcher.UnitTests -c Release --no-restore
 pwsh ./launcher/scripts/Prepare-DownloadTools.ps1
 dotnet run -c Release --project launcher/Anima.Launcher.Tests
 python launcher/scripts/test_prompt_assistant_patch.py
@@ -250,7 +271,7 @@ pwsh ./Build-Launcher.ps1
 只需本地检查启动器改动时，可先编译与运行向导检查，再生成独立候选包：
 
 ```powershell
-dotnet build launcher/Anima.Launcher.WinUI/Anima.Launcher.WinUI.csproj -c Release --no-restore
+dotnet build launcher/Anima.Launcher.Desktop/Anima.Launcher.Desktop.csproj -c Release --no-restore
 dotnet run -c Release --project launcher/Anima.Launcher.Tests -- --onboarding-only
 pwsh ./Build-Launcher.ps1 -CandidateDirectory './dist/candidates/launcher-ui-review'
 pwsh ./launcher/scripts/Test-LauncherCandidate.ps1 -CandidateDirectory './dist/candidates/launcher-ui-review'

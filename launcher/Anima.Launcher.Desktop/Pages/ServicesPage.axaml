@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<local:LauncherPage x:Class="Anima.Launcher.Pages.ServicesPage"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Anima.Launcher.Pages"
+    xmlns:launch="using:Anima.Launcher"
+    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+    <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="12" Margin="4,0,4,12" HorizontalAlignment="Stretch">
+            <Border Classes="StudioPanelStyle" Padding="24" MinHeight="172">
+                <Grid x:Name="WelcomeGrid" ColumnSpacing="28" RowSpacing="16" SizeChanged="Welcome_SizeChanged">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <StackPanel Spacing="8" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <TextBlock Text="YOUR CREATIVE WORKSPACE" Classes="StudioKickerStyle" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding EnvironmentLabel}" FontSize="11" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                        </StackPanel>
+                        <TextBlock x:Name="WelcomeTitle" Text="{Binding Title}" Classes="StudioHeadingStyle" />
+                        <TextBlock x:Name="WelcomeDescription" Text="{Binding Description}" Classes="StudioBodyStyle" MaxWidth="580" HorizontalAlignment="Left" />
+                        <SelectableTextBlock x:Name="EnvironmentPath" Text="{Binding PathText}" ToolTip.Tip="{Binding PathText}" FontSize="11" Foreground="{DynamicResource StudioTertiaryBrush}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel x:Name="WelcomeActions" Grid.Column="1" Spacing="8" VerticalAlignment="Center" MinWidth="204">
+                        <Button x:Name="StartAllButton" Content="{Binding PrimaryAction}" IsEnabled="{Binding Available}" AutomationProperties.AutomationId="StartAll" Click="StartAll_Click" Classes="StudioPrimaryButtonStyle" HorizontalAlignment="Stretch" />
+                        <Button x:Name="ConfigureButton" Content="{Binding SecondaryAction}" IsEnabled="{Binding Available}" Click="Configure_Click" HorizontalAlignment="Stretch" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <launch:Card x:Name="SoftwareUpdateNotice" Header="发现软件新版本" IconGlyph="&#xE777;" IsVisible="False">
+                <launch:Card.ActionContent>
+                    <Button Content="查看更新" Click="SoftwareUpdate_Click" />
+                </launch:Card.ActionContent>
+            </launch:Card>
+            <Border Classes="StudioPanelStyle" Padding="22,18" MinHeight="92">
+                <Grid ColumnSpacing="18" RowSpacing="12" SizeChanged="Folders_SizeChanged">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <StackPanel Spacing="5" VerticalAlignment="Center">
+                        <TextBlock Text="把喜欢的模型放进来" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                        <TextBlock Text="复制文件后，到「模型资源」重新扫描。" Classes="StudioBodyStyle" FontSize="12" />
+                    </StackPanel>
+                    <StackPanel x:Name="FolderActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Content="LoRA 文件夹" Tag="loras" Click="Folder_Click" />
+                        <Button Content="底模文件夹" Tag="diffusion_models" Click="Folder_Click" />
+                        <Button x:Name="MoreFoldersButton" Content="更多文件夹">
+                            <Button.Flyout>
+                                <MenuFlyout>
+                                    <MenuItem Header="Checkpoint 底模" Tag="checkpoints" Click="Folder_Click" />
+                                    <MenuItem Header="VAE" Tag="vae" Click="Folder_Click" />
+                                    <MenuItem Header="文本编码器" Tag="text_encoders" Click="Folder_Click" />
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="8,6,0,0">
+                <TextBlock Text="服务状态" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
+                <TextBlock Text="自动检测 · 约每 3 秒更新" FontSize="11" Foreground="{DynamicResource StudioTertiaryBrush}" VerticalAlignment="Center" />
+            </StackPanel>
+            <Grid x:Name="ServicesGrid" ColumnSpacing="14" SizeChanged="Services_SizeChanged">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                <launch:ServiceCard x:Name="ComfyCard" AutomationPrefix="Comfy" Title="ComfyUI" GlyphText="&#xE7B8;"
+                    StartClicked="ComfyStart_Click" StopClicked="ComfyStop_Click" OpenClicked="ComfyOpen_Click" />
+                <launch:ServiceCard x:Name="StudioCard" AutomationPrefix="Studio" Grid.Column="1" Title="Studio 工作台" GlyphText="&#xE91B;"
+                    StartClicked="StudioStart_Click" StopClicked="StudioStop_Click" OpenClicked="StudioOpen_Click" />
+            </Grid>
+            <TextBlock Text="停止操作只影响由本启动器创建的服务。关闭窗口后，运行中的任务会继续留在托盘。" Classes="StudioBodyStyle" FontSize="11" Margin="8,0" />
+        </StackPanel>
+    </ScrollViewer>
+</local:LauncherPage>

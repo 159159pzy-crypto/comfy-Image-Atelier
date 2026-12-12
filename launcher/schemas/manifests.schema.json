@@ -1,0 +1,594 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Atelier manifest formats",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/python-runtime"
+    },
+    {
+      "$ref": "#/$defs/comfy-pinned-requirements"
+    },
+    {
+      "$ref": "#/$defs/download-tools"
+    },
+    {
+      "$ref": "#/$defs/launcher-manifest"
+    },
+    {
+      "$ref": "#/$defs/model-manifest"
+    },
+    {
+      "$ref": "#/$defs/model-profiles"
+    },
+    {
+      "$ref": "#/$defs/nvidia-runtime"
+    },
+    {
+      "$ref": "#/$defs/runtime-dependencies"
+    },
+    {
+      "$ref": "#/$defs/source-profiles"
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "artifact": {
+      "type": "object",
+      "required": [
+        "id",
+        "url",
+        "size",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://[^/\\s]+/"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "repo": {
+      "type": "object",
+      "required": [
+        "id",
+        "url",
+        "commit",
+        "requiredClasses"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://[^/\\s]+/"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{40}$"
+        },
+        "requiredClasses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "python-runtime": {
+      "type": "object",
+      "required": [
+        "implementation",
+        "version",
+        "build",
+        "platform",
+        "architecture",
+        "installationKey",
+        "artifact"
+      ],
+      "properties": {
+        "implementation": {
+          "const": "cpython"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "build": {
+          "type": "string",
+          "pattern": "^[0-9]{8}$"
+        },
+        "platform": {
+          "const": "windows"
+        },
+        "architecture": {
+          "const": "x86_64"
+        },
+        "installationKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact": {
+          "$ref": "#/$defs/artifact"
+        }
+      }
+    },
+    "comfy-pinned-requirements": {
+      "type": "object",
+      "required": [
+        "comfyCommit",
+        "requirementsText",
+        "managerRequirementsText",
+        "constraints"
+      ],
+      "properties": {
+        "comfyCommit": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{40}$"
+        },
+        "requirementsText": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerRequirementsText": {
+          "type": "string"
+        },
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "download-tools": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "tools"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "launcher-manifest": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "version",
+        "comfy",
+        "pythonVersion",
+        "torchVersion",
+        "torchVisionVersion",
+        "torchAudioVersion",
+        "torchIndex",
+        "tools",
+        "nodes",
+        "torchWheels",
+        "pythonConstraints",
+        "sam2Commit",
+        "pythonRuntime"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "comfy": {
+          "$ref": "#/$defs/repo"
+        },
+        "pythonVersion": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "torchVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "torchVisionVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "torchAudioVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "torchIndex": {
+          "type": "string",
+          "pattern": "^https://[^/\\s]+/"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          },
+          "minItems": 1
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/repo"
+          },
+          "minItems": 1
+        },
+        "torchWheels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          },
+          "minItems": 1
+        },
+        "pythonConstraints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "sam2Commit": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{40}$"
+        },
+        "pythonRuntime": {
+          "$ref": "#/$defs/python-runtime"
+        }
+      }
+    },
+    "model-manifest": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "models"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "relativePath",
+              "urls",
+              "size",
+              "sha256"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "relativePath": {
+                "type": "string",
+                "pattern": "^(?![\\\\/]|[a-zA-Z]:|.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$)).+$"
+              },
+              "urls": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^https://[^/\\s]+/"
+                },
+                "minItems": 1
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            }
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "model-profiles": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "defaultProfile",
+        "profiles"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "defaultProfile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "modelName",
+              "clipName",
+              "vaeName",
+              "clipType"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "modelName": {
+                "type": "string",
+                "minLength": 1
+              },
+              "clipName": {
+                "type": "string",
+                "minLength": 1
+              },
+              "vaeName": {
+                "type": "string",
+                "minLength": 1
+              },
+              "clipType": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "nvidia-runtime": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "vfxWheels",
+        "sevenZipBootstrap",
+        "sevenZipArchive",
+        "sevenZipExeSha256",
+        "sevenZipDllSha256",
+        "vcRuntime",
+        "dlssArchive",
+        "dlssHost",
+        "dlssRuntimes"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "vfxWheels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          },
+          "minItems": 1
+        },
+        "sevenZipBootstrap": {
+          "$ref": "#/$defs/artifact"
+        },
+        "sevenZipArchive": {
+          "$ref": "#/$defs/artifact"
+        },
+        "sevenZipExeSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sevenZipDllSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "vcRuntime": {
+          "$ref": "#/$defs/artifact"
+        },
+        "dlssArchive": {
+          "$ref": "#/$defs/artifact"
+        },
+        "dlssHost": {
+          "type": "object",
+          "required": [
+            "fileName",
+            "size",
+            "sha256"
+          ],
+          "properties": {
+            "fileName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        "dlssRuntimes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "generation",
+              "archive",
+              "dll"
+            ],
+            "properties": {
+              "generation": {
+                "type": "string",
+                "minLength": 1
+              },
+              "archive": {
+                "$ref": "#/$defs/artifact"
+              },
+              "dll": {
+                "type": "object",
+                "required": [
+                  "fileName",
+                  "size",
+                  "sha256"
+                ],
+                "properties": {
+                  "fileName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  }
+                }
+              }
+            }
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "runtime-dependencies": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "source",
+        "wheels"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^https://[^/\\s]+/"
+        },
+        "wheels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "version",
+              "python",
+              "filename",
+              "url",
+              "size",
+              "sha256"
+            ],
+            "properties": {
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "python": {
+                "type": "string",
+                "minLength": 1
+              },
+              "filename": {
+                "type": "string",
+                "minLength": 1
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://[^/\\s]+/"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            }
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "source-profiles": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "profiles"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "gitTemplate",
+              "huggingFaceBase",
+              "pipIndex"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "gitTemplate": {
+                "type": "string"
+              },
+              "huggingFaceBase": {
+                "type": "string"
+              },
+              "pipIndex": {
+                "type": "string"
+              }
+            }
+          },
+          "minItems": 1
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Atelier launcher.json v1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "externalEnvironmentMode": {
+      "enum": [
+        null,
+        "readOnly",
+        "repair"
+      ]
+    },
+    "comfyArguments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 0
+    },
+    "selectedProfile": {
+      "enum": [
+        "anima",
+        "krea2",
+        "moss_image"
+      ]
+    },
+    "networkMode": {
+      "enum": [
+        "system",
+        "custom",
+        "direct"
+      ]
+    },
+    "theme": {
+      "enum": [
+        "dark",
+        "light",
+        "system"
+      ]
+    },
+    "comfyRoot": {
+      "type": "string"
+    },
+    "installRoot": {
+      "type": "string"
+    },
+    "runtimeRoot": {
+      "type": "string"
+    },
+    "python": {
+      "type": "string"
+    },
+    "appRoot": {
+      "type": "string"
+    },
+    "dataDir": {
+      "type": "string"
+    },
+    "pinnedAppRoot": {
+      "type": "string"
+    },
+    "sourceId": {
+      "type": "string"
+    },
+    "gitMirror": {
+      "type": "string"
+    },
+    "modelMirror": {
+      "type": "string"
+    },
+    "pipIndex": {
+      "type": "string"
+    },
+    "proxyAddress": {
+      "type": "string"
+    },
+    "customRepository": {
+      "type": "string"
+    },
+    "pythonExplicit": {
+      "type": "boolean"
+    },
+    "managedComfy": {
+      "type": "boolean"
+    },
+    "setupComplete": {
+      "type": "boolean"
+    },
+    "installPending": {
+      "type": "boolean"
+    },
+    "startOnLaunch": {
+      "type": "boolean"
+    },
+    "autoCheckUpdates": {
+      "type": "boolean"
+    },
+    "launchArgumentsConfigured": {
+      "type": "boolean"
+    },
+    "webPort": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535
+    },
+    "comfyPort": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535
+    }
+  }
+}

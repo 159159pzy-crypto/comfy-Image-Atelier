@@ -1,0 +1,67 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AnimaPython Condition="'$(AnimaPython)' == ''">python</AnimaPython>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>Anima.Launcher</RootNamespace>
+    <AssemblyName>AnimaRandomStudio</AssemblyName>
+    <Product>Comfy Image Atelier</Product>
+    <AssemblyTitle>Comfy Image Atelier</AssemblyTitle>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <DebugType>embedded</DebugType>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Anima.Launcher.Application/Anima.Launcher.Application.csproj" />
+    <ProjectReference Include="../Anima.Launcher.ComfyUI/Anima.Launcher.ComfyUI.csproj" />
+    <ProjectReference Include="../Anima.Launcher.Infrastructure/Anima.Launcher.Infrastructure.csproj" />
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="CommunityToolkit.Mvvm" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <EmbeddedResource Include="../manifests/*.json" Exclude="../manifests/model-profiles.json" />
+    <EmbeddedResource Include="../../anima_webui/tagger-models.json" LogicalName="Anima.Launcher.tagger-models.json" />
+    <EmbeddedResource Include="../manifests/model-profiles.json" Condition="'$(ModelProfilesPath)' == ''" />
+    <EmbeddedResource Include="$(ModelProfilesPath)" Condition="'$(ModelProfilesPath)' != ''" LogicalName="Anima.Launcher.model-profiles.json" />
+    <EmbeddedResource Include="../scripts/probe_comfy.py" />
+    <EmbeddedResource Include="../payload.zip" Condition="Exists('../payload.zip')" />
+    <Content Include="app.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="$(AnimaBundleContentDir)/*" Condition="'$(AnimaBundleContentDir)' != ''">
+      <Link>%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+  <!-- Native symbols are debugging aids. The single file bundler leaves PDBs outside
+       the EXE, so remove them before inventorying or publishing the payload. -->
+  <Target Name="_AtelierExcludeDebugSymbols" BeforeTargets="_ComputeFilesToBundle">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+  <Target Name="_AnimaBundleInventory" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true'">
+    <PropertyGroup>
+      <_AnimaBundleList>$(IntermediateOutputPath)anima-bundle-inputs.txt</_AnimaBundleList>
+      <_AnimaBundleInventory>$(IntermediateOutputPath)FILES.sha256</_AnimaBundleInventory>
+    </PropertyGroup>
+    <ItemGroup>
+      <FilesToBundle Remove="@(FilesToBundle)" Condition="'%(FilesToBundle.Extension)' == '.pdb'" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_AnimaBundleList)" Lines="@(FilesToBundle->'%(FullPath)|%(RelativePath)')" Overwrite="true" Encoding="UTF-8" />
+    <Exec Command="&quot;$(AnimaPython)&quot; &quot;$(MSBuildProjectDirectory)/../scripts/export_bundle_manifest.py&quot; --inputs &quot;$(_AnimaBundleList)&quot; --apphost &quot;$(AppHostFile)&quot; --output &quot;$(_AnimaBundleInventory)&quot;" />
+    <ItemGroup>
+      <FilesToBundle Include="$(_AnimaBundleInventory)">
+        <RelativePath>FILES.sha256</RelativePath>
+      </FilesToBundle>
+    </ItemGroup>
+  </Target>
+</Project>

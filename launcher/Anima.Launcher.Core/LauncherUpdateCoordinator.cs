@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Anima.Launcher.Core;
 
-/// <summary>Runs before WinUI in a separate copy of the single EXE. Never overwrites a running binary.</summary>
+/// <summary>Runs before the desktop UI in a separate copy of the single EXE. Never overwrites a running binary.</summary>
 public sealed class LauncherUpdateCoordinator(LauncherUpdates updates, Action<string>? logger = null)
 {
     private readonly Action<string> log = text => { try { logger?.Invoke(text); } catch { } };

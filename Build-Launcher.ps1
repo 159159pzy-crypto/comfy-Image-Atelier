@@ -9,7 +9,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
 . (Join-Path $repo 'launcher\scripts\Package-Launcher.ps1')
-$sdk = (Get-Command dotnet -ErrorAction Stop).Source
+$localDotnet = Join-Path $repo 'tools\dotnet\dotnet.exe'
+$sdk = if (Test-Path -LiteralPath $localDotnet -PathType Leaf) { $localDotnet } else { (Get-Command dotnet -ErrorAction Stop).Source }
 $version = [System.IO.File]::ReadAllText((Join-Path $repo 'launcher\version.txt')).Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'launcher/version.txt must contain a semantic release version.' }
 $sourceInfo = Get-LauncherSourceInfo $repo
@@ -28,6 +29,8 @@ $content = Join-Path $candidate '.bundle-content'
 [System.IO.Directory]::CreateDirectory($staging) | Out-Null
 $profileExport = Join-Path $candidate 'model-profiles.json'
 $python = (Get-Command python -ErrorAction Stop).Source
+& $python (Join-Path $repo 'launcher\scripts\validate_manifests.py')
+if ($LASTEXITCODE -ne 0) { throw 'Manifest validation failed. Install project development dependencies before building.' }
 & $python (Join-Path $repo 'launcher\scripts\export_model_profiles.py') --output $profileExport
 if ($LASTEXITCODE -ne 0) { throw 'Cannot export model profiles from the WebUI contract.' }
 $payload = Join-Path $repo 'launcher\payload.zip'
@@ -45,18 +48,23 @@ try {
     }
     if ($sourceKind -eq 'git-checkout') {
         $files += @(& git -C $repo -c core.quotePath=false ls-files --cached --others --exclude-standard -- anima_webui static templates) |
-            Where-Object { $_ -match '\.(py|json|js|css|html)$' -or $_ -match '^anima_webui/krea_defaults/covers/[^/]+\.webp$' }
+            Where-Object { $_ -match '\.(py|json|js|css|html|svg)$' -or $_ -match '^anima_webui/krea_defaults/covers/[^/]+\.webp$' }
         if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate application files.' }
     } else {
         foreach ($folder in @('anima_webui', 'static', 'templates')) {
             $files += Get-ChildItem -LiteralPath (Join-Path $repo $folder) -File -Recurse |
-                Where-Object { ($_.Extension -in '.py', '.json', '.js', '.css', '.html' -and $_.FullName -notmatch '__pycache__') -or
+                Where-Object { ($_.Extension -in '.py', '.json', '.js', '.css', '.html', '.svg' -and $_.FullName -notmatch '__pycache__') -or
                     ($_.Extension -eq '.webp' -and $_.DirectoryName -eq (Join-Path $repo 'anima_webui\krea_defaults\covers')) } |
                 ForEach-Object { $_.FullName.Substring($repo.Length + 1) }
         }
     }
+    foreach ($required in @('static/atelier.svg','static/index.html','static/styles.css')) {
+        if ($required -notin ($files -replace '\\','/')) { throw "Missing workbench resource: $required" }
+    }
     foreach ($file in $files | Sort-Object -Unique) {
         $entry = $archive.CreateEntry($file.Replace('\', '/'), [System.IO.Compression.CompressionLevel]::Optimal)
+        # Stable bytes keep the embedded workbench identity when only the launcher changes.
+        $entry.LastWriteTime = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
         $target = $entry.Open()
         $source = [System.IO.File]::OpenRead((Join-Path $repo $file))
         try { $source.CopyTo($target) } finally { $source.Dispose(); $target.Dispose() }
@@ -82,11 +90,11 @@ Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $cont
 Copy-Item -LiteralPath (Join-Path $repo 'launcher\README.md') -Destination (Join-Path $content 'README.md')
 & (Join-Path $repo 'launcher\scripts\Prepare-DownloadTools.ps1') -BundleContentDirectory $content
 if ($LASTEXITCODE -ne 0) { throw 'Cannot verify embedded download tools.' }
-& $sdk restore (Join-Path $repo 'launcher\Anima.Launcher.WinUI\Anima.Launcher.WinUI.csproj') -r win-x64 --nologo
+& $sdk restore (Join-Path $repo 'launcher\Anima.Launcher.Desktop\Anima.Launcher.Desktop.csproj') -r win-x64 -p:PublishReadyToRun=true --locked-mode --nologo
 if ($LASTEXITCODE -ne 0) { throw 'Launcher restore failed.' }
-& $python (Join-Path $repo 'launcher\scripts\export_notices.py') --assets (Join-Path $repo 'launcher\Anima.Launcher.WinUI\obj\project.assets.json') --output $content
+& $python (Join-Path $repo 'launcher\scripts\export_notices.py') --assets (Join-Path $repo 'launcher\Anima.Launcher.Desktop\obj\project.assets.json') --output $content
 if ($LASTEXITCODE -ne 0) { throw 'Cannot collect third-party license notices.' }
-& $sdk publish (Join-Path $repo 'launcher\Anima.Launcher.WinUI\Anima.Launcher.WinUI.csproj') -c $Configuration -r win-x64 -o $staging --no-restore --nologo "-p:Version=$version" "-p:ModelProfilesPath=$profileExport" "-p:AnimaBundleContentDir=$content" "-p:AnimaPython=$python" '-p:ContinuousIntegrationBuild=true' '-p:DebugType=None' '-p:DebugSymbols=false' "-p:PathMap=$repo=/_/AnimaRandomStudio"
+& $sdk publish (Join-Path $repo 'launcher\Anima.Launcher.Desktop\Anima.Launcher.Desktop.csproj') -c $Configuration -r win-x64 -p:PublishReadyToRun=true -o $staging --no-restore --nologo "-p:Version=$version" "-p:ModelProfilesPath=$profileExport" "-p:AnimaBundleContentDir=$content" "-p:AnimaPython=$python" '-p:ContinuousIntegrationBuild=true' '-p:DebugType=None' '-p:DebugSymbols=false' "-p:PathMap=$repo=/_/AnimaRandomStudio"
 if ($LASTEXITCODE -ne 0) { throw 'Launcher publish failed; the incomplete candidate is retained for diagnosis.' }
 $published = @(Get-LauncherPackageFiles $staging)
 if ($published.Count -ne 1 -or $published[0].Relative -ne 'AnimaRandomStudio.exe') { throw 'Single-file publish must produce only AnimaRandomStudio.exe.' }

@@ -316,8 +316,9 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
             RejectLink(source);
             var destination = Safety.Under(root, file);
             CheckParents(root, destination);
-            if (Directory.Exists(destination)) RetireSource(destination);
-            else if (File.Exists(destination)) RejectLink(destination);
+            // An interrupted historical restore may find a new, untracked file at
+            // a formerly tracked path. Keep its bytes with the other retired trees.
+            if (Directory.Exists(destination) || File.Exists(destination)) RetireSource(destination);
             var parent = Path.GetDirectoryName(destination);
             while (parent is not null && !Same(parent, root))
             {
@@ -325,10 +326,10 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
                 parent = Path.GetDirectoryName(parent);
             }
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(source, destination, true);
+            File.Copy(source, destination, false);
         }
-        RestoreOptional(Path.Combine(root, ".anima-revision.json"), backup.RevisionMarker);
-        RestoreOptional(Path.Combine(root, ".anima-constraints.txt"), backup.ConstraintsFile);
+        RestoreOptional(Path.Combine(root, ".anima-revision.json"), backup.RevisionMarker, staged);
+        RestoreOptional(Path.Combine(root, ".anima-constraints.txt"), backup.ConstraintsFile, staged);
         foreach (var item in backup.ConfigurationPaths)
         {
             var destination = Safety.Under(root, item.RelativePath);
@@ -338,7 +339,7 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
             var source = Safety.Under(Path.Combine(staged, "configuration"), item.RelativePath);
             if (item.IsDirectory) Directory.Move(source, destination); else File.Move(source, destination);
         }
-        if (savedConfiguration is not null) JsonFile.Write(Path.Combine(stateDir, "launcher.json"), savedConfiguration);
+        if (savedConfiguration is not null) RestoreLauncherConfiguration(stateDir, savedConfiguration);
         Save(config, backup with { Status = "rolled-back" });
         // Failed trees are retained for diagnosis; never remove the only recovery copy.
         log?.Invoke("已回退源码与完整 Python 环境；失败版本保留于 " + staged);
@@ -353,7 +354,34 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
     private static string NormalizeText(string text) => text.Replace("\r\n", "\n").TrimEnd();
     private static string[] SplitFiles(string text) => text.TrimEnd('\r', '\n').Split('\0', StringSplitOptions.RemoveEmptyEntries);
     internal static string? ReadOptional(string file) => File.Exists(file) ? File.ReadAllText(file) : null;
-    internal static void RestoreOptional(string file, string? content) { if (content is null) { if (File.Exists(file)) File.Delete(file); } else File.WriteAllText(file, content); }
+    internal static void RestoreOptional(string file, string? content, string stage)
+    {
+        if (File.Exists(file))
+        {
+            RejectLink(file);
+            if (content is not null && File.ReadAllText(file) == content) return;
+            var retired = Path.Combine(stage, "previous-settings", Path.GetFileName(file));
+            CheckParents(stage, retired);
+            Directory.CreateDirectory(Path.GetDirectoryName(retired)!);
+            File.Move(file, retired);
+        }
+        if (content is null) return;
+        using var writer = new StreamWriter(File.Open(file, FileMode.CreateNew, FileAccess.Write));
+        writer.Write(content);
+    }
+
+    internal static void RestoreLauncherConfiguration(string stateDir, LauncherConfig saved)
+    {
+        var path = Path.Combine(stateDir, "launcher.json");
+        if (File.Exists(path))
+        {
+            RejectLink(path);
+            if (File.ReadAllText(path) == JsonSerializer.Serialize(saved, JsonFile.Options)) return;
+            // Keep local launcher settings under the user's state directory, outside ComfyUI.
+            File.Copy(path, path + ".before-rollback-" + Guid.NewGuid().ToString("N"), false);
+        }
+        JsonFile.Write(path, saved);
+    }
     internal static void RejectLink(string path) { if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("更新备份不支持符号链接或连接目录：" + path); }
     internal static void CheckParents(string root, string path)
     {
