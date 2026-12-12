@@ -122,9 +122,9 @@ public sealed partial class LogsPage : LauncherPage
         {
             var clipboard = Shell.Clipboard ?? throw new IOException("此系统不支持剪贴板。");
             await clipboard.SetTextAsync(LogBox.Text ?? "");
-            State.SetStatus("当前日志已复制。");
+            State.SetStatus("当前日志已复制。", MessageTone.Success);
         }
-        catch (Exception ex) { State.SetStatus("无法复制日志：" + ex.Message); }
+        catch (Exception ex) { State.SetStatus("无法复制日志：" + ex.Message, MessageTone.Error); }
     }
 
     private void Clear_Click(object? sender, RoutedEventArgs e)

@@ -116,7 +116,7 @@ public sealed class SetupAssistantPanel : UserControl
             finally { updating = false; }
             preserveDraftOnReconnect = false;
             loaded = true;
-            status.Text = "已加载当前环境的配置。选择或填写供应商与文本模型后，保存并继续。";
+            status.SetStatusMessage("已加载当前环境的配置。选择或填写供应商与文本模型后，保存并继续。", MessageTone.Success);
         }, ct, connecting: true);
     }
 
@@ -135,7 +135,7 @@ public sealed class SetupAssistantPanel : UserControl
         updating = false;
         SelectService(null);
         editorHost.IsEnabled = false;
-        status.Text = "先启动 ComfyUI，再加载当前环境的供应商配置。";
+        status.SetStatusMessage("先启动 ComfyUI，再加载当前环境的供应商配置。");
     }
 
     private void SelectService(AssistantService? service)
@@ -200,7 +200,8 @@ public sealed class SetupAssistantPanel : UserControl
             var models = await client.RemoteModels(id, ct);
             remoteModels.ItemsSource = models;
             remoteModels.IsVisible = models.Count > 0;
-            status.Text = models.Count > 0 ? "已获取模型列表。请选择文本模型，也可手动填写。" : "供应商未返回模型列表。可以手动填写模型名称后保存。";
+            if (models.Count > 0) status.SetStatusMessage("已获取模型列表。请选择文本模型，也可手动填写。", MessageTone.Success);
+            else status.SetStatusMessage("供应商未返回模型列表。可以手动填写模型名称后保存。");
         });
         if (!fetched && loaded && !session.IsCancellationRequested) status.Text += "\n仍可手动填写模型名称后保存，或跳过此步骤。";
     }
@@ -220,7 +221,7 @@ public sealed class SetupAssistantPanel : UserControl
             if (templateContent.IsVisible == true && !string.IsNullOrWhiteSpace(templateContent.Text)
                 && !(await client.Templates(token)).Any(item => !string.IsNullOrWhiteSpace(item.Content)))
                 await client.SaveTemplate(null, "重写模板", templateContent.Text, "", token);
-            status.Text = "供应商与默认文本模型已保存并回读确认。";
+            status.SetStatusMessage("供应商与默认文本模型已保存并回读确认。", MessageTone.Success);
         }, ct);
         if (saved) Saved?.Invoke();
         return saved;
@@ -233,8 +234,7 @@ public sealed class SetupAssistantPanel : UserControl
         IsWorking = true;
         editorHost.IsEnabled = false;
         WorkingChanged?.Invoke(true);
-        status.Classes.Set("StudioBodyStyle", true);
-        status.Text = connecting ? "正在加载当前环境的供应商配置…" : "正在保存或读取配置…";
+        status.SetStatusMessage(connecting ? "正在加载当前环境的供应商配置…" : "正在保存或读取配置…");
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, session.Token);
         var config = App.Shared.Config.Clone();
         try
@@ -264,7 +264,7 @@ public sealed class SetupAssistantPanel : UserControl
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             key.Text = "";
-            status.Text = "配置操作已取消；已保存的内容会保留，可重新加载后继续。";
+            status.SetStatusMessage("配置操作已取消；已保存的内容会保留，可重新加载后继续。");
             return false;
         }
         catch (Exception error)
@@ -281,10 +281,9 @@ public sealed class SetupAssistantPanel : UserControl
                 catch (TimeoutException) { MarkDisconnected(config.ComfyRoot); }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { key.Text = ""; }
             }
-            status.Classes.Set("StudioErrorTextStyle", true);
-            status.Text = preserveDraftOnReconnect && !loaded
+            status.SetStatusMessage(preserveDraftOnReconnect && !loaded
                 ? "ComfyUI 连接已中断，请点击「启动并配置」重新连接。当前填写内容已保留。"
-                : error.Message;
+                : error.Message, MessageTone.Error);
             return false;
         }
         finally

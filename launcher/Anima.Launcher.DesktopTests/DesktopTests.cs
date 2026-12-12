@@ -414,6 +414,8 @@ public sealed partial class DesktopTests(DesktopFixture desktop) : IClassFixture
             Assert.False(Find<ToggleSwitch>(settings, "StartOnLaunchBox").IsChecked);
             Click(settings.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "保存设置"));
             await WaitForUiAsync(shell, () => !shell.State.Busy && status.Text == "设置已保存。");
+            Assert.Contains("StudioSuccessTextStyle", status.Classes);
+            Assert.Equal(shell.ThemeBrush("StudioSuccessBrush"), status.Foreground);
             Assert.False(warning.IsOpen);
             var saved = JsonFile.Read<LauncherConfig>(path);
             Assert.True(saved.ReadOnlyConnection);

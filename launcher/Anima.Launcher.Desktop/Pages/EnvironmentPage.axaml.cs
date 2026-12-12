@@ -79,12 +79,12 @@ public sealed partial class EnvironmentPage : LauncherPage
         DependencyProgressPanel.IsVisible = progress is not null;
         var running = State.Busy && State.DependencyActivity?.Status == DependencyProgressStatus.Running;
         ProgressMotion.SetRunning(DependencyProgressBar, running && !dependencyPauseRequested);
+        DependencyProgressBar.IsIndeterminate = running && !dependencyPauseRequested && progress?.Indeterminate == true;
         if (progress is null) return;
         DependencyHeading.Text = progress.Heading;
         DependencyDetails.Text = progress.Detail;
         DependencyQuietNotice.Text = progress.QuietNotice;
         DependencyQuietNotice.IsVisible = progress.QuietNotice.Length > 0;
-        DependencyProgressBar.IsIndeterminate = State.Busy && progress.Indeterminate;
         DependencyProgressBar.Value = progress.Percent;
         PauseDependencyButton.IsVisible = running;
         PauseDependencyButton.IsEnabled = running && !dependencyPauseRequested;
@@ -97,6 +97,7 @@ public sealed partial class EnvironmentPage : LauncherPage
     private void PauseDependency_Click(object? sender, RoutedEventArgs e)
     {
         dependencyPauseRequested = true;
+        DependencyProgressBar.IsIndeterminate = false;
         ProgressMotion.SetRunning(DependencyProgressBar, false);
         PauseDependencyButton.IsEnabled = false;
         State.PauseTask();
@@ -113,6 +114,7 @@ public sealed partial class EnvironmentPage : LauncherPage
         displayedInstallationOwner = progress?.OwnerId;
         InstallationProgressPanel.IsVisible = progress is not null;
         ProgressMotion.SetStatus(InstallationProgressBar, progress?.Status);
+        InstallationProgressBar.IsIndeterminate = progress is { Status: DownloadTaskStatus.Running, Indeterminate: true };
         if (progress is null) return;
         var status = progress.Status switch
         {
@@ -122,7 +124,6 @@ public sealed partial class EnvironmentPage : LauncherPage
             _ => "安装待继续"
         };
         InstallationStatusText.Text = status + (progress.Detail.Length > 0 ? "\n" + progress.Detail : "");
-        InstallationProgressBar.IsIndeterminate = progress.Indeterminate;
         InstallationProgressBar.Value = progress.Percent;
         InstallationTransferText.Text = progress.Total > 0
             ? $"已下载 {progress.Received / 1048576d:N1} / {progress.Total / 1048576d:N1} MiB"
@@ -274,7 +275,7 @@ public sealed partial class EnvironmentPage : LauncherPage
     private async Task ShowError(Exception ex)
     {
         State.AppendLog(ex.Message);
-        State.SetStatus(ex.Message);
+        State.SetStatus(ex.Message, MessageTone.Error);
         if (State.Root is { } root) await Dialogs.Error(root, ex.Message);
     }
 }

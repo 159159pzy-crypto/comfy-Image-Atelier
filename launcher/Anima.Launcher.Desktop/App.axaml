@@ -73,9 +73,18 @@
       <Setter Property="Foreground" Value="{DynamicResource StudioSecondaryBrush}"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
-    <Style Selector="TextBlock.StudioErrorTextStyle">
+    <Style Selector="TextBlock.StudioStatusTextStyle">
+      <Setter Property="Foreground" Value="{DynamicResource StudioSecondaryBrush}"/>
+    </Style>
+    <Style Selector="TextBlock.StudioWarningTextStyle, SelectableTextBlock.StudioWarningTextStyle">
+      <Setter Property="Foreground" Value="{DynamicResource StudioWarningBrush}"/>
+    </Style>
+    <Style Selector="TextBlock.StudioErrorTextStyle, SelectableTextBlock.StudioErrorTextStyle">
       <Setter Property="Foreground" Value="{DynamicResource StudioDangerBrush}"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style Selector="TextBlock.StudioSuccessTextStyle, SelectableTextBlock.StudioSuccessTextStyle">
+      <Setter Property="Foreground" Value="{DynamicResource StudioSuccessBrush}"/>
     </Style>
     <Style Selector="TextBlock.CaptionTextBlockStyle, SelectableTextBlock.CaptionTextBlockStyle">
       <Setter Property="FontSize" Value="12"/>
@@ -205,7 +214,7 @@
       <Setter Property="CornerRadius" Value="12"/>
     </Style>
     <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource StudioAccentSoftBrush}"/>
+      <Setter Property="Background" Value="{DynamicResource GlassSelectedBrush}"/>
       <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
     </Style>
     <Style Selector="Expander">

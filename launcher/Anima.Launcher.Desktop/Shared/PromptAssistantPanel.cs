@@ -157,6 +157,7 @@ public sealed class PromptAssistantPanel : UserControl
     private async Task Repair()
     {
         if (App.Shared.Busy || !IsEnabled) return;
+        status.Classes.Remove("StudioErrorTextStyle");
         await App.Shared.Run(async ct =>
         {
             var config = App.Shared.Config;

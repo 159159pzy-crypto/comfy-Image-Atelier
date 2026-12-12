@@ -174,6 +174,7 @@ public sealed partial class ModelsPage : LauncherPage
         displayedFeatureOwner = progress?.OwnerId;
         FeatureProgressPanel.IsVisible = progress is not null;
         ProgressMotion.SetStatus(FeatureProgressBar, progress?.Status);
+        FeatureProgressBar.IsIndeterminate = progress is { Status: DownloadTaskStatus.Running, Indeterminate: true };
         if (progress is null) return;
         var status = progress.Status switch
         {
@@ -186,7 +187,6 @@ public sealed partial class ModelsPage : LauncherPage
             _ => "完整功能准备待继续"
         };
         FeatureStatusText.Text = status + (progress.Detail.Length > 0 ? "\n" + progress.Detail : "");
-        FeatureProgressBar.IsIndeterminate = progress.Indeterminate;
         FeatureProgressBar.Value = progress.Percent;
         FeatureTransferText.Text = progress.Total > 0
             ? $"已下载 {progress.Received / 1048576d:N1} / {progress.Total / 1048576d:N1} MiB"

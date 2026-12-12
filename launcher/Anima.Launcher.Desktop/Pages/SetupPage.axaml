@@ -173,7 +173,7 @@
                         <TextBlock Text="核对本次操作" Classes="StudioHeadingStyle" />
                         <TextBlock x:Name="ReviewSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupReviewSummary" />
                     </StackPanel>
-                    <ProgressBar x:Name="CheckProgress" IsIndeterminate="True" IsVisible="False" AutomationProperties.AutomationId="SetupCheckProgress" />
+                    <ProgressBar x:Name="CheckProgress" IsVisible="False" AutomationProperties.AutomationId="SetupCheckProgress" />
                     <StackPanel x:Name="IssuesPanel" Spacing="8" IsVisible="False">
                         <TextBlock Text="检查结果" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
                         <SelectableTextBlock x:Name="IssuesSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupPreflightIssues" />
@@ -236,7 +236,7 @@
                                 <ProgressBar x:Name="BatchBar" Minimum="0" Maximum="100" AutomationProperties.AutomationId="SetupBatchProgress" />
                                 <TextBlock Text="当前资源" Classes="StudioBodyStyle" FontSize="12" />
                             </StackPanel>
-                            <ProgressBar x:Name="FileProgress" Minimum="0" Maximum="100" IsIndeterminate="True" AutomationProperties.AutomationId="SetupFileProgress" />
+                            <ProgressBar x:Name="FileProgress" Minimum="0" Maximum="100" AutomationProperties.AutomationId="SetupFileProgress" />
                             <SelectableTextBlock x:Name="TransferDetails" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupTransferDetails" />
                             <TextBlock Text="模型下载显示整批与当前资源进度；安装依赖等步骤不计算整体百分比。" Classes="StudioBodyStyle" FontSize="12" />
                         </StackPanel>
@@ -303,7 +303,7 @@
                             <TextBlock x:Name="CompletionBatchDetails" Classes="StudioBodyStyle" />
                             <ProgressBar x:Name="CompletionBatchBar" Minimum="0" Maximum="100" AutomationProperties.AutomationId="SetupCompletionBatchProgress" />
                         </StackPanel>
-                        <ProgressBar x:Name="CompletionProgress" Minimum="0" Maximum="100" IsIndeterminate="True" AutomationProperties.AutomationId="SetupCompletionProgress" />
+                        <ProgressBar x:Name="CompletionProgress" Minimum="0" Maximum="100" AutomationProperties.AutomationId="SetupCompletionProgress" />
                         <TextBlock x:Name="CompletionTransfer" Classes="StudioBodyStyle" />
                     </StackPanel>
                     <StackPanel x:Name="MissingModelsPanel" Spacing="10" IsVisible="False">

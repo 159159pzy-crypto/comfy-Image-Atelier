@@ -53,6 +53,42 @@ public sealed partial class DesktopTests
         });
 
     [Fact]
+    public Task IndeterminateProgressStopsOnPauseOrReducedMotionAndIdleRestoreStaysIdle() =>
+        desktop.RunAsync(async shell =>
+        {
+            MotionPreferences.TransitionsOverride = true;
+            shell.CancelSetup();
+            await RenderPage<ServicesPage>(shell, capture: false);
+            var bar = Find<ProgressBar>(shell, "TaskProgress");
+            shell.State.SetPresentationVisible(false);
+            shell.State.SetPresentationVisible(true);
+            await DesktopFixture.LayoutAsync(shell);
+            Assert.False(bar.IsIndeterminate);
+            ProgressMotion.SetRunning(bar, true);
+            bar.IsIndeterminate = true;
+            await DesktopFixture.LayoutAsync(shell);
+            var animated = bar.Template;
+            Assert.DoesNotContain("still", bar.Classes);
+            ProgressMotion.SetRunning(bar, false);
+            await DesktopFixture.LayoutAsync(shell);
+            Assert.Contains("still", bar.Classes);
+            Assert.NotSame(animated, bar.Template);
+            ProgressMotion.SetRunning(bar, true);
+            Assert.Same(animated, bar.Template);
+            var app = Assert.IsType<App>(Avalonia.Application.Current);
+            MotionPreferences.TransitionsOverride = false;
+            app.RefreshMaterials();
+            await DesktopFixture.LayoutAsync(shell);
+            Assert.Contains("still", bar.Classes);
+            Assert.True(bar.IsIndeterminate);
+            MotionPreferences.TransitionsOverride = true;
+            app.RefreshMaterials();
+            Assert.Same(animated, bar.Template);
+            bar.IsIndeterminate = false;
+            Assert.DoesNotContain("still", bar.Classes);
+        });
+
+    [Fact]
     public Task ProgressAnimatesOnlyTheFillAndSnapsOnPauseFailureOrReset() =>
         desktop.RunAsync(async shell =>
         {

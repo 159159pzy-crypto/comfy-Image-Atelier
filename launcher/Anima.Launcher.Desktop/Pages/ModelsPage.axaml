@@ -93,6 +93,26 @@
                                 <Setter Property="Padding" Value="8,10" />
                                 <Setter Property="CornerRadius" Value="12" />
                             </Style>
+                            <Style Selector="launch|ModelStatusBadge">
+                                <Setter Property="Background" Value="{DynamicResource StudioMutedBrush}" />
+                                <Setter Property="TextElement.Foreground" Value="{DynamicResource StudioSecondaryBrush}" />
+                            </Style>
+                            <Style Selector="launch|ModelStatusBadge:active">
+                                <Setter Property="Background" Value="{DynamicResource StudioAccentSoftBrush}" />
+                                <Setter Property="TextElement.Foreground" Value="{DynamicResource StudioAccentInkBrush}" />
+                            </Style>
+                            <Style Selector="launch|ModelStatusBadge:attention">
+                                <Setter Property="Background" Value="{DynamicResource StudioWarningSoftBrush}" />
+                                <Setter Property="TextElement.Foreground" Value="{DynamicResource StudioWarningBrush}" />
+                            </Style>
+                            <Style Selector="launch|ModelStatusBadge:failed">
+                                <Setter Property="Background" Value="{DynamicResource StudioDangerSoftBrush}" />
+                                <Setter Property="TextElement.Foreground" Value="{DynamicResource StudioDangerBrush}" />
+                            </Style>
+                            <Style Selector="launch|ModelStatusBadge:ready">
+                                <Setter Property="Background" Value="{DynamicResource StudioSuccessSoftBrush}" />
+                                <Setter Property="TextElement.Foreground" Value="{DynamicResource StudioSuccessBrush}" />
+                            </Style>
                         </ListBox.Styles>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
@@ -119,9 +139,10 @@
                                             </StackPanel>
                                         </StackPanel>
                                         <StackPanel Grid.Column="2" Spacing="4" VerticalAlignment="Center" MaxWidth="170">
-                                            <Border Background="{DynamicResource StudioMutedBrush}" CornerRadius="10" Padding="9,4">
-                                                <TextBlock Text="{Binding StateText, Mode=OneWay}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource StudioSecondaryBrush}" />
-                                            </Border>
+                                            <launch:ModelStatusBadge Status="{Binding Status, Mode=OneWay}" Transfer="{Binding Download.Status, Mode=OneWay}"
+                                                                     CornerRadius="10" Padding="9,4">
+                                                <TextBlock Text="{Binding StateText, Mode=OneWay}" FontSize="11" TextWrapping="Wrap" />
+                                            </launch:ModelStatusBadge>
                                             <TextBlock Text="{Binding SizeText}" FontSize="11" HorizontalAlignment="Right" Foreground="{DynamicResource StudioTertiaryBrush}" />
                                         </StackPanel>
                                     </Grid>

@@ -61,7 +61,7 @@ public sealed partial class DownloadsPage : LauncherPage
         refreshing = true;
         try
         {
-            if (State.DownloadTasks.RecoveryWarning is { } warning) Notice.Text = warning;
+            if (State.DownloadTasks.RecoveryWarning is { } warning) Notice.SetStatusMessage(warning, MessageTone.Warning);
             var snapshot = State.DownloadView;
             var owners = new[] { new DownloadOwnerRecord { Id = "", Title = "全部任务" } }
                 .Concat(snapshot.Owners.OrderByDescending(o => o.CreatedAt)).ToArray();
@@ -97,6 +97,7 @@ public sealed partial class DownloadsPage : LauncherPage
     private void ShowSelection()
     {
         FileActions.IsVisible = Selected is not null;
+        SelectionText.Classes.Set("StudioErrorTextStyle", !string.IsNullOrEmpty(Selected?.Record.Error));
         SelectionText.Text = Selected is { } row
             ? row.Record.Destination + "\n" + (string.IsNullOrEmpty(row.Record.Error) ? row.Detail : row.Record.Error)
             : "此批次还没有文件记录。请查看上方的批次进度。";
@@ -152,9 +153,9 @@ public sealed partial class DownloadsPage : LauncherPage
         && Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)).Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)), StringComparison.OrdinalIgnoreCase);
     private async Task Act(Func<Task> action)
     {
-        try { Notice.Text = ""; await action(); }
-        catch (OperationCanceledException) { Notice.Text = "已停止，文件保留。"; }
-        catch (Exception ex) { Notice.Text = ex.Message; }
+        try { Notice.SetStatusMessage(""); await action(); }
+        catch (OperationCanceledException) { Notice.SetStatusMessage("已停止，文件保留。"); }
+        catch (Exception ex) { Notice.SetStatusMessage(ex.Message, MessageTone.Error); }
         Refresh();
     }
     private async void ContinueAll_Click(object? sender, RoutedEventArgs e) => await Act(State.ContinueAllDownloadsAsync);
@@ -197,7 +198,7 @@ public sealed partial class DownloadsPage : LauncherPage
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
         {
-            Notice.Text = "";
+            Notice.SetStatusMessage("");
             Refresh();
         }
     }
@@ -245,7 +246,7 @@ public sealed partial class DownloadsPage : LauncherPage
         {
             State.CheckDownloadFileWrite(row.Id);
             var preview = State.DownloadTasks.CleanupPreview(row.Id);
-            if (preview.Paths.Length == 0) { Notice.Text = "没有可以删除的独占临时文件。"; return; }
+            if (preview.Paths.Length == 0) { Notice.SetStatusMessage("没有可以删除的独占临时文件。"); return; }
             if (State.Root is not { } root) return;
             if (await Dialogs.Confirm(root, "删除未完成文件", $"将删除此任务独占的 {preview.Bytes / 1048576d:N1} MiB 临时数据：\n" + string.Join("\n", preview.Paths), "删除文件", "保留", DialogKind.Destructive))
                 await State.DownloadTasks.DeletePartialAsync(row.Id);

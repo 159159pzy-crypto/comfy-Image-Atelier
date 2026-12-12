@@ -23,6 +23,7 @@ internal interface ISessionTimer
 }
 
 internal enum DialogKind { Standard, Destructive, Authorization, Error, Editor, Checklist }
+internal enum MessageTone { Neutral, Success, Warning, Error }
 
 internal interface ISessionInteraction
 {

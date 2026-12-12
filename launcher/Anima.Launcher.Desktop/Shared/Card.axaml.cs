@@ -21,7 +21,13 @@ public sealed partial class Card : UserControl
     public string Description
     {
         get => DescriptionText.Text ?? "";
-        set { DescriptionText.Text = value; DescriptionText.IsVisible = !string.IsNullOrEmpty(value); }
+        set
+        {
+            DescriptionText.Text = value;
+            DescriptionText.IsVisible = !string.IsNullOrEmpty(value);
+            IconHost.VerticalAlignment = DescriptionText.IsVisible ? VerticalAlignment.Top : VerticalAlignment.Center;
+            IconHost.Margin = DescriptionText.IsVisible ? new Thickness(0, 2, 0, 0) : new Thickness(0, 1);
+        }
     }
     public string IconGlyph
     {

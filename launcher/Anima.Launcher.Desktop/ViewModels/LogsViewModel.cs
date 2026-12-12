@@ -6,10 +6,12 @@ namespace Anima.Launcher.ViewModels;
 
 internal sealed partial class LogsViewModel : ObservableObject
 {
-    [ObservableProperty] public partial string? Query { get; set; }
-    [ObservableProperty] public partial bool ErrorsOnly { get; set; }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(EmptyHint))] public partial string? Query { get; set; }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(EmptyHint))] public partial bool ErrorsOnly { get; set; }
     [ObservableProperty] public partial string ResultText { get; private set; } = "";
     [ObservableProperty] public partial bool Follow { get; set; } = true;
+    public string EmptyHint => ErrorsOnly || !string.IsNullOrWhiteSpace(Query)
+        ? "没有匹配的日志，试试清除筛选。" : "暂无日志。安装、下载或启动服务后，输出会显示在这里。";
 
     [RelayCommand]
     private void Reset()

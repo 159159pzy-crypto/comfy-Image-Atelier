@@ -81,7 +81,7 @@
                     </Button.Flyout>
                 </Button>
             </Grid>
-            <SelectableTextBlock x:Name="Notice" TextWrapping="Wrap" Foreground="{DynamicResource StudioSecondaryBrush}" />
+            <SelectableTextBlock x:Name="Notice" Classes="StudioBodyStyle" FontSize="14" />
         </StackPanel>
     </Grid>
     </ScrollViewer>

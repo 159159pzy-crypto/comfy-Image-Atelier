@@ -16,6 +16,7 @@ public partial class App : Avalonia.Application
     {
         AvaloniaXamlLoader.Load(this);
         ButtonMotion.Initialize();
+        MotionPreferences.InitializeSurfaces();
         ProgressMotion.Initialize();
         RefreshMaterials();
         if (PlatformSettings is { } settings)
@@ -26,6 +27,10 @@ public partial class App : Avalonia.Application
     {
         var highContrast = PlatformSettings?.GetColorValues().ContrastPreference == Avalonia.Platform.ColorContrastPreference.High;
         SetGlassEnabled(!highContrast && GlassPalette.TransparencyAllowed());
+        // Activation also picks up Windows animation preferences changed while we were away.
+        if (Shell is { IsLoaded: true } shell)
+            foreach (var bar in shell.GetVisualDescendants().OfType<ProgressBar>().Where(b => b.IsIndeterminate).ToArray())
+                ProgressMotion.Synchronize(bar);
     }
 
     internal void SetGlassEnabled(bool enabled)

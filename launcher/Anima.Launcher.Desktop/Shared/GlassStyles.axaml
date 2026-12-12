@@ -38,6 +38,7 @@
   </Style>
   <Style Selector="Button.StudioPrimaryButtonStyle:pointerover /template/ Border#Lens">
     <Setter Property="Background" Value="{DynamicResource GlassPrimaryHoverBrush}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource GlassPrimaryHoverShadow}"/>
   </Style>
   <!-- The shared sliding pill is the only selected background, even while hovered. -->
   <Style Selector="Button.StudioNavButtonStyle:not(.selected):pointerover /template/ Border#Lens">
@@ -47,7 +48,7 @@
     <Setter Property="BoxShadow" Value="{DynamicResource GlassInsetShadow}"/>
   </Style>
   <Style Selector="Button.StudioPrimaryButtonStyle:pressed /template/ Border#Lens">
-    <Setter Property="Background" Value="{DynamicResource StudioAccentPressedBrush}"/>
+    <Setter Property="Background" Value="{DynamicResource GlassPrimaryPressedBrush}"/>
   </Style>
   <Style Selector="Button.StudioPrimaryButtonStyle:disabled /template/ Border#Lens, Button.StudioNavButtonStyle:disabled /template/ Border#Lens">
     <Setter Property="Background" Value="{DynamicResource StudioMutedBrush}"/>
@@ -72,12 +73,52 @@
     <Setter Property="Background" Value="{DynamicResource StudioMutedBrush}"/>
     <Setter Property="CornerRadius" Value="4"/>
   </Style>
-  <Style Selector="TextBox /template/ Border#PART_BorderElement">
+  <!-- Avoid Fluent's two infinite sweeps for hidden windows or reduced motion.
+       IsIndeterminate itself remains true for assistive technology. -->
+  <Style Selector="ProgressBar.still:indeterminate">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="{DynamicResource StudioAccentSoftBrush}" CornerRadius="{TemplateBinding CornerRadius}">
+          <Border Name="PART_Indicator" IsVisible="False"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="TextBox /template/ Border#PART_BorderElement, ComboBox /template/ Border#Background">
     <Setter Property="BoxShadow" Value="{DynamicResource GlassInsetShadow}"/>
+  </Style>
+  <Style Selector="TextBox#LogBox /template/ Border#PART_BorderElement,
+                   NumericUpDown /template/ TextBox#PART_TextBox /template/ Border#PART_BorderElement">
+    <Setter Property="BoxShadow" Value="none"/>
+  </Style>
+  <Style Selector="TextBox#LogBox:pointerover /template/ Border#PART_BorderElement,
+                   TextBox#LogBox:focus /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="TextBox[IsReadOnly=True]:not(:disabled):not(:focus):not(#LogBox)">
+    <Setter Property="Foreground" Value="{DynamicResource StudioSecondaryBrush}"/>
   </Style>
   <Style Selector="NumericUpDown">
     <Setter Property="Background" Value="{DynamicResource GlassFieldBrush}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource StudioPressedBrush}"/>
+    <Setter Property="Foreground" Value="{DynamicResource StudioTextBrush}"/>
+  </Style>
+  <Style Selector="NumericUpDown /template/ ButtonSpinner#PART_Spinner /template/ DataValidationErrors > Border">
+    <Setter Property="BoxShadow" Value="{DynamicResource GlassInsetShadow}"/>
+  </Style>
+  <Style Selector="NumericUpDown:focus-within, ComboBox:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource StudioAccentBrush}"/>
+  </Style>
+  <Style Selector="NumericUpDown:pointerover:not(:focus-within):not(:disabled)">
+    <Setter Property="Background" Value="{DynamicResource TextControlBackgroundPointerOver}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource TextControlBorderBrushPointerOver}"/>
+  </Style>
+  <Style Selector="NumericUpDown:disabled">
+    <Setter Property="Foreground" Value="{DynamicResource StudioTertiaryBrush}"/>
+    <Setter Property="Background" Value="{DynamicResource StudioMutedBrush}"/>
+  </Style>
+  <Style Selector="ComboBox /template/ Border#PopupBorder">
+    <Setter Property="CornerRadius" Value="16"/>
   </Style>
   <Style Selector="MenuFlyoutPresenter, FlyoutPresenter, ToolTip">
     <Setter Property="Background" Value="{DynamicResource GlassMenuBrush}"/>
@@ -87,6 +128,22 @@
   </Style>
   <Style Selector="ComboBoxItem, MenuItem, ListBoxItem">
     <Setter Property="CornerRadius" Value="12"/>
+  </Style>
+  <Style Selector="MenuFlyoutPresenter /template/ Border#LayoutRoot,
+                   ComboBox /template/ Border#PopupBorder, ToolTip /template/ Border#PART_LayoutRoot">
+    <Setter Property="BoxShadow" Value="{DynamicResource GlassMenuShadow}"/>
+  </Style>
+  <Style Selector="MenuFlyoutPresenter Separator">
+    <Setter Property="Background" Value="{DynamicResource StudioSeparatorBrush}"/>
+  </Style>
+  <Style Selector="ListBoxItem:pointerover:not(:selected) /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource GlassButtonBrush}"/>
+  </Style>
+  <Style Selector="ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource GlassSelectedHoverBrush}"/>
+  </Style>
+  <Style Selector="ListBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource GlassPressedBrush}"/>
   </Style>
   <Style Selector="Expander">
     <Setter Property="CornerRadius" Value="18"/>

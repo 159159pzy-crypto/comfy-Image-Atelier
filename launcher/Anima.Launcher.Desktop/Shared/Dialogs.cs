@@ -1,3 +1,6 @@
+using Avalonia.Animation;
+using Avalonia.Controls.Documents;
+
 namespace Anima.Launcher;
 
 public enum InfoBarSeverity { Informational, Warning, Error }
@@ -15,14 +18,32 @@ public sealed class InfoBar : Border
         ActualThemeVariantChanged += (_, _) => Paint();
         AttachedToVisualTree += (_, _) => Paint();
     }
-    public bool IsOpen { get => IsVisible; set => IsVisible = value; }
-    public string Title { get => title; set { title = value; Refresh(); } }
-    public string Message { get => message; set { message = value; Refresh(); } }
+    public bool IsOpen
+    {
+        get => IsVisible;
+        set
+        {
+            if (IsVisible == value) return;
+            IsVisible = value;
+            Transitions = null;
+            if (value && IsLoaded && IsEffectivelyVisible && MotionPreferences.AllowTransitions)
+            {
+                Opacity = .66;
+                Transitions = [new DoubleTransition { Property = OpacityProperty, Duration = TimeSpan.FromMilliseconds(140), Easing = MotionPreferences.EaseOut }];
+            }
+            Opacity = 1;
+        }
+    }
+    public string Title { get => title; set { if (title != value) { title = value; Refresh(); } } }
+    public string Message { get => message; set { if (message != value) { message = value; Refresh(); } } }
     public InfoBarSeverity Severity { get => severity; set { severity = value; Paint(); } }
 
     private void Refresh()
     {
-        text.Text = title.Length > 0 ? title + "  " + message : message;
+        var runs = text.Inlines!;
+        runs.Clear();
+        if (title.Length > 0) runs.Add(new Run(title + "  ") { FontWeight = FontWeight.SemiBold });
+        runs.Add(new Run(message));
         Avalonia.Automation.AutomationProperties.SetName(this, message);
     }
     private void Paint()

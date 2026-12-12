@@ -20,7 +20,7 @@ public sealed partial class DesktopTests
         WaitForUiAsync(shell, () =>
         {
             AvaloniaHeadlessPlatform.ForceRenderTimerTick();
-            return !light.IsAnimating(GlassHighlight.LightingProperty)
+            return !light.IsAnimating(GlassHighlight.LightingProperty) && !light.IsAnimating(GlassHighlight.SpotProperty)
                 && light.Intensity == intensity && light.Compression == compression;
         });
 
@@ -43,6 +43,27 @@ public sealed partial class DesktopTests
         }
         return (Sample(.3), Sample(.7));
     }
+
+    [Fact]
+    public Task PrimarySurfacesKeepWhiteLabelsLegibleAsTheHighlightFades() =>
+        desktop.RunAsync(shell =>
+        {
+            const double glint = 0x16 / 255d;
+            static double Channel(byte channel)
+            {
+                var value = glint + (1 - glint) * channel / 255;
+                return Math.Pow((value + .055) / 1.055, 2.4);
+            }
+            foreach (var theme in new[] { Avalonia.Styling.ThemeVariant.Light, Avalonia.Styling.ThemeVariant.Dark })
+            foreach (var name in new[] { "GlassPrimaryBrush", "GlassPrimaryHoverBrush", "GlassPrimaryPressedBrush" })
+            {
+                Assert.True(shell.TryFindResource(name, theme, out var brush));
+                var c = Assert.IsAssignableFrom<ISolidColorBrush>(brush).Color;
+                var luminance = .2126 * Channel(c.R) + .7152 * Channel(c.G) + .0722 * Channel(c.B);
+                Assert.True(1.05 / (luminance + .05) >= 4.5, $"{theme} {name} {c}");
+            }
+            return Task.CompletedTask;
+        });
 
     [Fact]
     public Task GlassTracksPointerWithoutInterceptingButtons() =>

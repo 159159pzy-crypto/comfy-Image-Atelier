@@ -19,9 +19,18 @@ internal sealed class ProgressMotion : AvaloniaObject
     {
         if (initialized) return;
         initialized = true;
-        StatusProperty.Changed.AddClassHandler<ProgressBar>((bar, _) => Reset(bar));
-        ProgressBar.IsIndeterminateProperty.Changed.AddClassHandler<ProgressBar>((bar, _) => Reset(bar));
+        StatusProperty.Changed.AddClassHandler<ProgressBar>((bar, _) => Synchronize(bar));
+        ProgressBar.IsIndeterminateProperty.Changed.AddClassHandler<ProgressBar>((bar, _) => Synchronize(bar));
+        Control.LoadedEvent.AddClassHandler<ProgressBar>((bar, _) => Synchronize(bar));
         ProgressBar.ValueProperty.Changed.AddClassHandler<ProgressBar>(OnValueChanged);
+    }
+
+    internal static void Synchronize(ProgressBar bar)
+    {
+        Reset(bar);
+        bar.Classes.Set("still", bar.IsIndeterminate && (GetStatus(bar) is not (null or DownloadTaskStatus.Running) ||
+            !MotionPreferences.AllowTransitions ||
+            TopLevel.GetTopLevel(bar) is not Window { IsVisible: true, WindowState: not WindowState.Minimized }));
     }
 
     private static Control? Indicator(ProgressBar bar) =>
@@ -32,7 +41,7 @@ internal sealed class ProgressMotion : AvaloniaObject
         public FillTransition()
         {
             Property = ScaleTransform.ScaleXProperty;
-            Duration = TimeSpan.FromMilliseconds(150);
+            Duration = PresentationRefreshGate.Interval;
             Easing = new LinearEasing();
         }
     }
@@ -49,7 +58,8 @@ internal sealed class ProgressMotion : AvaloniaObject
     {
         if (bar.IsIndeterminate || GetStatus(bar) != DownloadTaskStatus.Running) return;
         if (change.OldValue is not double previous || previous >= bar.Value || bar.Value <= bar.Minimum ||
-            !bar.IsLoaded || !bar.IsEffectivelyVisible || !MotionPreferences.AllowTransitions)
+            !bar.IsLoaded || !bar.IsEffectivelyVisible || !MotionPreferences.AllowTransitions ||
+            TopLevel.GetTopLevel(bar) is not Window { IsVisible: true, WindowState: not WindowState.Minimized })
         {
             Reset(bar);
             return;

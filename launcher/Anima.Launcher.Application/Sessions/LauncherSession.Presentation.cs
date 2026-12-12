@@ -14,6 +14,7 @@ internal partial class LauncherSession
     private int displayDispatchPending;
     private int displayedPercent = -1;
     private string displayedStatus = "";
+    private MessageTone displayedTone;
     private bool displayDisposed;
     private volatile bool presentationVisible = true;
     public bool PresentationVisible => presentationVisible;
@@ -87,7 +88,7 @@ internal partial class LauncherSession
             if (changes.HasFlag(DisplayChange.Progress)) ProgressChanged?.Invoke(displayedPercent);
             if (changes.HasFlag(DisplayChange.ProgressText)) TaskProgressChanged?.Invoke(ProgressText);
             if (changes.HasFlag(DisplayChange.Software)) SoftwareUpdateChanged?.Invoke();
-            if (changes.HasFlag(DisplayChange.Status)) StatusChanged?.Invoke(displayedStatus);
+            if (changes.HasFlag(DisplayChange.Status)) StatusChanged?.Invoke(displayedStatus, displayedTone);
         }
         finally { SchedulePresentation(); }
     }

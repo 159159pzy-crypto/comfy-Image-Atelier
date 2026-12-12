@@ -28,6 +28,7 @@
         </Grid>
         <Border Grid.Row="3" Classes="StudioPanelStyle" Padding="10">
             <TextBox x:Name="LogBox" AutomationProperties.Name="当前日志" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                PlaceholderText="{Binding EmptyHint}"
                 BorderThickness="0" Background="Transparent" Foreground="{DynamicResource StudioTextBrush}"
                 ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto"
                 FontFamily="Cascadia Mono, Consolas" FontSize="12" Padding="10" />

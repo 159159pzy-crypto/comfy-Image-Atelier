@@ -86,7 +86,7 @@ public sealed class PromptEditorPanel : UserControl
         return stack;
     }
     private void OnReload() => Dispatcher.UIThread.Post(() => { if (IsLoaded && !busy) Reload(); });
-    private void Reload()
+    private void Reload(string? success = null)
     {
         loading = true;
         try
@@ -110,8 +110,9 @@ public sealed class PromptEditorPanel : UserControl
             builtin.Text = data is null ? "当前工作台版本未提供内置字典。" :
                 $"版本 {data.Version} · {data.EntryCount:N0} 个标签\n" +
                 string.Join("\n", data.Sources.Select(s => $"{s.Name} · {s.License}\n{s.Url}"));
+            if (success is not null) status.SetStatusMessage(success, MessageTone.Success);
         }
-        catch (Exception ex) { status.Text = ex.Message; }
+        catch (Exception ex) { status.SetStatusMessage(ex.Message, MessageTone.Error); }
         finally { loading = false; }
     }
 
@@ -130,9 +131,9 @@ public sealed class PromptEditorPanel : UserControl
                 ShowChinese = chinese.IsChecked == true, SearchAliases = aliases.IsChecked == true,
                 MaxResults = (int)maxResults, WeightShortcuts = (weights.IsChecked == true), WeightStep = weightStep
             });
-            status.Text = "编辑设置已保存。";
+            status.SetStatusMessage("编辑设置已保存。", MessageTone.Success);
         }
-        catch (Exception ex) { status.Text = ex.Message; }
+        catch (Exception ex) { status.SetStatusMessage(ex.Message, MessageTone.Error); }
     }
 
     private async Task RunAction(Func<Task> action)
@@ -141,7 +142,7 @@ public sealed class PromptEditorPanel : UserControl
         busy = true;
         IsEnabled = false;
         try { await action(); }
-        catch (Exception ex) { status.Text = ex.Message; }
+        catch (Exception ex) { status.SetStatusMessage(ex.Message, MessageTone.Error); }
         finally { busy = false; IsEnabled = true; }
     }
 
@@ -157,10 +158,9 @@ public sealed class PromptEditorPanel : UserControl
         using var selected = files.FirstOrDefault();
         if (selected is null) return;
         var filePath = selected.TryGetLocalPath() ?? throw new IOException("请选择本机可访问的 CSV 文件。");
-        status.Text = "正在读取字典…";
+        status.SetStatusMessage("正在读取字典…");
         var entry = await Task.Run(() => store.Import(filePath, kind));
-        Reload();
-        status.Text = $"已导入 {entry.Name}，共 {entry.Count:N0} 条。";
+        Reload($"已导入 {entry.Name}，共 {entry.Count:N0} 条。");
     }
 
     private async Task Remove()
@@ -169,8 +169,7 @@ public sealed class PromptEditorPanel : UserControl
         if (dictionaries.SelectedIndex < 0) return;
         var selected = displayedEntries[dictionaries.SelectedIndex];
         await Task.Run(() => store.Remove(selected.Id));
-        Reload();
-        status.Text = $"已移除 {selected.Name}。";
+        Reload($"已移除 {selected.Name}。");
     }
 
     private async Task Reset()
@@ -179,7 +178,6 @@ public sealed class PromptEditorPanel : UserControl
             "将恢复各项开关、候选数量和权重步长，移除所有已导入的字典。原始 CSV 文件保留。", "恢复默认")) return;
         var store = Store();
         await Task.Run(store.RestoreDefaults);
-        Reload();
-        status.Text = "已恢复默认设置及内置字典。";
+        Reload("已恢复默认设置及内置字典。");
     }
 }

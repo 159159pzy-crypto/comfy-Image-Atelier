@@ -50,7 +50,7 @@ internal partial class LauncherSession : IDisposable
     public event Action<string>? InstallSummaryChanged;
 
     /// <summary>Fired on the UI thread when a status message changes.</summary>
-    public event Action<string>? StatusChanged;
+    public event Action<string, MessageTone>? StatusChanged;
     /// <summary>May run on a process-output thread; subscribers enqueue for batched UI updates.</summary>
     public event Action<string>? LogAppended;
     /// <summary>Fired on the UI thread when a task begins/ends (busy state).</summary>
@@ -119,11 +119,14 @@ internal partial class LauncherSession : IDisposable
         }
     }
 
-    public void SetStatus(string text)
+    public void SetStatus(string text) => SetStatus(text, MessageTone.Neutral);
+
+    public void SetStatus(string text, MessageTone tone)
     {
         dependencyOwnsGlobalStatus = false;
         SetupStatusText = text;
         displayedStatus = text;
+        displayedTone = tone;
         RequestPresentation(DisplayChange.Status);
         if (SetupActive) NotifySetup();
     }

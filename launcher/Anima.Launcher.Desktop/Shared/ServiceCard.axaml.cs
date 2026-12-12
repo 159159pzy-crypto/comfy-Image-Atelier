@@ -53,7 +53,7 @@ public sealed partial class ServiceCard : UserControl
     private static BrushTransition Tint(AvaloniaProperty property) =>
         new() { Property = property, Duration = BadgeDuration, Easing = MotionPreferences.EaseOut };
 
-    private void UpdateBadge(bool animate = false)
+    private void UpdateBadge(bool animate = false, bool becameReady = false)
     {
         if (animate && IsLoaded && IsEffectivelyVisible && MotionPreferences.AllowTransitions)
         {
@@ -70,10 +70,24 @@ public sealed partial class ServiceCard : UserControl
             }
             StatusText.Transitions ??= [Tint(TextBlock.ForegroundProperty)];
             StatusDot.Transitions ??= [Tint(Shape.FillProperty)];
+            if (becameReady)
+            {
+                // A single, small acknowledgement when a real probe crosses into ready.
+                // The label and hit targets stay still; repeat probes never restart it.
+                var scale = new ScaleTransform(1.55, 1.55);
+                StatusDot.RenderTransform = scale;
+                scale.Transitions = [
+                    new DoubleTransition { Property = ScaleTransform.ScaleXProperty, Duration = BadgeDuration, Easing = MotionPreferences.EaseOut },
+                    new DoubleTransition { Property = ScaleTransform.ScaleYProperty, Duration = BadgeDuration, Easing = MotionPreferences.EaseOut }
+                ];
+                scale.ScaleX = scale.ScaleY = 1;
+            }
+            else StatusDot.RenderTransform = null;
         }
         else
         {
             StatusBadge.Transitions = StatusText.Transitions = StatusDot.Transitions = null;
+            StatusDot.RenderTransform = null;
         }
         StatusBadge.Opacity = 1;
         if (this.TryFindResource($"Studio{statusTone}Brush", ActualThemeVariant, out var ink))
@@ -100,9 +114,10 @@ public sealed partial class ServiceCard : UserControl
         if (StatusText.Text != label)
         {
             var hasPrevious = !string.IsNullOrEmpty(StatusText.Text);
+            var becameReady = statusTone != "Success" && color == "Success";
             StatusText.Text = label;
             statusTone = color;
-            UpdateBadge(animate && hasPrevious);
+            UpdateBadge(animate && hasPrevious, becameReady);
         }
         StartButton.IsEnabled = canStart && !busy && info.Configured && !info.Running && info.Status != "starting";
         StopButton.IsEnabled = !busy && info.Managed;

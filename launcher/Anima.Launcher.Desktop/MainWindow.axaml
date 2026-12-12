@@ -62,7 +62,7 @@
                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <StackPanel Spacing="3" VerticalAlignment="Center">
-                    <TextBlock x:Name="StatusText" Text="准备就绪" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource StudioSecondaryBrush}" />
+                    <TextBlock x:Name="StatusText" Text="准备就绪" FontSize="12" TextWrapping="Wrap" Classes="StudioStatusTextStyle" />
                     <TextBlock x:Name="ProgressDetail" Text="" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource StudioTertiaryBrush}" IsVisible="False" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">

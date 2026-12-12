@@ -10,16 +10,22 @@ public sealed class GlassHighlight : Control
     internal static readonly StyledProperty<Vector> LightingProperty =
         AvaloniaProperty.Register<GlassHighlight, Vector>("Lighting");
 
-    private static readonly IBrush sheen = Light(0x24FFFFFF);
+    internal static readonly StyledProperty<Point> SpotProperty =
+        AvaloniaProperty.Register<GlassHighlight, Point>("Spot");
+    private static readonly IBrush sheen = Light(0x16FFFFFF);
     private static readonly IBrush sky = Light(0x3C89BDFF);
     private readonly VectorTransition transition = new() { Property = LightingProperty, Easing = MotionPreferences.EaseOut };
+    private readonly PointTransition follow = new()
+    {
+        Property = SpotProperty, Duration = TimeSpan.FromMilliseconds(75), Easing = MotionPreferences.EaseOut
+    };
     private Button? button;
 
     internal Point PointerPosition { get; private set; }
     internal double Intensity => GetValue(LightingProperty).X;
     internal double Compression => GetValue(LightingProperty).Y;
 
-    static GlassHighlight() => AffectsRender<GlassHighlight>(LightingProperty);
+    static GlassHighlight() => AffectsRender<GlassHighlight>(LightingProperty, SpotProperty);
 
     public GlassHighlight()
     {
@@ -53,6 +59,8 @@ public sealed class GlassHighlight : Control
         }
         Transitions = null;
         ClearValue(LightingProperty);
+        ClearValue(SpotProperty);
+        PointerPosition = default;
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -73,12 +81,13 @@ public sealed class GlassHighlight : Control
     {
         if (button is null) return;
         var enabled = button.IsEffectivelyEnabled && IsVisible;
-        var pressed = enabled && button.IsPressed;
+        var pressed = enabled && button.IsPressed && button.IsPointerOver;
         var lit = pressed || (enabled && button.IsPointerOver);
-        if (enabled && (!pressed || button.IsPointerOver) && MotionPreferences.AllowTransitions)
+        if (enabled && MotionPreferences.AllowTransitions)
         {
-            transition.Duration = TimeSpan.FromMilliseconds(pressed ? 100 : Compression > 0 ? 180 : 140);
-            Transitions ??= [transition];
+            transition.Duration = pressed ? TimeSpan.FromMilliseconds(100) :
+                Compression > 0 ? TimeSpan.FromMilliseconds(160) : MotionPreferences.Hover;
+            Transitions ??= [transition, follow];
         }
         else Transitions = null;
         SetValue(LightingProperty, new Vector(lit ? 1 : 0, pressed ? 1 : 0));
@@ -86,12 +95,14 @@ public sealed class GlassHighlight : Control
 
     private void TrackPointer(object? sender, PointerEventArgs e)
     {
-        if (!IsVisible || !IsEffectivelyEnabled) return;
+        if (!IsVisible || !IsEffectivelyEnabled || e.Pointer.Type == PointerType.Touch) return;
         var position = e.GetPosition(this);
-        if (PointerPosition == position) return;
+        if (PointerPosition == position || !IsPointerInside(position)) return;
         PointerPosition = position;
-        if (Transitions is not null && Compression < 1) InvalidateVisual();
+        if (Transitions is not null) SetValue(SpotProperty, position);
     }
+
+    private bool IsPointerInside(Point point) => new Rect(Bounds.Size).Contains(point);
 
     public override void Render(DrawingContext context)
     {
@@ -99,7 +110,7 @@ public sealed class GlassHighlight : Control
         var size = Bounds.Size;
         var radius = Math.Min(button.CornerRadius.TopLeft, Math.Min(size.Width, size.Height) / 2);
         var mid = size.Width / 2;
-        var p = Transitions is null ? new Point(mid, size.Height / 2) : PointerPosition;
+        var p = Transitions is null ? new Point(mid, size.Height / 2) : GetValue(SpotProperty);
         var x = mid + (Math.Clamp(p.X, radius * .7, size.Width - radius * .7) - mid) * (1 - Compression);
         var y = size.Height * .31 + (Math.Clamp(p.Y, 0, size.Height) - size.Height / 2) * .42 * (1 - Compression);
         var spread = Math.Min(size.Width * .56, size.Height * 1.75) * (1 - .42 * Compression);

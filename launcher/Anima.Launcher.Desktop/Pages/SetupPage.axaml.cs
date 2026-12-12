@@ -1,5 +1,7 @@
 using Anima.Launcher.Core;
+using Avalonia.Animation;
 using Avalonia.Input.Platform;
+using Avalonia.Media.Transformation;
 
 namespace Anima.Launcher.Pages;
 
@@ -18,6 +20,9 @@ public sealed partial class SetupPage : LauncherPage
     private string localError = "";
     private string displayedError = "";
     private SetupStep? displayedStep;
+    private readonly TextBlock[] stepLabels;
+    private static readonly string[] StepTitles = ["选择方式", "安装位置", "检查确认", "安装环境", "提示词助手", "开始创作"];
+    private bool completionReady;
     private string stageSignature = "";
     private object? renderedModelReview;
     private object? renderedPreflight;
@@ -48,6 +53,7 @@ public sealed partial class SetupPage : LauncherPage
     public SetupPage()
     {
         InitializeComponent();
+        stepLabels = [StepWelcome, StepLocation, StepReview, StepInstalling, StepAssistant, StepComplete];
         // Keep only the active step in the visual tree. This also keeps keyboard focus
         // and accessibility automation away from the hidden controls.
         foreach (var panel in new[] { WelcomePanel, LocationPanel, ReviewPanel, InstallingPanel, AssistantPanel, CompletePanel })
@@ -70,6 +76,7 @@ public sealed partial class SetupPage : LauncherPage
         base.OnNavigatedTo(e);
         active = true;
         State.SetupChanged += OnChanged;
+        State.PresentationVisibilityChanged += OnVisibilityChanged;
         State.BusyChanged += OnBusy;
         State.TaskProgressChanged += OnProgress;
         State.ProgressChanged += OnPercent;
@@ -80,7 +87,7 @@ public sealed partial class SetupPage : LauncherPage
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
-        MotionPreferences.Finish(StepBody);
+        FinishWizardMotion();
         active = false;
         if (smokePolling is not null)
         {
@@ -89,6 +96,7 @@ public sealed partial class SetupPage : LauncherPage
         }
         try { State.FlushSetupDraft(); } catch (Exception ex) { State.AppendLog(ex.Message); }
         State.SetupChanged -= OnChanged;
+        State.PresentationVisibilityChanged -= OnVisibilityChanged;
         State.BusyChanged -= OnBusy;
         State.TaskProgressChanged -= OnProgress;
         State.ProgressChanged -= OnPercent;
@@ -96,6 +104,18 @@ public sealed partial class SetupPage : LauncherPage
         State.DependencyProgressChanged -= OnChanged;
         if (e.SourcePageType != typeof(DownloadsPage) && e.SourcePageType != typeof(LogsPage)) assistant?.ClearSession();
         base.OnNavigatedFrom(e);
+    }
+
+    private void OnVisibilityChanged(bool visible)
+    {
+        if (!visible) FinishWizardMotion();
+    }
+
+    private void FinishWizardMotion()
+    {
+        MotionPreferences.Finish(StepBody);
+        MotionPreferences.Finish(CompletionIcon);
+        foreach (var label in stepLabels) label.Transitions = null;
     }
 
     private void OnChanged()
@@ -204,11 +224,12 @@ public sealed partial class SetupPage : LauncherPage
     private void Refresh()
     {
         var step = State.Setup.Step;
+        var previous = displayedStep;
         if (!State.Busy) pauseRequested = false;
-        if (displayedStep != step)
+        if (previous != step)
         {
-            var previous = displayedStep;
             MotionPreferences.Finish(StepBody);
+            if (previous == SetupStep.Complete) MotionPreferences.Finish(CompletionIcon);
             if (displayedStep is not null) StepBody.Children.RemoveAt(StepBody.Children.Count - 1);
             var panel = step switch
             {
@@ -227,7 +248,9 @@ public sealed partial class SetupPage : LauncherPage
                 SmokeResult.Text = "";
             }
             BodyScroll.Offset = default;
-            if (previous is { } old && IsLoaded && Shell.AnimateNavigation)
+            var animate = previous is not null && IsLoaded && Shell.AnimateNavigation;
+            UpdateStepLabels(step, animate);
+            if (animate && previous is { } old)
                 MotionPreferences.Enter(StepBody, Math.Sign(StepIndex(step) - StepIndex(old)));
         }
         WelcomePanel.IsVisible = Visible(step == SetupStep.Welcome);
@@ -236,7 +259,6 @@ public sealed partial class SetupPage : LauncherPage
         InstallingPanel.IsVisible = Visible(step == SetupStep.Installing);
         CompletePanel.IsVisible = Visible(step == SetupStep.Complete);
         AssistantPanel.IsVisible = Visible(step == SetupStep.Assistant);
-        UpdateStepLabels(step);
         ErrorBar.Message = string.IsNullOrEmpty(localError) ? State.SetupError : localError;
         if (localError.Length == 0 && step == SetupStep.Review && State.SetupPreflight is { CanInstall: false })
             ErrorBar.Message = "检查未通过，请查看下方检查结果并处理后重试。";
@@ -263,11 +285,20 @@ public sealed partial class SetupPage : LauncherPage
         ModelReviewHost.IsEnabled = !State.Busy;
         IssueActionsHost.IsEnabled = !State.Busy;
         PrimaryButton.IsEnabled = !State.Busy;
-        SecondaryButton.IsVisible = false;
-        BackButton.IsVisible = true;
+        SecondaryButton.IsVisible = step switch
+        {
+            SetupStep.Welcome or SetupStep.Assistant => true,
+            SetupStep.Installing => !State.Busy,
+            SetupStep.Complete => State.SetupCanSkipOptional,
+            _ => false
+        };
+        BackButton.IsVisible = step != SetupStep.Assistant;
         BackButton.Content = step == SetupStep.Welcome ? "稍后设置" : step == SetupStep.Complete ? "返回概览，稍后处理"
             : State.Busy && step == SetupStep.Review ? "取消检查" : "上一步";
         CheckProgress.IsVisible = Visible(State.Busy && step == SetupStep.Review);
+        CheckProgress.IsIndeterminate = CheckProgress.IsVisible;
+        if (step != SetupStep.Installing) FileProgress.IsIndeterminate = false;
+        if (step != SetupStep.Complete) CompletionProgress.IsIndeterminate = false;
 
         switch (step)
         {
@@ -286,7 +317,6 @@ public sealed partial class SetupPage : LauncherPage
                 PrimaryButton.Content = "安装完整环境";
                 PrimaryButton.IsEnabled = !State.Busy && State.SetupSystemSupported == true;
                 SecondaryButton.Content = "我已有 ComfyUI";
-                SecondaryButton.IsVisible = true;
                 FooterHint.Text = "推荐保留默认设置。提示词助手可以跳过。";
                 break;
             case SetupStep.Location:
@@ -310,7 +340,6 @@ public sealed partial class SetupPage : LauncherPage
                     : State.SetupCanResume ? (string.IsNullOrEmpty(State.SetupError) ? "继续" : "重试") : "检查并继续";
                 PrimaryButton.IsEnabled = !pauseRequested;
                 SecondaryButton.Content = State.SetupCanSkipOptional ? "跳过剩余可选项" : "更改目录或来源";
-                SecondaryButton.IsVisible = Visible(!State.Busy);
                 FooterHint.Text = State.Busy ? "可暂停安装；已完成的文件和步骤会保留。"
                     : State.SetupCanResume ? "继续使用本次任务的安装选项。" : "重新检查后继续，已完成内容会复用。";
                 break;
@@ -322,11 +351,9 @@ public sealed partial class SetupPage : LauncherPage
                     : "配置供应商和默认文本模型，用于提示词重写。可以稍后配置，不影响基础生图。";
                 RepairAssistantButton.Content = readOnly ? "查看允许补齐的改动" : "检查与修复提示词助手插件";
                 RepairAssistantButton.IsEnabled = !State.Busy && !AssistantWorking;
-                BackButton.IsVisible = false;
                 PrimaryButton.Content = State.Busy ? "正在检查…" : readOnly ? "检查助手状态" : assistant?.IsConnected == true ? "保存并继续" : "启动并配置";
                 PrimaryButton.IsEnabled = !State.Busy && !AssistantWorking;
                 SecondaryButton.Content = "稍后配置";
-                SecondaryButton.IsVisible = true;
                 AssistantHost.IsVisible = Visible(!readOnly && State.SetupAssistantReady);
                 FooterHint.Text = "配置可跳过。仅主动获取模型列表时访问供应商。";
                 break;
@@ -354,23 +381,25 @@ public sealed partial class SetupPage : LauncherPage
         SetupStep.Installing => 3, SetupStep.Assistant => 4, _ => 5
     };
 
-    private void UpdateStepLabels(SetupStep step)
+    private void UpdateStepLabels(SetupStep step, bool animate)
     {
-        var labels = new[] { StepWelcome, StepLocation, StepReview, StepInstalling, StepAssistant, StepComplete };
-        var titles = new[] { "选择方式", "安装位置", "检查确认", "安装环境", "提示词助手", "开始创作" };
         var current = StepIndex(step);
-        for (var i = 0; i < labels.Length; i++)
+        for (var i = 0; i < stepLabels.Length; i++)
         {
-            labels[i].Text = (i < current ? "✓  " : $"{i + 1}  ") + titles[i];
-            labels[i].FontWeight = i == current ? FontWeight.SemiBold : FontWeight.Normal;
-            labels[i].Opacity = i == current ? 1 : .65;
-            AutomationProperties.SetName(labels[i], titles[i] + (i < current ? "，已完成" : i == current ? "，当前步骤" : "，待进行"));
-            if (i == 4 && i < current)
+            var label = stepLabels[i];
+            if (animate)
             {
-                var assistantState = SetupAssistantPresentation.Resolve(State.Setup);
-                labels[i].Text = (assistantState.Configured ? "✓  " : "—  ") + titles[i] + " · " + assistantState.Status;
-                AutomationProperties.SetName(labels[i], titles[i] + "，" + assistantState.Status);
+                label.Transitions ??= [new DoubleTransition
+                {
+                    Property = OpacityProperty, Duration = TimeSpan.FromMilliseconds(160), Easing = MotionPreferences.EaseOut
+                }];
             }
+            else label.Transitions = null;
+            label.FontWeight = i == current ? FontWeight.SemiBold : FontWeight.Normal;
+            label.Opacity = i == current ? 1 : .65;
+            if (label == StepAssistant && i < current) continue; // The final step reports the live assistant state.
+            label.Text = (i < current ? "✓  " : $"{i + 1}  ") + StepTitles[i];
+            AutomationProperties.SetName(label, StepTitles[i] + (i < current ? "，已完成" : i == current ? "，当前步骤" : "，待进行"));
         }
     }
 
@@ -597,17 +626,18 @@ public sealed partial class SetupPage : LauncherPage
             : "已完成的内容会保留。可以继续，也可以更改下载来源后重新检查。";
         CurrentOperation.Text = string.IsNullOrWhiteSpace(State.SetupStatusText) ? "等待继续安装" : State.SetupStatusText;
         TransferDetails.Text = State.ProgressText;
-        ProgressMotion.SetRunning(FileProgress, State.Busy && !pauseRequested);
+        var running = State.Busy && !pauseRequested;
+        ProgressMotion.SetRunning(FileProgress, running);
         if (State.DependencyProgressView is { } dependency)
         {
             CurrentOperation.Text = dependency.Heading;
             TransferDetails.Text = dependency.Detail + (dependency.QuietNotice.Length > 0 ? "\n" + dependency.QuietNotice : "");
-            FileProgress.IsIndeterminate = State.Busy && dependency.Indeterminate;
+            FileProgress.IsIndeterminate = running && dependency.Indeterminate;
             FileProgress.Value = dependency.Percent;
         }
         else
         {
-            FileProgress.IsIndeterminate = State.Busy && State.SetupDownloadPercent < 0;
+            FileProgress.IsIndeterminate = running && State.SetupDownloadPercent < 0;
             FileProgress.Value = Math.Max(0, State.SetupDownloadPercent);
         }
         UpdateBatch(BatchPanel, BatchBar, BatchDetails);
@@ -660,11 +690,14 @@ public sealed partial class SetupPage : LauncherPage
         ConfigurationIssuesTitle.Text = State.Setup.RuntimeVerified ? "生成资源待配置" : "上次发现的资源问题（待重新检查）";
         ConfigurationIssuesSummary.Text = string.Join("\n", State.Setup.ConfigurationIssues.Select(issue => "• " + issue.Message));
         var assistantState = SetupAssistantPresentation.Resolve(State.Setup);
+        StepAssistant.Text = (assistantState.Configured ? "✓  " : "—  ") + "提示词助手 · " + assistantState.Status;
+        AutomationProperties.SetName(StepAssistant, "提示词助手，" + assistantState.Status);
         CompletionAssistantSummary.Text = "提示词助手 · " + assistantState.Status + "\n" + assistantState.Description;
         var ready = State.SetupModelsReadiness == SetupModelReadiness.Ready && State.Setup.RuntimeVerified && !hasConfigurationIssues;
         var attention = State.SetupModelsReadiness is SetupModelReadiness.NeedsAttention or SetupModelReadiness.ScanFailed;
         CompletionIcon.Text = ready ? "\uE73E" : attention || hasConfigurationIssues ? "\uE7BA" : "\uE946";
         CompletionIcon.Foreground = PageBrush(ready ? "StudioSuccessBrush" : attention || hasConfigurationIssues ? "StudioWarningBrush" : "StudioAccentBrush");
+        UpdateCompletionMotion(ready);
         MissingModelsPanel.IsVisible = Visible(State.SetupMissingModels.Count > 0 && !State.SetupModelReviewVisible);
         MissingModelsText.Text = string.Join("\n", State.SetupMissingModels.Select(name => "• " + name));
         ModelReviewPanel.IsVisible = Visible(State.SetupModelReviewVisible && State.SetupModelReview is not null);
@@ -704,8 +737,9 @@ public sealed partial class SetupPage : LauncherPage
         }
         var downloading = State.Busy && State.SetupCompletionOperation == SetupCompletionOperation.DownloadModels;
         CompletionProgressPanel.IsVisible = Visible(State.Busy);
-        ProgressMotion.SetRunning(CompletionProgress, downloading && !pauseRequested);
-        CompletionProgress.IsIndeterminate = !downloading || State.SetupDownloadPercent < 0;
+        var running = State.Busy && !pauseRequested;
+        ProgressMotion.SetRunning(CompletionProgress, running);
+        CompletionProgress.IsIndeterminate = running && (!downloading || State.SetupDownloadPercent < 0);
         CompletionProgress.Value = Math.Max(0, State.SetupDownloadPercent);
         UpdateBatch(CompletionBatchPanel, CompletionBatchBar, CompletionBatchDetails);
         CompletionOperationText.Text = State.SetupStatusText;
@@ -715,7 +749,6 @@ public sealed partial class SetupPage : LauncherPage
             : presentation.PrimaryLabel;
         PrimaryButton.IsEnabled = downloading ? !pauseRequested : !State.Busy && presentation.PrimaryAction != SetupCompletionAction.None;
         SecondaryButton.Content = "跳过剩余可选项";
-        SecondaryButton.IsVisible = Visible(State.SetupCanSkipOptional);
         FooterHint.Text = State.Busy ? State.SetupStatusText
             : State.SetupCompletionOperation == SetupCompletionOperation.StartWorkbench && State.SetupError.Length > 0
                 ? "启动未完成。查看日志并处理问题后，可以重试。"
@@ -724,6 +757,27 @@ public sealed partial class SetupPage : LauncherPage
                 : State.SetupModelsReadiness == SetupModelReadiness.Ready
                     ? hasConfigurationIssues ? "可以进入工作台选择兼容模型；打开前会重新检查当前运行状态。" : "打开前会重新检查当前运行状态。"
                     : "请先准备全部必需模型，再完成运行检查。";
+    }
+
+    private void UpdateCompletionMotion(bool ready)
+    {
+        if (completionReady == ready) return;
+        completionReady = ready;
+        MotionPreferences.Finish(CompletionIcon);
+        if (!ready || !IsLoaded || !IsEffectivelyVisible || !Shell.AnimateNavigation) return;
+
+        var start = TransformOperations.CreateBuilder(1);
+        start.AppendScale(.92, .92);
+        CompletionIcon.RenderTransform = start.Build();
+        CompletionIcon.Opacity = .68;
+        var duration = TimeSpan.FromMilliseconds(190);
+        CompletionIcon.Transitions =
+        [
+            new DoubleTransition { Property = OpacityProperty, Duration = duration, Easing = MotionPreferences.EaseOut },
+            new TransformOperationsTransition { Property = RenderTransformProperty, Duration = duration, Easing = MotionPreferences.EaseOut }
+        ];
+        CompletionIcon.RenderTransform = TransformOperations.Identity;
+        CompletionIcon.Opacity = 1;
     }
 
     private static TextBlock BodyText(string text) => new()

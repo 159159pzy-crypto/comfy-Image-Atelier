@@ -30,13 +30,19 @@ internal static class ButtonMotion
         // Checkboxes, repeat buttons, links and toggles have their own Fluent feedback.
         if (button.GetType() != typeof(Button) || !MotionPreferences.AllowTransitions) return;
         var surface = args.NameScope.Find("Lens") ?? args.NameScope.Find("PART_ContentPresenter");
-        if (surface is Control { Transitions: null } face)
-            face.Transitions = [new BrushTransition
+        if (surface is not Control { Transitions: null } face) return;
+        face.Transitions = [new BrushTransition
+        {
+            Property = Border.BackgroundProperty, Duration = MotionPreferences.Hover,
+            Easing = MotionPreferences.EaseOut
+        }];
+        // Keep the keyboard focus outline on the presenter instantaneous.
+        if (face is Border)
+            face.Transitions.Add(new BoxShadowsTransition
             {
-                Property = Border.BackgroundProperty,
-                Duration = TimeSpan.FromMilliseconds(140),
+                Property = Border.BoxShadowProperty, Duration = MotionPreferences.Hover,
                 Easing = MotionPreferences.EaseOut
-            }];
+            });
     }
 
     private static void OnPressed(Button button, PointerPressedEventArgs args)
@@ -52,7 +58,8 @@ internal static class ButtonMotion
             Scales.Add(face, scale);
             face.RenderTransform = scale;
         }
-        Animate(scale, 0.97, 100);
+        // A 3% press on a wide setup card moves a whole line of text by several pixels.
+        Animate(scale, Math.Max(.97, 1 - 4 / Math.Max(1, face.Bounds.Width)), 100);
     }
 
     private static void Release(Button button)
@@ -60,7 +67,7 @@ internal static class ButtonMotion
         if (button.GetType() != typeof(Button) || button.GetVisualChildren().FirstOrDefault() is not Control face ||
             !Scales.TryGetValue(face, out var scale)) return;
         if (button.IsEffectivelyEnabled && MotionPreferences.AllowTransitions)
-            Animate(scale, 1, 180);
+            Animate(scale, 1, 160);
         else
         {
             scale.Transitions = null;

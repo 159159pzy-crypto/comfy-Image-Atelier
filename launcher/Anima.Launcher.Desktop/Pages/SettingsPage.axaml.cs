@@ -211,7 +211,7 @@ public sealed partial class SettingsPage : LauncherPage
             State.Save();
             viewModel.HasChanges = false;
             Shell.ApplyTheme();
-            State.SetStatus("设置已保存。");
+            State.SetStatus("设置已保存。", MessageTone.Success);
             return Task.CompletedTask;
         });
     }
@@ -224,9 +224,9 @@ public sealed partial class SettingsPage : LauncherPage
         {
             Credentials.Save(host, CredTokenBox.Text?.Trim() ?? "");
             CredTokenBox.Text = "";
-            State.SetStatus("凭据已保存到 Windows 凭据管理器。");
+            State.SetStatus("凭据已保存到 Windows 凭据管理器。", MessageTone.Success);
         }
-        catch (Exception ex) { State.AppendLog(ex.Message); State.SetStatus(ex.Message); }
+        catch (Exception ex) { State.AppendLog(ex.Message); State.SetStatus(ex.Message, MessageTone.Error); }
     }
 
     private void OpenLogs_Click(object? sender, RoutedEventArgs e) => State.OpenLogDirectories();
@@ -235,7 +235,7 @@ public sealed partial class SettingsPage : LauncherPage
     {
         if (State.Busy) return;
         try { State.CreateDesktopShortcut(); }
-        catch (Exception ex) { State.AppendLog(ex.Message); State.SetStatus(ex.Message); }
+        catch (Exception ex) { State.AppendLog(ex.Message); State.SetStatus(ex.Message, MessageTone.Error); }
     }
 
     private async Task RunVersionTask(Func<CancellationToken, Task> action)

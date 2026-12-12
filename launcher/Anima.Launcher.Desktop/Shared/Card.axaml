@@ -23,7 +23,7 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <Viewbox x:Name="IconHost" Width="20" Height="20" VerticalAlignment="Top" Margin="0,2,0,0" IsVisible="False">
+            <Viewbox x:Name="IconHost" Width="20" Height="20" VerticalAlignment="Center" Margin="0,1" IsVisible="False">
                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" HorizontalAlignment="Center" VerticalAlignment="Center" x:Name="CardIcon" FontSize="16" Foreground="{DynamicResource StudioAccentBrush}" />
             </Viewbox>
 

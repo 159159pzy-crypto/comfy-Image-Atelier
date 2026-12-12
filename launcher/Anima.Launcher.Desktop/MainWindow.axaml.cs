@@ -29,7 +29,7 @@ public sealed partial class MainWindow : Window
         1 => "安装环境", 2 => "模型资源", 3 => "日志", 4 => "设置", 5 => "安装向导", _ => "概览",
     });
     private bool downloadCancelable;
-    private string statusBrushKey = "StudioSecondaryBrush";
+    private bool taskInterruptRequested;
     private readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(1) };
 
     public MainWindow() : this(App.ForceShow) { }
@@ -107,20 +107,18 @@ public sealed partial class MainWindow : Window
 
     private void WireState()
     {
-        State.StatusChanged += text => DispatcherQueue.TryEnqueue(() =>
-        {
-            StatusText.Text = text;
-            statusBrushKey = "StudioSecondaryBrush";
-            StatusText.Foreground = ThemeBrush(statusBrushKey);
-        });
+        State.StatusChanged += (text, tone) => DispatcherQueue.TryEnqueue(() => StatusText.SetStatusMessage(text, tone));
         State.ProgressChanged += value => DispatcherQueue.TryEnqueue(() =>
         {
-            TaskProgress.IsIndeterminate = value < 0;
+            UpdateProgressMotion();
+            TaskProgress.IsIndeterminate = value < 0 && State.Busy && !taskInterruptRequested;
             if (value >= 0) TaskProgress.Value = value;
         });
+        State.DownloadsChanged += UpdateProgressMotion;
         State.BusyChanged += busy => DispatcherQueue.TryEnqueue(() =>
         {
-            ProgressMotion.SetRunning(TaskProgress, busy);
+            taskInterruptRequested = false;
+            UpdateProgressMotion();
             if (busy) { TaskProgress.Value = 0; TaskProgress.IsIndeterminate = true; }
             else { TaskProgress.IsIndeterminate = false; downloadCancelable = false; }
             UpdateTaskState();
@@ -137,9 +135,7 @@ public sealed partial class MainWindow : Window
         State.TaskFailed += ex => DispatcherQueue.TryEnqueue(async () =>
         {
             State.AppendLog(ex.Message);
-            statusBrushKey = "StudioDangerBrush";
-            StatusText.Foreground = ThemeBrush(statusBrushKey);
-            StatusText.Text = ex.Message;
+            StatusText.SetStatusMessage(ex.Message, MessageTone.Error);
             ShowWindow();
             if (!State.SetupActive) await Dialogs.Error(this, ex.Message);
         });
@@ -148,6 +144,14 @@ public sealed partial class MainWindow : Window
     }
 
     // --- Navigation ---
+
+    private void UpdateProgressMotion()
+    {
+        // Standalone model transfers can publish progress outside a foreground task.
+        var running = State.Busy ? !taskInterruptRequested :
+            State.BatchProgress is not null && State.Rows.Any(r => r.Download?.Status == Core.DownloadTaskStatus.Running);
+        ProgressMotion.SetRunning(TaskProgress, running);
+    }
 
     private void UpdateTaskState()
     {
@@ -205,6 +209,8 @@ public sealed partial class MainWindow : Window
     private void Navigate(Pages.LauncherPage next, object? argument = null)
     {
         var previous = ContentFrame.Content as Pages.LauncherPage;
+        var interrupted = previous?.IsAnimating(OpacityProperty) == true ||
+            NavIndicator.IsAnimating(NavigationIndicator.SegmentProperty);
         if (previous is not null)
         {
             MotionPreferences.Finish(previous);
@@ -212,7 +218,7 @@ public sealed partial class MainWindow : Window
         }
         ContentFrame.Content = next;
         next.Enter(argument);
-        if (previous is not null && AnimateNavigation) MotionPreferences.Enter(next);
+        if (previous is not null && AnimateNavigation && !interrupted) MotionPreferences.Enter(next);
     }
 
     internal void OpenDownloads() => OpenDownloads(selectedPage == 6 ? downloadsOriginPage : selectedPage);
@@ -384,9 +390,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             State.AppendLog(ex.ToString());
-            statusBrushKey = "StudioDangerBrush";
-            StatusText.Foreground = ThemeBrush(statusBrushKey);
-            StatusText.Text = ex.Message;
+            StatusText.SetStatusMessage(ex.Message, MessageTone.Error);
         }
     }
 
@@ -410,15 +414,25 @@ public sealed partial class MainWindow : Window
         RefreshPresentationVisibility();
     }
 
-    private void RefreshPresentationVisibility() =>
-        State.SetPresentationVisible(IsVisible && WindowState != WindowState.Minimized);
+    private void RefreshPresentationVisibility()
+    {
+        var visible = IsVisible && WindowState != WindowState.Minimized;
+        State.SetPresentationVisible(visible);
+        if (!visible)
+        {
+            if (ContentFrame.Content is Pages.LauncherPage page) MotionPreferences.Finish(page);
+            NavIndicator.Place(selectedNav?.Bounds ?? default, false);
+        }
+        foreach (var bar in this.GetVisualDescendants().OfType<ProgressBar>().ToArray())
+            ProgressMotion.Synchronize(bar);
+    }
 
     private async void Exit(bool stop)
     {
         if (reallyClose || exiting) return;
         exiting = true;
         try { State.FlushSetupDraft(); } catch (Exception ex) { Program.Log("保存向导草稿失败：" + ex.Message); }
-        StatusText.Text = "正在保存下载检查点并退出…";
+        StatusText.SetStatusMessage("正在保存下载检查点并退出…");
         try
         {
             downloadShutdown ??= State.PauseDownloadsAndExitAsync();
@@ -436,11 +450,11 @@ public sealed partial class MainWindow : Window
         {
             offerForceExit = true;
             exiting = false;
-            StatusText.Text = "任务仍在停止。请再次选择托盘的退出操作，选择立即退出或继续等待。";
+            StatusText.SetStatusMessage("任务仍在停止。请再次选择托盘的退出操作，选择立即退出或继续等待。", MessageTone.Warning);
             ShowWindow();
             return;
         }
-        catch (Exception ex) { exiting = false; Program.Log("保存下载状态失败：" + ex.Message); StatusText.Text = ex.Message; return; }
+        catch (Exception ex) { exiting = false; Program.Log("保存下载状态失败：" + ex.Message); StatusText.SetStatusMessage(ex.Message, MessageTone.Error); return; }
         reallyClose = true;
         try
         {
@@ -474,7 +488,6 @@ public sealed partial class MainWindow : Window
 
     private void RefreshThemeChrome()
     {
-        StatusText.Foreground = ThemeBrush(statusBrushKey);
         UpdateNavigation();
     }
 
@@ -542,12 +555,16 @@ public sealed partial class MainWindow : Window
 
     private void Pause_Click(object? sender, RoutedEventArgs e)
     {
+        taskInterruptRequested = true;
+        TaskProgress.IsIndeterminate = false;
         ProgressMotion.SetRunning(TaskProgress, false);
         State.PauseTask();
     }
 
     private void Cancel_Click(object? sender, RoutedEventArgs e)
     {
+        taskInterruptRequested = true;
+        TaskProgress.IsIndeterminate = false;
         ProgressMotion.SetRunning(TaskProgress, false);
         State.CancelTaskAndDownloads();
     }
