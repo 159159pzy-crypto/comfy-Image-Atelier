@@ -71,8 +71,7 @@ class PromptBrowserFixture(unittest.IsolatedAsyncioTestCase):
             result = {"caption": "A leaf on paper", "items": [
                 {"label": "object", "caption": "a leaf", "bbox": [0, .2, .5, .9]}]}
         else:
-            result = {"title": "庭院", "subtitle": "蓝天与花园",
-                      "prompt": VISION_TEXT if body["model"] == "vision" else REWRITE_TEXT}
+            result = self.provider_results[body["model"]]
         return web.json_response({"choices": [{"message": {"content": json.dumps(result)}}]})
 
     def write_ai_config(self, *, enabled=True):
@@ -90,6 +89,10 @@ class PromptBrowserFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         ARTIFACTS.mkdir(parents=True, exist_ok=True)
         self.provider_requests = []
+        self.provider_results = {
+            "vision": {"title": "庭院", "subtitle": "蓝天与花园", "prompt": VISION_TEXT},
+            "writer": {"title": "庭院", "subtitle": "蓝天与花园", "prompt": REWRITE_TEXT},
+        }
         self.provider_called, self.provider_release = asyncio.Event(), asyncio.Event()
         self.provider_release.set()
         provider = web.Application(client_max_size=20 * 1024 ** 2)
@@ -137,6 +140,7 @@ class PromptBrowserFixture(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(getattr(self, "page_errors", []), [])
 
     async def upload_metadata(self):
+        start = len(self.job_requests)
         await self.page.locator("#reverseInputUpload").set_input_files({
             "name": "with-metadata.png", "mimeType": "image/png",
             "buffer": image_bytes({"parameters": METADATA_TEXT + "\nNegative prompt: blurry\nSteps: 20, Seed: 123, Size: 32x24"}),
@@ -144,7 +148,7 @@ class PromptBrowserFixture(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#reverseResult")).to_have_value(METADATA_TEXT)
         await self.expect(self.page.locator("#reverseNegative")).to_have_value("blurry")
         await self.expect(self.page.locator("#reverseSource")).to_contain_text("元数据提取")
-        self.assertEqual([job["method"] for job in self.job_requests if job["kind"] == "reverse"], ["metadata"])
+        self.assertEqual([job["method"] for job in self.job_requests[start:] if job["kind"] == "reverse"], ["metadata"])
         self.assertEqual(self.comfy.submissions, [])
 
     async def start_rewrite(self):
@@ -316,6 +320,55 @@ class ReverseMetadataBrowserTests(PromptBrowserFixture):
 
 class OfflinePromptBrowserTests(PromptBrowserFixture):
     offline = True
+
+    async def test_general_english_templates_reach_provider_for_each_profile(self):
+        page = self.page
+        self.provider_results = {
+            "writer": {"title": "Morning garden", "subtitle": "Dew on the leaves",
+                       "prompt": "Sunlight falls across the garden path. Dew glistens on the leaves."},
+            "vision": {"title": "Courtyard", "subtitle": "A wall of leaves",
+                       "prompt": "Pale green leaves fill the courtyard, covering the far wall."},
+        }
+        for profile in ("anima", "krea2", "moss_image"):
+            if profile != "anima":
+                await page.locator("#singleCategory_common").click()
+                await fixture.WorkbenchRaceTests.switch_profile(self, profile)
+                await page.locator("#singleCategory_prompt").click()
+            for kind, label, model in (("rewrite", "通用 · 英文扩写", "writer"), ("reverse", "通用 · 英文反推", "vision")):
+                with self.subTest(profile=profile, kind=kind):
+                    await page.locator(f"#promptDesk{kind.title()}").click()
+                    if kind == "reverse":
+                        await self.upload_metadata()
+                        await page.locator("#reverseMethod-vision").click()
+                    else:
+                        await page.locator("#rewriteSource").fill("清晨的花园")
+                    await self.expect(page.locator(f"#{kind}Model")).to_have_value(model)
+                    template = page.locator(f"#{kind}Template")
+                    default = f"builtin:reverse:{profile}" if kind == "reverse" else ""
+                    await self.expect(template).to_have_value(default)
+                    template_id = f"builtin:{kind}:general-en"
+                    await template.select_option(label=label)
+                    await self.expect(template).to_have_value(template_id)
+                    await page.locator(f"#{kind}Start").click()
+                    text = self.provider_results[model]["prompt"]
+                    await self.expect(page.locator(f"#{kind}Result")).to_have_value(text)
+                    job = self.job_requests[-1]
+                    self.assertEqual((job["model_profile"], job["template_id"]), (profile, template_id))
+                    request = self.provider_requests[-1]
+                    self.assertEqual(request["model"], model)
+                    system = request["messages"][0]
+                    self.assertEqual(system["role"], "system")
+                    contract = system["content"].split("Application output contract")[-1]
+                    self.assertIn("title is a concise English name", contract)
+                    self.assertIn("subtitle is an English supplementary description", contract)
+                    self.assertIn("one coherent paragraph of natural English prose", contract)
+                    self.assertNotRegex(contract, r"Chinese|English (?:Anima |image-generation )?tags")
+                    await page.locator(f"#{kind}Replace").click()
+                    await self.expect(page.locator("#single_positive_prompt")).to_have_value(text)
+                    self.assertEqual(await page.evaluate("promptAssistantDraft().bodyPoolItem"), self.provider_results[model])
+        self.assertEqual(len(self.provider_requests), 6)
+        self.assertEqual(self.comfy.submissions, [])
+        self.assertEqual(self.comfy.uploads, [])
 
     async def test_rewrite_and_vision_work_without_comfy_or_tagger_discovery(self):
         page = self.page

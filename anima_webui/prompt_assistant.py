@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .ai_provider import Provider, complete, read_catalog
+from .general_prompts import general_english_template
 from .model_profiles import normalize_model_profile
 from .moss_layout import canvas_size, parse_vision_layout
 from .prompt_strategies import purpose_templates
@@ -20,19 +21,26 @@ from .workflow import WorkflowError
 POOL_OUTPUT_VERSION = 1
 
 
-def pool_output_template(template: str, profile: str, *, hybrid_anima: bool = False) -> str:
+def pool_output_template(template: str, profile: str, *, hybrid_anima: bool = False,
+                         english_prose: bool = False) -> str:
     language = {"anima": "comma-separated English image-generation tags for Anima",
                 "krea2": "coherent natural English image-generation prose for Krea 2",
                 "moss_image": "a clear MOSS-Image scene caption preserving visible text verbatim"}[profile]
     formatting = ""
-    if profile == "anima" and hybrid_anima:
+    if english_prose:
+        language = "one coherent paragraph of natural English prose for image generation"
+        formatting = "Preserve requested or visible lettering verbatim in its original language. "
+    elif profile == "anima" and hybrid_anima:
         language = ("a compact line of comma-separated English Anima tags, optionally followed by "
                     "short English sentences for visual relationships")
         formatting = "Separate the tags and sentences with one blank line, using escaped newlines in the JSON string. "
+    metadata = ("title is a concise English name (1-200 characters); subtitle is an English supplementary description "
+                if english_prose else
+                "title is a concise Chinese name (1-200 characters); subtitle is a Chinese supplementary description ")
     return template + "\n\n" + (
         "Application output contract (takes precedence over conflicting output-format instructions above): "
         "Return exactly one JSON object with exactly three string fields: title, subtitle, prompt. "
-        "title is a concise Chinese name (1-200 characters); subtitle is a Chinese supplementary description "
+        f"{metadata}"
         f"(1-300 characters), not a translation of the name. prompt is {language} (1-20000 characters). "
         f"{formatting}"
         "Apply the selected template's content instructions to prompt. Do not put the title, subtitle, JSON, "
@@ -101,7 +109,9 @@ def _builtin_templates(kind: str) -> list[dict[str, str]]:
         for profile in REVERSE_DEFAULTS
         for template in ([composition_reverse_template(profile)] if kind == "reverse" else purpose_templates(profile))
     ]
-    return [*specialized, *REVERSE_TEMPLATES] if kind == "reverse" else specialized
+    if kind == "reverse":
+        specialized.extend(REVERSE_TEMPLATES)
+    return [*specialized, general_english_template(kind)]
 
 
 def _template_options(templates: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -243,7 +253,8 @@ class PromptAssistant:
             "service_id": service.service_id, "service_name": service.name, "model_name": payload["model_name"],
             "template_id": template["id"], "template_name": template["name"],
             "template_content": template["content"] if layout else pool_output_template(
-                template["content"], profile, hybrid_anima="profile" in template),
+                template["content"], profile, hybrid_anima="profile" in template,
+                english_prose=template.get("language") == "en"),
             **({} if layout else {"pool_output_version": POOL_OUTPUT_VERSION}),
         }
         return settings, service

@@ -127,6 +127,36 @@ class PromptAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["status"], "completed")
         self.assertIn("short English sentences for visual relationships", self.provider.requests[0][1]["messages"][0]["content"])
 
+    async def test_general_english_templates_are_shared_and_keep_lettering_verbatim(self):
+        assistant = self.manager.prompt_assistant
+        for kind, name in (("rewrite", "扩写"), ("reverse", "反推")):
+            template_id = f"builtin:{kind}:general-en"
+            options = await assistant.options(kind)
+            choices = [t for t in options["templates"] if t["id"] == template_id]
+            self.assertEqual(choices, [{"id": template_id, "name": f"通用 · 英文{name}", "category": f"内置{name}"}])
+            for profile in ("anima", "krea2", "moss_image"):
+                with self.subTest(kind=kind, profile=profile):
+                    payload = self.request(template_id=template_id, model_profile=profile)
+                    if kind == "reverse":
+                        payload.pop("source_text")
+                        payload.update(kind=kind, method="vision", image_id="a" * 64, model_name="vision/model")
+                        self.assertEqual(options["defaults"][profile], f"builtin:reverse:{profile}")
+                    settings, _ = await assistant.prepare(payload)
+                    system = settings["template_content"]
+                    self.assertIn("五段式" if kind == "rewrite" else "不猜补", system)
+                    self.assertIn("one coherent paragraph of natural English prose", system)
+                    self.assertIn("English name", system)
+                    self.assertIn("English supplementary description", system)
+                    self.assertIn("verbatim in its original language", system)
+                    self.assertNotIn("Chinese", system)
+                    self.assertNotIn("comma-separated", system)
+        result = {"title": "New arrivals", "subtitle": "A paper sign in green ink",
+                  "prompt": "The shop window displays a printed sign reading 「秋季上新\nOpen 10:00」."}
+        self.provider.result = json.dumps(result, ensure_ascii=False)
+        saved = await self.saved(await self.create(template_id="builtin:rewrite:general-en",
+                                                 source_text="商店橱窗的招牌写着「秋季上新\nOpen 10:00」"))
+        self.assertEqual(saved["result"], {"text": result["prompt"], "pool_item": result})
+
     async def fill_slots(self):
         self.provider.block = asyncio.Event()
         first, second = await self.create(), await self.create()
