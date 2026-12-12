@@ -18,8 +18,8 @@ internal sealed class DesktopInteraction(Window owner) : ISessionInteraction
 {
     public bool TryEnqueue(Action action) => DispatcherQueue.TryEnqueue(action);
     public ISessionTimer CreateTimer() => new SessionTimer();
-    public Task<bool> ConfirmChangeAsync(string title, string message, string yes) =>
-        Dialogs.ConfirmCancel(owner, title, message, yes);
+    public Task<bool> ConfirmChangeAsync(string title, string message, string yes, DialogKind kind = DialogKind.Standard) =>
+        Dialogs.ConfirmCancel(owner, title, message, yes, kind);
     public Task<bool> ConfirmAsync(string title, string message, string yes, string no) =>
         Dialogs.Confirm(owner, title, message, yes, no);
     public void ChooseFolder(object anchor, string[] paths, Action<string> open)

@@ -183,11 +183,23 @@ public sealed partial class DownloadsPage : LauncherPage
         panel.Children.Add(EditorFields.Label("Git HTTPS 镜像模板", git));
         panel.Children.Add(EditorFields.Label("Hugging Face 镜像", hf));
         panel.Children.Add(EditorFields.Label("Python 包索引", pip));
-        panel.Children.Add(new TextBlock { Text = "保存仅影响新任务。暂停任务可选择使用新来源继续，固定版本与目标保持不变。", TextWrapping = TextWrapping.Wrap });
-        var dialog = Dialogs.Create(Shell, "网络与下载来源", new ScrollViewer { Content = panel, MaxHeight = 420 }, "保存");
+        panel.Children.Add(new TextBlock { Text = "保存仅影响新任务。暂停任务可选择使用新来源继续，固定版本与目标保持不变。", Classes = { "StudioBodyStyle" } });
+        var dialog = Dialogs.Create(Shell, "网络与下载来源", new ScrollViewer { Content = panel, MaxHeight = 420 }, "保存", kind: DialogKind.Editor);
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            try
+            {
+                State.SaveDownloadSettings((source.SelectedItem as SourceProfile)?.Id ?? config.SourceId,
+                    git.Text ?? "", hf.Text ?? "", pip.Text ?? "",
+                    mode.SelectedIndex switch { 1 => "direct", 2 => "custom", _ => "system" }, proxy.Text ?? "");
+            }
+            catch (Exception ex) { args.Reject(ex.Message); }
+        };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-            await Act(() => { State.SaveDownloadSettings((source.SelectedItem as SourceProfile)?.Id ?? config.SourceId,
-                git.Text ?? "", hf.Text ?? "", pip.Text ?? "", mode.SelectedIndex switch { 1 => "direct", 2 => "custom", _ => "system" }, proxy.Text ?? ""); return Task.CompletedTask; });
+        {
+            Notice.Text = "";
+            Refresh();
+        }
     }
     private async void ContinueOwner_Click(object? sender, RoutedEventArgs e)
     {
@@ -235,7 +247,7 @@ public sealed partial class DownloadsPage : LauncherPage
             var preview = State.DownloadTasks.CleanupPreview(row.Id);
             if (preview.Paths.Length == 0) { Notice.Text = "没有可以删除的独占临时文件。"; return; }
             if (State.Root is not { } root) return;
-            if (await Dialogs.Confirm(root, "删除未完成文件", $"将删除此任务独占的 {preview.Bytes / 1048576d:N1} MiB 临时数据：\n" + string.Join("\n", preview.Paths), "删除文件", "保留"))
+            if (await Dialogs.Confirm(root, "删除未完成文件", $"将删除此任务独占的 {preview.Bytes / 1048576d:N1} MiB 临时数据：\n" + string.Join("\n", preview.Paths), "删除文件", "保留", DialogKind.Destructive))
                 await State.DownloadTasks.DeletePartialAsync(row.Id);
         });
     }

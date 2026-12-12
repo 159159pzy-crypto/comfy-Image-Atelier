@@ -64,6 +64,8 @@ internal static class GlassPalette
         var menu = Tint(surface, "#FAFCFCFE", "#FA26262C");
         // White labels need a deeper blue when Windows requests opaque, higher-contrast controls.
         var blue = glass ? Solid("#0071E3", "#0A84FF") : Solid("#0057B0", "#005FBD");
+        var selected = Tint(Solid("#DCE9FC", "#233F5C"), "#190071E3", "#380A84FF");
+        var selectedHover = Tint(Solid("#C8DEFC", "#244E76"), "#240071E3", "#4A0A84FF");
         return new()
         {
             ["FrostSky"] = Wash("#150071E3"),
@@ -82,8 +84,13 @@ internal static class GlassPalette
             ["GlassPressedBrush"] = pressed,
             ["GlassPrimaryBrush"] = blue,
             ["GlassPrimaryHoverBrush"] = glass ? Solid("#0877E9", "#188BFF") : Solid("#0066C9", "#0068CC"),
+            ["GlassPrimaryPressedBrush"] = Solid("#0056B0", "#075CB8"),
+            ["GlassSelectedBrush"] = selected,
+            ["GlassSelectedHoverBrush"] = selectedHover,
             ["GlassFieldBrush"] = field,
+            ["StudioDialogBrush"] = Tint(surface, "#FCFCFE", "#26262C"),
             ["GlassMenuBrush"] = menu,
+            ["GlassMenuShadow"] = Shadow("0 5 16 -5 #3323364D", "0 6 18 -5 #66000000"),
             ["GlassProgressBrush"] = blue,
             ["GlassPanelShadow"] = Shadow("0 1 4 -2 #0F23364D", "0 1 4 -2 #1A000000"),
             ["GlassChromeShadow"] = Shadow("0 3 10 -5 #1626354A", "0 3 10 -5 #30000000"),

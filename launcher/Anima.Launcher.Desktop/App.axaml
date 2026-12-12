@@ -214,5 +214,6 @@
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     </Style>
     <StyleInclude Source="avares://AnimaRandomStudio/Shared/GlassStyles.axaml"/>
+    <StyleInclude Source="avares://AnimaRandomStudio/Shared/ExpanderStyles.axaml"/>
   </Application.Styles>
 </Application>

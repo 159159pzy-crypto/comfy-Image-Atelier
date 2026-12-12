@@ -22,11 +22,13 @@ internal interface ISessionTimer
     void Stop();
 }
 
+internal enum DialogKind { Standard, Destructive, Authorization, Error, Editor, Checklist }
+
 internal interface ISessionInteraction
 {
     bool TryEnqueue(Action action);
     ISessionTimer CreateTimer();
-    Task<bool> ConfirmChangeAsync(string title, string message, string yes);
+    Task<bool> ConfirmChangeAsync(string title, string message, string yes, DialogKind kind = DialogKind.Standard);
     Task<bool> ConfirmAsync(string title, string message, string yes, string no);
     void ChooseFolder(object anchor, string[] paths, Action<string> open);
 }

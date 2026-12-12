@@ -182,8 +182,6 @@ public sealed class PromptAssistantPanel : UserControl
 
     private async Task ShowEditor(string title, StackPanel fields, Func<Task> save)
     {
-        var error = new TextBlock { Classes = { "StudioErrorTextStyle" } };
-        fields.Children.Add(error);
         var root = App.Shell;
         var scroll = new ScrollViewer
         {
@@ -191,24 +189,16 @@ public sealed class PromptAssistantPanel : UserControl
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
-        void ResizeContent(object? sender, SizeChangedEventArgs args) => FitContent();
-        void FitContent()
-        {
-            fields.Width = Math.Clamp(root.Bounds.Width - 120, 200, 440);
-            scroll.MaxHeight = Math.Clamp(root.Bounds.Height - 280, 120, 560);
-        }
-        FitContent();
-        var dialog = Dialogs.Create(root, title, scroll, "保存");
+        scroll.MaxHeight = Math.Clamp(root.Bounds.Height - 280, 120, 560);
+        var dialog = Dialogs.Create(root, title, scroll, "保存", kind: DialogKind.Editor);
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             var deferral = args.GetDeferral();
             try { await save(); }
-            catch (Exception ex) { error.Text = ex.Message; args.Cancel = true; }
+            catch (Exception ex) { args.Reject(ex.Message); }
             finally { deferral.Complete(); }
         };
-        root.SizeChanged += ResizeContent;
-        try { await dialog.ShowAsync(); }
-        finally { root.SizeChanged -= ResizeContent; }
+        await dialog.ShowAsync();
     }
 
     private Task ServiceEditor(AssistantService? selected) => Run(async (client, ct) =>
@@ -246,7 +236,7 @@ public sealed class PromptAssistantPanel : UserControl
     private Task DeleteService() => Run(async (client, ct) =>
     {
         if (SelectedService() is not { } service) { status.Text = "请先选择服务。"; return; }
-        if (!await Dialogs.ConfirmCancel(App.Shell, "删除服务", $"删除“{service.Name}”及其模型配置？其他使用此服务的 ComfyUI 工作流也会受影响。", "删除")) return;
+        if (!await Dialogs.ConfirmCancel(App.Shell, "删除服务", $"删除“{service.Name}”及其模型配置？其他使用此服务的 ComfyUI 工作流也会受影响。", "删除", DialogKind.Destructive)) return;
         await client.DeleteService(service.Id, ct);
         await Reload(client, ct);
     });
@@ -299,7 +289,7 @@ public sealed class PromptAssistantPanel : UserControl
     private Task DeleteModel() => Run(async (client, ct) =>
     {
         if (SelectedService() is not { } service || models.SelectedItem is not AssistantModel model) { status.Text = "请先选择模型。"; return; }
-        if (!await Dialogs.ConfirmCancel(App.Shell, "删除模型", $"从“{service.Name}”删除模型“{model.Name}”？", "删除")) return;
+        if (!await Dialogs.ConfirmCancel(App.Shell, "删除模型", $"从“{service.Name}”删除模型“{model.Name}”？", "删除", DialogKind.Destructive)) return;
         await client.DeleteModel(service.Id, model.Name, ct, Mode);
         await Reload(client, ct, serviceId: service.Id);
     });
@@ -333,7 +323,7 @@ public sealed class PromptAssistantPanel : UserControl
     private Task DeleteTemplate() => Run(async (client, ct) =>
     {
         if (SelectedTemplate() is not { } template) { status.Text = "请先选择模板。"; return; }
-        if (!await Dialogs.ConfirmCancel(App.Shell, "删除系统提示词", $"删除模板“{template.Name}”？使用此模板的工作台需要重新选择。", "删除")) return;
+        if (!await Dialogs.ConfirmCancel(App.Shell, "删除系统提示词", $"删除模板“{template.Name}”？使用此模板的工作台需要重新选择。", "删除", DialogKind.Destructive)) return;
         await client.DeleteTemplate(template.Id, ct, Mode);
         await Reload(client, ct);
     });

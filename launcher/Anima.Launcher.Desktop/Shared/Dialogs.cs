@@ -41,6 +41,12 @@ internal sealed class ConfirmationEventArgs : EventArgs
 {
     private TaskCompletionSource? pending;
     internal bool Cancel { get; set; }
+    internal string? ValidationMessage { get; private set; }
+    internal void Reject(string message)
+    {
+        Cancel = true;
+        ValidationMessage = message;
+    }
     internal ConfirmationEventArgs GetDeferral()
     {
         pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -50,70 +56,64 @@ internal sealed class ConfirmationEventArgs : EventArgs
     internal Task WaitAsync() => pending?.Task ?? Task.CompletedTask;
 }
 
-internal sealed class Confirmation(Window owner, string title, object content, string? primary, string close, ContentDialogButton defaultButton)
+internal sealed class Confirmation(Window owner, string title, object content, string? primary, string close,
+    ContentDialogButton defaultButton, DialogKind kind)
 {
     internal event EventHandler<ConfirmationEventArgs>? PrimaryButtonClick;
     internal async Task<ContentDialogResult> ShowAsync()
     {
-        var width = Math.Max(320, Math.Min(630, owner.Bounds.Width - 60));
-        var dialog = new Window
-        {
-            Classes = { "Confirmation" },
-            Title = title, Width = width, MaxHeight = Math.Max(240, owner.Bounds.Height - 70),
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, SizeToContent = SizeToContent.Height,
-            CanResize = true, ShowInTaskbar = false, Icon = owner.Icon, MinWidth = Math.Min(width, 340)
-        };
-        TextOptions.SetTextRenderingMode(dialog, TextRenderingMode.Antialias);
-        var layout = new Grid { RowDefinitions = new("Auto,*,Auto"), RowSpacing = 18 };
-        var heading = new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, FontSize = 20, TextWrapping = TextWrapping.Wrap };
-        var body = content as ScrollViewer ?? new ScrollViewer { Content = content };
-        var buttons = new WrapPanel { ItemSpacing = 10, LineSpacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = close, VerticalAlignment = VerticalAlignment.Center, IsCancel = true, IsDefault = defaultButton == ContentDialogButton.Close };
-        var accept = new Button { Content = primary, VerticalAlignment = VerticalAlignment.Center, IsDefault = !cancel.IsDefault, IsVisible = primary is not null };
-        (cancel.IsDefault ? cancel : accept).Classes.Add("StudioPrimaryButtonStyle");
-        cancel.Click += (_, _) => dialog.Close(ContentDialogResult.None);
+        var dialog = new DialogWindow(owner, title, content, kind, primary, close, defaultButton);
         var saving = false;
         dialog.Closing += (_, args) => args.Cancel = saving;
-        accept.Click += async (_, _) =>
+        dialog.Accept.Click += async (_, _) =>
         {
             if (saving) return;
             saving = true;
-            buttons.IsEnabled = false;
+            dialog.Actions.IsEnabled = false;
+            dialog.ShowValidation(null);
             var args = new ConfirmationEventArgs();
             try
             {
                 PrimaryButtonClick?.Invoke(this, args);
                 await args.WaitAsync();
             }
-            finally { saving = false; buttons.IsEnabled = true; }
-            if (!args.Cancel) dialog.Close(ContentDialogResult.Primary);
+            finally { saving = false; dialog.Actions.IsEnabled = true; }
+            if (args.Cancel) dialog.ShowValidation(args.ValidationMessage);
+            else dialog.Close(ContentDialogResult.Primary);
         };
-        buttons.Children.Add(cancel);
-        buttons.Children.Add(accept);
-        Grid.SetRow(body, 1); Grid.SetRow(buttons, 2);
-        layout.Children.Add(heading); layout.Children.Add(body); layout.Children.Add(buttons);
-        dialog.Content = new Border { Classes = { "StudioPanelStyle" }, Margin = new(8), Padding = new(15), Child = layout };
-        dialog.Opened += (_, _) => (cancel.IsDefault ? cancel : accept).Focus();
-        return await dialog.ShowDialog<ContentDialogResult>(owner);
+        var scrim = (owner as MainWindow)?.DialogScrim;
+        scrim?.IsVisible = true;
+        try
+        {
+            return await dialog.ShowDialog<ContentDialogResult>(owner);
+        }
+        finally
+        {
+            // A tray action can open another confirmation while the first is still pending.
+            scrim?.IsVisible = owner.OwnedWindows.Any(window => window is DialogWindow { IsVisible: true });
+        }
     }
 }
 
 internal static class Dialogs
 {
     public static Confirmation Create(Window root, string title, object content, string? primary = null, string close = "取消",
-        ContentDialogButton defaultButton = ContentDialogButton.Primary) =>
-        new(root, title, content, primary, close, primary is null ? ContentDialogButton.Close : defaultButton);
+        ContentDialogButton? defaultButton = null, DialogKind kind = DialogKind.Standard)
+    {
+        var action = defaultButton ?? (kind == DialogKind.Destructive ? ContentDialogButton.Close : ContentDialogButton.Primary);
+        return new(root, title, content, primary, close, primary is null ? ContentDialogButton.Close : action, kind);
+    }
 
     private static ScrollViewer Message(Window owner, string message) => new()
     {
         MaxHeight = Math.Clamp(owner.Bounds.Height - 265, 120, 500),
-        Content = new SelectableTextBlock { Text = message, TextWrapping = TextWrapping.Wrap }
+        Content = new SelectableTextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 14, LineHeight = 22 }
     };
 
-    internal static async Task<bool> Confirm(Window root, string title, string message, string yes = "确定", string no = "取消") =>
-        await Create(root, title, Message(root, message), yes, no).ShowAsync() == ContentDialogResult.Primary;
-    internal static async Task<bool> ConfirmCancel(Window root, string title, string message, string primary = "确定") =>
-        await Create(root, title, Message(root, message), primary, defaultButton: ContentDialogButton.Close).ShowAsync() == ContentDialogResult.Primary;
+    internal static async Task<bool> Confirm(Window root, string title, string message, string yes = "确定", string no = "取消", DialogKind kind = DialogKind.Standard) =>
+        await Create(root, title, Message(root, message), yes, no, kind: kind).ShowAsync() == ContentDialogResult.Primary;
+    internal static async Task<bool> ConfirmCancel(Window root, string title, string message, string primary = "确定", DialogKind kind = DialogKind.Standard) =>
+        await Create(root, title, Message(root, message), primary, defaultButton: ContentDialogButton.Close, kind: kind).ShowAsync() == ContentDialogResult.Primary;
     internal static async Task Error(Window root, string message, string title = "操作未完成") =>
-        await Create(root, title, Message(root, message), close: "关闭").ShowAsync();
+        await Create(root, title, Message(root, message), close: "关闭", kind: DialogKind.Error).ShowAsync();
 }

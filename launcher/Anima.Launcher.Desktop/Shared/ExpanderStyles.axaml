@@ -1,0 +1,71 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:studio="using:Anima.Launcher">
+  <!-- Retain the native Expander, automation peer, Fluent header and content bindings.
+       The reveal, rather than IsExpanded on the inner border, owns clipping during close. -->
+  <Style Selector="Expander:down">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <DockPanel MinWidth="{TemplateBinding MinWidth}" MaxWidth="{TemplateBinding MaxWidth}">
+          <ToggleButton x:Name="RevealHeader" DockPanel.Dock="Top"
+                        Theme="{DynamicResource FluentExpanderToggleButtonDownTheme}"
+                        MinHeight="{TemplateBinding MinHeight}" CornerRadius="{TemplateBinding CornerRadius}"
+                        IsEnabled="{TemplateBinding IsEnabled}"
+                        Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+                        IsChecked="{TemplateBinding IsExpanded, Mode=TwoWay}"/>
+          <studio:ExpanderReveal ClipToBounds="True">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" MinHeight="{TemplateBinding MinHeight}"
+                    CornerRadius="0,0,18,18" Padding="{TemplateBinding Padding}">
+              <ContentPresenter x:Name="PART_ContentPresenter"
+                                Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                Foreground="{TemplateBinding Foreground}"
+                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            </Border>
+          </studio:ExpanderReveal>
+        </DockPanel>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="Expander /template/ ToggleButton#RevealHeader:pressed">
+    <Setter Property="RenderTransform" Value="{x:Null}"/>
+  </Style>
+  <Style Selector="Expander /template/ ToggleButton#RevealHeader:pressed /template/ Border#ToggleButtonBackground">
+    <Setter Property="BoxShadow" Value="{DynamicResource GlassInsetShadow}"/>
+  </Style>
+  <Style Selector="Expander /template/ ToggleButton#RevealHeader:pointerover /template/ Border#ToggleButtonBackground">
+    <Setter Property="BorderBrush" Value="{DynamicResource StudioEdgeBrush}"/>
+  </Style>
+  <!-- Keep the 32 DIP Fluent hit area and the rotating path used by ExpanderReveal. -->
+  <Style Selector="Expander:down /template/ ToggleButton#RevealHeader /template/ Border#ExpandCollapseChevronBorder">
+    <Setter Property="CornerRadius" Value="16"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Background" Value="{DynamicResource GlassButtonBrush}"/>
+  </Style>
+  <Style Selector="Expander:down /template/ ToggleButton#RevealHeader /template/ Path#ExpandCollapseChevron">
+    <Setter Property="Width" Value="16"/>
+    <Setter Property="Height" Value="16"/>
+    <Setter Property="Stretch" Value="None"/>
+    <Setter Property="Data" Value="M3,5.5 L8,10.5 L13,5.5"/>
+    <Setter Property="Stroke" Value="{DynamicResource StudioSecondaryBrush}"/>
+    <Setter Property="StrokeThickness" Value="1.8"/>
+    <Setter Property="StrokeLineCap" Value="Round"/>
+    <Setter Property="StrokeJoin" Value="Round"/>
+  </Style>
+  <Style Selector="Expander /template/ ToggleButton#RevealHeader:checked /template/ Border#ExpandCollapseChevronBorder">
+    <Setter Property="Background" Value="{DynamicResource GlassSelectedBrush}"/>
+  </Style>
+  <Style Selector="Expander /template/ ToggleButton#RevealHeader:pointerover /template/ Border#ExpandCollapseChevronBorder">
+    <Setter Property="Background" Value="{DynamicResource GlassSelectedHoverBrush}"/>
+  </Style>
+  <Style Selector="Expander /template/ ToggleButton#RevealHeader:checked /template/ Path#ExpandCollapseChevron,
+                   Expander /template/ ToggleButton#RevealHeader:pointerover /template/ Path#ExpandCollapseChevron">
+    <Setter Property="Stroke" Value="{DynamicResource StudioAccentInkBrush}"/>
+  </Style>
+  <Style Selector="Expander /template/ ToggleButton#RevealHeader:pressed /template/ Border#ExpandCollapseChevronBorder">
+    <Setter Property="Background" Value="{DynamicResource GlassPrimaryPressedBrush}"/>
+  </Style>
+  <Style Selector="Expander /template/ ToggleButton#RevealHeader:pressed /template/ Path#ExpandCollapseChevron">
+    <Setter Property="Stroke" Value="{DynamicResource StudioOnAccentBrush}"/>
+  </Style>
+</Styles>

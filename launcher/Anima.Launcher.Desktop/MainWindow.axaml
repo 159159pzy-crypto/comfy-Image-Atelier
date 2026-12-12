@@ -91,6 +91,7 @@
                 <ProgressBar x:Name="TaskProgress" Grid.Row="1" Grid.ColumnSpan="2" Height="4" Minimum="0" Maximum="100" Value="0" />
             </Grid>
         </Border>
+        <Border x:Name="DialogScrim" Grid.RowSpan="4" Background="#4D000000" IsVisible="False" />
     </Grid>
     </ContentControl>
 </Window>

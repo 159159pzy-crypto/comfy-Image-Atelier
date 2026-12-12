@@ -130,28 +130,28 @@ public sealed partial class ModelsPage : LauncherPage
             var selectedModels = State.Rows.Where(row => row.Selected).Select(row => row.Status.Model.Id).ToHashSet(StringComparer.Ordinal);
             var choices = State.FeaturePreparationChoices;
             var body = new StackPanel { Spacing = 12 };
-            body.Children.Add(new TextBlock { Text = "选择本次需要准备的功能。已有文件会复用；选择完成后先检查详细清单与下载量。", TextWrapping = TextWrapping.Wrap });
+            body.Children.Add(new TextBlock { Text = "选择本次需要准备的功能。已有文件会复用；选择完成后先检查详细清单与下载量。", Classes = { "StudioBodyStyle" } });
             var boxes = choices.Select(choice =>
             {
                 var label = new StackPanel { Spacing = 3 };
-                label.Children.Add(new TextBlock { Text = choice.Label, TextWrapping = TextWrapping.Wrap });
-                label.Children.Add(new TextBlock { Text = choice.Description, TextWrapping = TextWrapping.Wrap, FontSize = 12 });
-                var box = new CheckBox { Content = label, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                label.Children.Add(new TextBlock { Text = choice.Label, TextWrapping = TextWrapping.Wrap, Classes = { "BodyStrongTextBlockStyle" } });
+                label.Children.Add(new TextBlock { Text = choice.Description, TextWrapping = TextWrapping.Wrap, Classes = { "CaptionTextBlockStyle" } });
+                var box = new CheckBox { Content = label, HorizontalContentAlignment = HorizontalAlignment.Stretch, Classes = { "FeatureChoice" },
                     IsChecked = choice.ModelIds.Length > 0 && selectedModels.Contains(choice.ModelIds[0]) };
+                AutomationProperties.SetName(box, choice.Label);
+                AutomationProperties.SetHelpText(box, choice.Description);
                 body.Children.Add(box);
                 return (Choice: choice, Box: box);
             }).ToArray();
-            var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
-            body.Children.Add(error);
             var dialog = Dialogs.Create(Shell, "准备完整功能", new ScrollViewer
             {
                 MaxHeight = Math.Clamp(Shell.Bounds.Height - 260, 120, 520), Content = body,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-            }, "检查所选功能");
+            }, "检查所选功能", kind: DialogKind.Checklist);
             dialog.PrimaryButtonClick += (_, args) =>
             {
                 if (!boxes.Any(item => item.Box.IsChecked == true))
-                { args.Cancel = true; error.Text = "请至少选择一项功能。"; }
+                    args.Reject("请至少选择一项功能。");
             };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             var plan = await State.PreviewFeaturePreparationAsync(boxes.Where(item => item.Box.IsChecked == true)
@@ -162,7 +162,7 @@ public sealed partial class ModelsPage : LauncherPage
                 await Dialogs.Error(Shell, State.FeaturePreparationPreflightIssue + "\n\n" + FeaturePreparation.Describe(plan), "准备清单 · 需要先停止服务");
                 return;
             }
-            if (await Dialogs.Confirm(Shell, "确认完整功能准备", FeaturePreparation.Describe(plan), "确认并开始准备"))
+            if (await Dialogs.Confirm(Shell, "确认完整功能准备", FeaturePreparation.Describe(plan), "确认并开始准备", kind: DialogKind.Checklist))
                 await State.StartFeaturePreparationAsync(plan);
         }
         catch (Exception ex) { await Dialogs.Error(Shell, ex.Message); }

@@ -904,7 +904,7 @@ public sealed partial class SetupPage : LauncherPage
         }
         if (await State.Services.IsLaunchGrantedAsync(target, deadline.Token)) return true;
         var request = await Task.Run(() => ServiceManager.CreateLaunchRequest(target), deadline.Token);
-        if (!await Dialogs.ConfirmCancel(Shell, "允许工坊启动这套 ComfyUI？", request.Preview, "仅授权启动")) return false;
+        if (!await Dialogs.ConfirmCancel(Shell, "允许工坊启动这套 ComfyUI？", request.Preview, "仅授权启动", DialogKind.Authorization)) return false;
         if (!active || State.Busy || accessRevision != revision || AllowLaunch.IsChecked != true) return false;
         await State.Services.GrantLaunchAsync(State.SetupConfiguration(), request, deadline.Token);
         return true;
@@ -1099,7 +1099,7 @@ public sealed partial class SetupPage : LauncherPage
             {
                 if (State.SetupCanStopStarted)
                 {
-                    if (!await Dialogs.Confirm(XamlRoot, "暂停本次启动的服务", "准备插件前需要暂时停止服务。确认后先检查队列，空闲时停止本次向导启动的服务。", "确认并检查")) return;
+                    if (!await Dialogs.Confirm(XamlRoot, "暂停本次启动的服务", "准备插件前需要暂时停止服务。确认后先检查队列，空闲时停止本次向导启动的服务。", "确认并检查", kind: DialogKind.Destructive)) return;
                     await State.StopIdleSetupServicesAsync();
                 }
                 State.ClearSetupFeedback();

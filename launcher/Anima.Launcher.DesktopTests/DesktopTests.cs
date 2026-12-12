@@ -43,7 +43,8 @@ public sealed partial class DesktopTests(DesktopFixture desktop) : IClassFixture
         var page = Page<T>(shell);
         var output = capture ? LayoutSnapshot.OutputDirectory : null;
         var indicator = Find<NavigationIndicator>(shell, "NavIndicator");
-        if (output is not null || page.Transitions is not null)
+        // An interrupted navigation can skip the page transition while the selected tab is still moving.
+        if (output is not null || page.Transitions is not null || indicator.IsAnimating(NavigationIndicator.SegmentProperty))
         {
             await WaitForUiAsync(shell, () =>
             {

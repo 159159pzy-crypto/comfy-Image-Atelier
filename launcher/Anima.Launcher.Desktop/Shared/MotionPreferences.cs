@@ -13,6 +13,7 @@ internal static class MotionPreferences
 
     internal static SplineEasing EaseOut { get; } = new(.23, 1, .32, 1);
     internal static SplineEasing EaseInOut { get; } = new(.77, 0, .175, 1);
+    internal static TimeSpan Hover { get; } = TimeSpan.FromMilliseconds(140);
     internal static bool? TransitionsOverride { get; set; }
     internal static bool AllowTransitions => TransitionsOverride ?? (OperatingSystem.IsWindows()
         && SystemParametersInfo(0x1042, 0, out var enabled, 0) && enabled != 0

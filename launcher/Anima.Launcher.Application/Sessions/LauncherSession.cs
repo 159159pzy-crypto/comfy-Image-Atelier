@@ -682,7 +682,7 @@ internal partial class LauncherSession : IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 showWindow();
-                if (!await interaction.ConfirmChangeAsync("允许工坊启动这套 ComfyUI？", request.Preview, "仅授权启动"))
+                if (!await interaction.ConfirmChangeAsync("允许工坊启动这套 ComfyUI？", request.Preview, "仅授权启动", DialogKind.Authorization))
                 {
                     SetStatus("已保留仅连接模式。可先用原启动器运行 ComfyUI，再连接工作台。");
                     return;
@@ -912,7 +912,7 @@ internal partial class LauncherSession : IDisposable
         var message = role == "ComfyUI" && webUiRunning
             ? "停止本程序拥有的 ComfyUI？工作台将失去后端而不可用，正在执行的生成会中断。"
             : $"停止本程序拥有的{label}？正在执行的任务会中断。";
-        if (!await x.ConfirmChangeAsync("停止" + label, message, "停止")) return;
+        if (!await x.ConfirmChangeAsync("停止" + label, message, "停止", DialogKind.Destructive)) return;
         await Run(async ct =>
         {
             await Services.StopOwnedAsync(role, ct);
@@ -931,7 +931,7 @@ internal partial class LauncherSession : IDisposable
     {
         showWindow();
         var x = interaction;
-        if (x is null || !await x.ConfirmChangeAsync("停止服务", "停止启动器拥有的服务？正在执行的生成会中断。", "停止服务")) return;
+        if (x is null || !await x.ConfirmChangeAsync("停止服务", "停止启动器拥有的服务？正在执行的生成会中断。", "停止服务", DialogKind.Destructive)) return;
         await Run(async ct =>
         {
             await Services.StopOwnedAsync(ct: ct);

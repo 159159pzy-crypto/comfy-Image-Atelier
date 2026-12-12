@@ -423,7 +423,7 @@ public sealed partial class MainWindow : Window
         {
             downloadShutdown ??= State.PauseDownloadsAndExitAsync();
             if (offerForceExit && !downloadShutdown.IsCompleted
-                && await Dialogs.Confirm(this, "仍有任务正在停止", "立即退出将保留上次写入的检查点，重开后需重新核对未完成的任务。", "立即退出", "继续等待"))
+                && await Dialogs.Confirm(this, "仍有任务正在停止", "立即退出将保留上次写入的检查点，重开后需重新核对未完成的任务。", "立即退出", "继续等待", kind: DialogKind.Destructive))
             {
                 if (stop) State.Services.StopOwned();
                 tray?.Dispose();
