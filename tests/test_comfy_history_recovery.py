@@ -292,17 +292,21 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     await manager.shutdown()
                     await history.close()
 
-    async def test_text_job_exhaustion_retains_unconfirmed_result_without_cancel(self):
+    async def test_tagger_job_exhaustion_retains_unconfirmed_result_without_cancel(self):
         with tempfile.TemporaryDirectory() as directory:
             history = HistoryStore(Path(directory) / 'history.sqlite3')
             fake = runner_fixtures.FakeComfy()
             fake.wait_for_history = AsyncMock(side_effect=ComfyResultUnavailable('prompt-1'))
             fake.cancel_prompt = AsyncMock()
             manager = BatchManager(runner_fixtures.FakeTemplates(), history, fake)
-            manager.prompt_assistant.transport = AsyncMock(return_value={
-                'rule': 'r', 'template_content': 't', 'source_text': 's', 'llm_service': 'fake'})
+            fake.upload_image = AsyncMock(return_value='tagger.png')
+            manager._recognition_image = AsyncMock(return_value=b'image')
+            settings = {'kind': 'reverse', 'method': 'tagger', 'image_id': 'a' * 64,
+                        'tagger': {'model': 'local', 'general_threshold': .3,
+                                   'character_threshold': .75, 'exclude_tags': ''}}
+            manager.prompt_tagger.transport = AsyncMock(return_value=settings)
             try:
-                job = await manager.prompt_jobs.create({'kind': 'rewrite'}, 'fingerprint')
+                job = await manager.prompt_jobs.create(settings, 'fingerprint')
                 await manager._begin_prompt_preview(job)
                 await manager.wait()
                 saved = await manager.prompt_jobs.get(job['id'])

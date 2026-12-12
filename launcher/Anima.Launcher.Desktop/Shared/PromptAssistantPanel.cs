@@ -2,12 +2,12 @@ using Anima.Launcher.Core;
 
 namespace Anima.Launcher;
 
-/// <summary>Edits the existing plugin through its local API; stores no separate config.</summary>
+/// <summary>Edits Studio's local configuration without starting either service.</summary>
 public sealed class PromptAssistantPanel : UserControl
 {
     private readonly ComboBox modePicker = new() { ItemsSource = new[] { "文本重写", "图像反推" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox services = new() { HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberBinding = new Avalonia.Data.Binding("Name"), PlaceholderText = "先加载服务与模板" };
-    private readonly ComboBox models = new() { HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberBinding = new Avalonia.Data.Binding("Name"), PlaceholderText = "此服务已添加的 LLM 模型" };
+    private readonly ComboBox models = new() { HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberBinding = new Avalonia.Data.Binding("DisplayName"), PlaceholderText = "此服务已添加的 LLM 模型" };
     private readonly ComboBox templates = new() { HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberBinding = new Avalonia.Data.Binding("Name"), PlaceholderText = "选择系统提示词" };
     private readonly TextBlock status = BodyText("");
     private readonly TextBlock serviceDetail = BodyText("");
@@ -20,9 +20,12 @@ public sealed class PromptAssistantPanel : UserControl
     public PromptAssistantPanel()
     {
         templateDetail.MaxLines = 3;
-        body.Children.Add(BodyText("连接当前 ComfyUI 的 Prompt Assistant。文本重写与图像反推共用服务，分别管理模型与系统提示词。配置由插件保存，Anima / Krea 2 共用。"));
-        body.Children.Add(Row(Button("加载 / 刷新", async () => await Run(async (client, ct) => await Reload(client, ct), readOnly: true)),
-            Button("检查 / 修复重写纯模板支持", Repair)));
+        AutomationProperties.SetAutomationId(modePicker, "AssistantMode");
+        AutomationProperties.SetAutomationId(services, "AssistantServices");
+        AutomationProperties.SetAutomationId(models, "AssistantModels");
+        AutomationProperties.SetAutomationId(templates, "AssistantTemplates");
+        body.Children.Add(BodyText("服务保存在工作台数据目录中，密钥由当前 Windows 账户加密保护。文本重写与图像反推共用服务，可分别配置默认模型和系统提示词。"));
+        body.Children.Add(Row(Button("刷新配置", ReloadCurrent)));
         body.Children.Add(EditorFields.Label("配置用途", modePicker));
         body.Children.Add(new TextBlock { Text = "共用服务", FontWeight = FontWeight.SemiBold });
         body.Children.Add(services);
@@ -30,24 +33,29 @@ public sealed class PromptAssistantPanel : UserControl
         body.Children.Add(Row(Action("新增服务", () => ServiceEditor(null)), Action("编辑服务", () => ServiceEditor(SelectedService())),
             Action("删除服务", DeleteService)));
         body.Children.Add(models);
-        body.Children.Add(Row(Action("添加模型", () => ModelEditor(false)), Action("编辑参数", () => ModelEditor(true)), Action("删除模型", DeleteModel)));
-        body.Children.Add(new TextBlock { Text = "系统提示词", FontWeight = FontWeight.SemiBold });
+        body.Children.Add(Row(Action("添加模型", () => ModelEditor(false)), Action("编辑参数", () => ModelEditor(true)), Action("设为默认", SetDefaultModel), Action("删除模型", DeleteModel)));
+        body.Children.Add(new TextBlock { Text = "自定义系统提示词", FontWeight = FontWeight.SemiBold });
         body.Children.Add(templates);
         body.Children.Add(templateDetail);
         body.Children.Add(Row(Action("新增模板", () => TemplateEditor(null)), Action("编辑模板", () => TemplateEditor(SelectedTemplate())),
             Action("复制模板", CopyTemplate), Action("删除模板", DeleteTemplate)));
         body.Children.Add(status);
-        Content = new Expander
+        var settings = new Expander
         {
             Header = "提示词助手", HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = body,
+        };
+        Content = settings;
+        settings.PropertyChanged += async (_, e) =>
+        {
+            if (e.Property == Expander.IsExpandedProperty && settings.IsExpanded) await ReloadCurrent();
         };
         services.SelectionChanged += (_, _) =>
         {
             var service = services.SelectedItem as AssistantService;
             models.ItemsSource = service?.Models;
-            models.SelectedIndex = service?.Models.Count > 0 ? 0 : -1;
-            serviceDetail.Text = service is null ? "" : $"{service.Type} · {service.BaseUrl}\nAPI Key：{(service.HasApiKey ? "已配置" : "未配置")}；模型参数：{(service.AdvancedParameters ? "启用" : "使用服务默认值")}";
+            models.SelectedItem = service?.Models.FirstOrDefault(item => item.IsDefault) ?? service?.Models.FirstOrDefault();
+            serviceDetail.Text = service is null ? "" : $"{service.Type} · {service.BaseUrl}\nAPI Key：{(service.HasApiKey ? "已配置" : "未配置")} · 模型参数：{(service.AdvancedParameters ? "启用" : "使用服务默认值")}";
         };
         templates.SelectionChanged += (_, _) => templateDetail.Text = (templates.SelectedItem as AssistantTemplate)?.Content ?? "";
         modePicker.SelectionChanged += async (_, _) =>
@@ -59,7 +67,7 @@ public sealed class PromptAssistantPanel : UserControl
             if (!loaded) return;
             loaded = false;
             UpdateActions();
-            await Run(async (client, ct) => await Reload(client, ct), readOnly: true);
+            await ReloadCurrent();
         };
         UpdateActions();
     }
@@ -92,27 +100,24 @@ public sealed class PromptAssistantPanel : UserControl
         foreach (var child in children) panel.Children.Add(child);
         return panel;
     }
-    private void UpdateActions() { foreach (var action in loadedActions) action.IsEnabled = loaded && !App.Shared.Config.ReadOnlyConnection; }
+    private void UpdateActions() { foreach (var action in loadedActions) action.IsEnabled = loaded; }
     private AssistantMode Mode => modePicker.SelectedIndex == 1 ? AssistantMode.Reverse : AssistantMode.Rewrite;
     private AssistantService? SelectedService() => services.SelectedItem as AssistantService;
     private AssistantTemplate? SelectedTemplate() => templates.SelectedItem as AssistantTemplate;
 
-    private async Task Run(Func<PromptAssistantClient, CancellationToken, Task> operation, bool readOnly = false)
+    private Task ReloadCurrent() => Run((client, ct) => Reload(client, ct));
+
+    private async Task Run(Func<PromptAssistantClient, CancellationToken, Task> operation)
     {
         if (!IsEnabled) return;
         IsEnabled = false;
         status.Classes.Remove("StudioErrorTextStyle");
-        status.Text = "正在连接提示词助手…";
+        status.Text = "正在读取 AI 配置…";
         try
         {
             var config = App.Shared.Config.Clone();
-            if (!readOnly) config.RequireEnvironmentWrite();
-            var environment = config.ComfyUrl + "|" + config.ComfyRoot;
-            var stats = await ServiceManager.Json(config.ComfyUrl + "/system_stats");
-            if (stats is null || !ServiceManager.SameRoot(stats.Value, config.ComfyRoot))
-                throw new InvalidOperationException("此端口的 ComfyUI 与启动器所选目录不一致，请先检查环境并启动对应服务。");
-            using var client = new PromptAssistantClient(config.ComfyUrl);
-            await client.Connect(CancellationToken.None, Mode);
+            var environment = config.DataDir;
+            using var client = new PromptAssistantClient(config);
             if (loaded && loadedEnvironment != environment)
             {
                 await Reload(client, CancellationToken.None);
@@ -122,7 +127,6 @@ public sealed class PromptAssistantPanel : UserControl
             }
             loadedEnvironment = environment;
             await operation(client, CancellationToken.None);
-            if (config.ReadOnlyConnection) status.Text = LauncherConfig.ReadOnlyMaintenanceNotice;
         }
         catch (Exception error)
         {
@@ -141,44 +145,17 @@ public sealed class PromptAssistantPanel : UserControl
         var templateList = await client.Templates(ct, Mode);
         services.ItemsSource = serviceList;
         services.SelectedItem = serviceList.FirstOrDefault(item => item.Id == serviceId) ?? serviceList.FirstOrDefault();
-        models.SelectedItem = SelectedService()?.Models.FirstOrDefault(item => item.Name == selectedModel) ?? SelectedService()?.Models.FirstOrDefault();
+        // Switching tabs can keep the same service ID while its visible model group changes.
+        models.ItemsSource = SelectedService()?.Models;
+        if (SelectedService()?.Models.FirstOrDefault(item => item.Name == selectedModel) is { } restored) models.SelectedItem = restored;
+        else models.SelectedItem = SelectedService()?.Models.FirstOrDefault(item => item.IsDefault) ?? SelectedService()?.Models.FirstOrDefault();
         templates.ItemsSource = templateList;
         templates.SelectedItem = templateList.FirstOrDefault(item => item.Id == templateId) ?? templateList.FirstOrDefault();
         loaded = true;
-        status.Text = Mode == AssistantMode.Reverse
-            ? client.SupportsVision
-                ? "已加载图像反推配置。请添加支持图像输入的 VLM 模型，保存后在反推台刷新服务与模板。"
-                : "已加载配置，但运行中的插件缺少兼容的图像反推节点。请更新 Prompt Assistant 并重新启动 ComfyUI。"
-            : client.SupportsTemplateOnly
-                ? "已加载。保存后，在工作台重写区刷新服务与模板即可选用。"
-                : "已加载配置，但运行中的插件尚不支持纯模板重写。请停止 ComfyUI 后点击“检查 / 修复重写纯模板支持”，再重新启动。";
-    }
-
-    private async Task Repair()
-    {
-        if (App.Shared.Busy || !IsEnabled) return;
-        status.Classes.Remove("StudioErrorTextStyle");
-        await App.Shared.Run(async ct =>
-        {
-            var config = App.Shared.Config;
-            if (string.IsNullOrWhiteSpace(config.ComfyRoot) || !File.Exists(Path.Combine(config.ComfyRoot, "main.py")) || !File.Exists(config.Python))
-                throw new InvalidOperationException("请先在安装与环境设置中导入有效的 ComfyUI 和 Python。");
-            if (await ServiceManager.PortOpen(config.ComfyPort, ct))
-            {
-                using var client = new PromptAssistantClient(config.ComfyUrl);
-                await client.Connect(ct);
-                status.Text = client.SupportsTemplateOnly
-                    ? "运行中的 Prompt Assistant 已支持纯模板重写，无需修复。"
-                    : "ComfyUI 正在运行。请先自行停止它，再点击修复；已应用补丁的实例也需要重启才会生效。";
-                App.Shared.SetStatus(status.Text);
-                return;
-            }
-            var plugin = PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot)
-                ?? throw new InvalidOperationException("未找到 Prompt Assistant，请先安装或修复环境依赖。");
-            await PromptAssistantCompatibility.CheckOrApply(config, Program.StateDir, plugin, true, ct);
-            status.Text = "纯模板兼容补丁已就绪。启动 ComfyUI 后刷新服务与模板。";
-            App.Shared.SetStatus(status.Text);
-        });
+        status.Text = serviceList.Count == 0 ? "请先新增服务，再添加文本或视觉模型。"
+            : Mode == AssistantMode.Reverse
+                ? "请选择支持图像输入的视觉模型。保存后，在反推台刷新选项即可使用。"
+                : "保存后，在提示词重写区刷新选项即可使用。";
     }
 
     private async Task ShowEditor(string title, StackPanel fields, Func<Task> save)
@@ -207,9 +184,15 @@ public sealed class PromptAssistantPanel : UserControl
         var name = new TextBox { Text = selected?.Name ?? "" };
         var type = new ComboBox { ItemsSource = new[] { "openai_compatible", "ollama" }, IsEnabled = selected is null, HorizontalAlignment = HorizontalAlignment.Stretch };
         type.SelectedItem = selected?.Type ?? "openai_compatible";
-        if (selected is not null && type.SelectedItem is null) type.ItemsSource = new[] { selected.Type };
-        type.SelectedIndex = type.SelectedIndex < 0 ? 0 : type.SelectedIndex;
         var url = new TextBox { Text = selected?.BaseUrl ?? "", PlaceholderText = "https://example.com/v1" };
+        AutomationProperties.SetAutomationId(name, "AssistantServiceName");
+        AutomationProperties.SetAutomationId(type, "AssistantServiceType");
+        AutomationProperties.SetAutomationId(url, "AssistantServiceUrl");
+        type.SelectionChanged += (_, _) =>
+        {
+            if (selected is null && type.SelectedItem as string == "ollama" && string.IsNullOrWhiteSpace(url.Text))
+                url.Text = "http://localhost:11434";
+        };
         var key = new TextBox { PasswordChar = '●' };
         var clear = new CheckBox { Content = "清除已保存的 API Key", IsEnabled = selected is not null };
         var advanced = new CheckBox { Content = "启用所设置的模型参数", IsChecked = selected?.AdvancedParameters ?? true };
@@ -222,22 +205,26 @@ public sealed class PromptAssistantPanel : UserControl
         fields.Children.Add(EditorFields.Label("服务名称", name));
         fields.Children.Add(EditorFields.Label("协议", type));
         fields.Children.Add(EditorFields.Label("Base URL", url));
+        fields.Children.Add(BodyText("填写 API 根地址。OpenAI 兼容服务未填写路径时自动补 /v1。Ollama 使用服务根地址。"));
         fields.Children.Add(EditorFields.Label(selected?.HasApiKey == true ? "API Key（已配置，留空保留）" : "API Key（无认证服务可留空）", key));
         fields.Children.Add(clear);
         fields.Children.Add(advanced);
-        await ShowEditor(selected is null ? "新增共用服务" : "编辑共用服务", fields, async () =>
+        try
         {
-            var id = await client.SaveService(selected?.Id, type.SelectedItem as string ?? "openai_compatible", name.Text ?? "", url.Text ?? "", key.Text ?? "", clear.IsChecked == true, advanced.IsChecked == true, ct);
-            key.Text = "";
-            await Reload(client, ct, serviceId: id);
-        });
-        key.Text = "";
+            await ShowEditor(selected is null ? "新增共用服务" : "编辑共用服务", fields, async () =>
+            {
+                var id = await client.SaveService(selected?.Id, type.SelectedItem as string ?? "openai_compatible", name.Text ?? "", url.Text ?? "", key.Text ?? "", clear.IsChecked == true, advanced.IsChecked == true, ct);
+                key.Text = "";
+                await Reload(client, ct, serviceId: id);
+            });
+        }
+        finally { key.Text = ""; }
     });
 
     private Task DeleteService() => Run(async (client, ct) =>
     {
         if (SelectedService() is not { } service) { status.Text = "请先选择服务。"; return; }
-        if (!await Dialogs.ConfirmCancel(App.Shell, "删除服务", $"删除“{service.Name}”及其模型配置？其他使用此服务的 ComfyUI 工作流也会受影响。", "删除", DialogKind.Destructive)) return;
+        if (!await Dialogs.ConfirmCancel(App.Shell, "删除服务", $"删除“{service.Name}”及其密钥、文本模型和视觉模型配置？", "删除", DialogKind.Destructive)) return;
         await client.DeleteService(service.Id, ct);
         await Reload(client, ct);
     });
@@ -262,8 +249,9 @@ public sealed class PromptAssistantPanel : UserControl
                 fetchStatus.Classes.Remove("StudioErrorTextStyle");
                 try
                 {
-                    available.ItemsSource = await client.RemoteModels(service.Id, ct, Mode);
-                    fetchStatus.Text = Mode == AssistantMode.Reverse ? "已获取模型列表，请选择支持图像输入的视觉模型。" : "已获取可用模型。";
+                    var names = await client.RemoteModels(service.Id, ct);
+                    available.ItemsSource = names;
+                    fetchStatus.Text = names.Count == 0 ? "供应商未返回模型，也可手动填写。" : Mode == AssistantMode.Reverse ? "已获取模型列表，请选择支持图像输入的视觉模型。" : "已获取可用模型。";
                 }
                 catch (Exception error)
                 {
@@ -277,7 +265,7 @@ public sealed class PromptAssistantPanel : UserControl
         fields.Children.Add(EditorFields.Label("Temperature", temperature));
         fields.Children.Add(EditorFields.Label("Top P", topP));
         fields.Children.Add(EditorFields.Label("Max Tokens", tokens));
-        if (!service.AdvancedParameters) fields.Children.Add(BodyText("该服务尚未启用模型参数；可在编辑服务中开启。"));
+        if (!service.AdvancedParameters) fields.Children.Add(BodyText("该服务尚未启用模型参数，可在编辑服务中开启。"));
         await ShowEditor(existing ? "编辑模型参数" : Mode == AssistantMode.Reverse ? "添加 VLM 视觉模型" : "添加 LLM 模型", fields, async () =>
         {
             if (temperature.Value is not decimal t || topP.Value is not decimal p || tokens.Value is not decimal n || n != decimal.Truncate(n))
@@ -285,6 +273,13 @@ public sealed class PromptAssistantPanel : UserControl
             await client.SaveModel(service.Id, name.Text ?? "", (double)t, (double)p, (int)n, existing, ct, Mode);
             await Reload(client, ct, serviceId: service.Id);
         });
+    });
+
+    private Task SetDefaultModel() => Run(async (client, ct) =>
+    {
+        if (SelectedService() is not { } service || models.SelectedItem is not AssistantModel model) { status.Text = "请先选择模型。"; return; }
+        await client.SetDefaultModel(service.Id, model.Name, ct, Mode);
+        await Reload(client, ct, serviceId: service.Id);
     });
 
     private Task DeleteModel() => Run(async (client, ct) =>
@@ -306,7 +301,7 @@ public sealed class PromptAssistantPanel : UserControl
         fields.Children.Add(EditorFields.Label("系统提示词", content));
         fields.Children.Add(BodyText(Mode == AssistantMode.Reverse
             ? "此模板决定 AI 如何描述图片，包括输出语言、画面细节和提示词格式。"
-            : "按原文发送所选系统提示词；语言与重写要求由此模板决定。"));
+            : "可在此指定重写语言与要求。工作台会补充结果格式要求。"));
         await ShowEditor(selected is null ? "新增系统提示词" : "编辑系统提示词", fields, async () =>
         {
             var id = await client.SaveTemplate(selected?.Id, name.Text ?? "", content.Text ?? "", category.Text ?? "", ct, selected, Mode);

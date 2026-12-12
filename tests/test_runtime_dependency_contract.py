@@ -50,14 +50,15 @@ class RuntimeDependencyContractTests(unittest.TestCase):
         self.assertEqual(seen[4], seen[3])
         for classes in seen.values():
             self.assertFalse({"AaaliceImagePicker", "ConditionalSaveImage", "SimpleNotify", "ImpactIfNone",
-                              "PreviewImage", "PreviewAny", "MaskPreview", "PromptExpand"} & classes)
+                              "PreviewImage", "PreviewAny", "MaskPreview", "PromptExpand", "ImageCaptionNode"} & classes)
 
     def test_source_ownership_and_optional_auxiliary_contract(self):
         nodes = {node["id"]: node for node in self.manifest["nodes"]}
         self.assertIn("ComfyMathExpression", self.manifest["comfy"]["requiredClasses"])
         self.assertNotIn("ComfyMathExpression", nodes["comfyui-easy-use"]["requiredClasses"])
         self.assertTrue({"FloatConstant", "JoinStrings", "SomethingToString"} <= set(nodes["ComfyUI-KJNodes"]["requiredClasses"]))
-        self.assertTrue({"PromptExpand", "ImageCaptionNode"} <= set(nodes["prompt-assistant"]["requiredClasses"]))
+        self.assertNotIn("prompt-assistant", nodes)
+        self.assertFalse({"PromptExpand", "ImageCaptionNode"} & {cls for item in nodes.values() for cls in item["requiredClasses"]})
         self.assertEqual([], nodes["ComfyUI-WD-Timm-Tagger"]["requiredClasses"])
         self.assertTrue({"SesquiLSR", "forbidden-vision", "RES4LYF", "nvidia-rtx-vsr-pro", "DLSS5-Comfyui"} <= set(nodes))
         self.assertFalse(any("Nvidia_RTX_Nodes_ComfyUI" in node["url"] for node in nodes.values()))

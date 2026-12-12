@@ -108,8 +108,26 @@ test('unavailable saved services remain visible and cannot silently select anoth
   assert.equal(elements.rewriteService.options.at(-1).disabled, true);
   assert.equal(elements.rewriteStart.disabled, true);
   assert.match(ctx.promptAssistantIssue(draft), /不可用/);
-  state.options.available = false; state.options.reason = 'repair plugin';
-  assert.equal(ctx.promptAssistantIssue(draft), 'repair plugin');
+  state.options.available = false; state.options.reason = 'configure service';
+  assert.equal(ctx.promptAssistantIssue(draft), 'configure service');
+});
+test('launcher model defaults fill empty text selections but never silently replace a saved model', async () => {
+  const { ctx, elements } = setup({ version: 1, drafts: { krea2: { service: 'service', model: 'removed', source: 'old draft' } } });
+  ctx.options.services[0].models = [{ name: 'first' }, { name: 'preferred', is_default: true }];
+  await ctx.promptAssistantLoadOptions();
+  assert.equal(ctx.promptAssistantDraft().service, 'service');
+  ctx.promptAssistantEdit('service', 'service');
+  assert.equal(ctx.promptAssistantDraft().model, 'preferred');
+  ctx.profile = 'krea2';
+  await ctx.promptAssistantLoadOptions();
+  assert.equal(elements.rewriteSource.value, 'old draft');
+  assert.equal(elements.rewriteModel.value, 'removed');
+  assert.equal(elements.rewriteModel.options.at(-1).disabled, true);
+  assert.equal(elements.rewriteStart.disabled, true);
+  assert.match(elements.rewriteStatus.textContent, /模型已不可用/);
+  ctx.promptAssistantEdit('model', 'first');
+  await ctx.promptAssistantLoadOptions();
+  assert.equal(elements.rewriteModel.value, 'first');
 });
 test('late completion updates its own model draft without writing current model or正文', async () => {
   const { ctx, configured, elements } = setup();
@@ -162,6 +180,21 @@ test('cancelled rewrite preserves an unconfirmed remote warning in its result pa
   assert.equal(draft.busy, false);
   assert.match(draft.status, /本地已停止，ComfyUI 尚未确认/);
   assert.match(draft.status, /远端任务可能继续/);
+});
+test('direct cancellation refers to the AI service and keeps preview and generation untouched', async () => {
+  const { ctx, configured, elements, calls } = setup();
+  const draft = configured();
+  Object.assign(draft, { jobId: 'job', busy: true, cancelRequested: true, result: 'kept' });
+  ctx.request = async url => {
+    calls.push({ url });
+    return { status: 'cancelled', settings: { executor: 'direct' }, cancel_state: 'unconfirmed' };
+  };
+  await ctx.promptAssistantPoll('anima', 'job', draft.revision, ctx.promptAssistantFingerprint(draft));
+  assert.match(elements.rewriteStatus.textContent, /AI 服务/);
+  assert.doesNotMatch(elements.rewriteStatus.textContent, /ComfyUI/);
+  assert.equal(elements.rewriteResult.value, 'kept');
+  assert.equal(elements.single_positive_prompt.value, 'existing body');
+  assert.equal(calls.some(item => item.url.includes('/batches')), false);
 });
 test('cancelling while create POST is pending cancels the returned job and discards even a completed response', async () => {
   const { ctx, configured, elements } = setup(), create = deferred(), calls = [];

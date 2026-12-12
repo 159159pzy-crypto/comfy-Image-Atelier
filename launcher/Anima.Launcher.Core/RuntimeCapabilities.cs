@@ -63,8 +63,6 @@ public static class RuntimeCapabilities
         Choice("CLIPLoader", "type", "stable_diffusion");
         if (selected.Contains("krea2-turbo") || selected.Contains("qwen3vl-krea2")) Choice("CLIPLoader", "type", "krea2");
         if (selected.Overlaps(["moss-base", "moss-sft"])) Choice("CLIPLoader", "type", "moss_image");
-        Inputs("PromptExpand", "template_only");
-        Inputs("ImageCaptionNode", "image", "vlm_service", "custom_rule", "custom_rule_content");
         if (selected.Any(IsFaceModel))
         {
             Inputs("ForbiddenVisionFaceProcessorIntegrated", "model", "vae", "positive", "negative", "enable_segmentation");

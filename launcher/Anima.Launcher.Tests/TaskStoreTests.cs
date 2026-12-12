@@ -112,7 +112,7 @@ internal static class TaskStoreTests
         baseline.UpdatedAt = DateTimeOffset.UtcNow.AddDays(1);
         var revised = plan with { ReviewedDependencyAdditions = new(new string('b', 64), ["node-extension==1"]) };
         var accepted = Owner(revised);
-        var feature = Owner(plan with { Purpose = FeaturePreparation.Purpose, RequestedChoices = ["prompt-assistant"] }, "install");
+        var feature = Owner(plan with { Purpose = FeaturePreparation.Purpose, RequestedChoices = ["spectrum"] }, "install");
         var otherConfig = config.Clone(); otherConfig.ComfyRoot = Path.Combine(state, "other");
         var other = Owner(plan with { ComfyRoot = otherConfig.ComfyRoot, ConfigurationJson = JsonSerializer.Serialize(otherConfig, JsonFile.Options) });
         DownloadTaskRecord FileTask(string name, params string[] owners)

@@ -34,17 +34,12 @@ if (args.FirstOrDefault() == "--http-fixture")
 }
 if (args.FirstOrDefault() == "--assistant-probe")
 {
-    using var assistant = new PromptAssistantClient(args.ElementAtOrDefault(1) ?? "http://127.0.0.1:8188");
+    if (args.Length < 2 || !Path.IsPathFullyQualified(args[1])) throw new ArgumentException("Please specify the Studio data directory.");
+    using var assistant = new PromptAssistantClient(new LauncherConfig { DataDir = args[1] });
     var mode = args.Contains("--vision") ? AssistantMode.Reverse : AssistantMode.Rewrite;
-    await assistant.Connect(CancellationToken.None, mode);
     var configuredServices = await assistant.Services(CancellationToken.None, mode);
     var configuredTemplates = await assistant.Templates(CancellationToken.None, mode);
-    Console.WriteLine($"Prompt Assistant {mode}: {configuredServices.Count} services, {configuredServices.Sum(item => item.Models.Count)} models, {configuredTemplates.Count} templates, template_only={assistant.SupportsTemplateOnly}, vision={assistant.SupportsVision}");
-    return;
-}
-if (args.FirstOrDefault() == "--assistant-crud-probe")
-{
-    await PromptAssistantTests.LiveProbe(args.ElementAtOrDefault(1) ?? "http://127.0.0.1:8188");
+    Console.WriteLine($"Studio AI {mode}: {configuredServices.Count} services, {configuredServices.Sum(item => item.Models.Count)} models, {configuredTemplates.Count} templates");
     return;
 }
 
@@ -451,7 +446,7 @@ if (args.Contains("--startup-only"))
 if (args.Contains("--assistant-only"))
 {
     count += await PromptAssistantTests.Run(work);
-    Console.WriteLine($"{count} Prompt Assistant checks passed; artifacts: {work}");
+    Console.WriteLine($"{count} Studio AI checks passed; artifacts: {work}");
     return;
 }
 var suiteOptions = new HashSet<string>(StringComparer.Ordinal)
@@ -565,7 +560,7 @@ if (fixtureGroup is not null && !Includes("core"))
     return;
 }
 Safety.Validate(manifest, models); Check(true, "shipped manifests validate");
-var requiredV2Classes = new[] { "PromptSelector", "QuickGroupManager", "ResolutionPreset", "PromptExpand", "KreaSeedVarianceEnhancer", "ModelPassThrough", "VRAM_Debug", "Lora Loader (LoraManager)", "Any Switch (rgthree)", "ComfyMathExpression" };
+var requiredV2Classes = new[] { "PromptSelector", "QuickGroupManager", "ResolutionPreset", "KreaSeedVarianceEnhancer", "ModelPassThrough", "VRAM_Debug", "Lora Loader (LoraManager)", "Any Switch (rgthree)", "ComfyMathExpression" };
 var installedNodeClasses = manifest.Nodes.SelectMany(node => node.RequiredClasses).Concat(manifest.Comfy.RequiredClasses).ToHashSet(StringComparer.Ordinal);
 Check(requiredV2Classes.All(installedNodeClasses.Contains), "v2 graph dependencies are pinned and startup-checked");
 await Throws(() => Task.FromResult(Safety.Under(work, "../outside")), "path traversal rejected");
@@ -828,6 +823,9 @@ Check(RuntimePolicies.WorkbenchActivity(JsonDocument.Parse("{\"batch\":null,\"qu
 Check(RuntimePolicies.WorkbenchActivity(JsonDocument.Parse("{\"batch\":null,\"queue\":[{}]}").RootElement) == WorkbenchActivity.Busy, "queued work blocks version switching even without active batch");
 Check(RuntimePolicies.WorkbenchActivity(JsonDocument.Parse("""{"batch":{"kind":"prompt_preview","stage":"prompt_processing","status":"running"},"queue":[]}""").RootElement) == WorkbenchActivity.Busy, "running standalone rewrite blocks version switching");
 Check(RuntimePolicies.WorkbenchActivity(JsonDocument.Parse("""{"batch":null,"queue":[{"kind":"prompt_preview","job_id":"rewrite"}]}""").RootElement) == WorkbenchActivity.Busy, "queued standalone rewrite blocks version switching");
+Check(RuntimePolicies.WorkbenchActivity(JsonDocument.Parse("""{"batch":null,"queue":[],"ai_busy":true}""").RootElement) == WorkbenchActivity.Busy, "independent AI jobs block version switching with an empty generation queue");
+Check(RuntimePolicies.WorkbenchActivity(JsonDocument.Parse("""{"batch":null,"queue":[],"ai_busy":false}""").RootElement) == WorkbenchActivity.Idle, "idle AI and generation queues permit version switching");
+Check(RuntimePolicies.WorkbenchActivity(JsonDocument.Parse("""{"batch":null,"queue":[],"ai_busy":"invalid"}""").RootElement) == WorkbenchActivity.Unknown, "malformed AI activity never authorizes an automatic stop");
 Check(RuntimePolicies.WorkbenchActivity(null) == WorkbenchActivity.Unknown && RuntimePolicies.WorkbenchActivity(JsonDocument.Parse("{}").RootElement) == WorkbenchActivity.Unknown && RuntimePolicies.WorkbenchActivity(JsonDocument.Parse("{\"batch\":{},\"queue\":[]}").RootElement) == WorkbenchActivity.Unknown, "missing or malformed activity never authorizes an automatic stop");
 var versionsRoot = Path.Combine(work, "versions");
 var oldVersion = Path.Combine(versionsRoot, "app-old");

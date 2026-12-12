@@ -302,7 +302,7 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
                 "caption": "A leaf on paper", "warnings": ["原始第 3 个框的坐标顺序已校正。", "原始第 4 个框的宽或高为零，已跳过。"],
             }})
 
-        await page.route("**/api/prompt-assistant/options?kind=reverse", options)
+        await page.route("**/api/prompt-assistant/options?kind=reverse&include_tagger=0", options)
         await page.route("**/api/prompt-jobs", vision)
         await page.evaluate("promptReverseLoadOptions()")
         stream = io.BytesIO()

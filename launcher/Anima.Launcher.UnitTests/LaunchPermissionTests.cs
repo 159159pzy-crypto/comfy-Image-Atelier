@@ -253,7 +253,7 @@ public sealed class LaunchPermissionTests : IDisposable
     }
 
     [Fact]
-    public void PromptAssistantThatOverwritesFrontendSourceIsSkipped()
+    public void UnmanagedPromptAssistantIsNotWhitelisted()
     {
         var cfg = LocalConfig();
         var node = Directory.CreateDirectory(Path.Combine(cfg.ComfyRoot, "custom_nodes", "prompt-assistant")).FullName;
@@ -262,7 +262,6 @@ public sealed class LaunchPermissionTests : IDisposable
         var request = ServiceManager.CreateLaunchRequest(cfg);
         Assert.DoesNotContain("prompt-assistant", request.Arguments);
         Assert.Contains("prompt-assistant", request.SkippedNodes);
-        Assert.Contains("自动下载、改写或删除文件", request.Preview);
         Assert.False(Directory.Exists(Path.Combine(node, "js")));
         Assert.Equal("inject_version_to_frontend()\n", File.ReadAllText(entry));
     }

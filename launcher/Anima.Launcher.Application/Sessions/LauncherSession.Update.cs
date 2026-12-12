@@ -202,7 +202,7 @@ internal partial class LauncherSession
             {
                 var health = await ServiceManager.Json(Config.WebUrl + "/api/launcher-health", ct);
                 if (!ServiceManager.IsOurWebUi(health, Config)) throw new IOException("当前工作台不属于此环境，无法安全更新。");
-                if (await IsWorkbenchBusyAsync(ct)) throw new IOException("工作台正在生成或有排队任务。新版已保留，请在空闲后重试。");
+                if (await IsWorkbenchBusyAsync(ct)) throw new IOException("工作台仍有生图或提示词任务。新版已保留，请在空闲后重试。");
             }
             var transaction = await SoftwareUpdates.PrepareAsync(candidate, Config, wasRunning, ct);
             handedOff = SoftwareUpdates.StartCoordinator(transaction);

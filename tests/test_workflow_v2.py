@@ -145,6 +145,30 @@ class V2WorkflowRendererTests(unittest.TestCase):
         self.assertEqual(api["712:716"]["inputs"]["unet_name"], "SeedVR2/seedvr2_3b_int8_convrot.safetensors")
         self.assertEqual(api["712:715"]["inputs"]["vae_name"], "SeedVR2/ema_vae_fp16.safetensors")
 
+    def test_exported_subgraphs_have_no_ai_nodes_or_dangling_links(self):
+        api, ui = self.render()
+        for graph in (api, ui, self.api_template):
+            serialized = json.dumps(graph)
+            for identifier in ("PromptExpand", "ImageCaptionNode", "prompt-assistant", "llm_service", "vlm_service"):
+                self.assertNotIn(identifier, serialized)
+        for node in ui["nodes"]:
+            if node["id"] not in (276, 989):
+                continue
+            group = next(g for g in ui["definitions"]["subgraphs"] if g["id"] == node["type"])
+            self.assertEqual(len(group["inputs"]), len(node["inputs"]))
+            nodes = {child["id"]: child for child in group["nodes"]}
+            for link in group["links"]:
+                source, target = link["origin_id"], link["target_id"]
+                out_slot, in_slot = link["origin_slot"], link["target_slot"]
+                if source == -10:
+                    self.assertIn(link["id"], group["inputs"][out_slot]["linkIds"])
+                else:
+                    self.assertIn(link["id"], nodes[source]["outputs"][out_slot]["links"])
+                if target == -20:
+                    self.assertIn(link["id"], group["outputs"][in_slot]["linkIds"])
+                else:
+                    self.assertEqual(link["id"], nodes[target]["inputs"][in_slot]["link"])
+
     def test_base_mode_is_exclusive_and_stage_disable_bypasses_groups(self):
         for base_mode, inactive in (("normal", "701:"), ("dual_sampler", "691:")):
             with self.subTest(base_mode=base_mode):

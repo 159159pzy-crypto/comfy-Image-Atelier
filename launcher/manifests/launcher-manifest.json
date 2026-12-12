@@ -174,15 +174,6 @@
       ]
     },
     {
-      "id": "prompt-assistant",
-      "url": "https://github.com/yawiii/ComfyUI-Prompt-Assistant.git",
-      "commit": "e0587e6d50939ae05e92922f1ed2fce008c7f622",
-      "requiredClasses": [
-        "PromptExpand",
-        "ImageCaptionNode"
-      ]
-    },
-    {
       "id": "krea-seed-variance-enhancer",
       "url": "https://github.com/harukimix/KreaSeedVarianceEnhancer.git",
       "commit": "1515d23a5b399a44ccd97482e1105a43937268ae",

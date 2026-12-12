@@ -9,7 +9,7 @@ internal sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] public partial bool HasChanges { get; set; }
     public bool Updates => Matches("软件更新 版本 下载 检查更新 重启");
     public bool Startup => Matches("自动启动服务 启动器 打开工作台");
-    public bool Assistant => Matches("提示词助手 AI 文本重写 图像反推 VLM 供应商 服务 模型 模板 API Key Ollama OpenAI");
+    public bool Assistant => Matches("提示词助手 AI 提示词扩写 文本重写 图像反推 视觉 AI LLM VLM 供应商 服务 模型 模板 API Key Ollama OpenAI");
     public bool Editor => Matches("提示词编辑增强 标签 补全 字典 翻译 中文 释义 别名 快捷键 权重 步长 CSV");
     public bool Arguments => Matches("ComfyUI 启动参数 显存 模式 自动 预留 智能 低显存 CPU GPU VRAM 全局精度 FP16 FP32 注意力 Sage Flash 插件 Manager 高级 命令预览");
     public bool Ports => Matches("ComfyUI 工作台 服务端口 地址 8188 8190");

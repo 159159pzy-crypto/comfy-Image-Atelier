@@ -12,7 +12,6 @@ PUBLIC_MARKDOWN = {
     "launcher/README.md", "docs/guide.md", "docs/dependencies.md",
     "launcher/docs/architecture.md",
     "CONTRIBUTING.md", "SECURITY.md", ".github/pull_request_template.md",
-    "launcher/tests/fixtures/prompt-assistant/README.md",
 }
 LOCAL_PARTS = {
     ".git", ".codex-local", ".claude", ".launcher", ".anima-temp", ".venv", "venv",

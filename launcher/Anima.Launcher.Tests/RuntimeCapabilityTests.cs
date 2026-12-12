@@ -9,6 +9,7 @@ internal static class RuntimeCapabilityTests
         var count = 0;
         void Check(bool condition, string message) { if (!condition) throw new Exception(message); count++; }
         var baseline = RuntimeCapabilities.RequiredClasses(runtime);
+        Check(!baseline.Intersect(["PromptExpand", "ImageCaptionNode"]).Any(), "AI runs without Prompt Assistant nodes");
         Check(baseline.Contains("SesquiLatentUpscale") && baseline.Contains("SeedVR2Conditioning") && baseline.Contains("VAEEncode"), "fresh-install baseline covers actual default and image-to-image nodes");
         Check(!baseline.Contains("ForbiddenVisionFaceProcessorIntegrated") && !baseline.Contains("RTXVideoSuperResolution") && !baseline.Contains("WDTimmTagger"), "unselected optional features do not block baseline generation");
         Check(RuntimeCapabilities.RequiredClasses(runtime, ["forbidden-vision-detect"]).Contains("ForbiddenVisionFaceProcessorIntegrated"), "selected face models require their actual node");
@@ -24,8 +25,6 @@ internal static class RuntimeCapabilityTests
         Node("SeedVR2Preprocess", ("resized_images", Type("IMAGE")));
         Node("SeedVR2PostProcessing", ("images", Type("IMAGE")), ("original_resized_images", Type("IMAGE")), ("color_correction_method", Choices("lab", "none")));
         Node("CLIPLoader", ("type", Choices("stable_diffusion", "krea2")));
-        Node("PromptExpand", ("template_only", Type("BOOLEAN")));
-        Node("ImageCaptionNode", ("image", Type("IMAGE")), ("vlm_service", Choices("fixture")), ("custom_rule", Type("BOOLEAN")), ("custom_rule_content", Type("STRING")));
         JsonElement Snapshot() => JsonSerializer.SerializeToElement(info);
         Check(RuntimeCapabilities.ObjectInfoIssues(Snapshot()).Length == 0, "complete baseline schemas pass without face or NVIDIA nodes");
         var seedFields = (JsonObject)info["SeedVR2PostProcessing"]!["input"]!["required"]!;

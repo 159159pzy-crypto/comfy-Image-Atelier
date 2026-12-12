@@ -36,15 +36,13 @@ public static class ExternalLaunch
         return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
-    private static bool HasStartupMaintenance(string root, string name, string entry)
+    private static bool HasStartupMaintenance(string root, string name)
     {
         // These actions run during the module import itself, even with Manager disabled.
         if (name.Equals("forbidden-vision", StringComparison.OrdinalIgnoreCase)) return true;
         if (name.Equals("rgthree-comfy", StringComparison.OrdinalIgnoreCase))
             return Directory.Exists(Path.Combine(root, "web", "extensions", "rgthree"))
                 || Directory.Exists(Path.Combine(root, "web", "extensions", "rgthree-comfy"));
-        if (name.Equals("prompt-assistant", StringComparison.OrdinalIgnoreCase))
-            return File.ReadAllText(entry).Contains("inject_version_to_frontend", StringComparison.Ordinal);
         return false;
     }
 
@@ -120,7 +118,7 @@ public static class ExternalLaunch
                     || File.Exists(hook) && (!ReviewedHooks.TryGetValue(name, out var expected) ||
                         File.GetAttributes(hook).HasFlag(FileAttributes.ReparsePoint) || Digest(hook) != expected))
                 { skipped.Add(name); continue; }
-                if (HasStartupMaintenance(root, name, entry))
+                if (HasStartupMaintenance(root, name))
                 { skipped.Add(name); maintenance.Add(name); continue; }
                 if (name.Equals(IsolatedLora.NodeName, StringComparison.OrdinalIgnoreCase))
                 {

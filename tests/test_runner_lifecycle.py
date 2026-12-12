@@ -93,8 +93,7 @@ class RunnerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.snapshot()["status"], "stopped")
         self.assertEqual(self.manager.snapshot()["memory_release"], "pending")
         try:
-            for start in (self.manager.start, self.manager.start_rewrite,
-                          self.manager.start_reverse, self.manager.start_prompt_preview):
+            for start in (self.manager.start, self.manager.start_prompt_preview):
                 with self.subTest(start=start.__name__):
                     with self.assertRaisesRegex(BatchConflict, "正在清缓存与垃圾回收"):
                         await asyncio.wait_for(start({}), .2)
@@ -380,7 +379,7 @@ class RunnerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager._monitor_tasks, set())
 
     async def test_shutdown_cancels_text_job_during_initial_status_update(self):
-        job = await self.manager.prompt_jobs.create({"kind": "rewrite"}, "initial")
+        job = await self.manager.prompt_jobs.create({"kind": "reverse", "method": "tagger"}, "initial")
         running = asyncio.Event()
         original = self.manager.prompt_jobs.update
 

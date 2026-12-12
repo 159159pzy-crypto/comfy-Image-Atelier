@@ -7,7 +7,6 @@ public sealed record SetupRuntimeIssue(string Feature, string Message, string Mo
 public sealed record SetupRuntimeReadinessReport(SetupRuntimeIssue[] RequiredIssues, SetupRuntimeIssue[] OptionalIssues)
 {
     public SetupRuntimeIssue[] ConfigurationIssues { get; init; } = [];
-    public bool PromptAssistantAvailable { get; init; }
     public bool RequiredReady => RequiredIssues.Length == 0;
     public bool Ready => RequiredReady && OptionalIssues.Length == 0;
 }
@@ -75,11 +74,11 @@ public sealed class SetupRuntimeReadiness : IDisposable
             foreach (var name in SetupFeatures.MossClasses.Where(name => !nodes.Value.TryGetProperty(name, out _)))
                 FeatureIssue(config.SelectedProfile == "moss_image" ? "base" : "moss_image", "MOSS 生成缺少节点：" + name,
                     selected.Contains("moss-sft") ? "moss-sft" : "moss-base");
-        if (effectiveFeatures.Overlaps(["prompt-assistant", "tagger", "krea2", "spectrum", "seedvr2", "pixel_hires"]))
+        if (effectiveFeatures.Overlaps(["tagger", "krea2", "spectrum", "seedvr2", "pixel_hires"]))
         {
             if (nodes is not null)
                 foreach (var node in SetupFeatures.SelectRuntime(runtime, effectiveFeatures).Nodes
-                    .Where(node => SetupFeatures.NodeFeature(node.Id) is "prompt-assistant" or "tagger" or "krea2" or "spectrum"))
+                    .Where(node => SetupFeatures.NodeFeature(node.Id) is "tagger" or "krea2" or "spectrum"))
                     foreach (var name in node.RequiredClasses.Concat(node.Id == "ComfyUI-WD-Timm-Tagger" ? new[] { "WDTimmTagger" } : []))
                         if (!nodes.Value.TryGetProperty(name, out _))
                             FeatureIssue(SetupFeatures.NodeFeature(node.Id)!, "所选功能缺少节点：" + name, SetupFeatures.Prefix + SetupFeatures.NodeFeature(node.Id));
@@ -234,7 +233,6 @@ public sealed class SetupRuntimeReadiness : IDisposable
         return new(required.Distinct().ToArray(), optional.Distinct().ToArray())
         {
             ConfigurationIssues = configurationIssues.Distinct().ToArray(),
-            PromptAssistantAvailable = nodes is { } catalog && catalog.TryGetProperty("PromptExpand", out _)
         };
     }
 

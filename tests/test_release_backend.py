@@ -1,13 +1,11 @@
 """Release regressions using isolated HTTP/storage and a non-inference Comfy fake."""
 import asyncio
-import copy
 from contextlib import asynccontextmanager
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from anima_webui.comfy import ComfyError
-from anima_webui.prompt_processing import OUTPUT_NODE, prompt_fingerprint
+from anima_webui.prompt_processing import OUTPUT_NODE
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, create_app
 from anima_webui.single_workbench import single_resource_issues
 from anima_webui.workflow import WorkflowTemplates, validate_settings
@@ -187,66 +185,27 @@ def test_dormant_zero_negative_does_not_require_an_unused_node(active):
     assert single_resource_issues(payload, {"node_types": sorted(installed_nodes)}) == []
 
 
-class StrictPromptComfy(SingleComfy):
-    def __init__(self, rules, modern):
-        super().__init__()
-        self.rules = rules
-        self.modern = modern
-
-    async def object_info(self):
-        info = await super().object_info()
-        info["PromptExpand"]["input"]["required"]["rule"] = (
-            ["COMBO", {"options": self.rules, "default": self.rules[-1] if self.rules else ""}]
-            if self.modern else [self.rules]
-        )
-        return info
-
-    async def submit(self, payload):
-        for node in payload["prompt"].values():
-            if node["class_type"] == "PromptExpand" and node["inputs"]["rule"] not in self.rules:
-                raise ComfyError("ComfyUI rule: Value not in list")
-        return await super().submit(payload)
-
-
-@pytest.mark.parametrize("modern", [False, True])
-def test_custom_prompt_rule_uses_live_placeholder_without_changing_saved_settings(tmp_path, modern):
+@pytest.mark.parametrize("stage", ["oc", "expand"])
+def test_retired_processing_never_invokes_a_plugin_but_generation_retains_authored_text(tmp_path, stage):
     async def run():
-        comfy = StrictPromptComfy(["current rule", "other rule"], modern)
-        async with studio(tmp_path, comfy) as (app, client, _comfy):
-            payload = settings(single={"positive_prompt": "portrait", "prompt_processing": {"oc": {
-                "enabled": True, "rule": "removed rule", "llm_service": "test/model", "character": "OC character",
+        async with studio(tmp_path) as (app, client, comfy):
+            payload = settings(single={"positive_prompt": "portrait", "prompt_processing": {stage: {
+                "enabled": True, "rule": "removed rule", "llm_service": "test/model", "custom_rule": True,
+                "custom_rule_content": "old instructions",
+                **({"character": "archivist"} if stage == "oc" else {}),
             }}})
-            original = copy.deepcopy(payload)
             response = await client.post("/api/prompt-jobs", json={"settings": payload})
-            assert response.status == 201, await response.text()
-            job_id = (await response.json())["id"]
-            await app[MANAGER_KEY].wait()
-            job = await app[MANAGER_KEY].prompt_jobs.get(job_id)
-            assert job["status"] == "completed", job
-            assert job["settings"] == original
-            assert job["input_fingerprint"] == prompt_fingerprint(original)
-            assert comfy.submissions[0]["prompt"]["studio_prompt_oc"]["inputs"]["rule"] in comfy.rules
-            payload["single"]["prompt_job_id"] = job_id
+            assert response.status == 400, await response.text()
+            assert "已停用" in (await response.json())["error"]
+            assert app[HISTORY_KEY].connection.execute("SELECT COUNT(*) FROM prompt_jobs").fetchone()[0] == 0
+            assert comfy.submissions == []
             response = await client.post("/api/batches", json=payload)
             assert response.status == 201, await response.text()
             await app[MANAGER_KEY].wait()
             assert app[MANAGER_KEY].snapshot()["status"] == "completed"
-            assert sum(OUTPUT_NODE in item["prompt"] for item in comfy.submissions) == 1
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("custom,rules", [(False, ["available rule"]), (True, [])])
-def test_invalid_prompt_rule_fails_before_creating_jobs(tmp_path, custom, rules):
-    async def run():
-        async with studio(tmp_path, StrictPromptComfy(rules, True)) as (app, client, comfy):
-            payload = settings(single={"positive_prompt": "portrait", "prompt_processing": {"expand": {
-                "enabled": True, "rule": "removed rule", "custom_rule": custom,
-                "custom_rule_content": "custom instruction", "llm_service": "test/model",
-            }}})
-            response = await client.post("/api/prompt-jobs", json={"settings": payload})
-            assert response.status == 400, await response.text()
-            assert app[HISTORY_KEY].connection.execute("SELECT COUNT(*) FROM prompt_jobs").fetchone()[0] == 0
-            assert comfy.submissions == []
+            assert len(comfy.submissions) == 1
+            assert OUTPUT_NODE not in comfy.submissions[0]["prompt"]
+            assert (await app[HISTORY_KEY].list_images())["items"][0]["single_runtime"]["positive"] == "portrait"
     asyncio.run(run())
 
 

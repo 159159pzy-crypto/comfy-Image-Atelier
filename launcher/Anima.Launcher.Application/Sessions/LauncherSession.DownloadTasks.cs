@@ -206,9 +206,7 @@ internal partial class LauncherSession
                 if (Busy) { SetStatus("请等待当前环境操作结束后继续安装。"); return; }
                 var plan = owner.Payload?.Deserialize<InstallationPlan>(JsonFile.Options)
                     ?? throw new InvalidDataException("安装任务缺少已确认的固定计划。");
-                if (FeaturePreparation.IsFeaturePlan(plan) && SetupActive
-                    && !(SetupAssistantPreparationAllowed && plan.RequestedChoices.SequenceEqual(["prompt-assistant"])
-                        && SamePath(owner.EnvironmentRoot, Config.ComfyRoot)))
+                if (FeaturePreparation.IsFeaturePlan(plan) && SetupActive)
                 { SetStatus("请先完成或退出当前安装向导，再继续完整功能准备。"); return; }
                 foreach (var active in DownloadTasks.Owners.Where(o => o.Kind == "models" && o.Status == DownloadTaskStatus.Running
                     && SamePath(o.EnvironmentRoot, owner.EnvironmentRoot)))

@@ -101,6 +101,8 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
     private async Task ValidateNode(LauncherConfig config, NodeUpdateEntry entry, string expected, CancellationToken ct)
     {
         var custom = Path.Combine(config.ComfyRoot, "custom_nodes");
+        if (SetupFeatures.IsRetiredNode(entry.Name) || SetupFeatures.IsRetiredNode(Path.GetFileName(entry.Directory)))
+            throw new InvalidDataException("此插件已不再由启动器维护。请重新检查节点更新。");
         if (!Same(Path.GetDirectoryName(entry.Directory)!, custom)) throw new InvalidDataException("节点不属于当前环境。");
         CheckParents(config.ComfyRoot, entry.Directory); RejectLink(entry.Directory);
         if (entry.Name == ForbiddenVisionCompatibility.NodeId &&
@@ -118,8 +120,6 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
             if (entry.Name == ForbiddenVisionCompatibility.NodeId && ForbiddenVisionCompatibility.IsOnlyCompatibilityChange(changes)
                 && ForbiddenVisionCompatibility.HasReceipt(entry.Directory))
                 await ForbiddenVisionCompatibility.ValidateTrackedChangesAsync(config, git, entry.Directory, ct);
-            else if (entry.Name == PromptAssistantCompatibility.NodeId && PromptAssistantCompatibility.IsOnlyCompatibilityChange(changes))
-                await PromptAssistantCompatibility.CheckOrApply(config, stateDir, entry.Directory, false, ct);
             else
                 throw new InvalidOperationException("节点有本地源码修改，已跳过，未覆盖。");
         }
@@ -138,7 +138,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         {
             ct.ThrowIfCancellationRequested();
             var name = Path.GetFileName(directory);
-            if (name.StartsWith('.') || new[] { ".disabled", ".anima-installing", ".extracting" }.Any(s => name.EndsWith(s, StringComparison.OrdinalIgnoreCase))
+            if (SetupFeatures.IsRetiredNode(name) || name.StartsWith('.') || new[] { ".disabled", ".anima-installing", ".extracting" }.Any(s => name.EndsWith(s, StringComparison.OrdinalIgnoreCase))
                 || (File.GetAttributes(directory) & FileAttributes.Hidden) != 0) continue;
             var entry = new NodeUpdateEntry(name, directory, "", "", "", "", false, "");
             try
@@ -146,8 +146,6 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
                 var marker = Path.Combine(directory, ".anima-revision.json");
                 var managed = File.Exists(marker) ? JsonFile.Read<Repository>(marker) : null;
                 entry = entry with { Name = managed?.Id ?? name, Managed = managed is not null };
-                if (PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant && Same(assistant, directory))
-                    entry = entry with { Name = PromptAssistantCompatibility.NodeId };
                 if (ForbiddenVisionCompatibility.IsCandidate(directory))
                     entry = entry with { Name = ForbiddenVisionCompatibility.NodeId };
                 await ValidateNode(config, entry, "", ct);
@@ -156,6 +154,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
                 try { origin = (await Git(directory, ["config", "--get", "remote.origin.url"], ct)).Trim(); }
                 catch (InvalidOperationException) { origin = managed?.Url ?? ""; }
                 origin = ConfirmOrigin(origin);
+                if (SetupFeatures.IsRetiredNode(Path.GetFileNameWithoutExtension(origin))) continue;
                 entry = entry with { BeforeSha = before, Url = origin };
                 var repository = new Repository(entry.Name, origin, before, managed?.RequiredClasses ?? []);
                 var release = resolveHead is null ? await releases.LatestAsync(repository, ct) : await resolveHead(repository, ct);
@@ -278,7 +277,6 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
             await Git(stage, ["remote", "set-url", "origin", entry.Url], ct);
             await Git(stage, ["checkout", "--detach", entry.TargetSha], ct);
             await Submodules(stage, entry, config, ct);
-            if (entry.Name == PromptAssistantCompatibility.NodeId) await PromptAssistantCompatibility.CheckOrApply(config, stateDir, stage, true, ct);
             if (entry.Name == ForbiddenVisionCompatibility.NodeId) await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, stage, true, ct);
             entries[index] = entry with { StagedDirectory = stage, StagedFingerprint = Fingerprint(stage) };
         }
@@ -429,12 +427,6 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
             await ForbiddenVisionCompatibility.IsPatchedAsync(config, original, ct);
             await ForbiddenVisionCompatibility.CheckOrApply(config, stateDir, replacement, false, ct);
             if (ForbiddenVisionCompatibility.HasReceipt(original)) managed = ForbiddenVisionCompatibility.IsManagedArtifact;
-        }
-        else if (nodeId == PromptAssistantCompatibility.NodeId)
-        {
-            await PromptAssistantCompatibility.CheckOrApply(config, stateDir, original, false, ct);
-            await PromptAssistantCompatibility.CheckOrApply(config, stateDir, replacement, false, ct);
-            managed = relative => relative.Replace('\\', '/') is ".anima-template-only-v1/node/expand_node.py" or ".anima-template-only-v1/services/llm.py";
         }
         // Preserve ignored/user configuration. Target tracked paths always win; a
         // collision with a previously untracked path is refused before switching.

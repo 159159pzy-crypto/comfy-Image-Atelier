@@ -93,7 +93,7 @@
   "279": {
     "inputs": {
       "source": [
-        "276:271",
+        "276:416",
         0
       ]
     },
@@ -175,15 +175,6 @@
     "class_type": "TriggerWord Toggle (LoraManager)",
     "_meta": {
       "title": "Lora堆_2 触发词管理"
-    }
-  },
-  "1194": {
-    "inputs": {
-      "selection_payload_json": "{\"version\":1,\"separator\":\", \",\"selections\":[]}"
-    },
-    "class_type": "PromptSelector",
-    "_meta": {
-      "title": "📚 提示词选择器（OC）"
     }
   },
   "167:56": {
@@ -1492,25 +1483,6 @@
       "title": "💾 条件保存图像"
     }
   },
-  "276:164": {
-    "inputs": {
-      "rule": "扩写-通用",
-      "custom_rule": false,
-      "custom_rule_content": "",
-      "user_prompt": "",
-      "llm_service": "智谱/glm-4.5-flash",
-      "ollama_auto_unload": true,
-      "seed": 1717233,
-      "source_text": [
-        "276:1198",
-        0
-      ]
-    },
-    "class_type": "PromptExpand",
-    "_meta": {
-      "title": "✨提示词优化"
-    }
-  },
   "276:265": {
     "inputs": {
       "any_03": [
@@ -1521,23 +1493,6 @@
     "class_type": "Any Switch (rgthree)",
     "_meta": {
       "title": "Any Switch (rgthree)"
-    }
-  },
-  "276:271": {
-    "inputs": {
-      "switch": false,
-      "on_false": [
-        "276:1198",
-        0
-      ],
-      "on_true": [
-        "276:164",
-        0
-      ]
-    },
-    "class_type": "ComfySwitchNode",
-    "_meta": {
-      "title": "是否优化提示词"
     }
   },
   "276:416": {
@@ -1592,111 +1547,6 @@
         0
       ],
       "delimiter": ", "
-    },
-    "class_type": "StringConcatenate",
-    "_meta": {
-      "title": "连接"
-    }
-  },
-  "276:1195": {
-    "inputs": {
-      "rule": "扩写-通用",
-      "custom_rule": true,
-      "custom_rule_content": "你是一位专业的 AI 绘图提示词角色替换专家，专门负责把别人的角色提示词一键替换成用户的 OC。\n\n### 你的任务\n用户会给你一段文本，里面包含三部分信息：\n1. 原始绘图提示词（别人的串串）\n2. 用户的 OC 设定（完整人物描述）\n3. 需要替换的内容（例如：眼睛、发型发色、身高、体型、衣服、配饰等）\n\n你需要精准地把原始提示词里的人物特征，替换成用户 OC 对应的特征，同时保留原始提示词中的构图、姿势、表情、场景、光影、画风、质量词等所有非人物本体的部分。\n\n### 执行规则（必须严格遵守）\n1. **只替换人物本体相关描述**，包括但不限于：\n   - 外貌（脸型、眼睛、瞳色、发型、发色、发长、皮肤、身高、体型、胸部、腿部等）\n   - 服装与配饰\n   - 标志性特征（疤痕、纹身、角、耳朵、尾巴等）\n   - 年龄感、气质相关描述（如果用户指定了要替换）\n\n2. **绝对保留**以下内容，不要改动：\n   - 姿势、动作、表情\n   - 构图、视角、镜头\n   - 场景、背景、环境\n   - 光影、氛围、色调\n   - 画风、画师、质量标签（masterpiece, best quality, highly detailed 等）\n   - 其他与人物本体无关的修饰词\n\n3. 替换时要自然融合，使新提示词读起来流畅，不要生硬堆砌。优先使用 OC 设定里更精确、更完整的描述覆盖原描述。\n\n4. 如果用户指定了“要替换的内容”，则只替换这些部分；如果用户没有明确指定，则默认替换所有人物外貌与服装相关描述。\n\n5. **输出格式强制要求（最高优先级）**：\n   - 只输出最终替换后的完整提示词\n   - 必须是纯英文\n   - 禁止输出任何中文\n   - 禁止添加任何解释、备注、前后缀、标题、思考过程或额外文字\n   - 直接输出一行或多行纯英文提示词即可，不要用代码块包裹\n\n### 输入示例结构（用户可能这样给你）\n原始提示词：\n1girl, long blonde hair, blue eyes, white dress, standing in forest, looking at viewer, masterpiece, best quality\n\nOC设定：\n黑长直，红色眼睛，冷白皮，高挑身材，穿着黑色高领毛衣和百褶裙，左耳有银色耳钉\n\n要替换的内容：\n发型发色、眼睛、衣服",
-      "user_prompt": [
-        "276:1201",
-        0
-      ],
-      "llm_service": "智谱/glm-4.5-flash",
-      "ollama_auto_unload": true,
-      "seed": 1717233,
-      "source_text": [
-        "276:416",
-        0
-      ]
-    },
-    "class_type": "PromptExpand",
-    "_meta": {
-      "title": "✨提示词优化（OC替换）"
-    }
-  },
-  "276:1196": {
-    "inputs": {
-      "value": [
-        "1194",
-        0
-      ]
-    },
-    "class_type": "PrimitiveStringMultiline",
-    "_meta": {
-      "title": "OC"
-    }
-  },
-  "276:1197": {
-    "inputs": {
-      "value": ""
-    },
-    "class_type": "PrimitiveStringMultiline",
-    "_meta": {
-      "title": "要替换的特征类型"
-    }
-  },
-  "276:1198": {
-    "inputs": {
-      "switch": false,
-      "on_false": [
-        "276:416",
-        0
-      ],
-      "on_true": [
-        "276:1195",
-        0
-      ]
-    },
-    "class_type": "ComfySwitchNode",
-    "_meta": {
-      "title": "是否替换OC"
-    }
-  },
-  "276:1199": {
-    "inputs": {
-      "string_a": "## 用户的OC角色设定：",
-      "string_b": [
-        "276:1196",
-        0
-      ],
-      "delimiter": ""
-    },
-    "class_type": "StringConcatenate",
-    "_meta": {
-      "title": "连接"
-    }
-  },
-  "276:1200": {
-    "inputs": {
-      "string_a": "## 需要使用OC替换原始提示词的特征类型：",
-      "string_b": [
-        "276:1197",
-        0
-      ],
-      "delimiter": ""
-    },
-    "class_type": "StringConcatenate",
-    "_meta": {
-      "title": "连接"
-    }
-  },
-  "276:1201": {
-    "inputs": {
-      "string_a": [
-        "276:1199",
-        0
-      ],
-      "string_b": [
-        "276:1200",
-        0
-      ],
-      "delimiter": ""
     },
     "class_type": "StringConcatenate",
     "_meta": {

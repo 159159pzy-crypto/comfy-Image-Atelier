@@ -39,7 +39,16 @@ function setup({ saved = null, request, fetch, leaseRequest } = {}) {
     setTimeout: (fn, delay) => { const timer = { fn, delay, cancelled: false }; if (delay === 60_000) leaseTimers.push(timer); else timers.push(fn); return timer; }, clearTimeout(timer) { if (timer) timer.cancelled = true; }, schedulePersist() {},
     Option: function(name, id) { this.text = name; this.value = id; }, FormData: class { append(name, value) { this.name = name; this.file = value; } },
     navigator: { clipboard: { writeText: async text => { ctx.copied = text; } } },
-    request: async (url, init) => { calls.push({ url, init }); if (request) return request(url, init); if (url.includes('/options')) return plain(options); if (url.startsWith('/api/prompt-images/')) return asset(url.split('/').at(-1)); return { id: 'job', status: 'completed', result: metadata() }; },
+    request: async (url, init) => {
+      calls.push({ url, init });
+      if (request) return request(url, init);
+      if (url === '/api/prompt-tagger/options') return plain(options.methods.tagger);
+      if (url === '/api/prompt-assistant/options?kind=reverse&include_tagger=0') {
+        const vision = plain(options); delete vision.methods.tagger; return vision;
+      }
+      if (url.startsWith('/api/prompt-images/')) return asset(url.split('/').at(-1));
+      return { id: 'job', status: 'completed', result: metadata() };
+    },
     fetch: async (url, init) => { uploads.push({ url, init }); return fetch ? fetch(url, init) : response(asset()); },
   });
   let businessRequest = ctx.request;
@@ -284,12 +293,12 @@ test('unconfigured AI retains the image and gives an actionable message without 
   assert.equal(calls.filter(item => item.url === '/api/prompt-jobs' && item.init?.method === 'POST').length, 1);
 });
 
-test('unavailable vision bridge blocks AI with its reason while metadata remains readable', async () => {
+test('unavailable vision service blocks AI with its reason while metadata remains readable', async () => {
   const { ctx, configure, state, options, elements, calls } = setup(); await tick();
   const draft = configure(asset('plain', { source: 'none' }));
-  state.options = { ...options, methods: { ...options.methods, vision: { available: false, reason: '视觉节点不兼容，请更新插件' } } };
+  state.options = { ...options, methods: { ...options.methods, vision: { available: false, reason: '请配置视觉模型' } } };
   ctx.promptReverseRender(); assert.equal(elements.reverseStart.disabled, true);
-  assert.equal(ctx.promptReverseIssue(draft), '视觉节点不兼容，请更新插件');
+  assert.equal(ctx.promptReverseIssue(draft), '请配置视觉模型');
   await ctx.promptReverseStart(); assert.equal(calls.filter(item => item.init).length, 0);
   draft.image = asset(); draft.imageId = draft.image.id;
   ctx.promptReverseRender(); assert.equal(elements.reverseStart.disabled, true);
@@ -298,6 +307,50 @@ test('unavailable vision bridge blocks AI with its reason while metadata remains
   ctx.promptReverseSetMethod('metadata');
   ctx.promptReverseRender(); assert.equal(elements.reverseStart.disabled, false);
   await ctx.promptReverseStart(); assert.equal(draft.result, 'a quiet forest');
+});
+
+test('vision and MOSS choices never wait on ComfyUI, even when stale tagger responses arrive last', async () => {
+  const stalled = deferred(), latest = deferred();
+  const { ctx, state, configure, calls, elements, options } = setup({
+    request: async url => url === '/api/prompt-tagger/options' ? stalled.promise : {
+      available: true, templates: [{ id: 'builtin:reverse:anima' }], methods: { vision: { available: true } },
+      services: [{ id: 'service', models: [{ name: 'first' }, { name: 'vision', is_default: true }] }],
+    },
+  });
+  await tick();
+  assert.ok(calls.some(item => item.url === '/api/prompt-assistant/options?kind=reverse&include_tagger=0'));
+  assert.equal(ctx.promptReverseDraft().model, 'vision');
+  assert.equal(ctx.promptVisionServiceIssue(ctx.promptReverseDraft('moss_image')), '');
+  const draft = configure(asset('plain', { source: 'none' }));
+  ctx.promptReverseRender();
+  assert.equal(elements.reverseStart.disabled, false);
+  assert.match(ctx.promptReverseIssue(draft, 'tagger'), /正在读取/);
+  ctx.request = async url => url === '/api/prompt-tagger/options' ? latest.promise : options;
+  await ctx.promptReverseLoadOptions();
+  latest.reject(new Error('本地标签不可用')); await tick();
+  stalled.resolve({ available: true }); await tick();
+  assert.equal(state.options.methods.tagger.reason, '本地标签不可用');
+  assert.equal(elements.reverseStart.disabled, false);
+  assert.equal(ctx.promptVisionServiceIssue(ctx.promptReverseDraft('moss_image')), '');
+  ctx.promptReverseEdit('model', 'removed');
+  await ctx.promptReverseLoadOptions();
+  assert.equal(elements.reverseModel.value, 'removed');
+  assert.equal(elements.reverseModel.options.at(-1).disabled, true);
+  assert.match(ctx.promptReverseIssue(draft), /视觉模型已不可用/);
+  assert.equal(elements.reverseStart.disabled, true);
+});
+
+test('tagger is independently ready when vision configuration fails', async () => {
+  const vision = deferred();
+  const { ctx, configure, elements } = setup({ request: async url => url === '/api/prompt-tagger/options'
+    ? { available: true, models: [{ name: 'pixai-tagger-v0.9-timm', state: 'ready' }] } : vision.promise });
+  await tick();
+  const draft = configure(asset('plain', { source: 'none' }));
+  ctx.promptReverseSetMethod('tagger');
+  assert.equal(elements.reverseStart.disabled, false);
+  vision.reject(new Error('无法读取视觉配置')); await tick();
+  assert.equal(elements.reverseStart.disabled, false);
+  assert.equal(ctx.promptReverseIssue(draft, 'vision'), '无法读取视觉配置');
 });
 
 test('metadata upload does not wait for pending model choices and never submits a model job', async () => {
@@ -625,15 +678,15 @@ test('method tabs support arrow, home, end and profile isolation', async () => {
 test('server workflow defaults apply once to new and legacy drafts but preserve edits', async () => {
   const defaults = { model: 'pixai-tagger-v0.9-timm', general_threshold: 0.35, character_threshold: 0.75, exclude_tags: 'watermark, username, artist name, lower text, blurry' };
   const choiceGate = deferred();
-  const ui = setup({ request: async () => choiceGate.promise });
+  const ui = setup({ request: async url => url === '/api/prompt-tagger/options' ? choiceGate.promise : {} });
   ui.ctx.promptReverseEditTagger('exclude_tags', 'my edited exclusions');
-  choiceGate.resolve({ ...ui.options, methods: { ...ui.options.methods, tagger: { ...ui.options.methods.tagger, defaults } } }); await tick();
+  choiceGate.resolve({ ...ui.options.methods.tagger, defaults }); await tick();
   assert.equal(ui.ctx.promptReverseDraft().tagger.exclude_tags, 'my edited exclusions');
   assert.equal(ui.ctx.promptReverseDraft('krea2').tagger.exclude_tags, defaults.exclude_tags);
-  const legacy = setup({ saved: { version: 1, mode: 'reverse', drafts: { anima: { source: 'ai', result: 'old vision' } } }, request: async () => ({ ...ui.options, methods: { ...ui.options.methods, tagger: { ...ui.options.methods.tagger, defaults } } }) });
+  const legacy = setup({ saved: { version: 1, mode: 'reverse', drafts: { anima: { source: 'ai', result: 'old vision' } } }, request: async url => url === '/api/prompt-tagger/options' ? { defaults } : ui.options });
   await tick(); assert.equal(legacy.ctx.promptReverseDraft().result, 'old vision'); assert.equal(legacy.ctx.promptReverseDraft().tagger.exclude_tags, defaults.exclude_tags);
   const saved = JSON.parse(ui.storage.get('anima-studio:prompt-reverse:v2'));
-  const restored = setup({ saved, request: async () => ({ ...ui.options, methods: { tagger: { defaults: { ...defaults, exclude_tags: 'changed upstream default' } } } }) });
+  const restored = setup({ saved, request: async url => url === '/api/prompt-tagger/options' ? { defaults: { ...defaults, exclude_tags: 'changed upstream default' } } : ui.options });
   await tick(); assert.equal(restored.ctx.promptReverseDraft().tagger.exclude_tags, 'my edited exclusions');
   assert.equal(restored.ctx.promptReverseDraft('krea2').tagger.exclude_tags, defaults.exclude_tags);
 });

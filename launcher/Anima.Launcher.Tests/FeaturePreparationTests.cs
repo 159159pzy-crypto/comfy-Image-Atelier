@@ -39,9 +39,11 @@ internal static class FeaturePreparationTests
         var both = FeaturePreparation.Create(config, runtime, root, models, profiles, ["seedvr2", "seedvr2-7b"]);
         Check(both.ModelIds.Length == 3 && both.ModelIds.Count(id => id == "seedvr2-vae") == 1,
             "preparing 3B and 7B together deduplicates their shared VAE");
-        var optional = FeaturePreparation.Create(config, runtime, root, models, profiles, ["prompt-assistant", "dlss"]);
-        Check(optional.ModelIds.Length == 0 && optional.Features.Contains("prompt-assistant") && optional.Features.Contains("dlss")
-            && optional.ResolvedRuntime!.Nodes.Any(node => node.Id == "prompt-assistant")
+        Reject(() => FeaturePreparation.Create(config, runtime, root, models, profiles, ["prompt-assistant"]),
+            "standalone AI services cannot be prepared as an installable plugin");
+        var optional = FeaturePreparation.Create(config, runtime, root, models, profiles, ["spectrum", "dlss"]);
+        Check(optional.ModelIds.Length == 0 && optional.Features.Contains("spectrum") && optional.Features.Contains("dlss")
+            && optional.ResolvedRuntime!.Nodes.Any(node => node.Id == "comfyui-spectrum-moss")
             && optional.ResolvedRuntime.Nodes.Any(node => node.Id == "DLSS5-Comfyui")
             && optional.ResolvedRuntime.Nodes.All(node => node.Id != "nvidia-rtx-vsr-pro"),
             "model-free feature choices prepare their own plugins without silently adding VSR");

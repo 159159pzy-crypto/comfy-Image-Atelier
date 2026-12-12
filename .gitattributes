@@ -1,5 +1,3 @@
-# Preserve the hash-checked upstream source fixtures, including original trailing spaces.
-launcher/tests/fixtures/prompt-assistant/pinned/** text eol=lf whitespace=-blank-at-eol
 # The dictionary builder verifies the upstream license bytes and emits a deterministic manifest.
 anima_webui/prompt_editor_assets/*.txt text eol=lf
 anima_webui/prompt_editor_assets/manifest.json text eol=lf

@@ -6,9 +6,12 @@ public static class SetupFeatures
     public const int PolicyVersion = 1;
     public const string Prefix = "capability:";
     public const string MossSesqui = "moss-sesqui";
+    // Old setup receipts can still list this plugin. It now belongs to the user.
+    internal static bool IsRetiredNode(string id) => id.Equals("prompt-assistant", StringComparison.OrdinalIgnoreCase)
+        || id.Equals("ComfyUI-Prompt-Assistant", StringComparison.OrdinalIgnoreCase);
     public static readonly string[] MossClasses = ["EmptyFlux2LatentImage", "SkipLayerGuidanceDiTSimple"];
     public static bool IsCapability(string id) => id.StartsWith(Prefix, StringComparison.Ordinal);
-    public static bool IsRuntimeOption(string feature) => feature is "sesqui" or "nvidia" or "dlss" or "prompt-assistant" or "spectrum";
+    public static bool IsRuntimeOption(string feature) => feature is "sesqui" or "nvidia" or "dlss" or "spectrum";
     public static string[] Resolve(bool fresh, IEnumerable<string>? selected, string profile = "anima")
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
@@ -21,6 +24,7 @@ public static class SetupFeatures
             if (IsCapability(id))
             {
                 var feature = id[Prefix.Length..];
+                if (IsRetiredNode(feature)) continue;
                 if (!IsRuntimeOption(feature))
                     throw new InvalidDataException("未知功能选项：" + id);
                 result.Add(feature);
@@ -46,7 +50,6 @@ public static class SetupFeatures
         "nvidia-rtx-vsr-pro" => "nvidia",
         "DLSS5-Comfyui" => "dlss",
         "ComfyUI-WD-Timm-Tagger" => "tagger",
-        "prompt-assistant" => "prompt-assistant",
         "krea-seed-variance-enhancer" => "krea2",
         "comfyui-spectrum-moss" => "spectrum",
         "comfyui-impact-pack" or "comfyui-impact-subpack" or "comfyui-easy-use" => "legacy-detailers",
@@ -62,7 +65,8 @@ public static class SetupFeatures
         return runtime with
         {
             MossSesqui = selected.Contains(MossSesqui),
-            Nodes = runtime.Nodes.Where(node => NodeFeature(node.Id) is not { } feature || selected.Contains(feature)).ToArray(),
+            Nodes = runtime.Nodes.Where(node => !IsRetiredNode(node.Id)
+                && (NodeFeature(node.Id) is not { } feature || selected.Contains(feature))).ToArray(),
             Comfy = runtime.Comfy with { RequiredClasses = classes.ToArray() }
         };
     }

@@ -45,7 +45,7 @@ function promptAssistantMarkup() {
     <div class="section-heading prompt-desk-heading"><h2>提示词工作台</h2><div id="promptDeskTabs" class="prompt-desk-switch" role="tablist" aria-label="提示词工作台"><span class="prompt-desk-thumb" aria-hidden="true"></span><button id="promptDeskRewrite" type="button" role="tab" aria-controls="promptRewritePanel" aria-selected="true">重写台</button><button id="promptDeskReverse" type="button" role="tab" aria-controls="promptReversePanel" aria-selected="false" tabindex="-1">反推台</button></div></div>
     <div id="promptRewritePanel" class="prompt-desk-panel" role="tabpanel" aria-labelledby="promptDeskRewrite">
     <div class="single-inline-actions"><button id="rewriteRefresh" class="button ghost compact" type="button">刷新选项</button></div>
-    <p class="field-hint">选择内置用途或自定义模板。写明要保留的人物、构图和文字，再编辑结果并应用到正文。</p>
+    <p class="field-hint">重写可与生图同时进行。开始后，输入文字将发送给所选 AI 服务，结果可编辑后再导入正文。</p>
     <div class="prompt-assistant-selectors">
       <label class="field"><span>服务</span><select id="rewriteService" aria-describedby="rewriteStatus"></select></label>
       <label class="field"><span>模型</span><select id="rewriteModel"></select></label>
@@ -80,14 +80,32 @@ function promptAssistantSelect(id, entries, selected, placeholder) {
 function promptAssistantTemplates(options, profile = currentProfile()) {
   return (options.templates || []).filter(item => !item.profile || item.profile === profile);
 }
+function promptAssistantDefaultModel(options, serviceId) {
+  const models = options?.services?.find(service => service.id === serviceId)?.models || [];
+  return models.find(model => model.is_default)?.name || (models.length === 1 ? models[0].name : "");
+}
+function promptAssistantFillDefaults(draft, options) {
+  // Never replace a saved selection, even when its provider or model disappeared.
+  if (draft.model || draft.busy) return;
+  if (!draft.service && options.services?.length === 1) draft.service = options.services[0].id;
+  draft.model = promptAssistantDefaultModel(options, draft.service);
+}
+function promptAssistantCancelNotice(job, pending) {
+  if (job.settings?.executor === "direct" && job.status === "cancelled" && job.error) return job.error;
+  if (job.cancel_state !== "unconfirmed" && !job.cancel_warning) return "";
+  if (job.settings?.executor === "direct") {
+    return (pending ? "正在取消请求。" : "本地已停止接收结果。") + (job.cancel_warning || "AI 服务可能仍在处理本次请求。");
+  }
+  return (pending ? "取消请求未确认。" : "本地已停止，ComfyUI 尚未确认。") + (job.cancel_warning || "远端任务可能继续执行，请在 ComfyUI 中检查。");
+}
 function promptAssistantIssue(draft) {
   const options = promptAssistantState.options;
   if (!options) return "正在读取服务与系统提示词…";
-  if (!options.available) return options.reason || "请先在启动器中配置提示词服务，再刷新选项。";
+  if (!options.available) return options.reason || "请在启动器的「设置 → 提示词助手」中配置文本服务，再刷新选项。";
   const service = (options.services || []).find(item => item.id === draft.service);
   if (!service) return draft.service ? "所选服务已不可用，请重新选择。" : "请选择服务、模型与系统提示词。";
-  if (!(service.models || []).some(item => item.name === draft.model)) return "请选择可用模型。";
-  if (!promptAssistantTemplates(options).some(item => item.id === draft.template)) return "请选择用途或系统提示词。";
+  if (!(service.models || []).some(item => item.name === draft.model)) return draft.model ? "所选模型已不可用，请重新选择。" : "请选择可用模型。";
+  if (!promptAssistantTemplates(options).some(item => item.id === draft.template)) return draft.template ? "所选模板已不可用，请重新选择。" : "请选择用途或系统提示词。";
   if (!draft.source.trim()) return "请输入待重写文本，或读取当前正文。";
   return "";
 }
@@ -121,6 +139,10 @@ async function promptAssistantLoadOptions() {
     const options = await request("/api/prompt-assistant/options");
     if (token !== promptAssistantState.optionsRequest) return;
     promptAssistantState.options = options;
+    for (const profile of ["anima", "krea2", "moss_image"]) {
+      const draft = promptAssistantDraft(profile);
+      if (!draft.result) promptAssistantFillDefaults(draft, options);
+    }
   } catch (error) {
     if (token !== promptAssistantState.optionsRequest) return;
     promptAssistantState.options = { available: false, reason: error.message, services: [], templates: [] };
@@ -134,7 +156,7 @@ function promptAssistantEdit(key, value) {
   draft.revision++;
   if (key !== "result") {
     draft.status = "";
-    if (key === "service") draft.model = "";
+    if (key === "service") draft.model = promptAssistantDefaultModel(promptAssistantState.options, value);
   } else {
     draft.resultFor = promptAssistantFingerprint(draft); draft.legacy = false;
     draft.status = "预览已编辑，检查后可手动导入正文。";
@@ -183,7 +205,7 @@ async function promptAssistantPoll(profile, id, revision, fingerprint, epoch = p
     draft.status = job.error || ({ queued: "重写任务排队中…", running: "正在重写…", stopping: "正在取消重写…", cancelled: "本地重写任务已取消，正文保持原样。", interrupted: "重写已中断，可重新尝试。", error: "重写失败，可重新尝试。" }[job.status] || "");
     if (job.status === "cancelled") draft.status = "本地重写任务已取消，正文保持原样。";
     if (pending && draft.cancelRequested) draft.status = "已请求取消，等待任务停止…";
-    if (job.cancel_state === "unconfirmed" || job.cancel_warning) draft.status = `${pending ? "取消请求未确认" : "本地已停止，ComfyUI 尚未确认"}。${job.cancel_warning || "远端任务可能继续执行，请在 ComfyUI 中检查。"}`;
+    draft.status = promptAssistantCancelNotice(job, pending) || draft.status;
     if (pending) promptAssistantState.timers[profile] = setTimeout(() => promptAssistantPoll(profile, id, revision, fingerprint, epoch), 1200);
     else {
       draft.jobId = "";
@@ -336,7 +358,7 @@ function initializePromptAssistant() {
       draft.bodyPoolItem = promptPoolReadMetadata(value.bodyPoolItem, value.bodyPoolItem?.prompt);
       draft.migrated = Array.isArray(value.migrated) ? value.migrated.filter(item => typeof item === "string") : [];
       if (draft.jobId) draft.status = "正在恢复上次重写任务…";
-      else if (value.busy) draft.status = "页面在创建任务时刷新，未收到任务编号。请先检查当前队列；正文保持原样。";
+      else if (value.busy) draft.status = "刷新时未收到任务编号，无法恢复进度。AI 服务可能仍在处理，本页未重复提交。";
     }
   } catch { /* Keep the original local data until the next explicit edit. */ }
   promptAssistantState.ready = true;

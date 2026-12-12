@@ -65,7 +65,11 @@ internal partial class LauncherSession
             SetupNotice = "检测到系统 PAC。安装前请在「安装位置 → 高级下载设置」选择直连或填写 HTTP 代理地址。";
         // A saved receipt cannot establish that this process's runtime is healthy.
         Setup.MarkRuntimeCheckStale();
-        if (Setup.AssistantStatus == AssistantSetupStatus.Configured) Setup.AssistantStatus = AssistantSetupStatus.Saved;
+        if (Setup.AssistantStatus is AssistantSetupStatus.Configured or AssistantSetupStatus.Saved)
+        {
+            Setup.AssistantStatus = AssistantSetupStatus.Saved;
+            Setup.AssistantDetail = "";
+        }
         Setup.ConfigurationIssues ??= [];
         if (Config.InstallPending && (saved is null || !SamePath(Config.ComfyRoot, SetupTarget(saved))))
         {
@@ -547,9 +551,9 @@ internal partial class LauncherSession
         FreshInstallRequested = false;
         SetupServicesReached = SetupRequiredModelsReady = Setup.InstallFinished = true;
         Setup.RecordRuntimeCheck(report);
+        await CheckSavedAssistantAsync(ct);
         if (report.ConfigurationIssues.Length == 0 && Setup.RuntimeVerified)
             SetupModelsReadiness = SetupModelReadiness.Ready;
-        Setup.AssistantAvailable = report.PromptAssistantAvailable;
         SetupOptionalFailures.Clear();
         SetupOptionalFailures.AddRange(report.OptionalIssues.Select(issue => issue.Message));
         UpdateSetupProgress(new("verify", "已检查可用功能", SetupStageStatus.Complete));

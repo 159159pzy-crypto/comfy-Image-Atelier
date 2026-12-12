@@ -309,11 +309,6 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 if (!config.ReadOnlyConnection) throw new InvalidOperationException(detail);
                 log(detail);
             }
-            if (nodes.TryGetProperty("PromptExpand", out var expand) &&
-                (!expand.TryGetProperty("input", out var inputs) ||
-                 !inputs.TryGetProperty("optional", out var optional) ||
-                 !optional.TryGetProperty("template_only", out _)))
-                log("当前 ComfyUI 尚未加载纯模板兼容更新；重写功能需停止 ComfyUI 后从启动器重新启动，其他功能可继续使用。");
             var bindings = ResourceBindings(nodes);
             var resourceFile = ExternalWorkbench.ResourceBindingsFile(stateDir, config);
             JsonFile.Write(resourceFile, bindings);

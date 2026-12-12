@@ -14,7 +14,6 @@ public sealed partial class SetupPage : LauncherPage
     private int accessRevision;
     private bool checkingAccess;
     private bool pauseRequested;
-    private bool preparingAssistant;
     private CancellationTokenSource? smokePolling;
     private long startedAt;
     private string localError = "";
@@ -344,30 +343,23 @@ public sealed partial class SetupPage : LauncherPage
                     : State.SetupCanResume ? "继续使用本次任务的安装选项。" : "重新检查后继续，已完成内容会复用。";
                 break;
             case SetupStep.Assistant:
-                var readOnly = State.Config.ReadOnlyConnection;
-                AssistantStepInstructions.Text = readOnly
-                    ? "当前为只读连接。可以检查已有助手，或稍后配置。"
-                        + (State.Setup.AssistantAvailable == true ? "已检测到提示词重写节点。" : State.Setup.AssistantDetail)
-                    : "配置供应商和默认文本模型，用于提示词重写。可以稍后配置，不影响基础生图。";
-                RepairAssistantButton.Content = readOnly ? "查看允许补齐的改动" : "检查与修复提示词助手插件";
-                RepairAssistantButton.IsEnabled = !State.Busy && !AssistantWorking;
-                PrimaryButton.Content = State.Busy ? "正在检查…" : readOnly ? "检查助手状态" : assistant?.IsConnected == true ? "保存并继续" : "启动并配置";
+                AssistantStepInstructions.Text = "配置供应商和默认文本模型，用于提示词重写。可以稍后配置，不影响基础生图。";
+                if (previous != step) _ = Assistant.ActivateAsync();
+                PrimaryButton.Content = assistant?.IsConnected == true ? "保存并继续" : "加载配置";
                 PrimaryButton.IsEnabled = !State.Busy && !AssistantWorking;
                 SecondaryButton.Content = "稍后配置";
-                AssistantHost.IsVisible = Visible(!readOnly && State.SetupAssistantReady);
                 FooterHint.Text = "配置可跳过。仅主动获取模型列表时访问供应商。";
                 break;
             case SetupStep.Complete:
                 UpdateCompletion();
                 break;
         }
-        if (AssistantWorking || preparingAssistant)
+        if (AssistantWorking)
         {
             PrimaryButton.IsEnabled = false;
             SecondaryButton.IsEnabled = false;
             BackButton.IsEnabled = false;
             PrepareAssistantButton.IsEnabled = false;
-            RepairAssistantButton.IsEnabled = false;
             SmokeButton.IsEnabled = false;
             RepairSetupButton.IsEnabled = false;
             StopSetupServicesButton.IsEnabled = false;
@@ -681,7 +673,6 @@ public sealed partial class SetupPage : LauncherPage
         RepairSetupButton.IsEnabled = !State.Busy;
         SetupLogDirectoryButton.IsVisible = Visible(State.SetupError.Length > 0 || State.Setup.ConfigurationIssues.Length > 0);
         SmokeButton.IsEnabled = !State.Busy && State.Setup.InstallFinished;
-        PrepareAssistantButton.Content = State.Config.ReadOnlyConnection ? "查看提示词助手与补齐选项" : "准备或配置提示词助手";
         PrepareAssistantButton.IsEnabled = !State.Busy;
         CompletionSummary.Text = (State.Setup.Fresh ? "独立创作环境已安装。" : "现有 ComfyUI 已连接。")
             + "\n" + State.Config.ComfyRoot;
@@ -1043,13 +1034,8 @@ public sealed partial class SetupPage : LauncherPage
                     }
                     break;
                 case SetupStep.Assistant:
-                    if (State.Config.ReadOnlyConnection) await State.InspectReadOnlyAssistantAsync();
-                    else if (assistant?.IsConnected == true) await Assistant.SaveAsync();
-                    else
-                    {
-                        await State.StartSetupAssistantAsync();
-                        if (State.SetupAssistantReady) await Assistant.ActivateAsync();
-                    }
+                    if (assistant?.IsConnected == true) await Assistant.SaveAsync();
+                    else await Assistant.ActivateAsync();
                     break;
             }
         }
@@ -1131,49 +1117,9 @@ public sealed partial class SetupPage : LauncherPage
     private void OpenLogDirectory_Click(object? sender, RoutedEventArgs e) => State.OpenLogDirectories();
     private void RepairSetup_Click(object? sender, RoutedEventArgs e) => RunUi(() => State.MoveSetupTo(SetupStep.Location));
 
-    private async void PrepareAssistant_Click(object? sender, RoutedEventArgs e)
+    private void PrepareAssistant_Click(object? sender, RoutedEventArgs e)
     {
-        if (State.Busy || preparingAssistant) return;
-        preparingAssistant = true;
-        Refresh();
-        try
-        {
-            if (State.Config.ReadOnlyConnection)
-            {
-                if (State.Setup.Step == SetupStep.Complete)
-                {
-                    State.MoveSetupTo(SetupStep.Assistant);
-                    return;
-                }
-                if (await Dialogs.Confirm(XamlRoot, "查看允许补齐的改动", "将在导入草稿中选择提示词助手。检查页会列出节点、依赖和目录，确认安装后才会写入原环境。", "查看改动"))
-                    State.ReviewAssistantRepair();
-                return;
-            }
-            if (ReferenceEquals(sender, RepairAssistantButton) || State.Setup.AssistantAvailable != true || State.Setup.AssistantDetail.Contains("兼容"))
-            {
-                if (State.SetupCanStopStarted)
-                {
-                    if (!await Dialogs.Confirm(XamlRoot, "暂停本次启动的服务", "准备插件前需要暂时停止服务。确认后先检查队列，空闲时停止本次向导启动的服务。", "确认并检查", kind: DialogKind.Destructive)) return;
-                    await State.StopIdleSetupServicesAsync();
-                }
-                State.ClearSetupFeedback();
-                var plan = await State.PreviewFeaturePreparationAsync(["prompt-assistant"]);
-                if (plan is null || !active || !State.SetupActive) return;
-                if (State.FeaturePreparationPreflightIssue.Length > 0)
-                {
-                    await Dialogs.Error(XamlRoot, State.FeaturePreparationPreflightIssue, "准备提示词助手");
-                    return;
-                }
-                if (!await Dialogs.Confirm(XamlRoot, "准备提示词助手", FeaturePreparation.Describe(plan), "确认准备")) return;
-                await State.StartFeaturePreparationAsync(plan);
-                if (State.SetupError.Length > 0) return;
-            }
-            State.MoveSetupTo(SetupStep.Assistant);
-            await State.StartSetupAssistantAsync();
-            if (State.SetupAssistantReady) await Assistant.ActivateAsync();
-        }
-        catch (Exception ex) { ShowLocalError(ex); }
-        finally { preparingAssistant = false; if (active) Refresh(); }
+        if (!State.Busy && !AssistantWorking) RunUi(() => State.MoveSetupTo(SetupStep.Assistant));
     }
 
     private async void Smoke_Click(object? sender, RoutedEventArgs e)

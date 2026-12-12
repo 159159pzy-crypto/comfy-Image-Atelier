@@ -751,7 +751,7 @@ internal partial class LauncherSession : IDisposable
         catch { return false; }
     }
 
-    /// <summary>True while the running workbench has an active batch or a non-empty queue.</summary>
+    /// <summary>True while the workbench has running or queued generation or AI tasks.</summary>
     public async Task<bool> IsWorkbenchBusyAsync(CancellationToken ct)
     {
         var current = await ServiceManager.Json(Config.WebUrl + "/api/batches/current", ct);
@@ -791,7 +791,7 @@ internal partial class LauncherSession : IDisposable
             Config.AppRoot = runningDir;
             Save();
             UpgradePending = true;
-            SetStatus("工作台正在生成，继续使用当前版本；空闲后可应用新版。");
+            SetStatus("工作台仍有生图或提示词任务，继续使用当前版本。空闲后可应用新版。");
             return false;
         }
         await TransitionVersionAsync(desired, Config.PinnedAppRoot, ct);
@@ -818,7 +818,7 @@ internal partial class LauncherSession : IDisposable
                 if (!ServiceManager.IsOurWebUi(health, liveConfig)) throw new PortConflictException(Config.WebPort);
                 previous.AppRoot = liveConfig.AppRoot;
             }
-            if (await IsWorkbenchBusyAsync(ct)) throw new IOException("工作台正在生成，请等待任务完成后切换版本。");
+            if (await IsWorkbenchBusyAsync(ct)) throw new IOException("工作台仍有生图或提示词任务，请等待任务完成后切换版本。");
             var stopped = await Services.TryStopWebUiWhenIdleAsync(previous, Path.Combine(hostRuntime.StateDir, "versions"), ct);
             if (stopped != IdleShutdownResult.Stopped) throw new IdleShutdownException(stopped);
         }

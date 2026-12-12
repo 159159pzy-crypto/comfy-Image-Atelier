@@ -10,10 +10,6 @@ internal partial class LauncherSession
     public bool SetupRequiredModelsReady { get; private set; }
     public bool SetupCanSkipOptional => !Busy && Setup.InstallFinished && Setup.ModelsPending
         && SetupRequiredModelsReady && Setup.RuntimeVerified && SetupOptionalFailures.Count > 0;
-    public bool SetupAssistantReady { get; private set; }
-
-    public void ClearSetupFeedback() { SetupError = ""; SetupNotice = ""; NotifySetup(); }
-
     public Task SelectSetupModelsAsync(SetupModelChoice choice, bool selected)
     {
         if (Busy || Setup.Step != SetupStep.Review) return Task.CompletedTask;
@@ -86,7 +82,6 @@ internal partial class LauncherSession
         Setup.OptionalReviewAtCompletion = false;
         Setup.Draft = Config.Clone();
         Setup.Step = SetupRouting.AfterModels(Setup);
-        SetupAssistantReady = false;
         setupRetryAvailable = false;
         SetupError = "";
         SetupNotice = "";
@@ -111,76 +106,16 @@ internal partial class LauncherSession
         NotifySetup();
     }
 
-    public async Task StartSetupAssistantAsync()
-    {
-        if (Busy || Config.ReadOnlyConnection || Setup.Step != SetupStep.Assistant) return;
-        SetupError = "";
-        SetupAssistantReady = false;
-        await Run(async ct =>
-        {
-            await StartComfyAsync(ct);
-            var nodes = await ServiceManager.Json(Config.ComfyUrl + "/object_info", ct)
-                ?? throw new IOException("无法读取提示词助手安装状态，请确认 ComfyUI 已启动。");
-            Setup.AssistantAvailable = nodes.TryGetProperty("PromptExpand", out _);
-            if (Setup.AssistantAvailable == false)
-            {
-                AdvanceAfterSetupModels();
-                SetupNotice = "提示词助手尚未安装或未成功加载，已跳过配置。可在模型资源页准备提示词助手功能。";
-                NotifySetup();
-                return;
-            }
-            SetupAssistantReady = true;
-            PersistSetup();
-        }, applyDrafts: false, setupOperation: true);
-    }
-
-    public async Task InspectReadOnlyAssistantAsync()
-    {
-        if (Busy || !Config.ReadOnlyConnection || Setup.Step != SetupStep.Assistant) return;
-        await Run(async ct =>
-        {
-            var health = await ServiceManager.Json(Config.WebUrl + "/api/launcher-health", ct);
-            if (!ServiceManager.IsOurWebUi(health, Config)) throw new IOException("此环境的工作台尚未就绪。");
-            var options = await ServiceManager.Json(Config.WebUrl + "/api/prompt-assistant/options?kind=rewrite", ct);
-            if (options is not { } result || !result.TryGetProperty("available", out var available))
-                throw new IOException("工作台未返回提示词助手状态。");
-            SetupNotice = available.ValueKind == System.Text.Json.JsonValueKind.True ? "已有提示词助手可在工作台重写提示词。"
-                : result.TryGetProperty("reason", out var reason) ? reason.GetString() ?? "当前助手尚不可用。" : "当前助手尚不可用。";
-            NotifySetup();
-        }, applyDrafts: false, setupOperation: true);
-    }
-
-    public void ReviewAssistantRepair()
-    {
-        if (Busy || !Config.ReadOnlyConnection || Setup.Step is not (SetupStep.Assistant or SetupStep.Complete)) return;
-        var draft = Config.Clone();
-        draft.ExternalEnvironmentMode = "repair";
-        Setup.Fresh = false;
-        Setup.InstallStarted = false;
-        Setup.InstallFinished = false;
-        Setup.ModelsPending = false;
-        Setup.AssistantStatus = AssistantSetupStatus.Pending;
-        Setup.OptionalModelIds = [SetupFeatures.Prefix + "prompt-assistant"];
-        Setup.SkippedOptionalModelIds = [];
-        SaveSetupDraft(draft);
-        MoveSetupTo(SetupStep.Location);
-        SetupNotice = "已在草稿中选择允许补齐和提示词助手。请核对解释器，在下一步查看改动并确认。原实例需由其启动程序停止。";
-        NotifySetup();
-    }
-
     public async Task FinishSetupAssistantAsync(bool configured)
     {
-        if (Busy || Setup.Step != SetupStep.Assistant || configured && Config.ReadOnlyConnection) return;
-        await Run(async ct =>
-        {
-            Setup.AssistantStatus = configured ? AssistantSetupStatus.Saved : AssistantSetupStatus.Skipped;
-            Setup.AssistantDetail = "";
-            if (configured) await CheckSavedAssistantAsync(ct);
-            Setup.Step = SetupStep.Complete;
-            SetupError = "";
-            PersistSetup();
-            NotifySetup();
-        }, applyDrafts: false, setupOperation: true);
+        if (Busy || Setup.Step != SetupStep.Assistant) return;
+        // The local editor reports success after saving the model selection.
+        Setup.AssistantStatus = configured ? AssistantSetupStatus.Configured : AssistantSetupStatus.Skipped;
+        Setup.AssistantDetail = "";
+        Setup.Step = SetupStep.Complete;
+        SetupError = "";
+        PersistSetup();
+        NotifySetup();
         await RefreshSetupCompletionAsync();
     }
 
@@ -190,20 +125,21 @@ internal partial class LauncherSession
         Setup.AssistantStatus = AssistantSetupStatus.Saved;
         try
         {
-            var health = await ServiceManager.Json(Config.WebUrl + "/api/launcher-health", ct);
-            if (!ServiceManager.IsOurWebUi(health, Config)) return;
-            var options = await ServiceManager.Json(Config.WebUrl + "/api/prompt-assistant/options?kind=rewrite", ct);
-            if (options is { } result && result.TryGetProperty("available", out var available)
-                && available.ValueKind == System.Text.Json.JsonValueKind.True)
+            using var client = new PromptAssistantClient(Config);
+            if ((await client.Services(ct)).Any(service => service.Models.Count > 0))
             {
                 Setup.AssistantStatus = AssistantSetupStatus.Configured;
                 Setup.AssistantDetail = "";
             }
-            else if (options is { } unavailable && unavailable.TryGetProperty("reason", out var reason))
-                Setup.AssistantDetail = reason.GetString() ?? "";
+            else
+            {
+                Setup.AssistantStatus = AssistantSetupStatus.Pending;
+                Setup.AssistantDetail = "";
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex) when (ex is IOException or HttpRequestException or TimeoutException or System.Text.Json.JsonException)
-        { Setup.AssistantDetail = "工作台就绪后将重新检查。"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+            or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
+        { Setup.AssistantDetail = "无法读取提示词服务配置，请在启动器设置中检查。"; }
     }
 }

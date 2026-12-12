@@ -109,12 +109,20 @@ internal static class NodeReleaseTests
         var nextMissing = await InstallationPlanner.ResolveStableAsync(importPlan, nodeRuntime, importState, default, new ComfyReleases(offline), new NodeReleases(newerNodesHttp));
         Check(nextMissing.NodeVersions.Single().Commit == newerSha && nextMissing.ResolvedRuntime!.Nodes.Single(node => node.Id == existing.Id).Commit == installed.Commit,
             "a later missing-node operation can resolve a newer commit after completion while still retaining existing source");
-        var pinned = runtime with { Nodes = runtime.Nodes.Where(node => node.Id is ForbiddenVisionCompatibility.NodeId or PromptAssistantCompatibility.NodeId).ToArray() };
+        var retired = missing with { Id = "prompt-assistant" };
+        var oldRuntime = nodeRuntime with { Nodes = [existing, retired] };
+        var oldPlan = importPlan with { ResolvedRuntime = oldRuntime, NodeVersionsResolved = true,
+            NodeVersions = [new(retired.Id, retired.Url, "main", retired.Commit)] };
+        var legacyResume = await InstallationPlanner.ResolveStableAsync(oldPlan, oldRuntime, importState, default);
+        Check(legacyResume.ResolvedRuntime!.Nodes.Single().Id == existing.Id && legacyResume.NodeVersions.Length == 0
+            && Installer.PlanNodes(root, oldRuntime).Single().Repository.Id == existing.Id,
+            "resuming a frozen install cannot bring the retired AI plugin back");
+        var pinned = runtime with { Nodes = runtime.Nodes.Where(node => node.Id == ForbiddenVisionCompatibility.NodeId).ToArray() };
         var pinnedState = Path.Combine(directory, "pinned-state");
         var importPinned = importPlan with { ResolvedRuntime = pinned };
         var previousRequests = nodeRequests.Count;
         var frozenPins = await InstallationPlanner.ResolveStableAsync(importPinned, pinned, pinnedState, default, nodeReleases: new NodeReleases(nodesHttp));
-        Check(nodeRequests.Count == previousRequests && frozenPins.NodeVersions.Length == 2
+        Check(nodeRequests.Count == previousRequests && frozenPins.NodeVersions.Length == 1
             && frozenPins.NodeVersions.All(version => pinned.Nodes.Any(node => node.Id == version.Id && node.Commit == version.Commit)),
             "patch-dependent nodes install from the verified manifest even when remote branches move");
         var snapshotFile = Directory.EnumerateFiles(Path.Combine(pinnedState, "install-plans"), "*.nodes.json").Single();

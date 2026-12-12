@@ -93,7 +93,7 @@ function promptReverseMarkup() {
       <label class="field"><span>反推系统提示词</span><select id="reverseTemplate"></select></label>
     </div>
     <div class="reverse-seed-fields"><label class="field"><span>反推种子</span><select id="reverseSeedMode"><option value="random">每次随机</option><option value="fixed">固定种子</option></select></label><label id="reverseSeedField" class="field" hidden><span>固定种子</span><input id="reverseSeed" type="text" inputmode="numeric" pattern="[0-9]+" maxlength="20" value="0"></label></div>
-    <p class="field-hint">视觉模型根据图片生成描述。反推种子只用于本次识别，不修改生图种子。</p></div>
+    <p class="field-hint">开始识别后，图片将发送给所选视觉服务。反推种子仅对支持它的模型生效，不改变生图种子。</p></div>
     <div id="reverseTaggerOptions" class="reverse-method-options" hidden>
       <label class="field"><span>本地标签模型</span><select id="reverseTaggerModel"></select></label><p id="reverseTaggerState" class="field-hint" role="status"></p>
       <details class="reverse-details reverse-tagger-settings"><summary>高级识别设置</summary><div class="reverse-threshold-fields"><label class="field"><span>普通标签阈值</span><input id="reverseGeneralThreshold" type="number" min="0" max="1" step="0.01" value="0.35"></label><label class="field"><span>角色标签阈值</span><input id="reverseCharacterThreshold" type="number" min="0" max="1" step="0.01" value="0.75"></label></div><label class="field"><span>排除标签</span><textarea id="reverseExcludeTags" rows="2" maxlength="20000" placeholder="用逗号分隔不需要的标签"></textarea></label></details>
@@ -133,13 +133,20 @@ function promptReverseIssue(draft, method = draft.method) {
     if (![draft.tagger.general_threshold, draft.tagger.character_threshold].every(value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1)) return "识别阈值需在 0 到 1 之间。";
     return "";
   }
-  const vision = options.methods?.vision || options;
-  if (vision.available === false) return vision.reason || "AI 反推服务当前不可用，请检查启动器配置后刷新选项。";
-  const service = (options.services || []).find(item => item.id === draft.service);
-  if (!service) return options.reason || "请选择支持图片输入的 AI 服务。";
-  if (!(service.models || []).some(item => item.name === draft.model)) return "请选择支持图片输入的模型。";
-  if (!promptAssistantTemplates(options).some(item => item.id === draft.template)) return "请选择反推系统提示词。";
+  const issue = promptVisionServiceIssue(draft);
+  if (issue) return issue;
+  if (!promptAssistantTemplates(options).some(item => item.id === draft.template)) return draft.template ? "所选反推模板已不可用，请重新选择。" : "请选择反推系统提示词。";
   if (draft.seed !== "random" && (!/^\d{1,20}$/.test(draft.seed) || BigInt(draft.seed) > 18446744073709551615n)) return "固定种子需为 0 到 18446744073709551615 之间的整数。";
+  return "";
+}
+function promptVisionServiceIssue(draft) {
+  const options = promptReverseState.options;
+  if (!options) return "正在读取视觉服务…";
+  const vision = options.methods?.vision || options;
+  if (vision.available === false) return vision.reason || "请在启动器的「设置 → 提示词助手」中配置视觉服务，再刷新选项。";
+  const service = options.services?.find(item => item.id === draft.service);
+  if (!service) return options.reason || (draft.service ? "所选视觉服务已不可用，请重新选择。" : "请选择支持图片输入的 AI 服务。");
+  if (!service.models?.some(item => item.name === draft.model)) return draft.model ? "所选视觉模型已不可用，请重新选择。" : "请选择支持图片输入的模型。";
   return "";
 }
 function promptReverseEncoderCandidate(draft) {
@@ -289,29 +296,48 @@ function promptReverseSetMode(mode, focus = false) {
   }
   if (focus) document.getElementById(mode === "reverse" ? "promptDeskReverse" : "promptDeskRewrite").focus({ preventScroll: true });
 }
-async function promptReverseLoadOptions() {
-  const token = ++promptReverseState.optionsRequest;
+async function promptReverseLoadTagger(token) {
+  let tagger;
   try {
-    const options = await request("/api/prompt-assistant/options?kind=reverse");
-    if (token !== promptReverseState.optionsRequest) return;
-    promptReverseState.options = options;
-    for (const profile of ["anima", "krea2", "moss_image"]) {
-      const draft = promptReverseDraft(profile);
-      const defaults = options.methods?.tagger?.defaults;
-      if (!draft.taggerConfigured && defaults) {
-        for (const key of Object.keys(draft.tagger)) if (typeof defaults[key] === typeof draft.tagger[key]) draft.tagger[key] = defaults[key];
-        draft.taggerConfigured = true;
-      }
-      if (!draft.template) draft.template = options.defaults?.[profile] || `builtin:reverse:${profile}`;
-      if (!draft.service && options.services?.length === 1) draft.service = options.services[0].id;
-      const service = options.services?.find(item => item.id === draft.service);
-      if (!draft.model && service?.models?.length === 1) draft.model = service.models[0].name;
-    }
+    tagger = await request("/api/prompt-tagger/options");
   } catch (error) {
-    if (token !== promptReverseState.optionsRequest) return;
-    promptReverseState.options = { services: [], templates: [], reason: error.message };
+    tagger = { available: false, reason: error.message };
+  }
+  if (token !== promptReverseState.optionsRequest) return;
+  promptReverseState.options.methods.tagger = tagger;
+  for (const profile of ["anima", "krea2", "moss_image"]) {
+    const draft = promptReverseDraft(profile);
+    if (!draft.taggerConfigured && tagger.defaults) {
+      for (const key of Object.keys(draft.tagger)) if (typeof tagger.defaults[key] === typeof draft.tagger[key]) draft.tagger[key] = tagger.defaults[key];
+      draft.taggerConfigured = true;
+    }
   }
   promptReversePersist(); promptReverseRender();
+}
+async function promptReverseLoadOptions() {
+  const token = ++promptReverseState.optionsRequest;
+  // Local tagger discovery can wait for ComfyUI. Neither vision desk depends on it.
+  promptReverseState.options = {
+    available: false, reason: "正在读取视觉服务…", services: [], templates: [],
+    methods: { tagger: { available: false, reason: "正在读取本地模型状态…" } },
+  };
+  void promptReverseLoadTagger(token);
+  let options;
+  try {
+    options = await request("/api/prompt-assistant/options?kind=reverse&include_tagger=0");
+  } catch (error) {
+    options = { available: false, services: [], templates: [], reason: error.message };
+  }
+  if (token !== promptReverseState.optionsRequest) return;
+  const tagger = promptReverseState.options.methods.tagger;
+  promptReverseState.options = { ...options, methods: { ...options.methods, tagger } };
+  for (const profile of ["anima", "krea2", "moss_image"]) {
+    const draft = promptReverseDraft(profile);
+    if (!draft.template) draft.template = options.defaults?.[profile] || `builtin:reverse:${profile}`;
+    if (!(draft.method === "vision" ? draft : draft.results.vision)?.result) promptAssistantFillDefaults(draft, options);
+  }
+  promptReversePersist(); promptReverseRender();
+  if (typeof mossRenderControls === "function") mossRenderControls();
 }
 function promptReverseEdit(key, value) {
   const draft = promptReverseDraft(); draft[key] = value; draft.viewRevision++; draft.status = "";
@@ -319,12 +345,13 @@ function promptReverseEdit(key, value) {
     draft.poolItem = null;
     draft.candidates = draft.candidates.map(({ pool_item, ...candidate }) => candidate);
   }
-  if (key === "service") draft.model = "";
+  if (key === "service") draft.model = promptAssistantDefaultModel(promptReverseState.options, value);
   if (key === "result" || key === "negative") {
     draft.resultFor = promptReverseFingerprint(draft, draft.source || draft.method);
     draft.status = "预览已编辑，检查后可手动导入。";
   }
   promptReversePersist(); promptReverseRender();
+  if ((key === "service" || key === "model") && typeof mossRenderControls === "function") mossRenderControls();
 }
 function promptReverseEditTagger(key, value) {
   const draft = promptReverseDraft();
@@ -486,8 +513,8 @@ function promptReverseReceive(profile, job, revision, fingerprint, epoch) {
   draft.busy = pending;
   draft.jobStatus = job.error || ({ queued: `${PROMPT_REVERSE_LABELS[draft.jobMethod]}任务排队中…`, running: `${PROMPT_REVERSE_LABELS[draft.jobMethod]}正在识别图片…`, stopping: "正在取消识别…", cancelled: "本地识别任务已取消。", interrupted: "识别已中断，可重新尝试。", error: "识别失败，可重新尝试。" }[job.status] || "");
   if (job.status === "cancelled") draft.jobStatus = "本地识别任务已取消。";
-  const cancelUnconfirmed = job.cancel_state === "unconfirmed" || Boolean(job.cancel_warning);
-  if (cancelUnconfirmed) draft.jobStatus = `${pending ? "取消请求未确认" : "本地已停止，ComfyUI 尚未确认"}。${job.cancel_warning || "远端任务可能继续执行，请在 ComfyUI 中检查。"}`;
+  const cancelUnconfirmed = promptAssistantCancelNotice(job, pending);
+  if (cancelUnconfirmed) draft.jobStatus = cancelUnconfirmed;
   if (pending) {
     if (draft.cancelRequested && !cancelUnconfirmed) draft.jobStatus = "已请求取消，等待任务停止…";
     promptReverseRuntime(profile).timer = setTimeout(() => promptReversePoll(profile, draft.jobId, revision, fingerprint, epoch), 1200);

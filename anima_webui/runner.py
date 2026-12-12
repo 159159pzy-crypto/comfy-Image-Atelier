@@ -9,6 +9,7 @@ import hashlib
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from .comfy import ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyResultUnavailable, extract_images, extract_positive_prompt
@@ -26,15 +27,15 @@ from .resource_service import compare_frozen_resources
 from .lora_binding import (append_trigger_words, binding_policy, manual_settings,
                            resolve_character_loras, runtime_snapshot, validate_frozen_resources)
 from .prompt_jobs import PromptJobStore
-from .moss_layout import parse_vision_layout
-from .prompt_assistant import LAYOUT_FORMAT
-from .prompt_assistant import PromptAssistant, generation_settings, parse_pool_output, request_identity, rewrite_fingerprint
+from .ai_queue import DirectPromptQueue
+from .prompt_assistant import (LAYOUT_FORMAT, PromptAssistant, generation_settings, recognition_result,
+                               request_identity, rewrite_fingerprint)
 from .prompt_tagger import PromptTagger
 from .single_workbench import active_lora_pipelines
 from .pipeline_v3 import STAGE_LABELS
 from .regeneration import is_krea_random
-from .prompt_processing import (build_prompt_graph, build_reverse_graph, build_tagger_graph, build_rewrite_graph, compose_prompt, extract_prompt_result,
-                                final_prompts, prompt_fingerprint, validate_prompt_nodes)
+from .prompt_processing import (build_tagger_graph, compose_prompt, extract_prompt_result,
+                                final_prompts, prompt_fingerprint)
 from .workflow import MAX_SAMPLE_SEED, WorkflowError, WorkflowTemplates, encoder_prompt_inputs, migrate_settings, validate_loras, validate_settings
 
 
@@ -102,6 +103,7 @@ class BatchManager:
         prompt_rules: PromptRuleStore | None = None,
         input_images: Any | None = None,
         prompt_images: Any | None = None,
+        *, ai_config_path: Path | None = None,
     ):
         self.templates = templates
         self.history = history
@@ -121,7 +123,9 @@ class BatchManager:
         self.lora_library = None
         self.resource_resolver = None
         self.prompt_jobs = PromptJobStore(history)
-        self.prompt_assistant = PromptAssistant(comfy)
+        self.prompt_assistant = PromptAssistant(ai_config_path or Path(getattr(history, "path", "history.sqlite3")).parent / "ai" / "config.json")
+        self.ai_queue = DirectPromptQueue(self.prompt_jobs, self._wake_prompt_cache)
+        self._starting_reverse: set[str] = set()
         self.prompt_tagger = PromptTagger(comfy)
         # 排队中的批次(仅内存;WebUI 重启后队列清空,历史记录只在真正开跑时创建)。
         self.queue: list[dict[str, Any]] = []
@@ -162,7 +166,7 @@ class BatchManager:
                 return
             if export_busy and export_busy():
                 raise BatchConflict("图片正在准备、打包或下载，请在导出结束后重试")
-            if self.active() or self.queue:
+            if self.active() or self.queue or self.ai_queue.busy() or self._starting_reverse:
                 raise BatchConflict("还有任务正在运行或等待，请先完成或停止任务")
             self.shutting_down = True
 
@@ -173,6 +177,7 @@ class BatchManager:
         self.shutting_down = True
         self.stop_requested = True
         async with self._shutdown_lock:
+            await self.ai_queue.shutdown()
             async with self._start_lock:
                 self.stop_requested = True
                 queued, self.queue = self.queue, []
@@ -607,25 +612,39 @@ class BatchManager:
         return issues
 
     async def start_reverse(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.shutting_down:
+            raise BatchConflict("服务正在关闭，无法接受新任务")
+        kind, profile = request_identity(payload)
+        if kind != "reverse" or self.prompt_images is None:
+            raise WorkflowError("图像反推服务不可用")
+        method = payload.get("method", "metadata")
+        if method == "metadata":
+            return await self._start_local_reverse(payload, profile)
+        active = (self.state or {}).get("settings", {}) if self.active() else {}
+        waiting = [entry.get("settings", {}) for entry in self.queue]
+        if (profile in self._starting_reverse or self.ai_queue.recognizing(profile)
+                or any(item.get("kind") == "reverse" and item.get("model_profile", "anima") == profile
+                       for item in [active, *waiting])):
+            raise BatchConflict("此模型档案已有反推任务，请等待完成或取消后重试")
+        # Reserve across both schedulers before any asynchronous preparation.
+        self._starting_reverse.add(profile)
+        try:
+            if method == "vision":
+                return await self._start_ai(payload)
+            return await self._start_local_reverse(payload, profile)
+        finally:
+            self._starting_reverse.discard(profile)
+
+    async def _start_local_reverse(self, payload: dict[str, Any], profile: str) -> dict[str, Any]:
         self._ensure_accepting()
         async with self._start_lock:
             self._ensure_accepting()
             self.history.ensure_writable()
-            kind, profile = request_identity(payload)
-            if kind != "reverse" or self.prompt_images is None:
-                raise WorkflowError("图像反推服务不可用")
-            layout = payload.get("output_format") == LAYOUT_FORMAT
-            source_kind = "input" if layout else "prompt"
-            source_id = payload["input_image_id" if layout else "image_id"]
-            store = self.input_images if layout else self.prompt_images
-            asset = (await self.imported_images.read(source_kind, source_id)
-                     if self.imported_images is not None else
-                     await asyncio.to_thread(store.get, source_id))
-            metadata = {} if layout else asset["metadata"]
-            method = payload.get("method", "metadata")
-            has_metadata = metadata.get("source") == "metadata" and bool(metadata.get("candidates"))
-            if method == "metadata":
-                # Local extraction is independent of both ComfyUI and its queue.
+            asset = (await self.imported_images.read("prompt", payload["image_id"]) if self.imported_images
+                     else await asyncio.to_thread(self.prompt_images.get, payload["image_id"]))
+            if payload.get("method", "metadata") == "metadata":
+                metadata = asset["metadata"]
+                has_metadata = metadata.get("source") == "metadata" and bool(metadata.get("candidates"))
                 settings = {"kind": "reverse", "workbench": "single", "model_profile": profile,
                             "image_id": asset["id"], "source": "metadata", "method": "metadata"}
                 self._ensure_accepting()
@@ -633,15 +652,9 @@ class BatchManager:
                 return await self.prompt_jobs.update(job["id"], status="completed",
                                                      result={**metadata, "image_id": asset["id"], "method": "metadata",
                                                              "outcome": "found" if has_metadata else "no_metadata"})
-            active_settings = (self.state or {}).get("settings", {}) if self.active() else {}
-            waiting = [entry.get("settings", {}) for entry in self.queue]
-            if any(item.get("kind") == "reverse" and item.get("model_profile", "anima") == profile
-                   for item in [active_settings, *waiting]):
-                raise BatchConflict("此模型档案已有反推任务，请等待完成或取消后重试")
             if self.active() and len(self.queue) >= MAX_QUEUE:
                 raise BatchConflict(f"队列已满(最多 {MAX_QUEUE} 个)")
-            settings = (await self.prompt_tagger.prepare(payload) if method == "tagger"
-                        else await self.prompt_assistant.prepare(payload))
+            settings = await self.prompt_tagger.prepare(payload)
             self._ensure_accepting()
             job = await self.prompt_jobs.create(settings, rewrite_fingerprint(settings))
             if self.active():
@@ -651,20 +664,51 @@ class BatchManager:
             return await self.prompt_jobs.get(job["id"])
 
     async def start_rewrite(self, payload: dict[str, Any]) -> dict[str, Any]:
-        self._ensure_accepting()
-        async with self._start_lock:
-            self._ensure_accepting()
+        if self.shutting_down:
+            raise BatchConflict("服务正在关闭，无法接受新任务")
+        if payload.get("kind") != "rewrite":
+            raise WorkflowError("提示词任务类型无效")
+        return await self._start_ai(payload)
+
+    async def _start_ai(self, payload: dict[str, Any]) -> dict[str, Any]:
+        async with self.ai_queue.admission:
+            if self.shutting_down:
+                raise BatchConflict("服务正在关闭，无法接受新任务")
             self.history.ensure_writable()
-            if self.active() and len(self.queue) >= MAX_QUEUE:
-                raise BatchConflict(f"队列已满(最多 {MAX_QUEUE} 个)")
-            settings = await self.prompt_assistant.prepare(payload)
-            self._ensure_accepting()
-            job = await self.prompt_jobs.create(settings, rewrite_fingerprint(settings))
-            if self.active():
-                self.queue.append({"queue_id": job["id"], "kind": "prompt_preview", "settings": settings, "job_id": job["id"]})
-            else:
-                await self._begin_prompt_preview(job)
-            return await self.prompt_jobs.get(job["id"])
+            if self.ai_queue.full():
+                raise BatchConflict("AI 队列已满（最多等待 20 个任务）")
+            settings, service = await self.prompt_assistant.prepare(payload)
+            layout = settings.get("output_format") == LAYOUT_FORMAT
+            try:
+                if settings["kind"] == "reverse":
+                    kind = "input" if layout else "prompt"
+                    asset_id = settings["input_image_id" if layout else "image_id"]
+                    self.ai_queue.reserved_image = None if layout else asset_id
+                    if self.imported_images:
+                        await self.imported_images.read(kind, asset_id)
+                    else:
+                        store = self.input_images if layout else self.prompt_images
+                        await asyncio.to_thread(store.get, asset_id)
+
+                async def execute() -> dict[str, Any]:
+                    image = await self._recognition_image(settings) if settings["kind"] == "reverse" else None
+                    return await self.prompt_assistant.execute(settings, service, image)
+
+                if self.shutting_down:
+                    raise BatchConflict("服务正在关闭，无法接受新任务")
+                return await self.ai_queue.submit(settings, execute, PROMPT_JOB_TIMEOUT)
+            finally:
+                self.ai_queue.reserved_image = None
+
+    async def _recognition_image(self, settings: dict[str, Any]) -> bytes:
+        if settings.get("output_format") == LAYOUT_FORMAT:
+            params = (settings["input_image_id"], settings["width"], settings["height"], settings["resize_mode"])
+            return (await self.imported_images.prepare(*params) if self.imported_images
+                    else await asyncio.to_thread(self.input_images.prepare, *params))
+        if self.imported_images is not None:
+            return await self.imported_images.read_bytes("prompt", settings["image_id"])
+        path = await asyncio.to_thread(self.prompt_images.image_path, settings["image_id"])
+        return await asyncio.to_thread(path.read_bytes)
 
     async def start_prompt_preview(self, overrides: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
         self._ensure_accepting()
@@ -674,15 +718,12 @@ class BatchManager:
             settings = validate_settings(overrides)
             if settings.get("workbench") != "single":
                 raise WorkflowError("提示词预览仅适用于单图工作台")
-            await validate_prompt_nodes(self.comfy, settings)
+            if any(stage["enabled"] for stage in settings["single"]["prompt_processing"].values()):
+                raise WorkflowError("旧扩写与 OC 处理已停用，请在提示词工作台重新选择服务、模型和模板")
             self._ensure_accepting()
             if self.active() and len(self.queue) >= MAX_QUEUE:
                 raise BatchConflict(f"队列已满(最多 {MAX_QUEUE} 个)")
             fingerprint = prompt_fingerprint(settings)
-            if force:
-                for config in settings["single"]["prompt_processing"].values():
-                    if config["enabled"]:
-                        config["seed"] = secrets.randbelow(2**31)
             job = await self.prompt_jobs.create(settings, fingerprint)
             if self.active():
                 self.queue.append({"queue_id": job["id"], "kind": "prompt_preview", "settings": settings, "job_id": job["id"]})
@@ -712,82 +753,31 @@ class BatchManager:
                 self._clear_preview()
             if self.stop_requested:
                 raise ComfyAborted("收到停止请求")
-            rewrite = settings.get("kind") == "rewrite"
-            reverse = settings.get("kind") == "reverse"
-            if reverse:
-                method = settings.get("method", "vision")  # Old frozen visual jobs lack method.
-                snapshot = (await self.prompt_tagger.transport(settings) if method == "tagger"
-                            else await self.prompt_assistant.transport(settings))
-                if settings.get("output_format") == LAYOUT_FORMAT:
-                    params = (settings["input_image_id"], settings["width"], settings["height"], settings["resize_mode"])
-                    body = (await self.imported_images.prepare(*params) if self.imported_images else
-                            await asyncio.to_thread(self.input_images.prepare, *params))
-                    filename = f"layout-{params[0]}-{params[1]}x{params[2]}-{params[3]}.png"
-                elif self.imported_images is not None:
-                    body = await self.imported_images.read_bytes("prompt", settings["image_id"])
-                    filename = "reverse-" + settings["image_id"] + ".png"
-                else:
-                    path = await asyncio.to_thread(self.prompt_images.image_path, settings["image_id"])
-                    body = await asyncio.to_thread(path.read_bytes)
-                    filename = "reverse-" + settings["image_id"] + ".png"
+            if settings.get("method") == "tagger":
+                snapshot = await self.prompt_tagger.transport(settings)
+                body = await self._recognition_image(settings)
                 if self.stop_requested:
                     raise ComfyAborted("收到停止请求")
+                filename = "reverse-" + settings["image_id"] + ".png"
                 image = (await self.imported_images.upload_comfy(body, filename)
                          if self.imported_images is not None else await self.comfy.upload_image(body, filename))
-                graph = (build_tagger_graph(snapshot, self.client_id, image) if method == "tagger" else
-                         build_reverse_graph(snapshot, self.client_id,
-                                             int(settings.get("seed", secrets.randbelow(2**31))), image))
-            elif rewrite:
-                snapshot = await self.prompt_assistant.transport(settings)
-                graph = build_rewrite_graph(snapshot, self.client_id, secrets.randbelow(2**31))
-            else:
-                processing = settings["single"]["prompt_processing"]
-                graph = None
-                if any(value["enabled"] for value in processing.values()):
-                    rules = await validate_prompt_nodes(self.comfy, settings)
-                    graph = build_prompt_graph(settings, self.client_id, resolved_rules=rules)
-            if graph is not None:
+                graph = build_tagger_graph(snapshot, self.client_id, image)
                 if self.stop_requested:
                     raise ComfyAborted("收到停止请求")
                 prompt_id = await self.comfy.submit(graph)
                 self.state["prompt_id"] = prompt_id
-                # Configuration lookup and local queue time do not consume
-                # the execution budget. Start it once ComfyUI accepts the job.
                 async with asyncio.timeout(PROMPT_JOB_TIMEOUT):
                     await self.prompt_jobs.update(job_id, prompt_id=prompt_id)
                     entry = await self.comfy.wait_for_history(prompt_id, should_abort=lambda: self.stop_requested)
                     text = extract_prompt_result(entry)
+                result = recognition_result(settings, text)
             else:
                 text = compose_prompt(settings)
+                if not text.strip():
+                    raise WorkflowError("提示词处理结果为空")
+                result = final_prompts(settings, text)
             if self.stop_requested:
                 raise ComfyAborted("收到停止请求")
-            if not text.strip():
-                raise WorkflowError("提示词处理结果为空")
-            pool_item = None
-            if settings.get("pool_output_version") == 1 and (rewrite or reverse and method == "vision"):
-                pool_item = parse_pool_output(text)
-                text = pool_item["prompt"]
-            if settings.get("output_format") == LAYOUT_FORMAT:
-                result = {**parse_vision_layout(text), "input_image_id": settings["input_image_id"],
-                          "format": LAYOUT_FORMAT, "method": "vision", "source": "ai"}
-            elif reverse:
-                if len(text) > 100000:
-                    raise WorkflowError("反推结果过长，请调整识别设置后重试")
-                tagger = method == "tagger"
-                source, label = ("tagger", "本地标签") if tagger else ("ai", "视觉 AI")
-                recognition = ({"method": "tagger", **settings["tagger"]} if tagger else
-                               {"method": "vision", "model": settings["model_name"],
-                                "template": settings["template_name"], **({"seed": settings["seed"]} if "seed" in settings else {})})
-                result = {"source": source, "method": method, "format": "WDTimmTagger" if tagger else "AI",
-                          "text": text, "negative": "", "parameters": {}, "recognition": recognition,
-                          "image_id": settings["image_id"], "warnings": [],
-                          "candidates": [{"id": source, "label": label, "text": text, "negative": "", "parameters": {}}]}
-            else:
-                result = {"text": text} if rewrite else final_prompts(settings, text)
-            if pool_item is not None:
-                result["pool_item"] = pool_item
-                for candidate in result.get("candidates", []):
-                    candidate["pool_item"] = copy.deepcopy(pool_item)
             if self.state and self.state.get("kind") == "prompt_preview":
                 # Match generation's terminal transition before its final DB
                 # await; a late Stop must not overwrite the completed job.
@@ -804,10 +794,8 @@ class BatchManager:
             await self.prompt_jobs.update(job_id, status="error", error=message)
             raise WorkflowError(message) from None
         except Exception as error:
-            if settings.get("kind") in {"rewrite", "reverse"}:
-                label = "图像反推" if settings["kind"] == "reverse" else "提示词重写"
-                hint = "本地模型与节点" if settings.get("method") == "tagger" else "服务配置"
-                message = str(error) if isinstance(error, (WorkflowError, ComfyResultUnavailable)) else f"{label}失败，请在启动器中检查{hint}"
+            if settings.get("method") == "tagger":
+                message = str(error) if isinstance(error, (WorkflowError, ComfyResultUnavailable)) else "图像反推失败，请在启动器中检查本地模型与节点"
                 await self.prompt_jobs.update(job_id, status="error", error=message)
                 raise WorkflowError(message) from None
             await self.prompt_jobs.update(job_id, status="error", error=str(error))
@@ -825,6 +813,9 @@ class BatchManager:
             await self._advance_queue()
 
     async def cancel_prompt_preview(self, job_id: str) -> dict[str, Any]:
+        job = await self.prompt_jobs.get(job_id)
+        if job["settings"].get("executor") == "direct":
+            return await self.ai_queue.cancel(job_id)
         async with self._start_lock:
             result = await self._cancel_prompt_preview(job_id)
             self._wake_prompt_cache()
@@ -1546,14 +1537,20 @@ class BatchManager:
         async with self._start_lock:
             await self._release_stopped_memory()
             while not self.shutting_down and self.queue:
-                entry = self.queue.pop(0)
+                entry = self.queue[0]
                 try:
                     if entry.get("kind") == "prompt_preview":
-                        job = await self.prompt_jobs.get(entry["job_id"])
+                        # Keep the profile visible to the independent vision
+                        # scheduler until the tagger can take over immediately.
+                        try:
+                            job = await self.prompt_jobs.get(entry["job_id"])
+                        finally:
+                            self.queue.pop(0)
                         if job["status"] == "cancelled":
                             continue
                         await self._begin_prompt_preview(job)
                     else:
+                        self.queue.pop(0)
                         await self._begin_batch(entry["settings"], entry["seeds"], entry.get("regeneration"), entry.get("binding_snapshot"), entry.get("resource_resolution"), entry.get("cast_sources"), entry.get("rules"))
                     return
                 except Exception as error:

@@ -14,7 +14,7 @@ python -m venv .venv
 
 Linux / macOS 使用 `.venv/bin/python`。质量检查还需要 Node.js 22 或更新版本；普通后端开发不需要安装 .NET、GPU 模型或启动 ComfyUI。CI 在 Windows / Linux、Python 3.11 / 3.13 上运行后端与前端回归。Python 3.11 是启动器托管版本；其他版本的兼容性不等同于第三方节点兼容性。
 
-`check_release.py` 检查版本、模板、公开文件、模型档案导出、Python 静态检查、所有前端脚本语法、Python / Node 回归及 Prompt Assistant 补丁夹具。公开文件检查覆盖 Git 已跟踪及尚未提交的非忽略文件，可在暂存前运行；发布时新文件仍需纳入提交，新公开 Markdown 还要明确加入 `scripts/check_release_content.py` 白名单。测试使用临时目录和 ComfyUI 替身，不会运行真实推理。
+`check_release.py` 检查版本、模板、公开文件、模型档案导出、Python 静态检查、所有前端脚本语法、Python / Node 回归及脸部细化补丁测试。公开文件检查覆盖 Git 已跟踪及尚未提交的非忽略文件，可在暂存前运行；发布时新文件仍需纳入提交，新公开 Markdown 还要明确加入 `scripts/check_release_content.py` 白名单。测试使用临时目录、ComfyUI 替身与本机模拟 AI 服务，不会运行真实推理。
 
 针对单个问题可先运行：
 

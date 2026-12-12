@@ -142,18 +142,19 @@ def test_v4_latent_sampler_is_required_and_validated_even_without_post_sampling(
     assert any("潜空间" in issue["label"] and issue["name"].startswith("cfg=") for issue in issues)
 
 
-# v2 API and UI remain frozen. For v3, hashes captured before automatic cleanup
-# cover the API after removing only cleanup passthroughs; its UI now includes
-# the intentionally added nodes, whose socket contract is tested separately.
+# v2 still hashes the complete API and UI. Removing the unused Prompt Assistant
+# branches from embedded editor workflows changed only the UI in all eight cases.
+# v3 keeps its original pre-cleanup API hashes after stripping only cleanup
+# passthroughs. The added UI nodes' socket contract is tested separately.
 FROZEN_GRAPHS = [
-    "d2f5040b0c3fc90447309e0ebc4051d5a933f75b9395f2f79b9a9f06b65cd33c",
-    "6c429e67227a8a0bc608c847b48921b1f6ea93db01f5c5f1217ca2e16fade402",
-    "2b7249e16ce28ca236f923b7c7041bfc57f42584103c7dfc6bcf7e909f3aec0d",
-    "32af3937ac7329a18013fae1d945b79e088cca326af8ea15a758e8eb12a067e6",
-    "53345904d32a2b9db9b01de47d504f89a172dd9e199e3c8264c3bcc77ce804b4",
-    "c979a8342f21c03f2babddfb6f920111a7a225d5bbb8ccd6753d3b227e71cd31",
-    "07aea7aba8c9ae8123b66522b28ffa5e2aeedac037db66b81da0ff31808c45bf",
-    "2528326389be3f14250ef3c3489b8de3863d9d5955abdcabd14041846a24d367",
+    "2240911df6a923c236d99e9f7d811ecaa10920358f94e1f610a22bed46b03fa9",
+    "d6a061b97998b8413bec59573079d672e112734a8c9220498b5b5acbf8302930",
+    "ce674fa632759d8e605462a5e1c4905752693ff7d38a6638aed1554aa5649d4c",
+    "484303fa72e586582461d30ec269b3e789b610ae7da5f63e4ac58e93478813de",
+    "017f5bd6cacfa61b997928585f89df55e30553548d07de64dde52f50f21a3b6d",
+    "1ffcde4bf9a42be911552d072e6a70d48d89c5cf9dbff8445f5d9429bfc52f26",
+    "8a60fb43b3e051ddd5f98ccafe344cfbf48ff19d378c393301dc6e8c9c1b7e77",
+    "972cfbdc1c98895da96a70013ec8ee8900c4814359855696dcedfb97fa482054",
     "15cf761149b435ecd33306dd5626019e0a187ee247682609b9c6b916059756c9",
     "4464cf87cefb4d7219920bb9b86795fec7ad1c52bd0d576adea8d5aa7916f18a",
     "00f63df438f3bb57b288b20f65ad5061c50017080040b58b4b479fa109687720",

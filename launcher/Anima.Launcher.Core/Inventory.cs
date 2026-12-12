@@ -185,7 +185,6 @@ public static class Inventory
         foreach (var repo in manifest.Nodes)
         {
             var found = repo.Id.Equals(AnimaToolsDiscovery.NodeId, StringComparison.OrdinalIgnoreCase) ? AnimaToolsDiscovery.Resolve(root)
-                : repo.Id.Equals(PromptAssistantCompatibility.NodeId, StringComparison.OrdinalIgnoreCase) ? PromptAssistantCompatibility.ResolveDirectory(root)
                 : repo.Id.Equals(ForbiddenVisionCompatibility.NodeId, StringComparison.OrdinalIgnoreCase) ? ForbiddenVisionCompatibility.ResolveDirectory(root)
                 : repo.Id.Equals(TaggerRuntime.NodeId, StringComparison.OrdinalIgnoreCase) ? TaggerRuntime.ResolveNode(root) : null;
             paths[repo.Id] = found ?? Path.Combine(Path.GetFullPath(root), "custom_nodes", repo.Id);

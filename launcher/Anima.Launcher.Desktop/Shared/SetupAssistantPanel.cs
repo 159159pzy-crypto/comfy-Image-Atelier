@@ -2,7 +2,7 @@ using Anima.Launcher.Core;
 
 namespace Anima.Launcher;
 
-/// <summary>A short onboarding editor. Credentials are sent only to the local plugin, never to launcher state.</summary>
+/// <summary>Onboarding uses the same Studio configuration as the full settings panel.</summary>
 public sealed class SetupAssistantPanel : UserControl
 {
     private readonly ComboBox services = new() { Tag = "已有供应商", DisplayMemberBinding = new Avalonia.Data.Binding("Name"), PlaceholderText = "选择已有供应商，或新增", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -15,18 +15,16 @@ public sealed class SetupAssistantPanel : UserControl
     private readonly TextBox modelName = new() { Tag = "默认文本模型（LLM）", PlaceholderText = "填写供应商提供的完整模型名称" };
     private readonly TextBox templateContent = new() { Tag = "首个重写模板（可选）", PlaceholderText = "填写重写规则，或稍后在设置中创建", TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, IsVisible = false };
     private readonly ComboBox remoteModels = new() { PlaceholderText = "从供应商返回的模型中选择", HorizontalAlignment = HorizontalAlignment.Stretch, IsVisible = false };
-    private readonly TextBlock status = BodyText("先启动 ComfyUI，再加载当前环境的供应商配置。");
+    private readonly TextBlock status = BodyText("加载工作台的 AI 配置后，可新增供应商或选择已有服务。");
     private readonly StackPanel editor = new() { Spacing = 12 };
     private readonly ContentControl editorHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, Focusable = false };
     private readonly Button save;
     private readonly Button fetch;
     private CancellationTokenSource session = new();
     private string? environment;
-    private string? loadedRoot;
     private string? serviceId;
     private bool advancedParameters;
     private bool loaded;
-    private bool preserveDraftOnReconnect;
     private bool updating;
 
     public bool IsWorking { get; private set; }
@@ -63,7 +61,7 @@ public sealed class SetupAssistantPanel : UserControl
             editor.Children.Add(child);
         }
         var body = new StackPanel { Spacing = 12 };
-        body.Children.Add(BodyText("配置一个供应商和文本模型即可使用 AI 提示词重写。密钥由当前 ComfyUI 的 Prompt Assistant 插件保存；图像反推、模型参数与系统提示词可稍后在「设置 → 提示词助手」中管理。"));
+        body.Children.Add(BodyText("密钥由当前 Windows 账户加密保护。视觉模型、模型参数与系统提示词可稍后在「设置 → 提示词助手」中管理。"));
         editorHost.Content = editor;
         body.Children.Add(editorHost);
         body.Children.Add(status);
@@ -97,26 +95,18 @@ public sealed class SetupAssistantPanel : UserControl
         {
             var list = await client.Services(token);
             var templates = await client.Templates(token);
-            templateContent.IsVisible = templates.Any(item => !string.IsNullOrWhiteSpace(item.Content)) ? false : true;
+            templateContent.IsVisible = templates.Count == 0;
+            templateContent.Text = "";
             var selected = list.FirstOrDefault(item => item.Id == serviceId) ?? list.FirstOrDefault();
             updating = true;
             try
             {
                 services.ItemsSource = list;
-                if (preserveDraftOnReconnect && SameEnvironmentRoot(App.Shared.Config.ComfyRoot, loadedRoot))
-                {
-                    // A restarted process must not replace the unfinished form or
-                    // forget an acknowledged create that still needs a model save.
-                    var retained = list.FirstOrDefault(item => item.Id == serviceId);
-                    services.SelectedItem = retained;
-                    configuredModels.ItemsSource = retained?.Models;
-                }
-                else SelectService(selected);
+                SelectService(selected);
             }
             finally { updating = false; }
-            preserveDraftOnReconnect = false;
             loaded = true;
-            status.SetStatusMessage("已加载当前环境的配置。选择或填写供应商与文本模型后，保存并继续。", MessageTone.Success);
+            status.SetStatusMessage("已加载工作台配置。选择或填写供应商与文本模型后，保存并继续。", MessageTone.Success);
         }, ct, connecting: true);
     }
 
@@ -128,14 +118,12 @@ public sealed class SetupAssistantPanel : UserControl
         templateContent.Text = "";
         loaded = false;
         environment = null;
-        loadedRoot = null;
-        preserveDraftOnReconnect = false;
         updating = true;
         services.ItemsSource = null;
         updating = false;
         SelectService(null);
         editorHost.IsEnabled = false;
-        status.SetStatusMessage("先启动 ComfyUI，再加载当前环境的供应商配置。");
+        status.SetStatusMessage("加载工作台的 AI 配置后，可新增供应商或选择已有服务。");
     }
 
     private void SelectService(AssistantService? service)
@@ -147,8 +135,7 @@ public sealed class SetupAssistantPanel : UserControl
             serviceId = service?.Id;
             advancedParameters = service?.AdvancedParameters ?? false;
             name.Text = service?.Name ?? "";
-            type.ItemsSource = service is not null && service.Type is not ("openai_compatible" or "ollama")
-                ? new[] { service.Type } : new[] { "openai_compatible", "ollama" };
+            type.ItemsSource = new[] { "openai_compatible", "ollama" };
             type.SelectedItem = service?.Type ?? "openai_compatible";
             type.IsEnabled = service is null;
             url.Text = service?.BaseUrl ?? "";
@@ -166,15 +153,11 @@ public sealed class SetupAssistantPanel : UserControl
         finally { updating = false; }
     }
 
-    private async Task<string> SaveServiceAsync(PromptAssistantClient client, CancellationToken ct)
+    private async Task<string> SaveServiceAsync(PromptAssistantClient client, CancellationToken ct, string? defaultTextModel = null)
     {
         var id = await client.SaveService(serviceId, type.SelectedItem as string ?? "openai_compatible", name.Text ?? "", url.Text ?? "",
-            key.Text, clearKey.IsChecked == true, advancedParameters, ct, id =>
-            {
-                serviceId = id;
-                type.IsEnabled = false;
-                clearKey.IsEnabled = true;
-            });
+            key.Text, clearKey.IsChecked == true, advancedParameters, ct, defaultTextModel,
+            defaultTextModel is not null && templateContent.IsVisible ? templateContent.Text : null);
         serviceId = id;
         type.IsEnabled = false;
         key.Text = "";
@@ -182,6 +165,7 @@ public sealed class SetupAssistantPanel : UserControl
         clearKey.IsEnabled = true;
         var list = await client.Services(ct);
         var saved = list.Single(item => item.Id == id);
+        url.Text = saved.BaseUrl;
         key.PlaceholderText = saved.HasApiKey ? "API Key（已配置，留空保留）" : "API Key（无认证服务可留空）";
         // Keep the user's manually entered model when refreshing the service list.
         updating = true;
@@ -212,16 +196,8 @@ public sealed class SetupAssistantPanel : UserControl
         {
             var model = (modelName.Text ?? "").Trim();
             if (model.Length == 0) throw new InvalidDataException("请填写默认文本模型名称，或跳过此步骤稍后配置。");
-            var id = await SaveServiceAsync(client, token);
-            var service = (await client.Services(token)).Single(item => item.Id == id);
-            // Existing model parameters belong to the plugin; onboarding only changes the default choice.
-            if (!service.Models.Any(item => item.Name == model))
-                await client.SaveModel(id, model, .7, .9, 4096, false, token);
-            await client.SetDefaultModel(id, model, token);
-            if (templateContent.IsVisible == true && !string.IsNullOrWhiteSpace(templateContent.Text)
-                && !(await client.Templates(token)).Any(item => !string.IsNullOrWhiteSpace(item.Content)))
-                await client.SaveTemplate(null, "重写模板", templateContent.Text, "", token);
-            status.SetStatusMessage("供应商与默认文本模型已保存并回读确认。", MessageTone.Success);
+            await SaveServiceAsync(client, token, model);
+            status.SetStatusMessage("供应商与默认文本模型已保存。", MessageTone.Success);
         }, ct);
         if (saved) Saved?.Invoke();
         return saved;
@@ -234,31 +210,21 @@ public sealed class SetupAssistantPanel : UserControl
         IsWorking = true;
         editorHost.IsEnabled = false;
         WorkingChanged?.Invoke(true);
-        status.SetStatusMessage(connecting ? "正在加载当前环境的供应商配置…" : "正在保存或读取配置…");
+        status.SetStatusMessage(connecting ? "正在加载工作台的供应商配置…" : "正在保存或读取配置…");
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, session.Token);
         var config = App.Shared.Config.Clone();
         try
         {
-            if (!connecting) config.RequireEnvironmentWrite();
-            var currentEnvironment = config.ComfyUrl + "|" + config.ComfyRoot;
+            var currentEnvironment = config.DataDir;
             if (!connecting && environment != currentEnvironment)
             {
                 loaded = false;
-                preserveDraftOnReconnect = SameEnvironmentRoot(config.ComfyRoot, loadedRoot);
                 key.Text = "";
-                throw new InvalidOperationException("已切换 ComfyUI 环境，请重新加载供应商配置。");
+                throw new InvalidOperationException("工作台数据目录已改变，请重新加载配置。");
             }
-            var stats = await ServiceManager.Json(config.ComfyUrl + "/system_stats", cancellation.Token);
-            if (stats is null || !ServiceManager.SameRoot(stats.Value, config.ComfyRoot))
-            {
-                MarkDisconnected(config.ComfyRoot);
-                throw new InvalidOperationException("当前端口的 ComfyUI 与所选环境不一致。请重新启动对应环境后加载配置。");
-            }
-            using var client = new PromptAssistantClient(config.ComfyUrl);
-            await client.Connect(cancellation.Token);
+            using var client = new PromptAssistantClient(config);
             await operation(client, cancellation.Token);
             environment = currentEnvironment;
-            loadedRoot = config.ComfyRoot;
             return true;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -269,21 +235,9 @@ public sealed class SetupAssistantPanel : UserControl
         }
         catch (Exception error)
         {
-            // A normal validation/readback error keeps the editor ready for a retry.
-            // Only a failed local health check changes the primary action to restart.
-            if (loaded && error is IOException or TimeoutException)
-            {
-                try
-                {
-                    var stats = await ServiceManager.Json(config.ComfyUrl + "/system_stats", cancellation.Token, TimeSpan.FromSeconds(2));
-                    if (stats is null || !ServiceManager.SameRoot(stats.Value, config.ComfyRoot)) MarkDisconnected(config.ComfyRoot);
-                }
-                catch (TimeoutException) { MarkDisconnected(config.ComfyRoot); }
-                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { key.Text = ""; }
-            }
-            status.SetStatusMessage(preserveDraftOnReconnect && !loaded
-                ? "ComfyUI 连接已中断，请点击「启动并配置」重新连接。当前填写内容已保留。"
-                : error.Message, MessageTone.Error);
+            // A provider timeout leaves the local editor available for manual model entry.
+            if (connecting) loaded = false;
+            status.SetStatusMessage(error.Message, MessageTone.Error);
             return false;
         }
         finally
@@ -293,15 +247,6 @@ public sealed class SetupAssistantPanel : UserControl
             WorkingChanged?.Invoke(false);
         }
     }
-
-    private void MarkDisconnected(string root)
-    {
-        preserveDraftOnReconnect = (loaded || preserveDraftOnReconnect) && SameEnvironmentRoot(root, loadedRoot);
-        loaded = false;
-    }
-
-    private static bool SameEnvironmentRoot(string root, string? other) => other is not null &&
-        Path.TrimEndingDirectorySeparator(root).Equals(Path.TrimEndingDirectorySeparator(other), StringComparison.OrdinalIgnoreCase);
 
     private static TextBlock BodyText(string text) => new() { Text = text, Classes = { "StudioBodyStyle" } };
     private static Button Button(string text, Func<Task> action, string id)

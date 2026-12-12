@@ -3605,55 +3605,6 @@
       "bgcolor": "#353"
     },
     {
-      "id": 1194,
-      "type": "PromptSelector",
-      "pos": [
-        -5280,
-        -2310
-      ],
-      "size": [
-        440,
-        920
-      ],
-      "flags": {
-        "pinned": true
-      },
-      "order": 11,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "prefix_prompt",
-          "shape": 7,
-          "type": "STRING",
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "name": "Prompt",
-          "type": "STRING",
-          "links": [
-            1774
-          ]
-        }
-      ],
-      "title": "📚 提示词选择器（OC）",
-      "properties": {
-        "promptSelectorState": {
-          "version": 1,
-          "selections": [],
-          "separator": ", "
-        },
-        "Node name for S&R": "PromptSelector",
-        "cnr_id": "comfyui-aaalice-nodes",
-        "ver": "7f82dfa466c3d138f53618927e29196329000723",
-        "aaaliceControlHostId": "host_1c81204d-7e3d-48ab-a1f1-31b9e260864d"
-      },
-      "widgets_values": [
-        ""
-      ]
-    },
-    {
       "id": 1214,
       "type": "b0e636ec-9652-4302-928f-40978560fcee",
       "pos": [
@@ -6043,7 +5994,7 @@
         "aaaliceControlHostId": "host_bac4c819-5a83-4d78-80d1-a8dddffdcfcd"
       },
       "widgets_values": [
-        "## 🎨 一、文生图\n\n### 🧱 底图模式：二选一\n\n- **普通底图**：只生成底图，流程简单，推荐新手使用。\n- **双采样底图**：集成「底图生成 + 潜空间放大 + 二次采样」。首次采样完成底图，经 **SesquiLSR** 放大潜空间后，再由第二次采样补充细节，无需中途反复 VAE 解码和编码。两次采样可分别设置 CFG、采样器、调度器和 LoRA。\n\n> 例如总步数为 8、切换步数为 4：首次采样 8 步，第二次从第 4 步运行到第 8 步，共计 12 步。\n\n### 💬 模型与提示词\n\n- **Krea 2（默认）**：主要使用**自然语言**，支持中、日、英文。擅长 SFW、复杂构图与精细表现，但更吃配置、速度较慢，同人角色知识及 NSFW 表现较弱。\n- **Anima（可选）**：支持 **Tag、自然语言及混合提示词**，支持 NSFW，同人角色知识更丰富，配置要求较低、速度更快。[提示词说明](https://huggingface.co/circlestone-labs/Anima#prompting)\n\n> **Anima 系列推荐使用自带放大的「双采样底图」，不建议再开启独立的「潜空间放大」组。** 如需进一步提高清晰度或分辨率，可按需追加 **SeedVR2** 或 **N 卡放大**。\n\n### 🔎 SeedVR2：放大与修复\n\n偏向**去噪、修复与纹理重建**，适合底图有脏污、噪点或局部模糊的情况，也可能改变或抹掉部分原有细节。\n\n> 需额外下载模型，地址见工作流中的 **「必看」** 注释。\n\n### ⚡ N 卡放大：放大与光影优化\n\n按 **VSR → DLSS-NR** 顺序处理：\n\n- **VSR**：提高分辨率，默认 **2 倍放大 + ULTRA 质量**。\n- **DLSS-NR**：进行同分辨率神经渲染，调整光影与局部结构，不再增加尺寸。默认 **「电影」风格**，强度、局部光影、局部细节与输出混合均为 **1**。\n\n调整方法：\n\n- **光影变化太大**：降低「局部光影」。\n- **轮廓或细节变化太多**：降低「局部细节」。\n- **整体效果太强**：降低「输出混合」；设为 **0** 时保留 VSR 放大结果。\n\n> 当前 DLSS-NR 插件支持 **Windows + RTX 30 / 40 / 50 系列**，首次运行需联网下载对应运行文件。[插件说明](https://github.com/storyAura/DLSS5-Comfyui)\n\n### 🔗 如何搭配\n\n**需要修复选 SeedVR2，需要放大并优化光影选 N 卡放大，通常二选一即可。**\n\n> 两个底图组只开启一个。各处理阶段按顺序接力，多个放大阶段会叠加倍率；只开启需要的组，注意最终尺寸、显存占用与耗时。\n\n---\n\n## 📦 二、可选功能\n\n### 🖼️ 画廊与图像反推\n\n同时开启时，图像反推优先使用**画廊中选择的图像**。\n\n### ✍️ 反推提示词\n\n反推结果会**替换正面主提示词**，保留原有前缀与后缀。\n\n### ✨ 正面提示词优化\n\n在主提示词、前缀和后缀组合完成后，进行最终优化。\n\n> **处理顺序：**画廊图像 → 图像反推 → 替换主提示词 → 拼接前后缀 → 正面提示词优化。"
+        "## 🎨 一、文生图\n\n### 🧱 底图模式：二选一\n\n- **普通底图**：只生成底图，流程简单，推荐新手使用。\n- **双采样底图**：集成「底图生成 + 潜空间放大 + 二次采样」。首次采样完成底图，经 **SesquiLSR** 放大潜空间后，再由第二次采样补充细节，无需中途反复 VAE 解码和编码。两次采样可分别设置 CFG、采样器、调度器和 LoRA。\n\n> 例如总步数为 8、切换步数为 4：首次采样 8 步，第二次从第 4 步运行到第 8 步，共计 12 步。\n\n### 💬 模型与提示词\n\n- **Krea 2（默认）**：主要使用**自然语言**，支持中、日、英文。擅长 SFW、复杂构图与精细表现，但更吃配置、速度较慢，同人角色知识及 NSFW 表现较弱。\n- **Anima（可选）**：支持 **Tag、自然语言及混合提示词**，支持 NSFW，同人角色知识更丰富，配置要求较低、速度更快。[提示词说明](https://huggingface.co/circlestone-labs/Anima#prompting)\n\n> **Anima 系列推荐使用自带放大的「双采样底图」，不建议再开启独立的「潜空间放大」组。** 如需进一步提高清晰度或分辨率，可按需追加 **SeedVR2** 或 **N 卡放大**。\n\n### 🔎 SeedVR2：放大与修复\n\n偏向**去噪、修复与纹理重建**，适合底图有脏污、噪点或局部模糊的情况，也可能改变或抹掉部分原有细节。\n\n> 需额外下载模型，地址见工作流中的 **「必看」** 注释。\n\n### ⚡ N 卡放大：放大与光影优化\n\n按 **VSR → DLSS-NR** 顺序处理：\n\n- **VSR**：提高分辨率，默认 **2 倍放大 + ULTRA 质量**。\n- **DLSS-NR**：进行同分辨率神经渲染，调整光影与局部结构，不再增加尺寸。默认 **「电影」风格**，强度、局部光影、局部细节与输出混合均为 **1**。\n\n调整方法：\n\n- **光影变化太大**：降低「局部光影」。\n- **轮廓或细节变化太多**：降低「局部细节」。\n- **整体效果太强**：降低「输出混合」；设为 **0** 时保留 VSR 放大结果。\n\n> 当前 DLSS-NR 插件支持 **Windows + RTX 30 / 40 / 50 系列**，首次运行需联网下载对应运行文件。[插件说明](https://github.com/storyAura/DLSS5-Comfyui)\n\n### 🔗 如何搭配\n\n**需要修复选 SeedVR2，需要放大并优化光影选 N 卡放大，通常二选一即可。**\n\n> 两个底图组只开启一个。各处理阶段按顺序接力，多个放大阶段会叠加倍率；只开启需要的组，注意最终尺寸、显存占用与耗时。\n\n---\n\n## 📦 二、可选功能\n\n### 🖼️ 画廊与图像反推\n\n同时开启时，图像反推优先使用**画廊中选择的图像**。\n\n### ✍️ 反推提示词\n\n反推结果会**替换正面主提示词**，保留原有前缀与后缀。\n\n### ✨ 提示词工作台\n\n可在工作台手动重写或使用视觉 AI，确认后再导入正文。\n\n> **处理顺序：**画廊图像 → 图像反推 → 替换主提示词 → 拼接前后缀。"
       ],
       "color": "#222",
       "bgcolor": "#000"
@@ -6119,15 +6070,6 @@
       "mode": 2,
       "inputs": [
         {
-          "label": "是否切换为提示词助手反推",
-          "name": "switch",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "switch"
-          },
-          "link": null
-        },
-        {
           "label": "反推模型",
           "name": "model_name",
           "type": "COMBO",
@@ -6164,33 +6106,6 @@
           "link": null
         },
         {
-          "label": "反推规则",
-          "name": "rule",
-          "type": "COMBO",
-          "widget": {
-            "name": "rule"
-          },
-          "link": null
-        },
-        {
-          "label": "视觉服务提供商",
-          "name": "vlm_service",
-          "type": "COMBO",
-          "widget": {
-            "name": "vlm_service"
-          },
-          "link": null
-        },
-        {
-          "label": "随机种",
-          "name": "seed",
-          "type": "INT",
-          "widget": {
-            "name": "seed"
-          },
-          "link": null
-        },
-        {
           "name": "image",
           "shape": 7,
           "type": "IMAGE",
@@ -6210,10 +6125,6 @@
       "properties": {
         "proxyWidgets": [
           [
-            "987",
-            "switch"
-          ],
-          [
             "986",
             "model_name"
           ],
@@ -6228,18 +6139,6 @@
           [
             "986",
             "character_threshold"
-          ],
-          [
-            "985",
-            "rule"
-          ],
-          [
-            "985",
-            "vlm_service"
-          ],
-          [
-            "985",
-            "seed"
           ],
           [
             "981",
@@ -7516,98 +7415,7 @@
       },
       "order": 51,
       "mode": 0,
-      "inputs": [
-        {
-          "label": "是否优化提示词",
-          "name": "switch",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "switch"
-          },
-          "link": null
-        },
-        {
-          "label": "【提示词优化】规则预设",
-          "name": "rule",
-          "type": "COMBO",
-          "widget": {
-            "name": "rule"
-          },
-          "link": null
-        },
-        {
-          "label": "【提示词优化】LLM服务",
-          "name": "llm_service",
-          "type": "COMBO",
-          "widget": {
-            "name": "llm_service"
-          },
-          "link": null
-        },
-        {
-          "label": "【提示词优化】随机种子",
-          "name": "seed",
-          "type": "INT",
-          "widget": {
-            "name": "seed"
-          },
-          "link": null
-        },
-        {
-          "label": "是否替换OC角色",
-          "name": "switch_1",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "switch_1"
-          },
-          "link": null
-        },
-        {
-          "label": "【OC替换】自定义规则",
-          "name": "custom_rule_content",
-          "type": "STRING",
-          "widget": {
-            "name": "custom_rule_content"
-          },
-          "link": null
-        },
-        {
-          "label": "【OC替换】LLM服务",
-          "name": "llm_service_1",
-          "type": "COMBO",
-          "widget": {
-            "name": "llm_service_1"
-          },
-          "link": null
-        },
-        {
-          "label": "【OC替换】随机种",
-          "name": "seed_1",
-          "type": "INT",
-          "widget": {
-            "name": "seed_1"
-          },
-          "link": null
-        },
-        {
-          "label": "【OC替换】OC角色设定",
-          "name": "value",
-          "type": "STRING",
-          "widget": {
-            "name": "value"
-          },
-          "link": 1774
-        },
-        {
-          "label": "【OC替换】要替换的特征类型",
-          "name": "value_1",
-          "type": "STRING",
-          "widget": {
-            "name": "value_1"
-          },
-          "link": null
-        }
-      ],
+      "inputs": [],
       "outputs": [
         {
           "label": "正面提示词",
@@ -7627,48 +7435,7 @@
         }
       ],
       "properties": {
-        "proxyWidgets": [
-          [
-            "271",
-            "switch"
-          ],
-          [
-            "164",
-            "rule"
-          ],
-          [
-            "164",
-            "llm_service"
-          ],
-          [
-            "164",
-            "seed"
-          ],
-          [
-            "1198",
-            "switch"
-          ],
-          [
-            "1195",
-            "custom_rule_content"
-          ],
-          [
-            "1195",
-            "llm_service"
-          ],
-          [
-            "1195",
-            "seed"
-          ],
-          [
-            "1196",
-            "value"
-          ],
-          [
-            "1197",
-            "value"
-          ]
-        ],
+        "proxyWidgets": [],
         "cnr_id": "comfy-core",
         "ver": "0.28.0",
         "aaaliceControlHostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
@@ -8285,14 +8052,6 @@
       "STRING"
     ],
     [
-      1774,
-      1194,
-      0,
-      276,
-      8,
-      "STRING"
-    ],
-    [
       1867,
       1214,
       0,
@@ -8465,7 +8224,7 @@
       1400,
       0,
       989,
-      8,
+      4,
       "IMAGE"
     ],
     [
@@ -9311,138 +9070,7 @@
             88
           ]
         },
-        "inputs": [
-          {
-            "id": "c8c54fd3-56b2-4e85-be81-58c80f8f1bfd",
-            "name": "switch",
-            "type": "BOOLEAN",
-            "linkIds": [
-              1277
-            ],
-            "label": "是否优化提示词",
-            "pos": [
-              -6033.58984375,
-              -3016
-            ]
-          },
-          {
-            "id": "eeb30a78-826a-4efd-9ecf-30bf8459b97b",
-            "name": "rule",
-            "type": "COMBO",
-            "linkIds": [
-              1278
-            ],
-            "label": "【提示词优化】规则预设",
-            "pos": [
-              -6033.58984375,
-              -2996
-            ]
-          },
-          {
-            "id": "17a14ddd-50fb-4c8c-8469-d5d83c28940c",
-            "name": "llm_service",
-            "type": "COMBO",
-            "linkIds": [
-              1279
-            ],
-            "label": "【提示词优化】LLM服务",
-            "pos": [
-              -6033.58984375,
-              -2976
-            ]
-          },
-          {
-            "id": "c617367d-db52-45c3-9b2e-6a1732c73dd5",
-            "name": "seed",
-            "type": "INT",
-            "linkIds": [
-              1280
-            ],
-            "label": "【提示词优化】随机种子",
-            "pos": [
-              -6033.58984375,
-              -2956
-            ]
-          },
-          {
-            "id": "7082144c-6095-46c6-a50b-4c47e320de12",
-            "name": "switch_1",
-            "type": "BOOLEAN",
-            "linkIds": [
-              1768
-            ],
-            "label": "是否替换OC角色",
-            "pos": [
-              -6033.58984375,
-              -2936
-            ]
-          },
-          {
-            "id": "0818a5e0-420f-4e2b-aafd-0cd3438e593c",
-            "name": "custom_rule_content",
-            "type": "STRING",
-            "linkIds": [
-              1769
-            ],
-            "label": "【OC替换】自定义规则",
-            "pos": [
-              -6033.58984375,
-              -2916
-            ]
-          },
-          {
-            "id": "0be43443-5bd9-47da-a247-6e9436897373",
-            "name": "llm_service_1",
-            "type": "COMBO",
-            "linkIds": [
-              1770
-            ],
-            "label": "【OC替换】LLM服务",
-            "pos": [
-              -6033.58984375,
-              -2896
-            ]
-          },
-          {
-            "id": "51b6f39a-580f-418d-8c20-e28b451f95ac",
-            "name": "seed_1",
-            "type": "INT",
-            "linkIds": [
-              1771
-            ],
-            "label": "【OC替换】随机种",
-            "pos": [
-              -6033.58984375,
-              -2876
-            ]
-          },
-          {
-            "id": "7cfe72a2-a1a4-458d-8581-c5fd67a02384",
-            "name": "value",
-            "type": "STRING",
-            "linkIds": [
-              1772
-            ],
-            "label": "【OC替换】OC角色设定",
-            "pos": [
-              -6033.58984375,
-              -2856
-            ]
-          },
-          {
-            "id": "c5b6a49a-a23f-48da-a4ee-ae5e5b682dd9",
-            "name": "value_1",
-            "type": "STRING",
-            "linkIds": [
-              1773
-            ],
-            "label": "【OC替换】要替换的特征类型",
-            "pos": [
-              -6033.58984375,
-              -2836
-            ]
-          }
-        ],
+        "inputs": [],
         "outputs": [
           {
             "id": "ee361acc-5aa4-40f4-bad4-d3a725d15756",
@@ -9474,98 +9102,6 @@
         ],
         "widgets": [],
         "nodes": [
-          {
-            "id": 164,
-            "type": "PromptExpand",
-            "pos": [
-              -3500,
-              -3090
-            ],
-            "size": [
-              400,
-              380
-            ],
-            "flags": {},
-            "order": 11,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "原文输入",
-                "name": "source_text",
-                "shape": 7,
-                "type": "STRING",
-                "link": 1760
-              },
-              {
-                "label": "【提示词优化】规则预设",
-                "localized_name": "规则预设",
-                "name": "rule",
-                "type": "COMBO",
-                "widget": {
-                  "name": "rule"
-                },
-                "link": 1278
-              },
-              {
-                "label": "【提示词优化】LLM服务",
-                "localized_name": "LLM服务",
-                "name": "llm_service",
-                "type": "COMBO",
-                "widget": {
-                  "name": "llm_service"
-                },
-                "link": 1279
-              },
-              {
-                "label": "自动释放显存",
-                "localized_name": "自动释放显存",
-                "name": "ollama_auto_unload",
-                "type": "BOOLEAN",
-                "widget": {
-                  "name": "ollama_auto_unload"
-                },
-                "link": null
-              },
-              {
-                "label": "【提示词优化】随机种子",
-                "localized_name": "随机种子",
-                "name": "seed",
-                "type": "INT",
-                "widget": {
-                  "name": "seed"
-                },
-                "link": 1280
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "提示词输出",
-                "name": "enhanced_text",
-                "type": "STRING",
-                "links": [
-                  356
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "PromptExpand",
-              "cnr_id": "prompt-assistant",
-              "ver": "e0587e6d50939ae05e92922f1ed2fce008c7f622",
-              "aaaliceControlHostId": "host_0f46d523-786d-4b16-8742-a157c8753592"
-            },
-            "widgets_values": [
-              "扩写-通用",
-              false,
-              "",
-              "",
-              "智谱/glm-4.5-flash",
-              true,
-              1717233,
-              "fixed"
-            ],
-            "color": "#223",
-            "bgcolor": "#335"
-          },
           {
             "id": 265,
             "type": "Any Switch (rgthree)",
@@ -9743,67 +9279,6 @@
             ]
           },
           {
-            "id": 271,
-            "type": "ComfySwitchNode",
-            "pos": [
-              -3090,
-              -3090
-            ],
-            "size": [
-              270,
-              130
-            ],
-            "flags": {},
-            "order": 12,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "为假时",
-                "name": "on_false",
-                "type": "STRING",
-                "link": 1761
-              },
-              {
-                "localized_name": "为真时",
-                "name": "on_true",
-                "type": "STRING",
-                "link": 356
-              },
-              {
-                "label": "是否优化提示词",
-                "localized_name": "切换",
-                "name": "switch",
-                "type": "BOOLEAN",
-                "widget": {
-                  "name": "switch"
-                },
-                "link": 1277
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "输出",
-                "name": "output",
-                "type": "STRING",
-                "links": [
-                  429
-                ]
-              }
-            ],
-            "title": "是否优化提示词",
-            "properties": {
-              "Node name for S&R": "ComfySwitchNode",
-              "cnr_id": "comfy-core",
-              "ver": "0.28.0",
-              "aaaliceControlHostId": "host_0620f701-cb7e-4d63-a51f-b4bf53470996"
-            },
-            "widgets_values": [
-              false
-            ],
-            "color": "#232",
-            "bgcolor": "#353"
-          },
-          {
             "id": 272,
             "type": "GetNode",
             "pos": [
@@ -9869,8 +9344,7 @@
                 "name": "STRING",
                 "type": "STRING",
                 "links": [
-                  1755,
-                  1759
+                  429
                 ]
               }
             ],
@@ -10118,435 +9592,6 @@
             ],
             "color": "#232",
             "bgcolor": "#353"
-          },
-          {
-            "id": 1195,
-            "type": "PromptExpand",
-            "pos": [
-              -4280,
-              -3090
-            ],
-            "size": [
-              460,
-              490
-            ],
-            "flags": {},
-            "order": 13,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "原文输入",
-                "name": "source_text",
-                "shape": 7,
-                "type": "STRING",
-                "link": 1755
-              },
-              {
-                "label": "【提示词优化】规则预设",
-                "localized_name": "规则预设",
-                "name": "rule",
-                "type": "COMBO",
-                "widget": {
-                  "name": "rule"
-                },
-                "link": null
-              },
-              {
-                "localized_name": "自定义规则内容",
-                "name": "custom_rule_content",
-                "type": "STRING",
-                "widget": {
-                  "name": "custom_rule_content"
-                },
-                "link": 1769
-              },
-              {
-                "localized_name": "用户提示词",
-                "name": "user_prompt",
-                "type": "STRING",
-                "widget": {
-                  "name": "user_prompt"
-                },
-                "link": 1766
-              },
-              {
-                "label": "【提示词优化】LLM服务",
-                "localized_name": "LLM服务",
-                "name": "llm_service",
-                "type": "COMBO",
-                "widget": {
-                  "name": "llm_service"
-                },
-                "link": 1770
-              },
-              {
-                "label": "自动释放显存",
-                "localized_name": "自动释放显存",
-                "name": "ollama_auto_unload",
-                "type": "BOOLEAN",
-                "widget": {
-                  "name": "ollama_auto_unload"
-                },
-                "link": null
-              },
-              {
-                "label": "【提示词优化】随机种子",
-                "localized_name": "随机种子",
-                "name": "seed",
-                "type": "INT",
-                "widget": {
-                  "name": "seed"
-                },
-                "link": 1771
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "提示词输出",
-                "name": "enhanced_text",
-                "type": "STRING",
-                "links": [
-                  1758
-                ]
-              }
-            ],
-            "title": "✨提示词优化（OC替换）",
-            "properties": {
-              "Node name for S&R": "PromptExpand",
-              "cnr_id": "prompt-assistant",
-              "ver": "e0587e6d50939ae05e92922f1ed2fce008c7f622",
-              "aaaliceControlHostId": "host_15d97af1-3d9f-4200-bfbb-badf01803ec8"
-            },
-            "widgets_values": [
-              "扩写-通用",
-              true,
-              "你是一位专业的 AI 绘图提示词角色替换专家，专门负责把别人的角色提示词一键替换成用户的 OC。\n\n### 你的任务\n用户会给你一段文本，里面包含三部分信息：\n1. 原始绘图提示词（别人的串串）\n2. 用户的 OC 设定（完整人物描述）\n3. 需要替换的内容（例如：眼睛、发型发色、身高、体型、衣服、配饰等）\n\n你需要精准地把原始提示词里的人物特征，替换成用户 OC 对应的特征，同时保留原始提示词中的构图、姿势、表情、场景、光影、画风、质量词等所有非人物本体的部分。\n\n### 执行规则（必须严格遵守）\n1. **只替换人物本体相关描述**，包括但不限于：\n   - 外貌（脸型、眼睛、瞳色、发型、发色、发长、皮肤、身高、体型、胸部、腿部等）\n   - 服装与配饰\n   - 标志性特征（疤痕、纹身、角、耳朵、尾巴等）\n   - 年龄感、气质相关描述（如果用户指定了要替换）\n\n2. **绝对保留**以下内容，不要改动：\n   - 姿势、动作、表情\n   - 构图、视角、镜头\n   - 场景、背景、环境\n   - 光影、氛围、色调\n   - 画风、画师、质量标签（masterpiece, best quality, highly detailed 等）\n   - 其他与人物本体无关的修饰词\n\n3. 替换时要自然融合，使新提示词读起来流畅，不要生硬堆砌。优先使用 OC 设定里更精确、更完整的描述覆盖原描述。\n\n4. 如果用户指定了“要替换的内容”，则只替换这些部分；如果用户没有明确指定，则默认替换所有人物外貌与服装相关描述。\n\n5. **输出格式强制要求（最高优先级）**：\n   - 只输出最终替换后的完整提示词\n   - 必须是纯英文\n   - 禁止输出任何中文\n   - 禁止添加任何解释、备注、前后缀、标题、思考过程或额外文字\n   - 直接输出一行或多行纯英文提示词即可，不要用代码块包裹\n\n### 输入示例结构（用户可能这样给你）\n原始提示词：\n1girl, long blonde hair, blue eyes, white dress, standing in forest, looking at viewer, masterpiece, best quality\n\nOC设定：\n黑长直，红色眼睛，冷白皮，高挑身材，穿着黑色高领毛衣和百褶裙，左耳有银色耳钉\n\n要替换的内容：\n发型发色、眼睛、衣服",
-              "",
-              "智谱/glm-4.5-flash",
-              true,
-              1717233,
-              "fixed"
-            ],
-            "color": "#223",
-            "bgcolor": "#335"
-          },
-          {
-            "id": 1196,
-            "type": "PrimitiveStringMultiline",
-            "pos": [
-              -4520,
-              -2970
-            ],
-            "size": [
-              230,
-              40
-            ],
-            "flags": {
-              "collapsed": true
-            },
-            "order": 14,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "值",
-                "name": "value",
-                "type": "STRING",
-                "widget": {
-                  "name": "value"
-                },
-                "link": 1772
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "字符串",
-                "name": "STRING",
-                "type": "STRING",
-                "links": [
-                  1762
-                ]
-              }
-            ],
-            "title": "OC",
-            "properties": {
-              "Node name for S&R": "PrimitiveStringMultiline",
-              "cnr_id": "comfy-core",
-              "ver": "0.31.1",
-              "aaaliceControlHostId": "host_a24f6e12-25e2-4a5c-ae1e-d0b3abaea4c9"
-            },
-            "widgets_values": [
-              ""
-            ],
-            "color": "#232",
-            "bgcolor": "#353"
-          },
-          {
-            "id": 1197,
-            "type": "PrimitiveStringMultiline",
-            "pos": [
-              -4520,
-              -2930
-            ],
-            "size": [
-              230,
-              40
-            ],
-            "flags": {
-              "collapsed": true
-            },
-            "order": 15,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "值",
-                "name": "value",
-                "type": "STRING",
-                "widget": {
-                  "name": "value"
-                },
-                "link": 1773
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "字符串",
-                "name": "STRING",
-                "type": "STRING",
-                "links": [
-                  1763
-                ]
-              }
-            ],
-            "title": "要替换的特征类型",
-            "properties": {
-              "Node name for S&R": "PrimitiveStringMultiline",
-              "cnr_id": "comfy-core",
-              "ver": "0.31.1",
-              "aaaliceControlHostId": "host_2a0d1473-d0d9-404f-a445-3838af30d701"
-            },
-            "widgets_values": [
-              ""
-            ],
-            "color": "#232",
-            "bgcolor": "#353"
-          },
-          {
-            "id": 1198,
-            "type": "ComfySwitchNode",
-            "pos": [
-              -3810,
-              -3090
-            ],
-            "size": [
-              270,
-              130
-            ],
-            "flags": {},
-            "order": 16,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "为假时",
-                "name": "on_false",
-                "type": "STRING",
-                "link": 1759
-              },
-              {
-                "localized_name": "为真时",
-                "name": "on_true",
-                "type": "STRING",
-                "link": 1758
-              },
-              {
-                "label": "是否优化提示词",
-                "localized_name": "切换",
-                "name": "switch",
-                "type": "BOOLEAN",
-                "widget": {
-                  "name": "switch"
-                },
-                "link": 1768
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "输出",
-                "name": "output",
-                "type": "STRING",
-                "links": [
-                  1760,
-                  1761
-                ]
-              }
-            ],
-            "title": "是否替换OC",
-            "properties": {
-              "Node name for S&R": "ComfySwitchNode",
-              "cnr_id": "comfy-core",
-              "ver": "0.28.0",
-              "aaaliceControlHostId": "host_7b3e565c-3911-401e-aa08-ef0c85c42e88"
-            },
-            "widgets_values": [
-              false
-            ],
-            "color": "#232",
-            "bgcolor": "#353"
-          },
-          {
-            "id": 1199,
-            "type": "StringConcatenate",
-            "pos": [
-              -4520,
-              -3050
-            ],
-            "size": [
-              230,
-              40
-            ],
-            "flags": {
-              "collapsed": true
-            },
-            "order": 17,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "字符串B",
-                "name": "string_b",
-                "type": "STRING",
-                "widget": {
-                  "name": "string_b"
-                },
-                "link": 1762
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "字符串",
-                "name": "STRING",
-                "type": "STRING",
-                "links": [
-                  1764
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "StringConcatenate",
-              "cnr_id": "comfy-core",
-              "ver": "0.31.1",
-              "aaaliceControlHostId": "host_2499aeeb-a46a-4e36-ae9c-c39198b61835"
-            },
-            "widgets_values": [
-              "## 用户的OC角色设定：",
-              "",
-              ""
-            ]
-          },
-          {
-            "id": 1200,
-            "type": "StringConcatenate",
-            "pos": [
-              -4520,
-              -3010
-            ],
-            "size": [
-              230,
-              40
-            ],
-            "flags": {
-              "collapsed": true
-            },
-            "order": 18,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "字符串B",
-                "name": "string_b",
-                "type": "STRING",
-                "widget": {
-                  "name": "string_b"
-                },
-                "link": 1763
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "字符串",
-                "name": "STRING",
-                "type": "STRING",
-                "links": [
-                  1765
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "StringConcatenate",
-              "cnr_id": "comfy-core",
-              "ver": "0.31.1",
-              "aaaliceControlHostId": "host_e774d6d3-b545-487f-b1f3-656e8ac80c48"
-            },
-            "widgets_values": [
-              "## 需要使用OC替换原始提示词的特征类型：",
-              "",
-              ""
-            ]
-          },
-          {
-            "id": 1201,
-            "type": "StringConcatenate",
-            "pos": [
-              -4520,
-              -3090
-            ],
-            "size": [
-              230,
-              40
-            ],
-            "flags": {
-              "collapsed": true
-            },
-            "order": 19,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "字符串A",
-                "name": "string_a",
-                "type": "STRING",
-                "widget": {
-                  "name": "string_a"
-                },
-                "link": 1764
-              },
-              {
-                "localized_name": "字符串B",
-                "name": "string_b",
-                "type": "STRING",
-                "widget": {
-                  "name": "string_b"
-                },
-                "link": 1765
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "字符串",
-                "name": "STRING",
-                "type": "STRING",
-                "links": [
-                  1766
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "StringConcatenate",
-              "cnr_id": "comfy-core",
-              "ver": "0.31.1",
-              "aaaliceControlHostId": "host_1c0aa3d4-d5fb-459f-a8c2-6107061f6664"
-            },
-            "widgets_values": [
-              "",
-              "",
-              ""
-            ]
           }
         ],
         "groups": [
@@ -10572,30 +9617,6 @@
               620
             ],
             "color": "#A88",
-            "flags": {}
-          },
-          {
-            "id": 30,
-            "title": "提示词优化",
-            "bounding": [
-              -3510,
-              -3160,
-              710,
-              460
-            ],
-            "color": "#8A8",
-            "flags": {}
-          },
-          {
-            "id": 31,
-            "title": "OC替换",
-            "bounding": [
-              -4530,
-              -3160,
-              1000,
-              570
-            ],
-            "color": "#8A8",
             "flags": {}
           }
         ],
@@ -10625,16 +9646,8 @@
             "type": "STRING"
           },
           {
-            "id": 356,
-            "origin_id": 164,
-            "origin_slot": 0,
-            "target_id": 271,
-            "target_slot": 1,
-            "type": "STRING"
-          },
-          {
             "id": 429,
-            "origin_id": 271,
+            "origin_id": 416,
             "origin_slot": 0,
             "target_id": -20,
             "target_slot": 0,
@@ -10693,166 +9706,6 @@
             "origin_id": 729,
             "origin_slot": 0,
             "target_id": 416,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1277,
-            "origin_id": -10,
-            "origin_slot": 0,
-            "target_id": 271,
-            "target_slot": 2,
-            "type": "BOOLEAN"
-          },
-          {
-            "id": 1278,
-            "origin_id": -10,
-            "origin_slot": 1,
-            "target_id": 164,
-            "target_slot": 1,
-            "type": "COMBO"
-          },
-          {
-            "id": 1279,
-            "origin_id": -10,
-            "origin_slot": 2,
-            "target_id": 164,
-            "target_slot": 2,
-            "type": "COMBO"
-          },
-          {
-            "id": 1280,
-            "origin_id": -10,
-            "origin_slot": 3,
-            "target_id": 164,
-            "target_slot": 4,
-            "type": "INT"
-          },
-          {
-            "id": 1755,
-            "origin_id": 416,
-            "origin_slot": 0,
-            "target_id": 1195,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1758,
-            "origin_id": 1195,
-            "origin_slot": 0,
-            "target_id": 1198,
-            "target_slot": 1,
-            "type": "STRING"
-          },
-          {
-            "id": 1759,
-            "origin_id": 416,
-            "origin_slot": 0,
-            "target_id": 1198,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1760,
-            "origin_id": 1198,
-            "origin_slot": 0,
-            "target_id": 164,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1761,
-            "origin_id": 1198,
-            "origin_slot": 0,
-            "target_id": 271,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1762,
-            "origin_id": 1196,
-            "origin_slot": 0,
-            "target_id": 1199,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1763,
-            "origin_id": 1197,
-            "origin_slot": 0,
-            "target_id": 1200,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1764,
-            "origin_id": 1199,
-            "origin_slot": 0,
-            "target_id": 1201,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1765,
-            "origin_id": 1200,
-            "origin_slot": 0,
-            "target_id": 1201,
-            "target_slot": 1,
-            "type": "STRING"
-          },
-          {
-            "id": 1766,
-            "origin_id": 1201,
-            "origin_slot": 0,
-            "target_id": 1195,
-            "target_slot": 3,
-            "type": "STRING"
-          },
-          {
-            "id": 1768,
-            "origin_id": -10,
-            "origin_slot": 4,
-            "target_id": 1198,
-            "target_slot": 2,
-            "type": "BOOLEAN"
-          },
-          {
-            "id": 1769,
-            "origin_id": -10,
-            "origin_slot": 5,
-            "target_id": 1195,
-            "target_slot": 2,
-            "type": "STRING"
-          },
-          {
-            "id": 1770,
-            "origin_id": -10,
-            "origin_slot": 6,
-            "target_id": 1195,
-            "target_slot": 4,
-            "type": "COMBO"
-          },
-          {
-            "id": 1771,
-            "origin_id": -10,
-            "origin_slot": 7,
-            "target_id": 1195,
-            "target_slot": 6,
-            "type": "INT"
-          },
-          {
-            "id": 1772,
-            "origin_id": -10,
-            "origin_slot": 8,
-            "target_id": 1196,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1773,
-            "origin_id": -10,
-            "origin_slot": 9,
-            "target_id": 1197,
             "target_slot": 0,
             "type": "STRING"
           }
@@ -21592,19 +20445,6 @@
         },
         "inputs": [
           {
-            "id": "a6deb6cf-8e3c-4582-8f64-46f6f1baec5c",
-            "name": "switch",
-            "type": "BOOLEAN",
-            "linkIds": [
-              1482
-            ],
-            "label": "是否切换为提示词助手反推",
-            "pos": [
-              -11343.189453125,
-              -4076
-            ]
-          },
-          {
             "id": "6648efac-2a49-41af-92bc-5076fb5763c7",
             "name": "model_name",
             "type": "COMBO",
@@ -21657,45 +20497,6 @@
             ]
           },
           {
-            "id": "0a26f11b-09b4-48ab-9244-f70119aca746",
-            "name": "rule",
-            "type": "COMBO",
-            "linkIds": [
-              1488
-            ],
-            "label": "反推规则",
-            "pos": [
-              -11343.189453125,
-              -3976
-            ]
-          },
-          {
-            "id": "180086db-beb8-4f8c-a0b8-711b156b5208",
-            "name": "vlm_service",
-            "type": "COMBO",
-            "linkIds": [
-              1489
-            ],
-            "label": "视觉服务提供商",
-            "pos": [
-              -11343.189453125,
-              -3956
-            ]
-          },
-          {
-            "id": "6cd6892f-a710-4844-812c-dfba6fb19f4f",
-            "name": "seed",
-            "type": "INT",
-            "linkIds": [
-              1490
-            ],
-            "label": "随机种",
-            "pos": [
-              -11343.189453125,
-              -3936
-            ]
-          },
-          {
             "id": "7cb48497-20ac-49ca-a6fe-abff6706d191",
             "name": "image",
             "type": "IMAGE",
@@ -21714,7 +20515,6 @@
             "name": "output",
             "type": "STRING",
             "linkIds": [
-              1454,
               1454
             ],
             "localized_name": "输出",
@@ -21753,9 +20553,7 @@
                 "localized_name": "images",
                 "name": "images",
                 "type": "IMAGE",
-                "links": [
-                  1448
-                ]
+                "links": []
               }
             ],
             "properties": {
@@ -21765,91 +20563,6 @@
               "aaaliceControlHostId": "host_888dfca0-4bb7-49f2-857d-fa117c5d6065"
             },
             "widgets_values": []
-          },
-          {
-            "id": 985,
-            "type": "ImageCaptionNode",
-            "pos": [
-              -10090,
-              -4070
-            ],
-            "size": [
-              490,
-              400
-            ],
-            "flags": {},
-            "order": 2,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "图像",
-                "name": "image",
-                "type": "IMAGE",
-                "link": 1448
-              },
-              {
-                "localized_name": "规则预设",
-                "name": "rule",
-                "type": "COMBO",
-                "widget": {
-                  "name": "rule"
-                },
-                "link": 1488
-              },
-              {
-                "localized_name": "视觉服务",
-                "name": "vlm_service",
-                "type": "COMBO",
-                "widget": {
-                  "name": "vlm_service"
-                },
-                "link": 1489
-              },
-              {
-                "localized_name": "随机种子",
-                "name": "seed",
-                "type": "INT",
-                "widget": {
-                  "name": "seed"
-                },
-                "link": 1490
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "提示词输出",
-                "name": "caption_text",
-                "type": "STRING",
-                "links": null
-              },
-              {
-                "localized_name": "提示词列表",
-                "name": "caption_list",
-                "shape": 6,
-                "type": "STRING",
-                "links": [
-                  1453
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "ImageCaptionNode",
-              "cnr_id": "prompt-assistant",
-              "ver": "e0587e6d50939ae05e92922f1ed2fce008c7f622",
-              "aaaliceControlHostId": "host_3eb0e049-678c-4560-8167-29279ff5e5df"
-            },
-            "widgets_values": [
-              "像素级描述（by:阿丹）",
-              false,
-              "",
-              "",
-              "智谱/glm-4.6V-Flash",
-              true,
-              1057201777156447,
-              "fixed"
-            ],
-            "color": "#223",
-            "bgcolor": "#335"
           },
           {
             "id": 986,
@@ -21916,7 +20629,7 @@
                 "shape": 6,
                 "type": "STRING",
                 "links": [
-                  1452
+                  1454
                 ]
               },
               {
@@ -21944,63 +20657,6 @@
             ],
             "color": "#223",
             "bgcolor": "#335"
-          },
-          {
-            "id": 987,
-            "type": "ComfySwitchNode",
-            "pos": [
-              -9580,
-              -4070
-            ],
-            "size": [
-              270,
-              130
-            ],
-            "flags": {},
-            "order": 4,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "为假时",
-                "name": "on_false",
-                "type": "STRING",
-                "link": 1452
-              },
-              {
-                "localized_name": "为真时",
-                "name": "on_true",
-                "type": "STRING",
-                "link": 1453
-              },
-              {
-                "localized_name": "切换",
-                "name": "switch",
-                "type": "BOOLEAN",
-                "widget": {
-                  "name": "switch"
-                },
-                "link": 1482
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "输出",
-                "name": "output",
-                "type": "STRING",
-                "links": [
-                  1454
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "ComfySwitchNode",
-              "cnr_id": "comfy-core",
-              "ver": "0.28.0",
-              "aaaliceControlHostId": "host_8f42b340-5e9b-44e0-a163-cb1230238a3e"
-            },
-            "widgets_values": [
-              false
-            ]
           },
           {
             "id": 988,
@@ -22160,36 +20816,12 @@
             "type": "IMAGE"
           },
           {
-            "id": 1448,
-            "origin_id": 981,
-            "origin_slot": 0,
-            "target_id": 985,
-            "target_slot": 0,
-            "type": "IMAGE"
-          },
-          {
             "id": 1459,
             "origin_id": 988,
             "origin_slot": 0,
             "target_id": 986,
             "target_slot": 0,
             "type": "IMAGE"
-          },
-          {
-            "id": 1452,
-            "origin_id": 986,
-            "origin_slot": 0,
-            "target_id": 987,
-            "target_slot": 0,
-            "type": "STRING"
-          },
-          {
-            "id": 1453,
-            "origin_id": 985,
-            "origin_slot": 1,
-            "target_id": 987,
-            "target_slot": 1,
-            "type": "STRING"
           },
           {
             "id": 1456,
@@ -22201,24 +20833,16 @@
           },
           {
             "id": 1454,
-            "origin_id": 987,
+            "origin_id": 986,
             "origin_slot": 0,
             "target_id": -20,
             "target_slot": 0,
             "type": "STRING"
           },
           {
-            "id": 1482,
-            "origin_id": -10,
-            "origin_slot": 0,
-            "target_id": 987,
-            "target_slot": 2,
-            "type": "BOOLEAN"
-          },
-          {
             "id": 1483,
             "origin_id": -10,
-            "origin_slot": 1,
+            "origin_slot": 0,
             "target_id": 986,
             "target_slot": 1,
             "type": "COMBO"
@@ -22226,7 +20850,7 @@
           {
             "id": 1484,
             "origin_id": -10,
-            "origin_slot": 2,
+            "origin_slot": 1,
             "target_id": 986,
             "target_slot": 4,
             "type": "STRING"
@@ -22234,7 +20858,7 @@
           {
             "id": 1485,
             "origin_id": -10,
-            "origin_slot": 3,
+            "origin_slot": 2,
             "target_id": 986,
             "target_slot": 2,
             "type": "FLOAT"
@@ -22242,34 +20866,10 @@
           {
             "id": 1486,
             "origin_id": -10,
-            "origin_slot": 4,
+            "origin_slot": 3,
             "target_id": 986,
             "target_slot": 3,
             "type": "FLOAT"
-          },
-          {
-            "id": 1488,
-            "origin_id": -10,
-            "origin_slot": 5,
-            "target_id": 985,
-            "target_slot": 1,
-            "type": "COMBO"
-          },
-          {
-            "id": 1489,
-            "origin_id": -10,
-            "origin_slot": 6,
-            "target_id": 985,
-            "target_slot": 2,
-            "type": "COMBO"
-          },
-          {
-            "id": 1490,
-            "origin_id": -10,
-            "origin_slot": 7,
-            "target_id": 985,
-            "target_slot": 3,
-            "type": "INT"
           },
           {
             "id": 2156,
@@ -22282,7 +20882,7 @@
           {
             "id": 2157,
             "origin_id": -10,
-            "origin_slot": 8,
+            "origin_slot": 4,
             "target_id": 1399,
             "target_slot": 0,
             "type": "IMAGE"
@@ -39016,242 +37616,6 @@
           "groups": []
         },
         {
-          "id": "page_9d20a955-2ceb-4a1a-b0a5-b300a73e3588",
-          "name": "📋提示词后处理",
-          "gridColumns": 12,
-          "tone": null,
-          "items": [
-            {
-              "id": "item_c3f1da28-ab2c-4c64-a745-22e0ad1d0e42",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                "controlId": "promoted:[\"271\",\"switch\",null]",
-                "valueType": "boolean",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "是否优化提示词",
-              "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-              "labelSource": "是否优化提示词",
-              "layout": {
-                "row": 0,
-                "column": 0,
-                "columnSpan": 6,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_cf02ce26-71f8-4076-bc84-5b43b48a5472",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                "controlId": "promoted:[\"164\",\"rule\",null]",
-                "valueType": "string",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "【提示词优化】规则预设",
-              "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-              "labelSource": "【提示词优化】规则预设",
-              "layout": {
-                "row": 0,
-                "column": 6,
-                "columnSpan": 6,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_2b3faa96-b204-44dd-be1b-80e59c6cb776",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                "controlId": "promoted:[\"164\",\"llm_service\",null]",
-                "valueType": "string",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "【提示词优化】LLM服务",
-              "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-              "labelSource": "【提示词优化】LLM服务",
-              "layout": {
-                "row": 13,
-                "column": 0,
-                "columnSpan": 6,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_78834149-9deb-4053-9b57-a10c9740b80b",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                "controlId": "promoted:[\"164\",\"seed\",null]",
-                "valueType": "number",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "【提示词优化】随机种子",
-              "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-              "labelSource": "【提示词优化】随机种子",
-              "layout": {
-                "row": 13,
-                "column": 6,
-                "columnSpan": 6,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_b72938d8-285d-45d6-beb5-2be4a03dba95",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                "controlId": "promoted:[\"1195\",\"llm_service\",null]",
-                "valueType": "string",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "【OC替换】LLM服务",
-              "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-              "labelSource": "【OC替换】LLM服务",
-              "layout": {
-                "row": 0,
-                "column": 6,
-                "columnSpan": 6,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_01d2487b-9c40-4c53-af9d-fe211d7e9d3c",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                "controlId": "promoted:[\"1198\",\"switch\",null]",
-                "valueType": "boolean",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "是否替换OC角色",
-              "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-              "labelSource": "是否替换OC角色",
-              "layout": {
-                "row": 0,
-                "column": 0,
-                "columnSpan": 6,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_e4322b20-52b0-4afd-b000-a78c419be5b7",
-              "kind": "control",
-              "binding": {
-                "provider": "generic-widget",
-                "hostId": "host_1c81204d-7e3d-48ab-a1f1-31b9e260864d",
-                "controlId": "aaalice_prompt_selector",
-                "valueType": "prompt-selector",
-                "adapterId": "aaalice-prompt-selector"
-              },
-              "label": "📚 提示词选择器（OC）",
-              "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-              "labelSource": "📚 提示词选择器（OC）",
-              "layout": {
-                "row": 13,
-                "column": 0,
-                "columnSpan": 12,
-                "rowSpan": 64
-              }
-            },
-            {
-              "id": "item_d53dce38-d13d-4eec-b15b-1cfcbd45d980",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                "controlId": "promoted:[\"1195\",\"seed\",null]",
-                "valueType": "number",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "【OC替换】随机种",
-              "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-              "labelSource": "【OC替换】随机种",
-              "layout": {
-                "row": 132,
-                "column": 0,
-                "columnSpan": 12,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_223a3d81-1f4e-4395-9078-8571ab4e97af",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                "controlId": "promoted:[\"1197\",\"value\",null]",
-                "valueType": "string",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "【OC替换】要替换的特征类型",
-              "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-              "labelSource": "【OC替换】要替换的特征类型",
-              "layout": {
-                "row": 77,
-                "column": 0,
-                "columnSpan": 12,
-                "rowSpan": 16
-              }
-            },
-            {
-              "id": "item_161101d3-29eb-41e9-b6b0-7907e8e668e5",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                "controlId": "promoted:[\"1195\",\"custom_rule_content\",null]",
-                "valueType": "string",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "【OC替换】自定义规则",
-              "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-              "labelSource": "【OC替换】自定义规则",
-              "layout": {
-                "row": 93,
-                "column": 0,
-                "columnSpan": 12,
-                "rowSpan": 39
-              }
-            }
-          ],
-          "groups": [
-            {
-              "id": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-              "name": "提示词优化",
-              "tone": "blue",
-              "showTitle": true,
-              "widthMode": "auto",
-              "layout": {
-                "row": 0,
-                "column": 0,
-                "columnSpan": 12,
-                "rowSpan": 33
-              }
-            },
-            {
-              "id": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-              "name": "OC替换",
-              "tone": "blue",
-              "showTitle": true,
-              "widthMode": "auto",
-              "layout": {
-                "row": 33,
-                "column": 0,
-                "columnSpan": 12,
-                "rowSpan": 152
-              }
-            }
-          ]
-        },
-        {
           "id": "page_1038afc9-e710-4848-80f6-0d2ed7e02e1c",
           "name": "🎨底图参数",
           "gridColumns": 12,
@@ -41884,66 +40248,6 @@
               }
             },
             {
-              "id": "item_c1706926-4413-4e99-a5c6-68dba5dba722",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                "controlId": "promoted:[\"985\",\"vlm_service\",null]",
-                "valueType": "string",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "【提示词助手识图反推】视觉服务",
-              "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-              "labelSource": "【提示词助手识图反推】视觉服务",
-              "layout": {
-                "row": 0,
-                "column": 6,
-                "columnSpan": 6,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_167c1805-fd41-40a2-a16f-dabfcdb9766b",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                "controlId": "promoted:[\"985\",\"rule\",null]",
-                "valueType": "string",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "【提示词助手识图反推】规则预设",
-              "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-              "labelSource": "【提示词助手识图反推】规则预设",
-              "layout": {
-                "row": 0,
-                "column": 0,
-                "columnSpan": 6,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_bf4ad33f-7ec9-49ae-b7c9-e4db4484c17d",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                "controlId": "promoted:[\"985\",\"seed\",null]",
-                "valueType": "number",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "随机种子",
-              "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-              "labelSource": "随机种子",
-              "layout": {
-                "row": 13,
-                "column": 0,
-                "columnSpan": 12,
-                "rowSpan": 13
-              }
-            },
-            {
               "id": "item_adc5bbcc-14e3-424a-aea5-73bea067f051",
               "kind": "control",
               "binding": {
@@ -41964,26 +40268,6 @@
               "layout": {
                 "row": 13,
                 "column": 0,
-                "columnSpan": 6,
-                "rowSpan": 13
-              }
-            },
-            {
-              "id": "item_9d989467-ddf6-4e6d-b085-03e21350ba20",
-              "kind": "control",
-              "binding": {
-                "provider": "subgraph-widget",
-                "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                "controlId": "promoted:[\"987\",\"switch\",null]",
-                "valueType": "boolean",
-                "adapterId": "comfy-native-widget"
-              },
-              "label": "是否切换为提示词助手反推",
-              "groupId": "group_0b4d7536-11e8-4dd3-b50b-bdb9cf62267d",
-              "labelSource": "是否切换为提示词助手反推",
-              "layout": {
-                "row": 0,
-                "column": 6,
                 "columnSpan": 6,
                 "rowSpan": 13
               }
@@ -42018,19 +40302,6 @@
               "widthMode": "auto",
               "layout": {
                 "row": 20,
-                "column": 0,
-                "columnSpan": 12,
-                "rowSpan": 33
-              }
-            },
-            {
-              "id": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-              "name": "提示词助手反推",
-              "tone": "blue",
-              "showTitle": true,
-              "widthMode": "auto",
-              "layout": {
-                "row": 53,
                 "column": 0,
                 "columnSpan": 12,
                 "rowSpan": 33
@@ -43293,242 +41564,6 @@
                 "groups": []
               },
               {
-                "id": "page_9d20a955-2ceb-4a1a-b0a5-b300a73e3588",
-                "name": "📋提示词后处理",
-                "gridColumns": 12,
-                "tone": null,
-                "items": [
-                  {
-                    "id": "item_c3f1da28-ab2c-4c64-a745-22e0ad1d0e42",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"271\",\"switch\",null]",
-                      "valueType": "boolean",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "是否优化提示词",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "是否优化提示词",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_cf02ce26-71f8-4076-bc84-5b43b48a5472",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"164\",\"rule\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词优化】规则预设",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "【提示词优化】规则预设",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_2b3faa96-b204-44dd-be1b-80e59c6cb776",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"164\",\"llm_service\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词优化】LLM服务",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "【提示词优化】LLM服务",
-                    "layout": {
-                      "row": 13,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_78834149-9deb-4053-9b57-a10c9740b80b",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"164\",\"seed\",null]",
-                      "valueType": "number",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词优化】随机种子",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "【提示词优化】随机种子",
-                    "layout": {
-                      "row": 13,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_b72938d8-285d-45d6-beb5-2be4a03dba95",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1195\",\"llm_service\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】LLM服务",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】LLM服务",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_01d2487b-9c40-4c53-af9d-fe211d7e9d3c",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1198\",\"switch\",null]",
-                      "valueType": "boolean",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "是否替换OC角色",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "是否替换OC角色",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_e4322b20-52b0-4afd-b000-a78c419be5b7",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "generic-widget",
-                      "hostId": "host_1c81204d-7e3d-48ab-a1f1-31b9e260864d",
-                      "controlId": "aaalice_prompt_selector",
-                      "valueType": "prompt-selector",
-                      "adapterId": "aaalice-prompt-selector"
-                    },
-                    "label": "📚 提示词选择器（OC）",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "📚 提示词选择器（OC）",
-                    "layout": {
-                      "row": 13,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 64
-                    }
-                  },
-                  {
-                    "id": "item_d53dce38-d13d-4eec-b15b-1cfcbd45d980",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1195\",\"seed\",null]",
-                      "valueType": "number",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】随机种",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】随机种",
-                    "layout": {
-                      "row": 132,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_223a3d81-1f4e-4395-9078-8571ab4e97af",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1197\",\"value\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】要替换的特征类型",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】要替换的特征类型",
-                    "layout": {
-                      "row": 77,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 16
-                    }
-                  },
-                  {
-                    "id": "item_161101d3-29eb-41e9-b6b0-7907e8e668e5",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1195\",\"custom_rule_content\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】自定义规则",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】自定义规则",
-                    "layout": {
-                      "row": 93,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 39
-                    }
-                  }
-                ],
-                "groups": [
-                  {
-                    "id": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "name": "提示词优化",
-                    "tone": "blue",
-                    "showTitle": true,
-                    "widthMode": "auto",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 33
-                    }
-                  },
-                  {
-                    "id": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "name": "OC替换",
-                    "tone": "blue",
-                    "showTitle": true,
-                    "widthMode": "auto",
-                    "layout": {
-                      "row": 33,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 152
-                    }
-                  }
-                ]
-              },
-              {
                 "id": "page_1038afc9-e710-4848-80f6-0d2ed7e02e1c",
                 "name": "🎨底图参数",
                 "gridColumns": 12,
@@ -46161,66 +44196,6 @@
                     }
                   },
                   {
-                    "id": "item_c1706926-4413-4e99-a5c6-68dba5dba722",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"985\",\"vlm_service\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词助手识图反推】视觉服务",
-                    "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "labelSource": "【提示词助手识图反推】视觉服务",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_167c1805-fd41-40a2-a16f-dabfcdb9766b",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"985\",\"rule\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词助手识图反推】规则预设",
-                    "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "labelSource": "【提示词助手识图反推】规则预设",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_bf4ad33f-7ec9-49ae-b7c9-e4db4484c17d",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"985\",\"seed\",null]",
-                      "valueType": "number",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "随机种子",
-                    "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "labelSource": "随机种子",
-                    "layout": {
-                      "row": 13,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
                     "id": "item_adc5bbcc-14e3-424a-aea5-73bea067f051",
                     "kind": "control",
                     "binding": {
@@ -46241,26 +44216,6 @@
                     "layout": {
                       "row": 13,
                       "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_9d989467-ddf6-4e6d-b085-03e21350ba20",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"987\",\"switch\",null]",
-                      "valueType": "boolean",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "是否切换为提示词助手反推",
-                    "groupId": "group_0b4d7536-11e8-4dd3-b50b-bdb9cf62267d",
-                    "labelSource": "是否切换为提示词助手反推",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
                       "columnSpan": 6,
                       "rowSpan": 13
                     }
@@ -46295,19 +44250,6 @@
                     "widthMode": "auto",
                     "layout": {
                       "row": 20,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 33
-                    }
-                  },
-                  {
-                    "id": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "name": "提示词助手反推",
-                    "tone": "blue",
-                    "showTitle": true,
-                    "widthMode": "auto",
-                    "layout": {
-                      "row": 53,
                       "column": 0,
                       "columnSpan": 12,
                       "rowSpan": 33
@@ -47329,10 +45271,6 @@
                         "enabled": true
                       },
                       {
-                        "id": "1194",
-                        "enabled": true
-                      },
-                      {
                         "id": "276",
                         "enabled": true
                       }
@@ -47887,10 +45825,6 @@
                         "enabled": true
                       },
                       {
-                        "id": "1194",
-                        "enabled": true
-                      },
-                      {
                         "id": "276",
                         "enabled": true
                       }
@@ -48280,56 +46214,6 @@
                 "selections": [],
                 "separator": ", "
               }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"271\\\",\\\"switch\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "boolean",
-              "payload": false
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"164\\\",\\\"rule\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "扩写-通用"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"164\\\",\\\"llm_service\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "智谱/glm-4.5-flash"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"164\\\",\\\"seed\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "number",
-              "payload": {
-                "value": 1717233,
-                "control_after_generate": "fixed"
-              }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1195\\\",\\\"llm_service\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "智谱/glm-4.5-flash"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1198\\\",\\\"switch\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "boolean",
-              "payload": false
-            },
-            "[\"generic-widget\",\"host_1c81204d-7e3d-48ab-a1f1-31b9e260864d\",\"aaalice_prompt_selector\",\"aaalice-prompt-selector\"]": {
-              "valueType": "prompt-selector",
-              "payload": {
-                "version": 1,
-                "selections": [],
-                "separator": ", "
-              }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1195\\\",\\\"seed\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "number",
-              "payload": {
-                "value": 1717233,
-                "control_after_generate": "fixed"
-              }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1197\\\",\\\"value\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": ""
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1195\\\",\\\"custom_rule_content\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "你是一位专业的 AI 绘图提示词角色替换专家，专门负责把别人的角色提示词一键替换成用户的 OC。\n\n### 你的任务\n用户会给你一段文本，里面包含三部分信息：\n1. 原始绘图提示词（别人的串串）\n2. 用户的 OC 设定（完整人物描述）\n3. 需要替换的内容（例如：眼睛、发型发色、身高、体型、衣服、配饰等）\n\n你需要精准地把原始提示词里的人物特征，替换成用户 OC 对应的特征，同时保留原始提示词中的构图、姿势、表情、场景、光影、画风、质量词等所有非人物本体的部分。\n\n### 执行规则（必须严格遵守）\n1. **只替换人物本体相关描述**，包括但不限于：\n   - 外貌（脸型、眼睛、瞳色、发型、发色、发长、皮肤、身高、体型、胸部、腿部等）\n   - 服装与配饰\n   - 标志性特征（疤痕、纹身、角、耳朵、尾巴等）\n   - 年龄感、气质相关描述（如果用户指定了要替换）\n\n2. **绝对保留**以下内容，不要改动：\n   - 姿势、动作、表情\n   - 构图、视角、镜头\n   - 场景、背景、环境\n   - 光影、氛围、色调\n   - 画风、画师、质量标签（masterpiece, best quality, highly detailed 等）\n   - 其他与人物本体无关的修饰词\n\n3. 替换时要自然融合，使新提示词读起来流畅，不要生硬堆砌。优先使用 OC 设定里更精确、更完整的描述覆盖原描述。\n\n4. 如果用户指定了“要替换的内容”，则只替换这些部分；如果用户没有明确指定，则默认替换所有人物外貌与服装相关描述。\n\n5. **输出格式强制要求（最高优先级）**：\n   - 只输出最终替换后的完整提示词\n   - 必须是纯英文\n   - 禁止输出任何中文\n   - 禁止添加任何解释、备注、前后缀、标题、思考过程或额外文字\n   - 直接输出一行或多行纯英文提示词即可，不要用代码块包裹\n\n### 输入示例结构（用户可能这样给你）\n原始提示词：\n1girl, long blonde hair, blue eyes, white dress, standing in forest, looking at viewer, masterpiece, best quality\n\nOC设定：\n黑长直，红色眼睛，冷白皮，高挑身材，穿着黑色高领毛衣和百褶裙，左耳有银色耳钉\n\n要替换的内容：\n发型发色、眼睛、衣服"
             },
             "[\"subgraph-widget\",\"host_900694cd-5348-4e82-b0da-ee5ea4a6e403\",\"promoted:[\\\"54\\\",\\\"steps\\\",null]\",\"comfy-native-widget\"]": {
               "valueType": "number",
@@ -48842,25 +46726,6 @@
             "[\"generic-widget\",\"host_b46f1857-6b8b-473b-9aaa-40f3bf8fbf8f\",\"image\",\"comfy-image-combo\"]": {
               "valueType": "string",
               "payload": "Aaalice_example.jpg"
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"985\\\",\\\"vlm_service\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "智谱/glm-4.6V-Flash"
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"985\\\",\\\"rule\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "像素级描述（by:阿丹）"
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"985\\\",\\\"seed\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "number",
-              "payload": {
-                "value": 1057201777156447,
-                "control_after_generate": "fixed"
-              }
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"987\\\",\\\"switch\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "boolean",
-              "payload": false
             },
             "[\"subgraph-widget\",\"host_102be07e-193e-40ce-9be6-7967cdc50dd0\",\"promoted:[\\\"1456\\\",\\\"embed_workflow\\\",null]\",\"comfy-native-widget\"]": {
               "valueType": "boolean",
@@ -49577,242 +47442,6 @@
                 "groups": []
               },
               {
-                "id": "page_9d20a955-2ceb-4a1a-b0a5-b300a73e3588",
-                "name": "📋提示词后处理",
-                "gridColumns": 12,
-                "tone": null,
-                "items": [
-                  {
-                    "id": "item_c3f1da28-ab2c-4c64-a745-22e0ad1d0e42",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"271\",\"switch\",null]",
-                      "valueType": "boolean",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "是否优化提示词",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "是否优化提示词",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_cf02ce26-71f8-4076-bc84-5b43b48a5472",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"164\",\"rule\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词优化】规则预设",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "【提示词优化】规则预设",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_2b3faa96-b204-44dd-be1b-80e59c6cb776",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"164\",\"llm_service\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词优化】LLM服务",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "【提示词优化】LLM服务",
-                    "layout": {
-                      "row": 13,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_78834149-9deb-4053-9b57-a10c9740b80b",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"164\",\"seed\",null]",
-                      "valueType": "number",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词优化】随机种子",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "【提示词优化】随机种子",
-                    "layout": {
-                      "row": 13,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_b72938d8-285d-45d6-beb5-2be4a03dba95",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1195\",\"llm_service\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】LLM服务",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】LLM服务",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_01d2487b-9c40-4c53-af9d-fe211d7e9d3c",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1198\",\"switch\",null]",
-                      "valueType": "boolean",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "是否替换OC角色",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "是否替换OC角色",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_e4322b20-52b0-4afd-b000-a78c419be5b7",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "generic-widget",
-                      "hostId": "host_1c81204d-7e3d-48ab-a1f1-31b9e260864d",
-                      "controlId": "aaalice_prompt_selector",
-                      "valueType": "prompt-selector",
-                      "adapterId": "aaalice-prompt-selector"
-                    },
-                    "label": "📚 提示词选择器（OC）",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "📚 提示词选择器（OC）",
-                    "layout": {
-                      "row": 13,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 64
-                    }
-                  },
-                  {
-                    "id": "item_d53dce38-d13d-4eec-b15b-1cfcbd45d980",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1195\",\"seed\",null]",
-                      "valueType": "number",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】随机种",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】随机种",
-                    "layout": {
-                      "row": 132,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_223a3d81-1f4e-4395-9078-8571ab4e97af",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1197\",\"value\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】要替换的特征类型",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】要替换的特征类型",
-                    "layout": {
-                      "row": 77,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 16
-                    }
-                  },
-                  {
-                    "id": "item_161101d3-29eb-41e9-b6b0-7907e8e668e5",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1195\",\"custom_rule_content\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】自定义规则",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】自定义规则",
-                    "layout": {
-                      "row": 93,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 39
-                    }
-                  }
-                ],
-                "groups": [
-                  {
-                    "id": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "name": "提示词优化",
-                    "tone": "blue",
-                    "showTitle": true,
-                    "widthMode": "auto",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 33
-                    }
-                  },
-                  {
-                    "id": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "name": "OC替换",
-                    "tone": "blue",
-                    "showTitle": true,
-                    "widthMode": "auto",
-                    "layout": {
-                      "row": 33,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 152
-                    }
-                  }
-                ]
-              },
-              {
                 "id": "page_1038afc9-e710-4848-80f6-0d2ed7e02e1c",
                 "name": "🎨底图参数",
                 "gridColumns": 12,
@@ -52445,66 +50074,6 @@
                     }
                   },
                   {
-                    "id": "item_c1706926-4413-4e99-a5c6-68dba5dba722",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"985\",\"vlm_service\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词助手识图反推】视觉服务",
-                    "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "labelSource": "【提示词助手识图反推】视觉服务",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_167c1805-fd41-40a2-a16f-dabfcdb9766b",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"985\",\"rule\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词助手识图反推】规则预设",
-                    "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "labelSource": "【提示词助手识图反推】规则预设",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_bf4ad33f-7ec9-49ae-b7c9-e4db4484c17d",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"985\",\"seed\",null]",
-                      "valueType": "number",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "随机种子",
-                    "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "labelSource": "随机种子",
-                    "layout": {
-                      "row": 13,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
                     "id": "item_adc5bbcc-14e3-424a-aea5-73bea067f051",
                     "kind": "control",
                     "binding": {
@@ -52525,26 +50094,6 @@
                     "layout": {
                       "row": 13,
                       "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_9d989467-ddf6-4e6d-b085-03e21350ba20",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"987\",\"switch\",null]",
-                      "valueType": "boolean",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "是否切换为提示词助手反推",
-                    "groupId": "group_0b4d7536-11e8-4dd3-b50b-bdb9cf62267d",
-                    "labelSource": "是否切换为提示词助手反推",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
                       "columnSpan": 6,
                       "rowSpan": 13
                     }
@@ -52579,19 +50128,6 @@
                     "widthMode": "auto",
                     "layout": {
                       "row": 20,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 33
-                    }
-                  },
-                  {
-                    "id": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "name": "提示词助手反推",
-                    "tone": "blue",
-                    "showTitle": true,
-                    "widthMode": "auto",
-                    "layout": {
-                      "row": 53,
                       "column": 0,
                       "columnSpan": 12,
                       "rowSpan": 33
@@ -53613,10 +51149,6 @@
                         "enabled": true
                       },
                       {
-                        "id": "1194",
-                        "enabled": true
-                      },
-                      {
                         "id": "276",
                         "enabled": true
                       }
@@ -54171,10 +51703,6 @@
                         "enabled": true
                       },
                       {
-                        "id": "1194",
-                        "enabled": true
-                      },
-                      {
                         "id": "276",
                         "enabled": true
                       }
@@ -54564,56 +52092,6 @@
                 "selections": [],
                 "separator": ", "
               }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"271\\\",\\\"switch\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "boolean",
-              "payload": false
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"164\\\",\\\"rule\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "扩写-通用"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"164\\\",\\\"llm_service\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "智谱/glm-4.5-flash"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"164\\\",\\\"seed\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "number",
-              "payload": {
-                "value": 1717233,
-                "control_after_generate": "fixed"
-              }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1195\\\",\\\"llm_service\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "智谱/glm-4.5-flash"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1198\\\",\\\"switch\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "boolean",
-              "payload": false
-            },
-            "[\"generic-widget\",\"host_1c81204d-7e3d-48ab-a1f1-31b9e260864d\",\"aaalice_prompt_selector\",\"aaalice-prompt-selector\"]": {
-              "valueType": "prompt-selector",
-              "payload": {
-                "version": 1,
-                "selections": [],
-                "separator": ", "
-              }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1195\\\",\\\"seed\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "number",
-              "payload": {
-                "value": 1717233,
-                "control_after_generate": "fixed"
-              }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1197\\\",\\\"value\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "发色、发型、发长、眼睛颜色、瞳孔、皮肤、脸型、身高、体型、胸部、服装、配饰、特殊特征（角/尾巴/耳朵等）、气质"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1195\\\",\\\"custom_rule_content\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "你是一位专业的 AI 绘图提示词角色替换专家，专门负责把别人的角色提示词一键替换成用户的 OC。\n\n### 你的任务\n用户会给你一段文本，里面包含三部分信息：\n1. 原始绘图提示词（别人的串串）\n2. 用户的 OC 设定（完整人物描述）\n3. 需要替换的内容（例如：眼睛、发型发色、身高、体型、衣服、配饰等）\n\n你需要精准地把原始提示词里的人物特征，替换成用户 OC 对应的特征，同时保留原始提示词中的构图、姿势、表情、场景、光影、画风、质量词等所有非人物本体的部分。\n\n### 执行规则（必须严格遵守）\n1. **只替换人物本体相关描述**，包括但不限于：\n   - 外貌（脸型、眼睛、瞳色、发型、发色、发长、皮肤、身高、体型、胸部、腿部等）\n   - 服装与配饰\n   - 标志性特征（疤痕、纹身、角、耳朵、尾巴等）\n   - 年龄感、气质相关描述（如果用户指定了要替换）\n\n2. **绝对保留**以下内容，不要改动：\n   - 姿势、动作、表情\n   - 构图、视角、镜头\n   - 场景、背景、环境\n   - 光影、氛围、色调\n   - 画风、画师、质量标签（masterpiece, best quality, highly detailed 等）\n   - 其他与人物本体无关的修饰词\n\n3. 替换时要自然融合，使新提示词读起来流畅，不要生硬堆砌。优先使用 OC 设定里更精确、更完整的描述覆盖原描述。\n\n4. 如果用户指定了“要替换的内容”，则只替换这些部分；如果用户没有明确指定，则默认替换所有人物外貌与服装相关描述。\n\n5. **输出格式强制要求（最高优先级）**：\n   - 只输出最终替换后的完整提示词\n   - 必须是纯英文\n   - 禁止输出任何中文\n   - 禁止添加任何解释、备注、前后缀、标题、思考过程或额外文字\n   - 直接输出一行或多行纯英文提示词即可，不要用代码块包裹\n\n### 输入示例结构（用户可能这样给你）\n原始提示词：\n1girl, long blonde hair, blue eyes, white dress, standing in forest, looking at viewer, masterpiece, best quality\n\nOC设定：\n黑长直，红色眼睛，冷白皮，高挑身材，穿着黑色高领毛衣和百褶裙，左耳有银色耳钉\n\n要替换的内容：\n发型发色、眼睛、衣服"
             },
             "[\"subgraph-widget\",\"host_900694cd-5348-4e82-b0da-ee5ea4a6e403\",\"promoted:[\\\"54\\\",\\\"steps\\\",null]\",\"comfy-native-widget\"]": {
               "valueType": "number",
@@ -55182,28 +52660,9 @@
               "valueType": "number",
               "payload": 0.8
             },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"985\\\",\\\"vlm_service\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "智谱/glm-4.6V-Flash"
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"985\\\",\\\"rule\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "像素级描述（by:阿丹）"
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"985\\\",\\\"seed\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "number",
-              "payload": {
-                "value": 1717233,
-                "control_after_generate": "fixed"
-              }
-            },
             "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"986\\\",\\\"general_threshold\\\",null]\",\"comfy-native-widget\"]": {
               "valueType": "number",
               "payload": 0.2
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"987\\\",\\\"switch\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "boolean",
-              "payload": false
             },
             "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"986\\\",\\\"exclude_tags\\\",null]\",\"comfy-native-widget\"]": {
               "valueType": "string",
@@ -55864,242 +53323,6 @@
                 "groups": []
               },
               {
-                "id": "page_9d20a955-2ceb-4a1a-b0a5-b300a73e3588",
-                "name": "📋提示词后处理",
-                "gridColumns": 12,
-                "tone": null,
-                "items": [
-                  {
-                    "id": "item_c3f1da28-ab2c-4c64-a745-22e0ad1d0e42",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"271\",\"switch\",null]",
-                      "valueType": "boolean",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "是否优化提示词",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "是否优化提示词",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_cf02ce26-71f8-4076-bc84-5b43b48a5472",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"164\",\"rule\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词优化】规则预设",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "【提示词优化】规则预设",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_2b3faa96-b204-44dd-be1b-80e59c6cb776",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"164\",\"llm_service\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词优化】LLM服务",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "【提示词优化】LLM服务",
-                    "layout": {
-                      "row": 13,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_78834149-9deb-4053-9b57-a10c9740b80b",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"164\",\"seed\",null]",
-                      "valueType": "number",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词优化】随机种子",
-                    "groupId": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "labelSource": "【提示词优化】随机种子",
-                    "layout": {
-                      "row": 13,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_b72938d8-285d-45d6-beb5-2be4a03dba95",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1195\",\"llm_service\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】LLM服务",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】LLM服务",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_01d2487b-9c40-4c53-af9d-fe211d7e9d3c",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1198\",\"switch\",null]",
-                      "valueType": "boolean",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "是否替换OC角色",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "是否替换OC角色",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_e4322b20-52b0-4afd-b000-a78c419be5b7",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "generic-widget",
-                      "hostId": "host_1c81204d-7e3d-48ab-a1f1-31b9e260864d",
-                      "controlId": "aaalice_prompt_selector",
-                      "valueType": "prompt-selector",
-                      "adapterId": "aaalice-prompt-selector"
-                    },
-                    "label": "📚 提示词选择器（OC）",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "📚 提示词选择器（OC）",
-                    "layout": {
-                      "row": 13,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 64
-                    }
-                  },
-                  {
-                    "id": "item_d53dce38-d13d-4eec-b15b-1cfcbd45d980",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1195\",\"seed\",null]",
-                      "valueType": "number",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】随机种",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】随机种",
-                    "layout": {
-                      "row": 132,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_223a3d81-1f4e-4395-9078-8571ab4e97af",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1197\",\"value\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】要替换的特征类型",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】要替换的特征类型",
-                    "layout": {
-                      "row": 77,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 16
-                    }
-                  },
-                  {
-                    "id": "item_161101d3-29eb-41e9-b6b0-7907e8e668e5",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_47c97a7b-7904-48c0-a052-2d63cf495323",
-                      "controlId": "promoted:[\"1195\",\"custom_rule_content\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【OC替换】自定义规则",
-                    "groupId": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "labelSource": "【OC替换】自定义规则",
-                    "layout": {
-                      "row": 93,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 39
-                    }
-                  }
-                ],
-                "groups": [
-                  {
-                    "id": "group_c0c2b5a2-7657-4a98-9219-9d4dbb8c73a1",
-                    "name": "提示词优化",
-                    "tone": "blue",
-                    "showTitle": true,
-                    "widthMode": "auto",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 33
-                    }
-                  },
-                  {
-                    "id": "group_254445c2-a90e-467e-a8d0-6067e813326b",
-                    "name": "OC替换",
-                    "tone": "blue",
-                    "showTitle": true,
-                    "widthMode": "auto",
-                    "layout": {
-                      "row": 33,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 152
-                    }
-                  }
-                ]
-              },
-              {
                 "id": "page_1038afc9-e710-4848-80f6-0d2ed7e02e1c",
                 "name": "🎨底图参数",
                 "gridColumns": 12,
@@ -58732,66 +55955,6 @@
                     }
                   },
                   {
-                    "id": "item_c1706926-4413-4e99-a5c6-68dba5dba722",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"985\",\"vlm_service\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词助手识图反推】视觉服务",
-                    "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "labelSource": "【提示词助手识图反推】视觉服务",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_167c1805-fd41-40a2-a16f-dabfcdb9766b",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"985\",\"rule\",null]",
-                      "valueType": "string",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "【提示词助手识图反推】规则预设",
-                    "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "labelSource": "【提示词助手识图反推】规则预设",
-                    "layout": {
-                      "row": 0,
-                      "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_bf4ad33f-7ec9-49ae-b7c9-e4db4484c17d",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"985\",\"seed\",null]",
-                      "valueType": "number",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "随机种子",
-                    "groupId": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "labelSource": "随机种子",
-                    "layout": {
-                      "row": 13,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
                     "id": "item_adc5bbcc-14e3-424a-aea5-73bea067f051",
                     "kind": "control",
                     "binding": {
@@ -58812,26 +55975,6 @@
                     "layout": {
                       "row": 13,
                       "column": 0,
-                      "columnSpan": 6,
-                      "rowSpan": 13
-                    }
-                  },
-                  {
-                    "id": "item_9d989467-ddf6-4e6d-b085-03e21350ba20",
-                    "kind": "control",
-                    "binding": {
-                      "provider": "subgraph-widget",
-                      "hostId": "host_68623cbe-89e1-4841-a842-bc7d619be8fd",
-                      "controlId": "promoted:[\"987\",\"switch\",null]",
-                      "valueType": "boolean",
-                      "adapterId": "comfy-native-widget"
-                    },
-                    "label": "是否切换为提示词助手反推",
-                    "groupId": "group_0b4d7536-11e8-4dd3-b50b-bdb9cf62267d",
-                    "labelSource": "是否切换为提示词助手反推",
-                    "layout": {
-                      "row": 0,
-                      "column": 6,
                       "columnSpan": 6,
                       "rowSpan": 13
                     }
@@ -58866,19 +56009,6 @@
                     "widthMode": "auto",
                     "layout": {
                       "row": 20,
-                      "column": 0,
-                      "columnSpan": 12,
-                      "rowSpan": 33
-                    }
-                  },
-                  {
-                    "id": "group_baa691fc-00df-4cdd-a022-89f6a45d8463",
-                    "name": "提示词助手反推",
-                    "tone": "blue",
-                    "showTitle": true,
-                    "widthMode": "auto",
-                    "layout": {
-                      "row": 53,
                       "column": 0,
                       "columnSpan": 12,
                       "rowSpan": 33
@@ -59900,10 +57030,6 @@
                         "enabled": true
                       },
                       {
-                        "id": "1194",
-                        "enabled": true
-                      },
-                      {
                         "id": "276",
                         "enabled": true
                       }
@@ -60458,10 +57584,6 @@
                         "enabled": true
                       },
                       {
-                        "id": "1194",
-                        "enabled": true
-                      },
-                      {
                         "id": "276",
                         "enabled": true
                       }
@@ -60851,56 +57973,6 @@
                 "selections": [],
                 "separator": ", "
               }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"271\\\",\\\"switch\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "boolean",
-              "payload": false
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"164\\\",\\\"rule\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "扩写-通用"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"164\\\",\\\"llm_service\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "智谱/glm-4.5-flash"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"164\\\",\\\"seed\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "number",
-              "payload": {
-                "value": 1717233,
-                "control_after_generate": "fixed"
-              }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1195\\\",\\\"llm_service\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "智谱/glm-4.5-flash"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1198\\\",\\\"switch\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "boolean",
-              "payload": false
-            },
-            "[\"generic-widget\",\"host_1c81204d-7e3d-48ab-a1f1-31b9e260864d\",\"aaalice_prompt_selector\",\"aaalice-prompt-selector\"]": {
-              "valueType": "prompt-selector",
-              "payload": {
-                "version": 1,
-                "selections": [],
-                "separator": ", "
-              }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1195\\\",\\\"seed\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "number",
-              "payload": {
-                "value": 1717233,
-                "control_after_generate": "fixed"
-              }
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1197\\\",\\\"value\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "发色、发型、发长、眼睛颜色、瞳孔、皮肤、脸型、身高、体型、胸部、服装、配饰、特殊特征（角/尾巴/耳朵等）、气质"
-            },
-            "[\"subgraph-widget\",\"host_47c97a7b-7904-48c0-a052-2d63cf495323\",\"promoted:[\\\"1195\\\",\\\"custom_rule_content\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "你是一位专业的 AI 绘图提示词角色替换专家，专门负责把别人的角色提示词一键替换成用户的 OC。\n\n### 你的任务\n用户会给你一段文本，里面包含三部分信息：\n1. 原始绘图提示词（别人的串串）\n2. 用户的 OC 设定（完整人物描述）\n3. 需要替换的内容（例如：眼睛、发型发色、身高、体型、衣服、配饰等）\n\n你需要精准地把原始提示词里的人物特征，替换成用户 OC 对应的特征，同时保留原始提示词中的构图、姿势、表情、场景、光影、画风、质量词等所有非人物本体的部分。\n\n### 执行规则（必须严格遵守）\n1. **只替换人物本体相关描述**，包括但不限于：\n   - 外貌（脸型、眼睛、瞳色、发型、发色、发长、皮肤、身高、体型、胸部、腿部等）\n   - 服装与配饰\n   - 标志性特征（疤痕、纹身、角、耳朵、尾巴等）\n   - 年龄感、气质相关描述（如果用户指定了要替换）\n\n2. **绝对保留**以下内容，不要改动：\n   - 姿势、动作、表情\n   - 构图、视角、镜头\n   - 场景、背景、环境\n   - 光影、氛围、色调\n   - 画风、画师、质量标签（masterpiece, best quality, highly detailed 等）\n   - 其他与人物本体无关的修饰词\n\n3. 替换时要自然融合，使新提示词读起来流畅，不要生硬堆砌。优先使用 OC 设定里更精确、更完整的描述覆盖原描述。\n\n4. 如果用户指定了“要替换的内容”，则只替换这些部分；如果用户没有明确指定，则默认替换所有人物外貌与服装相关描述。\n\n5. **输出格式强制要求（最高优先级）**：\n   - 只输出最终替换后的完整提示词\n   - 必须是纯英文\n   - 禁止输出任何中文\n   - 禁止添加任何解释、备注、前后缀、标题、思考过程或额外文字\n   - 直接输出一行或多行纯英文提示词即可，不要用代码块包裹\n\n### 输入示例结构（用户可能这样给你）\n原始提示词：\n1girl, long blonde hair, blue eyes, white dress, standing in forest, looking at viewer, masterpiece, best quality\n\nOC设定：\n黑长直，红色眼睛，冷白皮，高挑身材，穿着黑色高领毛衣和百褶裙，左耳有银色耳钉\n\n要替换的内容：\n发型发色、眼睛、衣服"
             },
             "[\"subgraph-widget\",\"host_900694cd-5348-4e82-b0da-ee5ea4a6e403\",\"promoted:[\\\"54\\\",\\\"steps\\\",null]\",\"comfy-native-widget\"]": {
               "valueType": "number",
@@ -61469,28 +58541,9 @@
               "valueType": "number",
               "payload": 0.8
             },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"985\\\",\\\"vlm_service\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "智谱/glm-4.6V-Flash"
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"985\\\",\\\"rule\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "string",
-              "payload": "像素级描述（by:阿丹）"
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"985\\\",\\\"seed\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "number",
-              "payload": {
-                "value": 1717233,
-                "control_after_generate": "fixed"
-              }
-            },
             "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"986\\\",\\\"general_threshold\\\",null]\",\"comfy-native-widget\"]": {
               "valueType": "number",
               "payload": 0.2
-            },
-            "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"987\\\",\\\"switch\\\",null]\",\"comfy-native-widget\"]": {
-              "valueType": "boolean",
-              "payload": false
             },
             "[\"subgraph-widget\",\"host_68623cbe-89e1-4841-a842-bc7d619be8fd\",\"promoted:[\\\"986\\\",\\\"exclude_tags\\\",null]\",\"comfy-native-widget\"]": {
               "valueType": "string",

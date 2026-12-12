@@ -1,8 +1,9 @@
 /* MOSS controls keep layout coordinates relative to the final generation canvas. */
 const mossEditor = {
   items: [], summary: null, selected: -1, revision: 0, draft: null, job: null, drag: null,
-  ready: false, geometry: "", importEpoch: 0,
+  ready: false, geometry: "", importEpoch: 0, visionChecked: false,
 };
+const MOSS_VISION_KEY = "anima.moss.vision.v1";
 const mossNode = id => document.getElementById(id);
 const mossLabels = { character: "人物", object: "物体", text: "文字" };
 
@@ -198,8 +199,8 @@ function mossFinishDrag(event) {
   mossDrawRegions();
 }
 
-function mossContextKey() {
-  return JSON.stringify([currentProfile(), singleWorkbenchActive(), mossGeometry(), mossEditor.revision,
+function mossContextKey(layout = mossEditor.revision) {
+  return JSON.stringify([currentProfile(), singleWorkbenchActive(), mossGeometry(), layout,
     document.getElementById("single_positive_prompt")?.value || ""]);
 }
 function mossShowCandidate() {
@@ -272,58 +273,111 @@ function mossVisionChoices() {
   const catalog = promptReverseState.options || {};
   const draft = promptReverseDraft("moss_image");
   const services = catalog.services || [];
-  const select = (el, choices, value, empty) => {
+  const select = (id, choices, value, empty) => {
+    const el = mossNode(id);
     const key = JSON.stringify([choices, value]);
     if (el.dataset.choices === key) return;
     el.dataset.choices = key;
-    el.replaceChildren(new Option(empty, ""), ...choices.map(item => new Option(item.name || item.id, item.id || item.name)));
-    el.value = value;
+    promptAssistantSelect(id, choices, value, empty);
   };
-  select(mossNode("mossVisionService"), services.map(item => ({ id: item.id, name: item.name || item.id })), draft.service, "选择视觉服务");
+  select("mossVisionService", services.map(item => ({ id: item.id, name: item.name || item.id })), draft.service, "选择视觉服务");
   const models = services.find(item => item.id === draft.service)?.models || [];
-  select(mossNode("mossVisionModel"), models.map(model => ({ id: model.name })), draft.model, "选择视觉模型");
-  return Boolean(services.some(item => item.id === draft.service) && models.some(item => item.name === draft.model));
+  select("mossVisionModel", models.map(model => ({ id: model.name, name: model.name })), draft.model, "选择视觉模型");
+  return promptVisionServiceIssue(draft);
+}
+function mossVisionTarget() {
+  return { kind: "reverse", method: "vision", model_profile: "moss_image", output_format: "moss_layout_v1", ...mossGeometry() };
+}
+function mossVisionFingerprint() {
+  // Revisions reset on reload and settings normalization can reorder object keys.
+  const layout = JSON.stringify(mossLayoutSnapshot(), (_, value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+  // A change detector only. Keep the prompt and region text out of sessionStorage.
+  const text = mossContextKey(layout);
+  let hash = 0xcbf29ce484222325n;
+  for (let i = 0; i < text.length; i++) hash = BigInt.asUintN(64, (hash ^ BigInt(text.charCodeAt(i))) * 0x100000001b3n);
+  return hash.toString(16);
+}
+function mossRememberVision(job) {
+  try {
+    if (job?.id && !job.cancel) sessionStorage.setItem(MOSS_VISION_KEY, JSON.stringify({ id: job.id, fingerprint: job.fingerprint }));
+    else sessionStorage.removeItem(MOSS_VISION_KEY);
+  } catch { /* Storage may be disabled. The current page can still poll. */ }
+}
+function mossEndVision() {
+  mossRememberVision(null);
+  mossEditor.job = null;
+  mossRenderControls();
+}
+function mossRestoreVision() {
+  if (mossEditor.visionChecked || !singleWorkbenchState.ready || singleWorkbenchState.restoring) return;
+  mossEditor.visionChecked = true;
+  let saved;
+  try { saved = JSON.parse(sessionStorage.getItem(MOSS_VISION_KEY)); }
+  catch { mossRememberVision(null); return; }
+  if (!saved || mossEditor.job) return;
+  if (typeof saved.id !== "string" || !saved.id || !mossGeometry().input_image_id || saved.fingerprint !== mossVisionFingerprint()) {
+    mossRememberVision(null);
+    return;
+  }
+  const job = { id: saved.id, fingerprint: saved.fingerprint, context: mossContextKey(), cancel: false, verify: mossVisionTarget() };
+  mossEditor.job = job;
+  mossStatus("正在恢复视觉布局任务…");
+  void mossPollVision(job);
 }
 async function mossStartVision() {
   if (mossEditor.job || !mossGeometry().input_image_id) return;
   const context = mossContextKey(), draft = promptReverseDraft("moss_image");
-  const job = { context, id: "", cancel: false };
+  const issue = promptVisionServiceIssue(draft);
+  if (issue) { mossStatus(issue); return; }
+  const job = { context, id: "", cancel: false, fingerprint: mossVisionFingerprint() };
   mossEditor.job = job; mossRenderControls(); mossStatus("正在提交视觉布局任务…");
   try {
     const result = await request("/api/prompt-jobs", { method: "POST", body: JSON.stringify({
-      kind: "reverse", method: "vision", model_profile: "moss_image", output_format: "moss_layout_v1",
-      ...mossGeometry(), service_id: draft.service, model_name: draft.model, seed: draft.seed || "random",
+      ...mossVisionTarget(), service_id: draft.service, model_name: draft.model, seed: draft.seed || "random",
     }) });
     job.id = result.id;
+    mossRememberVision(job);
     if (job.cancel) await request(`/api/prompt-jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST" });
     mossReceiveVision(job, result);
   } catch (error) {
-    mossEditor.job = null; mossRenderControls();
+    mossEndVision();
     if (job.context === mossContextKey()) mossStatus("布局识别失败：" + error.message);
   }
 }
 function mossReceiveVision(job, result) {
   if (mossEditor.job !== job) return;
   const current = job.context === mossContextKey();
+  if (job.verify) {
+    if (result.id !== job.id || Object.entries(job.verify).some(([key, value]) => result.settings?.[key] !== value)) {
+      result = { status: "error", error: "原任务与当前布局不匹配，请重新识别。" };
+    }
+    job.verify = null;
+    mossRenderControls();
+  }
   if (["queued", "running", "stopping"].includes(result.status)) {
     if (current) mossStatus(job.cancel ? "正在取消识别…" : "正在识别参考图布局…");
     mossEditor.timer = setTimeout(() => mossPollVision(job), 1200);
     return;
   }
-  mossEditor.job = null;
   if (current && !job.cancel) {
     if (result.status === "completed" && Array.isArray(result.result?.layout?.items)) {
       const { layout, caption, warnings } = result.result;
       mossEditor.draft = { layout, caption, warnings, context: job.context };
       mossStatus("视觉草案已就绪，检查布局后可应用。");
     } else mossStatus(result.error || "视觉识别已结束。");
-  } else if (current) mossStatus("识别已取消。");
-  mossRenderControls();
+  } else if (current) mossStatus(promptAssistantCancelNotice(result, false) || "识别已取消。");
+  mossEndVision();
 }
 async function mossPollVision(job) {
   try { mossReceiveVision(job, await request(`/api/prompt-jobs/${encodeURIComponent(job.id)}`)); }
   catch (error) {
     if (mossEditor.job !== job) return;
+    if (error.status === 404) {
+      mossEndVision();
+      if (job.context === mossContextKey()) mossStatus("原布局任务已不存在，请重新识别。");
+      return;
+    }
     if (job.context === mossContextKey()) mossStatus("读取任务失败，正在重试：" + error.message);
     mossEditor.timer = setTimeout(() => mossPollVision(job), 3000);
   }
@@ -365,11 +419,12 @@ function mossRenderControls() {
   mossNode("mossInputUseField").hidden = !reference;
   mossNode("mossInputUse").value = singleWorkbenchState.generationMode;
   mossNode("mossAdd").disabled = mossEditor.items.length >= 128;
-  const ready = mossVisionChoices();
-  mossNode("mossVisionStart").disabled = !ready || !reference || Boolean(mossEditor.job);
-  mossNode("mossVisionHint").textContent = !reference ? "添加参考图后可用所选视觉服务识别布局。" : !ready ? promptReverseState.options?.reason || "请先在提示词助手中配置视觉服务，并在此选择模型。" : "";
+  mossRestoreVision();
+  const issue = mossVisionChoices();
+  mossNode("mossVisionStart").disabled = Boolean(issue) || !reference || Boolean(mossEditor.job);
+  mossNode("mossVisionHint").textContent = !reference ? "添加参考图后可用所选视觉服务识别布局。" : issue || "识别布局时，适配画布后的参考图将发送给所选视觉服务。";
   mossNode("mossVisionCancel").hidden = !mossEditor.job;
-  mossNode("mossVisionCancel").disabled = Boolean(mossEditor.job?.cancel);
+  mossNode("mossVisionCancel").disabled = Boolean(mossEditor.job?.cancel || mossEditor.job?.verify);
   mossShowCandidate();
 }
 function initializeMossWorkbench() {
@@ -392,7 +447,7 @@ function initializeMossWorkbench() {
     <div class="moss-bounds">${[["y0","上"],["x0","左"],["y1","下"],["x1","右"]].map(([key,label]) => `<label class="field"><span>${label} (%)</span><input type="number" min="0" max="100" step="0.001" id="moss-${key}"></label>`).join("")}</div></div></div></div>
     <div class="moss-actions"><label class="button ghost compact">导入 JSON<input type="file" class="sr-only" id="mossImportFile" accept=".json,application/json"></label><button class="button ghost compact" type="button" id="mossExport">导出 JSON</button></div>
     <div class="parameter-grid"><label class="field"><span>视觉服务</span><select id="mossVisionService"></select></label><label class="field"><span>视觉模型</span><select id="mossVisionModel"></select></label></div>
-    <div class="moss-actions"><button type="button" id="mossVisionStart" class="button ghost compact">识别参考图布局</button><button type="button" id="mossVisionCancel" class="button ghost compact" hidden>取消识别</button></div>
+    <div class="moss-actions"><button type="button" id="mossVisionStart" class="button ghost compact">识别参考图布局</button><button type="button" id="mossVisionCancel" class="button ghost compact" hidden>取消识别</button><button type="button" id="mossVisionRefresh" class="button ghost compact">刷新视觉服务</button></div>
     <small class="field-hint" id="mossVisionHint"></small>
     <div class="moss-vision-pending" id="mossCandidate" hidden><h3>候选布局</h3><div class="moss-stage" id="mossDraftStage" aria-hidden="true"></div><pre id="mossCandidateText"></pre><button type="button" class="button primary compact" id="mossApplyCandidate">应用布局与画面描述</button></div>
     <p id="mossLayoutStatus" class="field-hint" role="status"></p></div></details>`);
@@ -427,18 +482,19 @@ function initializeMossWorkbench() {
   });
   on("mossImportFile", "change", event => { const file = event.target.files[0]; event.target.value = ""; void mossImport(file); });
   on("mossExport", "click", mossExport); on("mossVisionStart", "click", mossStartVision);
+  on("mossVisionRefresh", "click", promptReverseLoadOptions);
   on("mossVisionCancel", "click", async () => {
-    const job = mossEditor.job; if (!job) return;
-    job.cancel = true; mossRenderControls();
+    const job = mossEditor.job; if (!job || job.verify) return;
+    job.cancel = true; mossRememberVision(null); mossRenderControls();
     if (job.id) try { await request(`/api/prompt-jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST" }); }
-    catch (error) { if (mossEditor.job === job) { job.cancel = false; mossStatus(error.message); mossRenderControls(); } }
+    catch (error) { if (mossEditor.job === job) { job.cancel = false; mossRememberVision(job); mossStatus(error.message); mossRenderControls(); } }
   });
   on("mossApplyCandidate", "click", () => {
     const candidate = mossEditor.draft;
     if (candidate && candidate.context === mossContextKey()) { mossAccept(candidate); mossStatus("已应用布局。"); }
   });
   for (const [id,key] of [["mossVisionService","service"],["mossVisionModel","model"]]) on(id,"change", () => {
-    promptReverseEdit(key, mossNode(id).value); mossRenderControls();
+    promptReverseEdit(key, mossNode(id).value);
   });
   on("mossLayoutPanel", "toggle", async () => {
     if (mossNode("mossLayoutPanel").open && !promptReverseState.options) await promptReverseLoadOptions();

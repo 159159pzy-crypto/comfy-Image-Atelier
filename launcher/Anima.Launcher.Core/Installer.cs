@@ -13,7 +13,8 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
     public static IReadOnlyList<NodeInstallPlan> PlanNodes(string root, RuntimeManifest runtime)
     {
         var directories = Inventory.ResolveNodeDirectories(root, runtime);
-        return runtime.Nodes.Select(repo => new NodeInstallPlan(repo, directories[repo.Id], Directory.Exists(directories[repo.Id]) && !File.Exists(Path.Combine(directories[repo.Id], ".anima-revision.json")))).ToArray();
+        return runtime.Nodes.Where(repo => !SetupFeatures.IsRetiredNode(repo.Id))
+            .Select(repo => new NodeInstallPlan(repo, directories[repo.Id], Directory.Exists(directories[repo.Id]) && !File.Exists(Path.Combine(directories[repo.Id], ".anima-revision.json")))).ToArray();
     }
     private bool featureScoped;
     private bool includeWorkbenchDependencies = true;
@@ -278,8 +279,6 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             if (repo.Id == ForbiddenVisionCompatibility.NodeId && ForbiddenVisionCompatibility.IsOnlyCompatibilityChange(changes)
                 && ForbiddenVisionCompatibility.HasReceipt(path))
                 await ForbiddenVisionCompatibility.ValidateTrackedChangesAsync(config, git!, path, ct);
-            else if (repo.Id == PromptAssistantCompatibility.NodeId && PromptAssistantCompatibility.IsOnlyCompatibilityChange(changes))
-                await PromptAssistantCompatibility.CheckOrApply(config, stateDir, path, false, ct);
             else
                 throw new InstallationLocalRepairException($"受管理仓库有源代码修改，已保留：{path}。请先备份处理后再继续安装。");
         }
@@ -922,9 +921,6 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             {
                 await CompleteNodeInstallers(config, nodePlans, ct);
                 await SesquiRuntimePreparation.PrepareAsync(config, manifest, runtimeDirectory, downloads, log, progress, ct);
-                if (manifest.Nodes.Any(node => node.Id == PromptAssistantCompatibility.NodeId)
-                    && PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant)
-                    await PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistant, true, ct);
                 if (plan.Features.Any(feature => feature is "nvidia" or "dlss"))
                 {
                     var native = await NvidiaRuntimePreparation.PrepareAsync(config, runtimeDirectory, downloads, log, progress, ct, plan.Features);
@@ -976,8 +972,6 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                     var scope = selectedRuntime with { Nodes = baseline.Nodes.Concat(group.Select(node => node.Repository)).DistinctBy(node => node.Id).ToArray() };
                     await PrepareNodes(scope, group);
                     if (group.Key == "sesqui") await SesquiRuntimePreparation.PrepareAsync(config, selectedRuntime, runtimeDirectory, downloads, log, progress, ct);
-                    if (group.Key == "prompt-assistant" && PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot) is { } assistant)
-                        await PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistant, true, ct);
                     if (group.Key is "nvidia" or "dlss")
                     {
                         await WithInstallationCheckpoint(config, async () =>
@@ -1000,9 +994,6 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 await Stage(config, "nodes", "验证潜空间放大权重",
                     () => SesquiRuntimePreparation.PrepareAsync(config, manifest, runtimeDirectory, downloads, log, progress, ct));
             await WithInstallationCheckpoint(config, () => Stage(config, "nodes", "检查可选 Triton 加速依赖", () => RepairOptionalDependencies(config, ct)));
-            var assistantDirectory = PromptAssistantCompatibility.ResolveDirectory(config.ComfyRoot);
-            if (assistantDirectory is not null)
-                await Stage(config, "nodes", "验证提示词助手纯模板兼容", () => PromptAssistantCompatibility.CheckOrApply(config, stateDir, assistantDirectory, true, ct));
             if (plan.RuntimeArtifactsIdentity.Length > 0 && manifest.Nodes.Any(node => node.Id == "DLSS5-Comfyui"))
                 await WithInstallationCheckpoint(config, () => Stage(config, "nodes", "准备并验证 NVIDIA 运行库",
                     async () =>

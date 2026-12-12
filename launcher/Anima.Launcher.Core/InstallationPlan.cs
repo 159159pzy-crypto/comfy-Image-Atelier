@@ -110,6 +110,13 @@ public static class InstallationPlanner
         if (plan.ResourcePolicyVersion > 0) runtime = SetupFeatures.SelectRuntime(runtime, plan.Features);
         var resolved = await ResolveSnapshotAsync(plan, runtime, stateDir, ct, releases, nodeReleases);
         var frozen = resolved.ResolvedRuntime!;
+        // A paused install can carry an entire historical manifest, even before feature selection existed.
+        if (frozen.Nodes.Any(node => SetupFeatures.IsRetiredNode(node.Id)))
+        {
+            frozen = frozen with { Nodes = frozen.Nodes.Where(node => !SetupFeatures.IsRetiredNode(node.Id)).ToArray() };
+            resolved = resolved with { ResolvedRuntime = frozen,
+                NodeVersions = resolved.NodeVersions.Where(version => !SetupFeatures.IsRetiredNode(version.Id)).ToArray() };
+        }
         if (resolved.NodeVersions.Any(version => !frozen.Nodes.Any(node => node.Id == version.Id
             && node.Url == version.Url && node.Commit == version.Commit)))
             throw new InvalidDataException("节点安装记录与固定清单不一致，请返回检查页重新检查。");
@@ -253,11 +260,10 @@ public static class InstallationPlanner
         return [.. latest, .. pinned];
     }
 
-    private static bool RequiresCompatibilityPin(string id) => id is ForbiddenVisionCompatibility.NodeId or PromptAssistantCompatibility.NodeId;
+    private static bool RequiresCompatibilityPin(string id) => id == ForbiddenVisionCompatibility.NodeId;
     internal static bool SupportsInstallCommit(Repository node) => node.Id switch
     {
         ForbiddenVisionCompatibility.NodeId => ForbiddenVisionCompatibility.SupportsCommit(node.Commit),
-        PromptAssistantCompatibility.NodeId => string.Equals(node.Commit, PromptAssistantCompatibility.SupportedCommit, StringComparison.OrdinalIgnoreCase),
         _ => true
     };
     private static NodeRelease PinnedRelease(Repository node) => new(node.Id, node.Url, "已验证版本", node.Commit);

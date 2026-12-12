@@ -7,19 +7,6 @@ internal partial class LauncherSession
     private readonly HashSet<OwnedProcess> setupStartedServices = [];
     public bool SetupServicesReached { get; private set; }
     public bool SetupCanStopStarted => setupStartedServices.Overlaps(Services.RunningOwned());
-    public async Task StopIdleSetupServicesAsync()
-    {
-        if (Busy || !SetupCanStopStarted) return;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var ct = deadline.Token;
-        var comfy = await ServiceManager.PortOpen(Config.ComfyPort, ct);
-        var studio = await ServiceManager.PortOpen(Config.WebPort, ct);
-        var queue = comfy ? await ServiceManager.Json(Config.ComfyUrl + "/queue", ct) : null;
-        var batch = studio ? await ServiceManager.Json(Config.WebUrl + "/api/batches/current", ct) : null;
-        var issue = FeaturePreparation.QueueIssue(comfy, queue, studio, batch);
-        if (issue.Length > 0) throw new InvalidOperationException(issue);
-        StopSetupStartedServices();
-    }
     public void StopSetupStartedServices()
     {
         if (Busy) return;
@@ -63,20 +50,6 @@ internal partial class LauncherSession
             InstallationPlanner.ResolveRuntimeRoot(Config, hostRuntime.StateDir), features,
             plan is { Fresh: true, ResourcePolicyVersion: > 0 }
                 ? (plan.SelectedProfile == "anima" ? ["base", "sesqui"] : ["base"]) : []);
-        Setup.AssistantAvailable = report.PromptAssistantAvailable;
-        if (!report.PromptAssistantAvailable)
-        {
-            var nodes = Path.Combine(Config.ComfyRoot, "custom_nodes");
-            try
-            {
-                Setup.AssistantDetail = PromptAssistantCompatibility.ResolveDirectory(Config.ComfyRoot) is not null
-                    || Directory.Exists(Path.Combine(nodes, "prompt-assistant"))
-                    ? "已安装的提示词助手没有加载重写节点。请检查 ComfyUI 日志。"
-                    : $"未检测到提示词助手。插件目录为 {nodes}。";
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-            { Setup.AssistantDetail = "提示词助手目录需要检查：" + ex.Message; }
-        }
         if (report.RequiredIssues.Length > 0)
             throw new InvalidOperationException("运行检查未通过：\n" + string.Join("\n", report.RequiredIssues.Select(issue => issue.Message)));
         foreach (var issue in report.OptionalIssues)

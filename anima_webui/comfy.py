@@ -559,18 +559,13 @@ class ComfyClient:
                 "pixel_hires": {"UpscaleModelLoader", "ImageUpscaleWithModel"}.issubset(node_names),
                 "forbidden_vision_face": face_node in node_names,
             },
-            "prompt_processing": {
-                "available": "PromptExpand" in node_names and "PreviewAny" in node_names,
-                "rules": choices("PromptExpand", "rule"),
-                "services": choices("PromptExpand", "llm_service"),
-            },
             "node_inputs": {
                 name: (object_info[name].get("input") or {}).get("required", {})
                 for name in ("UNETLoader", "CLIPLoader", "VAELoader", "KSampler", "KSamplerAdvanced",
                              "SpectrumMOSSImageAdaptive", "SkipLayerGuidanceDiTSimple", "EmptyFlux2LatentImage",
                              "VAEDecodeTiled", "VAEEncodeTiled", "VAEDecode", "VAEEncode", "LoadImage",
                              "SesquiLatentUpscale", "LatentUpscaleBy", "DLSS5NeuralRender", "KreaSeedVarianceEnhancer",
-                             "ForbiddenVisionFaceProcessorIntegrated", "RTXVideoSuperResolution", "SeedVR2PostProcessing", "PromptExpand",
+                             "ForbiddenVisionFaceProcessorIntegrated", "RTXVideoSuperResolution", "SeedVR2PostProcessing",
                              "UpscaleModelLoader", "ImageUpscaleWithModel", "ImageScale", "ImageScaleBy",
                              "PrimitiveInt", "ComfyMathExpression")
                 if name in object_info

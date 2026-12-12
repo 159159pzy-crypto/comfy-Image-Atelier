@@ -202,13 +202,10 @@ internal static class InstallationReadinessTests
                 && config.SelectedProfile == "anima", "optional Krea verifies its own profile without requiring or changing the active Anima profile");
             Check((await checker.CheckAsync(config, minimalRuntime, models, profiles, ["pixel-animesharp"], default, features: ["pixel_hires"])).Ready
                 && handler.LastSettings.GetProperty("upscalers").GetProperty("pixel_hires").GetProperty("model_name").GetString() == "4x-AnimeSharp.pth", "pixel high-resolution checks the explicitly selected AnimeSharp download without asserting the profile default");
-            handler.HideAssistant = true;
             var noAssistant = await checker.CheckAsync(config, minimalRuntime, models, profiles, [], default);
-            Check(noAssistant.Ready && !noAssistant.PromptAssistantAvailable, "an unselected absent prompt assistant does not prevent completion");
-            var receipt = new SetupRecord { AssistantStatus = AssistantSetupStatus.Pending, AssistantAvailable = noAssistant.PromptAssistantAvailable };
-            Check(SetupRouting.AfterModels(receipt) == SetupStep.Complete, "uninstalled prompt assistant skips provider configuration");
-            receipt.AssistantAvailable = true;
-            Check(SetupRouting.AfterModels(receipt) == SetupStep.Assistant, "an existing prompt assistant keeps its configuration entry");
+            Check(noAssistant.Ready, "installation verification succeeds without any AI nodes");
+            var receipt = new SetupRecord { AssistantStatus = AssistantSetupStatus.Pending };
+            Check(SetupRouting.AfterModels(receipt) == SetupStep.Assistant, "AI settings remain available without a plugin");
             receipt.AssistantStatus = AssistantSetupStatus.Skipped;
             Check(SetupRouting.AfterModels(receipt) == SetupStep.Complete, "an explicitly skipped provider step is preserved");
         }
@@ -263,7 +260,7 @@ internal static class InstallationReadinessTests
         public JsonElement LastSettings;
         public List<JsonElement> SettingsRequests = [];
         public object[] ExtraIssues = [];
-        public bool SubstituteSeed, HideAssistant;
+        public bool SubstituteSeed;
         public string VaeChoice = "seedvr2_vae.safetensors";
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -287,16 +284,13 @@ internal static class InstallationReadinessTests
                     ["VAELoader"] = Node(new() { ["vae_name"] = new[] { new[] { VaeChoice } } }),
                     ["SesquiLatentUpscale"] = Node(new() { ["latent"] = new[] { "LATENT" }, ["scale"] = new[] { "FLOAT" }, ["half_precision"] = new[] { "BOOLEAN" }, ["model_format"] = new[] { new[] { "Wan 2.1" } } }),
                     ["CLIPLoader"] = Node(new() { ["type"] = new[] { new[] { "stable_diffusion" } } }),
-                    ["PromptExpand"] = Node(new() { ["template_only"] = new[] { "BOOLEAN" } }),
                     ["SeedVR2Conditioning"] = Node(new() { ["model"] = new[] { "MODEL" }, ["vae_conditioning"] = new[] { "LATENT" } }),
                     ["SeedVR2Preprocess"] = Node(new() { ["resized_images"] = new[] { "IMAGE" } }),
                     ["SeedVR2PostProcessing"] = Node(new() { ["images"] = new[] { "IMAGE" }, ["original_resized_images"] = new[] { "IMAGE" },
                         ["color_correction_method"] = new object[] { "COMBO", new { options = new[] { "lab", "wavelet", "adain", "none" }, @default = "lab" } } }),
-                    ["ImageCaptionNode"] = Node(new() { ["image"] = new[] { "IMAGE" }, ["vlm_service"] = new[] { "STRING" }, ["custom_rule"] = new[] { "BOOLEAN" }, ["custom_rule_content"] = new[] { "STRING" } }) },
+                },
                 _ => throw new Exception("Unexpected readiness request: " + request.RequestUri),
             };
-            if (HideAssistant && request.RequestUri!.AbsolutePath == "/object_info" && value is Dictionary<string, object> catalog)
-            { catalog.Remove("PromptExpand"); catalog.Remove("ImageCaptionNode"); }
             return Json(value);
         }
         private static object Node(Dictionary<string, object> fields) => new { input = new { required = fields } };

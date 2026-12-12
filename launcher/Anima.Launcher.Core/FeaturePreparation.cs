@@ -29,6 +29,8 @@ public static class FeaturePreparation
 
     public static void Validate(InstallationPlan plan)
     {
+        if (plan.RequestedChoices.Any(SetupFeatures.IsRetiredNode))
+            throw new InvalidDataException("提示词助手已内置，请到设置中配置。其他功能请重新选择并检查。");
         if (!IsFeaturePlan(plan) || plan.Fresh || plan.ResourcePolicyVersion <= 0 || plan.RequestedChoices.Length == 0
             || !Guid.TryParseExact(plan.DependencyCheckpointId, "N", out _))
             throw new InvalidDataException("完整功能准备计划无效，请重新检查。");

@@ -185,6 +185,7 @@ class PromptImageCache:
             settings = json.loads(row[0])
             asset_id = settings.get("image_id")
             if (settings.get("kind") == "reverse" and settings.get("method", "vision") != "metadata"
+                    and settings.get("executor") != "direct"
                     and isinstance(asset_id, str) and ASSET_ID.fullmatch(asset_id)):
                 candidates.append({"asset_id": asset_id, "relative_path": f"AnimaStudio/reverse-{asset_id}.png"})
                 # Recover an upload that reached ComfyUI immediately before a
@@ -334,6 +335,9 @@ class PromptImageCache:
         manager = self.manager
         if manager is None:
             return references
+        reserved = getattr(getattr(manager, "ai_queue", None), "reserved_image", None)
+        if reserved:
+            references.add(reserved)
         entries = list(getattr(manager, "queue", []))
         state = getattr(manager, "state", None)
         if state and (manager.active() or state.get("status") in {"running", "stopping"}):

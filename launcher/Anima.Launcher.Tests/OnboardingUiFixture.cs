@@ -52,10 +52,9 @@ internal static class OnboardingUiFixture
             ConfigurationIssues = scenario == "configuration-issues"
                 ? [new("base", "未找到兼容的 Anima 主模型，请进入工作台选择现有模型或在模型资源页下载。", "anima-base")]
                 : [],
-            AssistantAvailable = scenario != "configuration-issues",
             AssistantStatus = scenario == "assistant-configured" ? AssistantSetupStatus.Configured : AssistantSetupStatus.Skipped,
             SelectionNeedsReview = scenario == "selection-review",
-            OptionalModelIds = scenario == "selection-review" ? [SetupFeatures.Prefix + "prompt-assistant"] : [],
+            OptionalModelIds = scenario == "selection-review" ? [SetupFeatures.Prefix + "spectrum"] : [],
         };
         JsonFile.Write(Path.Combine(state, "launcher.json"), config);
         JsonFile.Write(Path.Combine(state, "onboarding.json"), receipt);

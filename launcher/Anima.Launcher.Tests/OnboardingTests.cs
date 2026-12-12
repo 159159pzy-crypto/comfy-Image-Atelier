@@ -156,12 +156,10 @@ internal static class OnboardingTests
         foreach (var (status, expected) in new[] { (AssistantSetupStatus.Pending, "可选"), (AssistantSetupStatus.Skipped, "稍后配置"),
                      (AssistantSetupStatus.Configured, "已配置"), (AssistantSetupStatus.Legacy, "未检查") })
         {
-            var display = SetupAssistantPresentation.Resolve(new() { AssistantStatus = status, AssistantAvailable = true });
+            var display = SetupAssistantPresentation.Resolve(new() { AssistantStatus = status });
             Check(display.Status == expected && display.Configured == (status == AssistantSetupStatus.Configured),
                 "assistant progress distinguishes " + status);
         }
-        Check(SetupAssistantPresentation.Resolve(new() { AssistantAvailable = false, AssistantStatus = AssistantSetupStatus.Configured })
-                is { Status: "暂不可用", Configured: false }, "missing assistant cannot appear configured because of an old receipt");
         var editedSelection = new SetupRecord { Draft = configured.Clone(), Fresh = false, InstallStarted = true,
             InstallFinished = true, SelectionNeedsReview = true, Step = SetupStep.Review };
         Check(SetupRouting.Resolve(configured, editedSelection) == SetupStep.Location,
@@ -174,50 +172,18 @@ internal static class OnboardingTests
         sameDraft.UpdateDraft(sameDraft.Draft.Clone());
         Check(!sameDraft.SelectionNeedsReview && sameDraft.RuntimeVerified,
             "saving unchanged location fields does not invalidate a confirmed selection or runtime receipt");
-        SetupRecord AssistantRecord(bool fresh = true) => new() { Draft = configured.Clone(), Fresh = fresh,
-            AssistantStatus = AssistantSetupStatus.Configured, AssistantAvailable = true };
-        foreach (var change in new Action<LauncherConfig>[]
-        {
-            draft => draft.SourceId = "custom",
-            draft => { draft.Python += ".other"; draft.PythonExplicit = true; },
-            draft => draft.InstallRoot += Path.DirectorySeparatorChar,
-        })
-        {
-            var sameTargetAssistant = AssistantRecord();
-            var replacement = sameTargetAssistant.Draft.Clone(); change(replacement);
-            sameTargetAssistant.UpdateDraft(replacement);
-            Check(sameTargetAssistant.AssistantStatus == AssistantSetupStatus.Configured && sameTargetAssistant.AssistantAvailable == true,
-                "source, interpreter and equivalent-path edits retain assistant configuration for the same target");
-        }
-        var changedTargetAssistant = AssistantRecord();
-        var newTarget = changedTargetAssistant.Draft.Clone(); newTarget.InstallRoot += "-new";
-        changedTargetAssistant.UpdateDraft(newTarget);
-        Check(changedTargetAssistant.AssistantStatus == AssistantSetupStatus.Pending && changedTargetAssistant.AssistantAvailable is null
-            && !SetupAssistantPresentation.Resolve(changedTargetAssistant).Configured,
-            "changing the effective installation target discards only the old assistant completion receipt");
-        changedTargetAssistant.AssistantAvailable = true;
-        Check(SetupRouting.AfterModels(changedTargetAssistant) == SetupStep.Assistant,
-            "a newly installed assistant in the new target still visits provider configuration");
-        var importTargetAssistant = AssistantRecord(false);
-        var importTarget = importTargetAssistant.Draft.Clone(); importTarget.InstallRoot += "-unused";
-        importTargetAssistant.UpdateDraft(importTarget);
-        Check(importTargetAssistant.AssistantStatus == AssistantSetupStatus.Configured && importTargetAssistant.AssistantAvailable == true,
-            "editing an unused install root during import preserves the actual target's assistant receipt");
-        importTarget.ComfyRoot += "-new";
-        importTargetAssistant.UpdateDraft(importTarget);
-        Check(importTargetAssistant.AssistantStatus == AssistantSetupStatus.Pending && importTargetAssistant.AssistantAvailable is null,
-            "changing the imported ComfyUI directory resets the previous environment's assistant receipt");
-        var sameModeTarget = AssistantRecord(); sameModeTarget.SetInstallationMode(false);
-        Check(sameModeTarget.AssistantStatus == AssistantSetupStatus.Configured && sameModeTarget.AssistantAvailable == true,
-            "switching install mode without changing the effective target preserves assistant configuration");
-        foreach (var fresh in new[] { false, true })
-        {
-            var differentModeTarget = AssistantRecord(fresh);
-            differentModeTarget.Draft.InstallRoot += "-new";
-            differentModeTarget.SetInstallationMode(!fresh);
-            Check(differentModeTarget.AssistantStatus == AssistantSetupStatus.Pending && differentModeTarget.AssistantAvailable is null,
-                "switching install mode to a different effective target resets assistant availability and completion");
-        }
+        var assistantRecord = new SetupRecord { Draft = configured.Clone(), AssistantStatus = AssistantSetupStatus.Configured };
+        var newEnvironment = assistantRecord.Draft.Clone();
+        newEnvironment.InstallRoot += "-new";
+        newEnvironment.ComfyRoot += "-new";
+        assistantRecord.UpdateDraft(newEnvironment);
+        assistantRecord.SetInstallationMode(false);
+        Check(assistantRecord.AssistantStatus == AssistantSetupStatus.Configured,
+            "AI settings stay with Studio's data directory across ComfyUI environments and installation modes");
+        newEnvironment.DataDir += "-other";
+        assistantRecord.UpdateDraft(newEnvironment);
+        Check(SetupRouting.AfterModels(assistantRecord) == SetupStep.Assistant,
+            "changing the workbench data directory resets the assistant configuration receipt");
         foreach (var (name, change) in new (string, Action<LauncherConfig>)[]
         {
             ("download source", draft => draft.SourceId = "custom"),
@@ -270,7 +236,7 @@ internal static class OnboardingTests
         Check(sharedInterpreterPresentation.Details == "需处理：" + sharedInterpreterMessage,
             "blocked preflight keeps its exact full diagnostic in expandable details");
         var compositeFileError = importGuidance
-            + @"需要安装插件：prompt-assistant（C:\test\onboarding\fixture-environment\custom_nodes\prompt-assistant）；"
+            + @"需要安装插件：comfyui-spectrum-moss（C:\test\onboarding\fixture-environment\custom_nodes\comfyui-spectrum-moss）；"
             + @"依赖尚未验证：无法读取依赖文件：[Errno 2] No such file or directory: 'C:\test\onboarding\fixture-environment\requirements.txt'（C:\test\onboarding\fixture-environment\requirements.txt）"
             + "更新需要本环境内的 .venv、venv 或独立便携 Python；无法确认专用的共享或外部解释器不会被修改。";
         var compositePresentation = SetupDependencyReviewPresentation.ForPreflight([new("import_probe", compositeFileError)]);
@@ -322,12 +288,8 @@ internal static class OnboardingTests
             "installed but never launched wizard restores completion independently of SetupComplete");
         var external = new SetupRecord { Draft = new() { ExternalEnvironmentMode = "readOnly" },
             AssistantStatus = AssistantSetupStatus.Pending };
-        foreach (var present in new[] { false, true })
-        {
-            external.AssistantAvailable = present;
-            Check(SetupRouting.AfterModels(external) == SetupStep.Assistant,
-                "read-only imports show the optional assistant step, plugin present = " + present);
-        }
+        Check(SetupRouting.AfterModels(external) == SetupStep.Assistant,
+            "external connections can configure Studio AI without permission to change ComfyUI");
         external.AssistantStatus = AssistantSetupStatus.Skipped;
         Check(SetupRouting.AfterModels(external) == SetupStep.Complete, "read-only users can skip without writing plugin settings");
         saved.Suspended = true;

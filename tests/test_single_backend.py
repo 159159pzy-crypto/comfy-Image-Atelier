@@ -8,7 +8,7 @@ import zlib
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -48,9 +48,7 @@ class SingleComfy(FakeComfy):
         return inventory
 
     async def object_info(self):
-        return {"PreviewAny": {}, "PromptExpand": {"input": {"required": {
-            "rule": [["扩写-通用"]], "llm_service": [["test/model"]],
-        }}}}
+        return {"PreviewAny": {}}
 
     async def lora_filenames(self):
         return [item["filename"] for item in self.preview_items]
@@ -174,7 +172,9 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_legacy_preview_is_readable_but_generation_uses_authored_body(self):
         settings = self.settings(True)
-        job = await self.preview(settings, force=True)
+        job = await self.manager.prompt_jobs.create(settings, prompt_fingerprint(settings))
+        await self.manager.prompt_jobs.update(job["id"], status="completed", result={"text": "expanded final prompt"})
+        job = await (await self.client.get(f"/api/prompt-jobs/{job['id']}")).json()
         self.assertEqual(job["status"], "completed")
         self.assertEqual(job["input_fingerprint"], prompt_fingerprint(settings))
         self.assertEqual(job["result"]["text"], "expanded final prompt")
@@ -187,7 +187,7 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/api/batches", json=settings)
         self.assertEqual(response.status, 201, await response.text())
         await self.manager.wait()
-        self.assertEqual(len(self.comfy.submissions), 2)
+        self.assertEqual(len(self.comfy.submissions), 1)
         saved = (await self.app[HISTORY_KEY].list_images())["items"][0]
         self.assertEqual(saved["single_runtime"]["positive"], "authored prompt")
         self.assertIn("my trigger", saved["single_runtime"]["effective_positive"]["primary"])
@@ -196,7 +196,7 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/api/batches", json=settings)
         self.assertEqual(response.status, 201, await response.text())
         await self.manager.wait()
-        self.assertEqual(len(self.comfy.submissions), 3)
+        self.assertEqual(len(self.comfy.submissions), 2)
         saved = (await self.app[HISTORY_KEY].list_images())["items"][0]
         self.assertEqual(saved["single_runtime"]["positive"], "edited final")
 
@@ -305,9 +305,17 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         saved = (await self.app[HISTORY_KEY].list_images())["items"][0]
         self.assertEqual(saved["single_runtime"]["effective_positive"]["primary"], expected)
 
+    async def local_tagger(self):
+        image_id = (await self.manager.imported_images.add("prompt", png()))["id"]
+        settings = {"kind": "reverse", "method": "tagger", "image_id": image_id, "model_profile": "anima",
+                    "tagger": {"model": "test", "general_threshold": .35, "character_threshold": .75, "exclude_tags": ""}}
+        self.manager.prompt_tagger.prepare = AsyncMock(return_value=settings)
+        self.manager.prompt_tagger.transport = AsyncMock(return_value=settings)
+        return settings
+
     async def test_cancel_processing_never_submits_image_and_other_queue_entry_survives(self):
         self.comfy.block = asyncio.Event()
-        response = await self.client.post("/api/prompt-jobs", json={"settings": self.settings(True)})
+        response = await self.client.post("/api/prompt-jobs", json=await self.local_tagger())
         self.assertEqual(response.status, 201, await response.text())
         for _ in range(100):
             if self.comfy.submissions:
@@ -350,7 +358,7 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_processing_failure_does_not_fall_back_or_generate(self):
         self.comfy.prompt_failure = True
-        response = await self.client.post("/api/prompt-jobs", json={"settings": self.settings(True)})
+        response = await self.client.post("/api/prompt-jobs", json=await self.local_tagger())
         self.assertEqual(response.status, 201)
         await self.manager.wait()
         self.assertEqual(self.manager.snapshot()["status"], "error")
@@ -503,7 +511,7 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
             if self.comfy.submissions:
                 break
             await asyncio.sleep(0.001)
-        queued = await self.manager.start_prompt_preview(self.settings(True))
+        queued = await self.manager.start_reverse(await self.local_tagger())
         entered, release = asyncio.Event(), asyncio.Event()
         original = self.manager.prompt_jobs.get
         first = True
@@ -535,14 +543,17 @@ class PromptPersistenceTests(unittest.IsolatedAsyncioTestCase):
             path = Path(directory) / "history.sqlite3"
             history = HistoryStore(path)
             store = PromptJobStore(history)
-            done = await store.create({}, "done")
-            pending = await store.create({}, "pending")
+            done = await store.create({"executor": "direct", "kind": "rewrite"}, "done")
+            pending = await store.create({"executor": "direct", "kind": "rewrite"}, "pending")
+            running = await store.create({"executor": "direct", "kind": "reverse", "method": "vision"}, "running")
+            await store.update(running["id"], status="running")
             await store.update(done["id"], status="completed", result={"text": "kept"})
             await history.close()
             history = HistoryStore(path)
             store = PromptJobStore(history)
             self.assertEqual((await store.get(done["id"]))["result"], {"text": "kept"})
             self.assertEqual((await store.get(pending["id"]))["status"], "interrupted")
+            self.assertEqual((await store.get(running["id"]))["status"], "interrupted")
             await history.close()
 
 

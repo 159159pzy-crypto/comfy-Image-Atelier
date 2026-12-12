@@ -74,6 +74,12 @@ public static class RuntimePolicies
         if (snapshot is not { ValueKind: JsonValueKind.Object } value) return unknown;
         if (!value.TryGetProperty("queue", out var queue) || queue.ValueKind != JsonValueKind.Array) return unknown;
         if (queue.GetArrayLength() > 0) return busy;
+        // Earlier workbenches expose all jobs in batch/queue and omit this flag.
+        if (value.TryGetProperty("ai_busy", out var ai))
+        {
+            if (ai.ValueKind == JsonValueKind.True) return busy;
+            if (ai.ValueKind != JsonValueKind.False) return unknown;
+        }
         if (!value.TryGetProperty("batch", out var batch)) return unknown;
         if (batch.ValueKind == JsonValueKind.Null) return global::Anima.Launcher.Core.WorkbenchActivity.Idle;
         if (batch.ValueKind != JsonValueKind.Object || !batch.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String) return unknown;

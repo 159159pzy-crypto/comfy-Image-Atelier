@@ -259,9 +259,8 @@
                 </StackPanel>
 
                 <StackPanel x:Name="AssistantPanel" IsVisible="False" Spacing="18">
-                    <TextBlock Text="连接你的提示词助手。" Classes="StudioHeadingStyle" />
+                    <TextBlock Text="配置提示词助手。" Classes="StudioHeadingStyle" />
                     <TextBlock x:Name="AssistantStepInstructions" TextWrapping="Wrap" Classes="StudioBodyStyle" />
-                    <Button x:Name="RepairAssistantButton" Content="检查与修复提示词助手插件" Click="PrepareAssistant_Click" AutomationProperties.AutomationId="SetupAssistantRepair" />
                     <ContentControl x:Name="AssistantHost" HorizontalContentAlignment="Stretch" />
                 </StackPanel>
 
@@ -279,7 +278,7 @@
                         <SelectableTextBlock x:Name="ConfigurationIssuesSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupConfigurationIssues" />
                     </StackPanel>
                     <TextBlock x:Name="CompletionAssistantSummary" Classes="StudioBodyStyle" AutomationProperties.AutomationId="SetupAssistantSummary" />
-                    <Button x:Name="PrepareAssistantButton" AutomationProperties.AutomationId="SetupPrepareAssistant" Content="准备或配置提示词助手" Click="PrepareAssistant_Click" />
+                    <Button x:Name="PrepareAssistantButton" AutomationProperties.AutomationId="SetupPrepareAssistant" Content="配置提示词助手" Click="PrepareAssistant_Click" />
                     <SelectableTextBlock x:Name="ServiceAddresses" AutomationProperties.AutomationId="SetupServiceAddresses" TextWrapping="Wrap" />
                     <StackPanel Spacing="8">
                         <Button Content="复制工作台地址" AutomationProperties.AutomationId="SetupCopyWorkbench" Click="CopyWorkbench_Click" />

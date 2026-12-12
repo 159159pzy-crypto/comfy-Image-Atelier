@@ -63,6 +63,9 @@ internal static class NodeUpdateTests
         File.WriteAllText(Path.Combine(environment, "manager_requirements.txt"), "comfyui_manager==4.2.2\n");
         var core = await Commit(environment, "fixed core");
         var custom = Path.Combine(environment, "custom_nodes"); Directory.CreateDirectory(custom);
+        var oldPlugin = Directory.CreateDirectory(Path.Combine(custom, "prompt-assistant")).FullName;
+        var userSource = Path.Combine(oldPlugin, "__init__.py");
+        File.WriteAllText(userSource, "untouched");
         var node = Path.Combine(custom, "known-node");
         await Git(custom, "clone", "--no-hardlinks", source, node);
         await Git(node, "checkout", "--detach", before);
@@ -129,6 +132,8 @@ internal static class NodeUpdateTests
         var indexFile = Path.Combine(node, ".git", "index");
         var beforeQuery = File.GetLastWriteTimeUtc(indexFile);
         var readOnlyPlan = await coordinator.CheckAsync(readOnly, runtime, default);
+        Check(!readOnlyPlan.Entries.Any(entry => entry.Directory == oldPlugin) && File.ReadAllText(userSource) == "untouched",
+            "legacy AI plugin is outside node discovery and maintenance");
         Check(readOnlyPlan.Entries.Count(entry => entry.CanUpdate) == 1 && !readOnlyPlan.CanApply && fetches.Count == 0
             && dependencyCalls == 0 && beforeQuery == File.GetLastWriteTimeUtc(indexFile),
             "read-only node inspection reports newer commits without fetching, staging dependencies or refreshing the external Git index");

@@ -29,7 +29,6 @@ public sealed class SetupRecord
     public string[] FailedFeatureIds { get; set; } = [];
     public InstallationPlan? ReviewedPlan { get; set; }
     public AssistantSetupStatus AssistantStatus { get; set; }
-    public bool? AssistantAvailable { get; set; }
     public string AssistantDetail { get; set; } = "";
     // Old installations selected the ComfyUI folder itself. Keep that identity
     // when the user temporarily clears the path while editing a recovery draft.
@@ -37,11 +36,7 @@ public sealed class SetupRecord
 
     public void MarkRuntimeCheckStale() => RuntimeVerified = false;
 
-    public void SetInstallationMode(bool fresh)
-    {
-        ResetAssistantForTargetChange(Draft, fresh);
-        Fresh = fresh;
-    }
+    public void SetInstallationMode(bool fresh) => Fresh = fresh;
 
     public bool UpdateDraft(LauncherConfig draft)
     {
@@ -51,27 +46,13 @@ public sealed class SetupRecord
             == System.Text.Json.JsonSerializer.Serialize(draft, JsonFile.Options)) return false;
         SelectionNeedsReview = true;
         MarkRuntimeCheckStale();
-        ResetAssistantForTargetChange(draft, Fresh);
+        if (!string.Equals(Draft.DataDir, draft.DataDir, StringComparison.OrdinalIgnoreCase))
+        {
+            AssistantStatus = AssistantSetupStatus.Pending;
+            AssistantDetail = "";
+        }
         Draft = draft.Clone();
         return true;
-    }
-
-    private void ResetAssistantForTargetChange(LauncherConfig draft, bool fresh)
-    {
-        if (TargetKey(Draft, Fresh).Equals(TargetKey(draft, fresh), StringComparison.OrdinalIgnoreCase)) return;
-        AssistantStatus = AssistantSetupStatus.Pending;
-        AssistantAvailable = null;
-        AssistantDetail = "";
-    }
-
-    private static string TargetKey(LauncherConfig draft, bool fresh)
-    {
-        var root = fresh && !string.IsNullOrWhiteSpace(draft.InstallRoot)
-            ? Path.Combine(draft.InstallRoot.Trim().Trim('"'), "ComfyUI") : draft.ComfyRoot.Trim().Trim('"');
-        if (root.Length == 0) return "";
-        try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)); }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
-        { return root.TrimEnd('\\', '/'); } // An incomplete draft cannot retain another target's service receipt.
     }
 
     public void RecordRuntimeCheck(SetupRuntimeReadinessReport report)
@@ -84,12 +65,11 @@ public sealed class SetupRecord
 
 public sealed record SetupAssistantPresentation(string Status, string Description, bool Configured = false)
 {
-    public static SetupAssistantPresentation Resolve(SetupRecord setup) => setup.AssistantAvailable == false
-        ? new("暂不可用", setup.AssistantDetail.Length > 0 ? setup.AssistantDetail : "未发现可用的提示词重写节点。")
-        : setup.AssistantStatus switch
+    public static SetupAssistantPresentation Resolve(SetupRecord setup) =>
+        setup.AssistantStatus switch
         {
             AssistantSetupStatus.Configured => new("已配置", "提示词助手已配置，可在工作台使用；服务设置仍可随时修改。", true),
-            AssistantSetupStatus.Saved => new("已保存，待验证", setup.AssistantDetail.Length > 0 ? setup.AssistantDetail : "工作台就绪后将检查重写功能。"),
+            AssistantSetupStatus.Saved => new("已保存，待验证", setup.AssistantDetail.Length > 0 ? setup.AssistantDetail : "可在「设置」检查本机服务和模型。"),
             AssistantSetupStatus.Skipped => new("稍后配置", "已跳过提示词助手配置，不影响基础生图。需要时可到「设置」继续配置。"),
             AssistantSetupStatus.Legacy => new("未检查", "可在「设置」检查已有提示词助手配置。"),
             _ => new("可选", "提示词助手为可选功能，不影响基础生图。"),
@@ -183,7 +163,7 @@ public sealed record SetupDependencyReviewPresentation(string Summary, string De
 public static class SetupRouting
 {
     public static SetupStep AfterModels(SetupRecord saved) =>
-        saved.AssistantStatus == AssistantSetupStatus.Pending && (saved.Draft.ReadOnlyConnection || saved.AssistantAvailable != false)
+        saved.AssistantStatus == AssistantSetupStatus.Pending
             ? SetupStep.Assistant : SetupStep.Complete;
     public static bool OpenWizardFromEnvironmentPage(LauncherConfig current, bool setupActive) =>
         setupActive || string.IsNullOrWhiteSpace(current.ComfyRoot) || current.InstallPending;

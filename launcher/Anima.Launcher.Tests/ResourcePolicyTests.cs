@@ -79,10 +79,10 @@ internal static class ResourcePolicyTests
         var plan = new InstallationPlan(JsonSerializer.Serialize(config, JsonFile.Options), config.ComfyRoot, config.RuntimeRoot, "anima", false, 0, 0, 0, [])
         { ResourcePolicyVersion = 1, RuntimeArtifactsIdentity = RuntimeArtifactPlanning.Identity };
         var installedPlan = plan with { Fresh = true, Features = ["sesqui", "nvidia"], ModelIds = ["seedvr2-model", "seedvr2-vae"] };
-        var laterFeaturePlan = plan with { Features = ["prompt-assistant"] };
+        var laterFeaturePlan = plan with { Features = ["spectrum"] };
         var combinedSelection = ResourceInventoryPresentation.FeaturesForPlan(installedPlan, runtime, ["capability:nvidia"])
             .Concat(ResourceInventoryPresentation.FeaturesForPlan(laterFeaturePlan, runtime)).ToHashSet();
-        Check(combinedSelection.SetEquals(["sesqui", "seedvr2", "prompt-assistant"]),
+        Check(combinedSelection.SetEquals(["sesqui", "seedvr2", "spectrum"]),
             "a later feature plan retains original fresh-install Sesqui and other selected resources while respecting skipped options");
         using (var ownerDownloads = new Downloads(handler: new FakeHandler { Callback = _ => throw new Exception("No inventory network requests expected.") }))
         await using (var ownerTasks = new DownloadTaskService(ownerDownloads, Path.Combine(root, "feature-owner-inventory")))
@@ -92,7 +92,7 @@ internal static class ResourcePolicyTests
             var featurePlan = laterFeaturePlan with
             {
                 ConfigurationJson = JsonSerializer.Serialize(ownerConfig, JsonFile.Options),
-                Purpose = FeaturePreparation.Purpose, RequestedChoices = ["prompt-assistant"],
+                Purpose = FeaturePreparation.Purpose, RequestedChoices = ["spectrum"],
                 DependencyCheckpointId = Guid.NewGuid().ToString("N"),
             };
             DownloadOwnerRecord Register(LauncherConfig targetConfig, InstallationPlan targetPlan) => ownerTasks.RegisterOwner(
@@ -106,11 +106,11 @@ internal static class ResourcePolicyTests
             }
             foreach (var status in new[] { DownloadTaskStatus.Completed, DownloadTaskStatus.Paused, DownloadTaskStatus.Failed,
                          DownloadTaskStatus.Queued, DownloadTaskStatus.Running, DownloadTaskStatus.Pausing })
-                Check(ResourceInventoryPresentation.FeaturesForOwners(ownerConfig, [CopyOwner(status)], runtime).SequenceEqual(["prompt-assistant"]),
+                Check(ResourceInventoryPresentation.FeaturesForOwners(ownerConfig, [CopyOwner(status)], runtime).SequenceEqual(["spectrum"]),
                     "persisted confirmed feature owner retains selected scope after reload: " + status);
             var restoredFeatures = ResourceInventoryPresentation.FeaturesForOwners(ownerConfig, [CopyOwner(DownloadTaskStatus.Completed)], runtime);
             Check(ResourceInventoryPresentation.Classify(missingNodes, restoredFeatures)
-                    .Single(item => item.Node.Name == "prompt-assistant").NeedsRepair,
+                    .Single(item => item.Node.Name == "comfyui-spectrum-moss").NeedsRepair,
                 "a missing plugin selected after initial setup remains an actionable selected feature after restart");
             foreach (var status in new[] { DownloadTaskStatus.Canceled, DownloadTaskStatus.NeedsReview })
                 Check(ResourceInventoryPresentation.FeaturesForOwners(ownerConfig, [CopyOwner(status)], runtime).Length == 0,
@@ -132,7 +132,7 @@ internal static class ResourcePolicyTests
                 payload: JsonSerializer.SerializeToElement(new { purpose = FeaturePreparation.Purpose, modelIds = "not-an-array" }, JsonFile.Options));
             var logs = new List<string>();
             Check(ResourceInventoryPresentation.FeaturesForOwners(ownerConfig,
-                    [corrupt, malformed, CopyOwner(DownloadTaskStatus.Completed)], runtime, logs.Add).SequenceEqual(["prompt-assistant"])
+                    [corrupt, malformed, CopyOwner(DownloadTaskStatus.Completed)], runtime, logs.Add).SequenceEqual(["spectrum"])
                 && logs.Count == 2,
                 "damaged feature records are logged and skipped without preventing healthy inventory results");
             var ordinaryOwner = ownerTasks.RegisterOwner("install", "ordinary install fixture", ownerConfig,
@@ -142,10 +142,10 @@ internal static class ResourcePolicyTests
             logs.Clear();
             Check(ResourceInventoryPresentation.FeaturesForOwners(ownerConfig, [ordinaryOwner, modelOwner], runtime, logs.Add).Length == 0
                 && logs.Count == 0, "ordinary installation and model-download owners are not parsed as feature selections");
-            var reselected = ResourceInventoryPresentation.FeaturesForPlan(installedPlan with { Features = ["sesqui", "prompt-assistant"] },
-                    runtime, ["capability:prompt-assistant"])
+            var reselected = ResourceInventoryPresentation.FeaturesForPlan(installedPlan with { Features = ["sesqui", "spectrum"] },
+                    runtime, ["capability:spectrum"])
                 .Concat(ResourceInventoryPresentation.FeaturesForOwners(ownerConfig, [CopyOwner(DownloadTaskStatus.Completed)], runtime)).ToHashSet();
-            Check(reselected.Contains("prompt-assistant"), "a later confirmed feature can reselect a capability explicitly skipped during onboarding");
+            Check(reselected.Contains("spectrum"), "a later confirmed feature can reselect a capability explicitly skipped during onboarding");
         }
         using (var scopedDownloads = new Downloads())
         {

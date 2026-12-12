@@ -13,9 +13,10 @@ internal static class SetupModelSelectionTests
         { try { await action(); } catch (InvalidDataException) { Check(true, label); return; } throw new Exception("Expected InvalidDataException: " + label); }
 
         var choices = SetupModelSelection.Choices(models, profiles, "anima");
-        Check(choices.Length == 19 && choices.Count(choice => choice.ModelIds.Length == 2) == 4
+        Check(choices.Length == 18 && choices.All(choice => choice.Id != "prompt-assistant")
+            && choices.Count(choice => choice.ModelIds.Length == 2) == 4
             && choices.Single(choice => choice.Id == "face-refine").ModelIds.Length == 2 && choices.Any(choice => choice.Id == "seedvr2"),
-            "onboarding offers MOSS Base, SFT and Spectrum alongside the existing choices");
+            "onboarding offers generation models and Spectrum without the retired Prompt Assistant plugin");
         var mossPair = SetupModelSelection.SetChoiceSelected(choices, ["moss-sft", "moss-text", "moss-vae"], "moss-base", true);
         Check(mossPair.Length == 4 && SetupModelSelection.SetChoiceSelected(choices, mossPair, "moss-sft", false)
                 .SequenceEqual(["moss-base", "moss-text", "moss-vae"]),

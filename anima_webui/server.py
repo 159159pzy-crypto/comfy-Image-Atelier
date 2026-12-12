@@ -417,7 +417,8 @@ def create_app(
     templates = WorkflowTemplates.load(root / "templates")
     startup_defaults = configure_resources(templates, resource_paths)
     manager = BatchManager(
-        templates, history, client, catalog, prompt_rules, input_images, prompt_images
+        templates, history, client, catalog, prompt_rules, input_images, prompt_images,
+        ai_config_path=storage / "ai" / "config.json",
     )
     draw_store = DrawStateStore(storage / "pool_draw_state.json")
     manager.draw_store = draw_store
@@ -1531,12 +1532,17 @@ def create_app(
         kind = request.query.get("kind", "rewrite")
         if kind != "reverse":
             return web.json_response(await manager.prompt_assistant.options(kind))
-        vision, tagger = await asyncio.gather(manager.prompt_assistant.options(kind), manager.prompt_tagger.options())
+        vision = await manager.prompt_assistant.options(kind)
+        # New clients load the ComfyUI tagger separately. Keep the combined response for older clients.
+        tagger = await manager.prompt_tagger.options() if _query_bool(request, "include_tagger", True) else None
         return web.json_response({**vision, "methods": {
             "metadata": {"available": True, "reason": ""},
             "vision": {"available": vision["available"], "reason": vision["reason"]},
-            "tagger": tagger,
+            **({"tagger": tagger} if tagger is not None else {}),
         }})
+
+    async def prompt_tagger_options(_: web.Request) -> web.Response:
+        return web.json_response(await manager.prompt_tagger.options())
 
     async def create_prompt_job(request: web.Request) -> web.Response:
         body = await _json_body(request)
@@ -1558,7 +1564,8 @@ def create_app(
         return web.json_response(await manager.cancel_prompt_preview(request.match_info["job_id"]))
 
     async def current_batch(_: web.Request) -> web.Response:
-        return web.json_response({"batch": manager.snapshot(), "queue": manager.queue_snapshot()})
+        return web.json_response({"batch": manager.snapshot(), "queue": manager.queue_snapshot(),
+                                  "ai_busy": manager.ai_queue.busy()})
 
     async def stop_batch(request: web.Request) -> web.Response:
         state = await manager.request_stop(
@@ -2201,6 +2208,7 @@ def create_app(
     app.router.add_get("/api/prompt-images/{asset_id}/image", prompt_image_content)
     app.router.add_get("/api/prompt-images/{asset_id}", prompt_image_metadata)
     app.router.add_get("/api/prompt-assistant/options", prompt_assistant_options)
+    app.router.add_get("/api/prompt-tagger/options", prompt_tagger_options)
     app.router.add_post("/api/prompt-jobs", create_prompt_job)
     app.router.add_get("/api/prompt-jobs/{job_id}", get_prompt_job)
     app.router.add_post("/api/prompt-jobs/{job_id}/cancel", cancel_prompt_job)

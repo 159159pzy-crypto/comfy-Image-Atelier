@@ -23,13 +23,9 @@ internal partial class LauncherSession
         }
     }
 
-    private bool SetupAssistantPreparationAllowed => SetupActive && Setup.InstallFinished && !Config.ReadOnlyConnection
-        && Setup.Step is SetupStep.Complete or SetupStep.Assistant;
-
     public async Task<InstallationPlan?> PreviewFeaturePreparationAsync(string[] choiceIds)
     {
-        if (Busy || SetupActive && !(SetupAssistantPreparationAllowed && choiceIds.SequenceEqual(["prompt-assistant"]))
-            || preparingModelDownloads || shuttingDown) return null;
+        if (Busy || SetupActive || preparingModelDownloads || shuttingDown) return null;
         var inspection = TrackModelInspection();
         preparingModelDownloads = true;
         featureReviewConfiguration = null;
@@ -83,8 +79,7 @@ internal partial class LauncherSession
 
     public async Task StartFeaturePreparationAsync(InstallationPlan plan)
     {
-        if (Busy || SetupActive && !(SetupAssistantPreparationAllowed && plan.RequestedChoices.SequenceEqual(["prompt-assistant"]))
-            || shuttingDown) return;
+        if (Busy || SetupActive || shuttingDown) return;
         if (FeaturePreparationPreflightIssue.Length > 0 || featureReviewConfiguration != JsonSerializer.Serialize(Config, JsonFile.Options))
         {
             TaskFailed?.Invoke(new InvalidOperationException("环境或下载设置已改变，请重新检查完整功能准备清单。"));
@@ -99,12 +94,6 @@ internal partial class LauncherSession
             plan.CreateConfig(), models, JsonSerializer.SerializeToElement(plan, JsonFile.Options));
         featureReviewConfiguration = null;
         await ResumeDownloadOwnerAsync(owner.Id);
-        if (SetupActive && DownloadTasks.Owners.FirstOrDefault(item => item.Id == owner.Id) is { } result
-            && result.Status != DownloadTaskStatus.Completed)
-        {
-            SetupError = result.Error.Length > 0 ? result.Error : "提示词助手准备尚未完成。可查看下载详情后继续。";
-            NotifySetup();
-        }
     }
 
     private async Task RequireFeatureServicesStoppedAsync(LauncherConfig config, CancellationToken ct)
