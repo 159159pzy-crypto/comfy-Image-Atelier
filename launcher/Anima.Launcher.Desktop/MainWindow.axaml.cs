@@ -492,7 +492,7 @@ public sealed partial class MainWindow : Window
             }
             Item("打开工作台", () => Program.Open(State.Config.WebUrl));
             Item("打开 ComfyUI", () => Program.Open(State.Config.ComfyUrl));
-            Item("启动服务", () => { if (!State.Busy) { ReadPagesIntoConfig(); _ = State.Run(State.StartServicesAsync); } });
+            Item("启动服务", () => { if (!State.Busy) { ReadPagesIntoConfig(); _ = State.RunInteractiveStartAsync(State.StartServicesAsync); } });
             Item("停止本程序服务", () => _ = State.StopServicesAsync());
             Item("重新检查模型和节点", () => { if (!State.Busy) { ShowWindow(); ReadPagesIntoConfig(); GoToPage(2); _ = State.Run(ct => State.Scan(ct)); } });
             Item("打开环境 / 安装页面", () => { ShowWindow(); GoToPage(1); });

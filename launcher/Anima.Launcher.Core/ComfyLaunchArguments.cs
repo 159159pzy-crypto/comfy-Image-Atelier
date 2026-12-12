@@ -48,6 +48,21 @@ public static class ComfyLaunchArguments
         return supported.Count == 0 ? null : supported;
     }
 
+    // Older installations can carry the Manager default into a read-only import. Keep
+    // those settings for managed launches, but never pass them to an isolated process.
+    public static IReadOnlyList<string> ValidatedOptions(LauncherConfig config)
+    {
+        IReadOnlyList<string> options = config.ComfyArguments;
+        if (config.ReadOnlyConnection)
+        {
+            Validate(options);
+            options = options.Where(token => token is not
+                ("--enable-manager" or "--enable-manager-legacy-ui" or "--disable-manager-ui")).ToArray();
+        }
+        ValidateForRoot(options, config.ComfyRoot);
+        return options;
+    }
+
     public static void ValidateForRoot(IEnumerable<string> arguments, string root)
     {
         var tokens = arguments.ToArray();

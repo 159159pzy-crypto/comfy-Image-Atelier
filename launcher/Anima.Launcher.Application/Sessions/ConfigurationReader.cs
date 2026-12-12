@@ -5,6 +5,7 @@ namespace Anima.Launcher;
 internal sealed class ConfigurationReader(string configFile, SessionRuntime hostRuntime)
 {
     public string ConfigurationNotice { get; private set; } = "";
+    public string MigrationStatus { get; private set; } = "";
     public string? WriteError { get; private set; }
 
     public LauncherConfig Load()
@@ -14,11 +15,19 @@ internal sealed class ConfigurationReader(string configFile, SessionRuntime host
         try
         {
             LegacyEnvironmentAccess.UseReadOnly(config, hostRuntime.StateDir);
-            var backup = ConfigurationNotice.Length == 0 ? LegacyEnvironmentAccess.Backup(configFile) : null;
-            ConfigurationNotice += (ConfigurationNotice.Length > 0 ? "。" : "")
-                + "旧配置未记录环境授权，已切换为只读接入并关闭自动启动。可连接正在运行的服务，或确认「仅允许启动」。"
-                + (backup is null ? "" : "旧配置已备份至 " + backup);
-            hostRuntime.WriteLog(ConfigurationNotice);
+            const string access = "环境维护权限为只读，自动启动已关闭。";
+            if (ConfigurationNotice.Length > 0)
+            {
+                // Recovery already backed up the unreadable file. Keep its warning visible.
+                ConfigurationNotice += "。" + access;
+                hostRuntime.WriteLog(ConfigurationNotice);
+            }
+            else
+            {
+                var backup = LegacyEnvironmentAccess.Backup(configFile);
+                hostRuntime.WriteLog("旧配置未记录环境维护权限。" + access + "旧配置已备份至 " + backup.Path);
+                if (backup.Created) MigrationStatus = "旧配置已备份。" + access;
+            }
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException
             or UnauthorizedAccessException or NotSupportedException)

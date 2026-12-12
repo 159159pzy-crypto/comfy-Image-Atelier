@@ -10,9 +10,10 @@ public sealed class LegacyEnvironmentAccessTests : IDisposable
     private string State => Path.Combine(sandbox.FullName, "launcher");
     private string ConfigFile => Path.Combine(State, "launcher.json");
     private string SetupFile => Path.Combine(State, "onboarding.json");
+    private readonly List<string> log = [];
     private ConfigurationReader Reader() => new(ConfigFile, new SessionRuntime(State, State, State, "2.0.0",
         new(1, "2.0.0", "", new("ComfyUI", "", "", []), "", "", "", "", "", [], [], [], [], ""),
-        new(1, []), new(1, "anima", []), null, false, (_, _) => Task.CompletedTask, _ => { }, _ => { }, _ => null));
+        new(1, []), new(1, "anima", []), null, false, (_, _) => Task.CompletedTask, log.Add, _ => { }, _ => null));
 
     private LauncherConfig OldConfig() => new()
     {
@@ -39,7 +40,19 @@ public sealed class LegacyEnvironmentAccessTests : IDisposable
         var reader = Reader();
         var result = reader.Load();
         Assert.Null(reader.WriteError);
-        Assert.Contains("只读", reader.ConfigurationNotice);
+        if (recover)
+        {
+            Assert.Contains("配置需要修复", reader.ConfigurationNotice);
+            Assert.Contains("只读", reader.ConfigurationNotice);
+            Assert.Empty(reader.MigrationStatus);
+        }
+        else
+        {
+            Assert.Empty(reader.ConfigurationNotice);
+            Assert.Contains("只读", reader.MigrationStatus);
+            Assert.Contains("自动启动已关闭", reader.MigrationStatus);
+            Assert.DoesNotContain(ConfigFile, reader.MigrationStatus);
+        }
         Assert.True(result.ReadOnlyConnection);
         Assert.False(result.StartOnLaunch);
         Assert.Equal(ExternalWorkbench.RuntimeRoot(State, Root), result.RuntimeRoot);
@@ -49,10 +62,34 @@ public sealed class LegacyEnvironmentAccessTests : IDisposable
         Assert.Equal(old.ComfyArguments, result.ComfyArguments);
         Assert.Throws<InvalidOperationException>(result.RequireEnvironmentWrite);
         Assert.Equal(original, File.ReadAllText(ConfigFile));
-        if (!recover) Assert.True(Reader().Load().ReadOnlyConnection);
+        if (!recover)
+        {
+            var reopened = Reader();
+            Assert.True(reopened.Load().ReadOnlyConnection);
+            Assert.Empty(reopened.ConfigurationNotice);
+            Assert.Empty(reopened.MigrationStatus);
+            Assert.Equal(original, File.ReadAllText(ConfigFile));
+        }
         var backup = Assert.Single(Directory.EnumerateFiles(State, recover ? "launcher.json.corrupt-*" : "launcher.json.before-readonly-*"));
         Assert.Equal(original, File.ReadAllText(backup));
+        Assert.Contains(log, line => line.Contains(backup));
         Assert.Empty(Directory.EnumerateFileSystemEntries(Root));
+    }
+
+    [Fact]
+    public void SavingMigratedConfigurationKeepsTheNextLaunchQuiet()
+    {
+        JsonFile.Write(ConfigFile, OldConfig());
+        var migrated = Reader().Load();
+        JsonFile.Write(ConfigFile, migrated);
+        log.Clear();
+        var next = Reader();
+        var config = next.Load();
+        Assert.True(config.ReadOnlyConnection);
+        Assert.False(config.StartOnLaunch);
+        Assert.Empty(next.ConfigurationNotice);
+        Assert.Empty(next.MigrationStatus);
+        Assert.Empty(log);
     }
 
     [Fact]
@@ -95,10 +132,12 @@ public sealed class LegacyEnvironmentAccessTests : IDisposable
     {
         JsonFile.Write(ConfigFile, OldConfig());
         var original = File.ReadAllText(ConfigFile);
-        File.WriteAllText(LegacyEnvironmentAccess.Backup(ConfigFile), "different content");
+        File.WriteAllText(LegacyEnvironmentAccess.Backup(ConfigFile).Path, "different content");
         var reader = Reader();
         var result = reader.Load();
         Assert.NotNull(reader.WriteError);
+        Assert.Equal(reader.WriteError, reader.ConfigurationNotice);
+        Assert.Empty(reader.MigrationStatus);
         Assert.True(result.ReadOnlyConnection);
         Assert.False(result.StartOnLaunch);
         Assert.Equal(original, File.ReadAllText(ConfigFile));

@@ -36,7 +36,7 @@ public sealed class DesktopFixture : IAsyncDisposable
     }
 
     internal Task RunAsync(Func<MainWindow, Task> test, int width = 1160, int height = 820,
-        double scaling = 1, string theme = "light")
+        double scaling = 1, string theme = "light", Action? beforeOpen = null)
     {
         var token = TestContext.Current.CancellationToken;
         return session.Dispatch<bool>(async () =>
@@ -56,6 +56,7 @@ public sealed class DesktopFixture : IAsyncDisposable
             // Keep screenshots independent of the host's Windows transparency preference.
             // OpaqueFallbackPreservesThemeAndLayout exercises both palettes explicitly.
             ((App)Avalonia.Application.Current!).SetGlassEnabled(true);
+            beforeOpen?.Invoke();
             var shell = new MainWindow(forceShow: true, startDesktopIntegration: false);
             try
             {

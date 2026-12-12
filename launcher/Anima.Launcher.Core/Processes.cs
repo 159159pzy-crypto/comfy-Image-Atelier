@@ -153,7 +153,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     {
         ct.ThrowIfCancellationRequested();
         config.Validate();
-        ComfyLaunchArguments.ValidateForRoot(config.ComfyArguments, config.ComfyRoot);
+        ComfyLaunchArguments.ValidatedOptions(config);
         if (!await PortOpen(config.ComfyPort, ct)) return null;
         var before = await ReadComfyProcessIdentity(config, await FindPortOwner(config.ComfyPort, ct), ct);
         JsonElement? stats;
@@ -169,7 +169,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             if (!await PortOpen(config.ComfyPort, ct)) return null;
             return new(false, false, "当前端口未返回可确认的 ComfyUI 状态。");
         }
-        var comparison = ComfyLaunchArguments.Compare(stats.Value, config);
+        ComfyArgumentComparison comparison;
         if (config.ReadOnlyConnection)
         {
             // The external launcher owns its arguments. Keep both directory and process identity checks.
@@ -187,6 +187,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             }
             comparison = new(matches, matches, matches ? "" : "正在运行的 ComfyUI 与选定的目录不匹配。");
         }
+        else comparison = ComfyLaunchArguments.Compare(stats.Value, config);
         if (!comparison.RootMatches || !comparison.Matches) return comparison;
         var after = await ReadComfyProcessIdentity(config, await FindPortOwner(config.ComfyPort, ct), ct);
         if (!ComfyProcessIdentityMatches(config, before.Process, after.Process, before.Launcher, after.Launcher))

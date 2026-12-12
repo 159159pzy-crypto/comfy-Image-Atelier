@@ -68,12 +68,20 @@ public sealed partial class DesktopTests
             var wizard = Page<SetupPage>(shell);
             var body = Find<StackPanel>(wizard, "StepBody");
             Assert.Null(body.Transitions);
+            // A cold first layout can finish the transition before PointerClickAsync returns.
+            var direction = 0;
+            body.PropertyChanged += (_, change) =>
+            {
+                if (change.Property == Visual.RenderTransformProperty && body.Transitions is not null
+                    && body.RenderTransform?.Value.M31 is double x && x != 0)
+                    direction = Math.Sign(x);
+            };
             shell.State.UpdateSetupSystem("NVIDIA test device, " + InstallationPlanner.MinimumNvidiaDriver);
-            await WaitForUiAsync(shell, () => ById<Button>(wizard, "InstallChoice").IsEffectivelyEnabled);
+            await WaitForUiAsync(shell, () => wizard.IsLoaded && ById<Button>(wizard, "InstallChoice").IsEffectivelyEnabled);
             await PointerClickAsync(shell, ById<Button>(wizard, "InstallChoice"));
-            await WaitForUiAsync(shell, () => body.RenderTransform?.Value.M31 > 0);
+            await WaitForUiAsync(shell, () => direction > 0 && shell.State.Setup.Step == SetupStep.Location);
             await PointerClickAsync(shell, ById<Button>(wizard, "SetupBack"));
-            await WaitForUiAsync(shell, () => body.RenderTransform?.Value.M31 < 0);
+            await WaitForUiAsync(shell, () => direction < 0 && shell.State.Setup.Step == SetupStep.Welcome);
             shell.ShowSetupLogs();
             Assert.Null(body.RenderTransform);
             Assert.Equal(1, body.Opacity);

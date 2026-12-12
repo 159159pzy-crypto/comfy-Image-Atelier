@@ -90,6 +90,7 @@ internal partial class LauncherSession : IDisposable
         Services = new ServiceManager(hostRuntime.StateDir, AppendLog, Downloads, permissions);
         Services.RecoverOwned();
         InitializeSetup();
+        if (displayedStatus.Length > 0) RequestPresentation(DisplayChange.Status);
     }
 
     private LauncherConfig LoadConfig()
@@ -97,6 +98,8 @@ internal partial class LauncherSession : IDisposable
         var reader = new ConfigurationReader(configFile, hostRuntime);
         var config = reader.Load();
         ConfigurationNotice = reader.ConfigurationNotice;
+        // The status line is initialized after the configuration and yields to the next operation.
+        if (reader.MigrationStatus.Length > 0) displayedStatus = reader.MigrationStatus;
         configWriteError = reader.WriteError;
         return config;
     }
@@ -193,7 +196,7 @@ internal partial class LauncherSession : IDisposable
         if (next.AppRoot.Length == 0) next.AppRoot = hostRuntime.AppRoot;
         if (next.DataDir.Length == 0) next.DataDir = Path.Combine(hostRuntime.StateDir, "data");
         next.Validate();
-        ComfyLaunchArguments.ValidateForRoot(next.ComfyArguments, next.ComfyRoot);
+        ComfyLaunchArguments.ValidatedOptions(next);
         Config = next;
         savedDownloadSettings = next.Clone();
         FreshInstallRequested = e.Fresh;
@@ -668,6 +671,27 @@ internal partial class LauncherSession : IDisposable
         Config.ComfyRoot = Inventory.NormalizeRoot(Config.ComfyRoot);
         Config.Python = Inventory.FindPython(Config.ComfyRoot, Config.Python, Config.PythonExplicit);
     }
+
+    /// <summary>Only a user-initiated start can offer a new grant. Background starts still require one.</summary>
+    public Task RunInteractiveStartAsync(Func<CancellationToken, Task> start) => Run(async ct =>
+    {
+        if (Config.ReadOnlyConnection && !FreshInstallRequested && !Config.InstallPending)
+        {
+            ResolvePaths();
+            if (await Services.PendingLaunchRequestAsync(Config, ct) is { } request)
+            {
+                ct.ThrowIfCancellationRequested();
+                showWindow();
+                if (!await interaction.ConfirmChangeAsync("允许工坊启动这套 ComfyUI？", request.Preview, "仅授权启动"))
+                {
+                    SetStatus("已保留仅连接模式。可先用原启动器运行 ComfyUI，再连接工作台。");
+                    return;
+                }
+                await Services.GrantLaunchAsync(Config, request, ct);
+            }
+        }
+        await start(ct);
+    });
 
     /// <summary>Start (or reuse) ComfyUI only.</summary>
     public async Task StartComfyAsync(CancellationToken ct)

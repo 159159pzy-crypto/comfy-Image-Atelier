@@ -39,15 +39,16 @@ internal static class LegacyEnvironmentAccess
         config.RuntimeRoot = ExternalWorkbench.RuntimeRoot(stateDirectory, config.ComfyRoot);
     }
 
-    public static string Backup(string file)
+    public static (string Path, bool Created) Backup(string file)
     {
         // Reopening an unchanged file before the user's next Save must not create duplicate copies.
         var bytes = File.ReadAllBytes(file);
         var backup = file + ".before-readonly-" + Convert.ToHexStringLower(SHA256.HashData(bytes))[..16];
-        if (!File.Exists(backup)) File.Copy(file, backup, false);
+        var created = !File.Exists(backup);
+        if (created) File.Copy(file, backup, false);
         if (!File.ReadAllBytes(backup).AsSpan().SequenceEqual(bytes))
             throw new IOException("无法核对旧配置备份：" + backup);
-        return backup;
+        return (backup, created);
     }
 
     public static bool ProtectSetup(SetupRecord saved, string setupFile, string stateDirectory)

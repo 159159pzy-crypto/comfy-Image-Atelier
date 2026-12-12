@@ -153,7 +153,7 @@ public sealed partial class ServicesPage : LauncherPage
     {
         if (State.Busy) return;
         Shell.SyncPagesIntoConfig();
-        await State.Run(action);
+        await State.RunInteractiveStartAsync(action);
         await Refresh();
     }
 

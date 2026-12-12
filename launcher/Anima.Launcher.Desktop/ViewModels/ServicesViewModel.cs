@@ -41,12 +41,13 @@ internal sealed partial class ServicesViewModel : ObservableObject
             failed ? "在下方查看服务详情。可从安装环境页检查依赖和启动配置。" :
             missingResources ? "上次检查发现缺少生成资源。打开工作台选择可用模型，或在模型资源页核对。" :
             ready ? "服务运行正常，打开工作台继续创作。"
-            : connectOnly && !comfy.Running ? "仅连接模式。请先在原整合包中启动 ComfyUI，再连接并打开工作台。"
+            : connectOnly && !comfy.Running ? "可在下一步授权工坊启动 ComfyUI，也可以先用原启动器运行，再连接工作台。"
             : connectOnly ? "已连接现有 ComfyUI。打开工作台即可开始创作，原环境保持只读。"
             : configured ? "一键启动 ComfyUI 和 Studio，模型与创作记录会继续保留。"
             : "无需手动安装 Python 或 Git。选择安装位置，自动准备环境与 Anima 基础模型。";
         PathText = string.IsNullOrWhiteSpace(path) ? "已有 ComfyUI？在安装环境中直接导入。" : path;
-        PrimaryAction = ready ? "打开创作工作台" : connectOnly ? "连接并打开工作台" : configured ? "启动并打开工作台" : "开始安装";
+        PrimaryAction = ready ? "打开创作工作台" : connectOnly && !comfy.Running ? "检查启动授权" :
+            connectOnly ? "连接并打开工作台" : configured ? "启动并打开工作台" : "开始安装";
         SecondaryAction = configured ? "管理安装环境" : "导入已有 ComfyUI";
     }
 }

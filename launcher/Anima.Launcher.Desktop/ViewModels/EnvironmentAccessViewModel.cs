@@ -28,7 +28,7 @@ internal sealed partial class EnvironmentAccessViewModel(DesktopSession state) :
             CanLaunch = granted;
             Summary = granted
                 ? "仅启动 · 可单独启动这个 ComfyUI，也可从概览打开工作台。环境维护保持只读。"
-                : "仅连接 · 请先用原整合包启动 ComfyUI。要允许工坊启动它，请在导入向导中核对并授权。";
+                : "仅连接 · 可用原启动器运行 ComfyUI。要授权工坊启动，请在概览页或导入向导中确认。";
         }
         catch (Exception ex)
         {

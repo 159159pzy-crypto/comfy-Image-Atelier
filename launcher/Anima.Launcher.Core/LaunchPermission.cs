@@ -15,9 +15,9 @@ public sealed partial class ServiceManager
         if (!config.ReadOnlyConnection)
             throw new InvalidOperationException("仅启动权限只适用于只读接入的已有环境。");
         ExternalWorkbench.ValidateDataDirectory(config);
-        ComfyLaunchArguments.ValidateForRoot(config.ComfyArguments, config.ComfyRoot);
+        var options = ComfyLaunchArguments.ValidatedOptions(config);
         return ExternalLaunch.Review(config.ComfyRoot, config.Python, config.RuntimeRoot, config.ComfyPort,
-            config.ComfyArguments, ComfyLaunchArguments.SupportedOptions(config.ComfyRoot), ComfyLaunchArguments.Format);
+            options, ComfyLaunchArguments.SupportedOptions(config.ComfyRoot), ComfyLaunchArguments.Format);
     }
 
     public static string GetLaunchPreview(LauncherConfig config) => CreateLaunchRequest(config).Preview;
@@ -31,6 +31,17 @@ public sealed partial class ServiceManager
         if (!SameExecutable(config.RuntimeRoot, ExternalWorkbench.RuntimeRoot(stateDir, config.ComfyRoot)))
             throw new InvalidDataException("所选启动目录与当前工坊的独立运行目录不符，请重新检查导入设置。");
         return request;
+    }
+
+    // A listener only suppresses the prompt. StartComfy still verifies the live
+    // process before reuse and rechecks the grant before creating a new process.
+    public async Task<LaunchRequest?> PendingLaunchRequestAsync(LauncherConfig config, CancellationToken ct)
+    {
+        var snapshot = config.Clone();
+        if (!snapshot.ReadOnlyConnection || await WindowsProcessInspection.HasLoopbackListenerAsync(snapshot.ComfyPort, ct))
+            return null;
+        var request = await Task.Run(() => CheckedRequest(snapshot), ct);
+        return await LaunchPermissions.IsGrantedAsync(request.Identity, ct) ? null : request;
     }
 
     public async Task<bool> IsLaunchGrantedAsync(LauncherConfig config, CancellationToken ct = default)

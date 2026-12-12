@@ -130,6 +130,7 @@ public sealed partial class SettingsPage : LauncherPage
             var environment = State.PendingEnvironmentFields;
             var arguments = ReadArgumentsText();
             preview.ComfyPort = (int)(ComfyPortBox.Value ?? preview.ComfyPort);
+            preview.WebPort = (int)(WebPortBox.Value ?? preview.WebPort);
             var command = await Task.Run(() =>
             {
                 if (environment is not null)
@@ -138,6 +139,11 @@ public sealed partial class SettingsPage : LauncherPage
                 supported = ComfyLaunchArguments.SupportedOptions(preview.ComfyRoot);
                 token.ThrowIfCancellationRequested();
                 preview.ComfyArguments = ComfyLaunchArguments.Parse(arguments);
+                if (preview.ReadOnlyConnection)
+                {
+                    var launch = ServiceManager.CreateLaunchRequest(preview);
+                    return ComfyLaunchArguments.Format(new[] { launch.Python }.Concat(launch.Arguments));
+                }
                 var args = ComfyLaunchArguments.Build(preview);
                 var python = string.IsNullOrWhiteSpace(preview.Python) ? "python.exe" : preview.Python;
                 return ComfyLaunchArguments.Format(new[] { python }.Concat(args));
@@ -148,7 +154,7 @@ public sealed partial class SettingsPage : LauncherPage
             ArgumentsErrorText.IsVisible = false;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
         {
             if (token.IsCancellationRequested) return;
             ArgumentsPreviewBox.Text = "请先修正启动参数。";
@@ -176,6 +182,8 @@ public sealed partial class SettingsPage : LauncherPage
         ArgumentsSupportText.Text = supported is null
             ? "尚未读取到该环境的参数定义；先展示常用选项，安装完成后启动前会再次校验。"
             : "已按所选 ComfyUI 版本禁用不支持的常用选项。已有高级参数会保留。";
+        if (State.Config.ReadOnlyConnection)
+            ArgumentsSupportText.Text += "仅允许启动时会跳过 Manager，保留已保存的设置。";
     }
 
     private void Arguments_SelectionChanged(object? sender, SelectionChangedEventArgs e) => SyncConfig();

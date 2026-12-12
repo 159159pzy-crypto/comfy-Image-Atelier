@@ -38,6 +38,7 @@ public sealed class LaunchPermissionTests : IDisposable
     public async Task OfflineReviewRequiresConsentAndDoesNotExecuteOrMutateComfy()
     {
         var config = LocalConfig();
+        config.ComfyArguments.Add("--enable-manager");
         using var catalog = new LauncherCatalog(State);
         await catalog.InitializeAsync(Token);
         var services = new ServiceManager(State, _ => { }, launchPermissions: catalog);
@@ -45,11 +46,14 @@ public sealed class LaunchPermissionTests : IDisposable
         Assert.False(await services.IsLaunchGrantedAsync(config, Token));
         await Assert.ThrowsAsync<IOException>(() => services.ConnectOrStartAsync(config, manifest, Token));
         await Assert.ThrowsAsync<IOException>(() => services.ReviewConnectionAsync(config, manifest, Token));
-        var request = ServiceManager.CreateLaunchRequest(config);
+        var request = Assert.IsType<LaunchRequest>(await services.PendingLaunchRequestAsync(config, Token));
+        Assert.DoesNotContain("--enable-manager", request.Arguments);
         await services.GrantLaunchAsync(config, request, Token);
+        Assert.Null(await services.PendingLaunchRequestAsync(config, Token));
         var plan = await services.ReviewConnectionAsync(config, manifest, Token);
         Assert.Equal("external-connection", plan.Purpose);
         Assert.True(plan.CreateConfig().ReadOnlyConnection);
+        Assert.Equal(config.ComfyArguments, plan.CreateConfig().ComfyArguments);
         Assert.True(await services.IsLaunchGrantedAsync(config, Token));
         Assert.Throws<InvalidOperationException>(config.RequireEnvironmentWrite);
         await Assert.ThrowsAsync<InvalidOperationException>(() => services.ProbeComfyUpdateAsync(config, Token));
@@ -60,6 +64,73 @@ public sealed class LaunchPermissionTests : IDisposable
         await services.RevokeLaunchAsync(config, Token);
         Assert.False(await services.IsLaunchGrantedAsync(config, Token));
         await Assert.ThrowsAsync<IOException>(() => services.ConnectOrStartAsync(config, manifest, Token));
+    }
+
+    [Fact]
+    public async Task AnOccupiedPortDoesNotPromptForLaunchOrGrantAccess()
+    {
+        var cfg = LocalConfig();
+        using var port = new TcpListener(IPAddress.Loopback, 0);
+        port.Start();
+        cfg.ComfyPort = ((IPEndPoint)port.LocalEndpoint).Port;
+        using var catalog = new LauncherCatalog(State);
+        await catalog.InitializeAsync(Token);
+        var services = new ServiceManager(State, _ => { }, launchPermissions: catalog);
+        Assert.Null(await services.PendingLaunchRequestAsync(cfg, Token));
+        Assert.False(await services.IsLaunchGrantedAsync(cfg, Token));
+        Assert.Empty(services.RunningOwned());
+    }
+
+    [Theory]
+    [InlineData("--enable-manager")]
+    [InlineData("--enable-manager-legacy-ui")]
+    [InlineData("--disable-manager-ui")]
+    public void LaunchOnlyOmitsManagerSettingsWithoutChangingSavedOrManagedOptions(string option)
+    {
+        var cfg = LocalConfig();
+        var baseline = ServiceManager.CreateLaunchRequest(cfg);
+        cfg.ComfyArguments.Insert(0, option);
+        cfg.LaunchArgumentsConfigured = true;
+        var request = ServiceManager.CreateLaunchRequest(cfg);
+        Assert.Equal(baseline.Identity, request.Identity);
+        Assert.Equal(baseline.Arguments.ToArray(), request.Arguments.ToArray());
+        Assert.DoesNotContain(option, request.Preview);
+        Assert.Contains("禁用 Manager", request.Preview);
+        Assert.Contains("--cpu", request.Arguments);
+        Assert.Equal([option, "--cpu"], cfg.ComfyArguments);
+        cfg.ExternalEnvironmentMode = "repair";
+        Assert.Contains(option, ComfyLaunchArguments.Build(cfg));
+    }
+
+    [Fact]
+    public async Task OnlyEffectiveOptionsNeedInstalledParserSupport()
+    {
+        var cfg = LocalConfig();
+        var parser = Path.Combine(cfg.ComfyRoot, "comfy", "cli_args.py");
+        File.WriteAllLines(parser, File.ReadAllLines(parser).Where(line => !line.Contains("manager")));
+        cfg.ComfyArguments = ["--enable-manager", "--cpu", "--enable-manager-legacy-ui"];
+        Assert.False(await ServiceManager.CheckComfyReuseAsync(cfg, Token));
+        var request = ServiceManager.CreateLaunchRequest(cfg);
+        Assert.DoesNotContain("--enable-manager", request.Preview);
+        Assert.Contains("--cpu", request.Arguments);
+        cfg.ComfyArguments = ["--enable-manager", "--lowvram"];
+        Assert.Throws<InvalidDataException>(() => ServiceManager.CreateLaunchRequest(cfg));
+        cfg.ExternalEnvironmentMode = "repair";
+        cfg.ComfyArguments = ["--enable-manager"];
+        Assert.Throws<InvalidDataException>(() => ComfyLaunchArguments.Build(cfg));
+    }
+
+    [Theory]
+    [InlineData("--enable-mana")]
+    [InlineData("--enable-manager=true")]
+    [InlineData("--disable-manager-ui=0")]
+    [InlineData("--whitelist-custom-nodes=ComfyUI-Manager")]
+    [InlineData("--database-url=sqlite:///user.db")]
+    public void LaunchOnlyStillRejectsMalformedOrUnsafeOptions(string option)
+    {
+        var cfg = LocalConfig();
+        cfg.ComfyArguments = ["--enable-manager-legacy-ui", option];
+        Assert.Throws<InvalidDataException>(() => ServiceManager.CreateLaunchRequest(cfg));
     }
 
     [Fact]

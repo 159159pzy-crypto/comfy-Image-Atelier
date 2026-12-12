@@ -397,6 +397,105 @@ public sealed partial class DesktopTests(DesktopFixture desktop) : IClassFixture
         });
 
     [Fact]
+    public Task LegacyMigrationUsesTheStatusLineUntilSettingsAreSaved() =>
+        desktop.RunAsync(async shell =>
+        {
+            var warning = Find<InfoBar>(shell, "ConfigurationNotice");
+            var status = Find<TextBlock>(shell, "StatusText");
+            Assert.False(warning.IsOpen);
+            await WaitForUiAsync(shell, () => status.Text?.Contains("只读") == true);
+            Assert.DoesNotContain("launcher.json", status.Text);
+            var path = Path.Combine(Program.StateDir, "launcher.json");
+            Assert.Null(JsonFile.Read<LauncherConfig>(path).ExternalEnvironmentMode);
+            shell.GoToPage(4);
+            await LayoutAsync(shell);
+            var settings = Page<SettingsPage>(shell);
+            Assert.False(Find<ToggleSwitch>(settings, "StartOnLaunchBox").IsChecked);
+            Click(settings.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "保存设置"));
+            await WaitForUiAsync(shell, () => !shell.State.Busy && status.Text == "设置已保存。");
+            Assert.False(warning.IsOpen);
+            var saved = JsonFile.Read<LauncherConfig>(path);
+            Assert.True(saved.ReadOnlyConnection);
+            Assert.False(saved.StartOnLaunch);
+            Assert.Contains("--enable-manager", saved.ComfyArguments);
+        }, beforeOpen: () =>
+        {
+            var config = new LauncherConfig { SetupComplete = true, StartOnLaunch = true };
+            OfflineEnvironment(config);
+            config.ExternalEnvironmentMode = null;
+            JsonFile.Write(Path.Combine(Program.StateDir, "launcher.json"), config);
+        });
+
+    private static void OfflineEnvironment(LauncherConfig config)
+    {
+        ExternalEnvironment(config);
+        config.ComfyArguments = ["--enable-manager", "--cpu"];
+        using var port = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        port.Start();
+        config.ComfyPort = ((System.Net.IPEndPoint)port.LocalEndpoint).Port;
+    }
+
+    [Fact]
+    public Task OverviewReviewsManagerFreeLaunchAndCancellationKeepsConnectionOnly() =>
+        desktop.RunAsync(async shell =>
+        {
+            shell.CancelSetup();
+            var state = shell.State;
+            OfflineEnvironment(state.Config);
+            state.Reloaded();
+            await LayoutAsync(shell);
+            var page = Page<ServicesPage>(shell);
+            var start = ById<Button>(page, "StartAll");
+            await WaitForUiAsync(shell, () => start.Content as string == "检查启动授权");
+            await PointerClickAsync(shell, start);
+            await WaitForUiAsync(shell, () => shell.OwnedWindows.Count > 0);
+            var dialog = Assert.Single(shell.OwnedWindows);
+            Assert.Equal("允许工坊启动这套 ComfyUI？", dialog.Title);
+            var preview = Assert.Single(dialog.GetVisualDescendants().OfType<SelectableTextBlock>()).Text;
+            Assert.Contains("--disable-all-custom-nodes", preview);
+            Assert.Contains("--cpu", preview);
+            Assert.DoesNotContain("--enable-manager", preview);
+            dialog.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            await WaitForUiAsync(shell, () => !state.Busy);
+            Assert.False(await state.Services.IsLaunchGrantedAsync(state.Config, TestContext.Current.CancellationToken));
+            Assert.Empty(state.Services.RunningOwned());
+            Assert.Empty(shell.OwnedWindows);
+            Assert.Contains("--enable-manager", state.Config.ComfyArguments);
+            shell.GoToPage(4);
+            var settings = Page<SettingsPage>(shell);
+            var command = Find<TextBox>(settings, "ArgumentsPreviewBox");
+            await WaitForUiAsync(shell, () => command.Text?.Contains("--disable-all-custom-nodes") == true);
+            Assert.DoesNotContain("--enable-manager", command.Text);
+            Assert.Equal(1, Find<ComboBox>(settings, "ManagerBox").SelectedIndex);
+        });
+
+    [Fact]
+    public Task InteractiveStartWaitsForConsentAndReusesTheReviewedGrant() =>
+        desktop.RunAsync(async shell =>
+        {
+            shell.CancelSetup();
+            var state = shell.State;
+            OfflineEnvironment(state.Config);
+            int starts = 0;
+            async Task Start(CancellationToken token)
+            {
+                if (await state.Services.IsLaunchGrantedAsync(state.Config, token)) starts++;
+            }
+            var operation = state.RunInteractiveStartAsync(Start);
+            await WaitForUiAsync(shell, () => shell.OwnedWindows.Count > 0);
+            Assert.Equal(0, starts);
+            var dialog = Assert.Single(shell.OwnedWindows);
+            Click(dialog.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "仅授权启动"));
+            await operation;
+            Assert.Equal(1, starts);
+            await state.RunInteractiveStartAsync(Start).WaitAsync(TimeSpan.FromSeconds(4), TestContext.Current.CancellationToken);
+            Assert.Equal(2, starts);
+            Assert.Empty(shell.OwnedWindows);
+            Assert.Empty(state.Services.RunningOwned());
+            await state.Services.RevokeLaunchAsync(state.Config, TestContext.Current.CancellationToken);
+        });
+
+    [Fact]
     public Task ExternalLaunchButtonsReflectGrantAndRevokeWithoutStartingAProcess() =>
         desktop.RunAsync(async shell =>
         {
