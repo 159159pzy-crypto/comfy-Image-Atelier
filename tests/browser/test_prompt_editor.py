@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestServer
 
 from anima_webui.comfy import ComfyClient
 from anima_webui.server import create_app
+from anima_webui.workflow import WorkflowTemplates, validate_settings
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
@@ -23,6 +24,9 @@ class PromptEditorBrowserTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = fixture.WorkbenchRaceTests.asyncSetUp
     switch_profile = fixture.WorkbenchRaceTests.switch_profile
     resource_fixture = fixture.WorkbenchRaceTests.resource_fixture
+    hold = fixture.WorkbenchRaceTests.hold
+    entered = fixture.WorkbenchRaceTests.entered
+    release = fixture.WorkbenchRaceTests.release
 
     async def asyncTearDown(self):
         if getattr(self, "paused_recorder", False):
@@ -225,6 +229,131 @@ class PromptEditorBrowserTests(unittest.IsolatedAsyncioTestCase):
             await self.expect(body).to_have_value("blue eyes")
         finally:
             await ime.detach()
+
+    async def test_moss_descriptions_accept_only_tab_or_click_and_reach_encoder(self):
+        page = self.page
+        await self.switch_profile("moss_image")
+        await page.locator("#mossPromptSource").select_option("krea_cards")
+        await page.locator("#singleWorkbenchTab").click()
+        await page.set_viewport_size({"width": 390, "height": 850})
+        templates = WorkflowTemplates.load(fixture.APP_DIR / "templates")
+        body = page.locator("#single_positive_prompt")
+        first = self.popup.get_by_role("option").first
+        expected = "Blue_Coat, blue hair, keep_this"
+        for field in (body, page.locator("#mossCaption")):
+            if field is not body:
+                await page.locator("#mossLayoutPanel summary").click()
+                await page.locator("#mossAdd").click()
+                await page.locator("#mossLabel").select_option("text")
+            await field.fill("blue_ha")
+            await self.expect(first).to_contain_text("blue_hair")
+            await field.press("Enter")
+            await self.expect(field).to_have_value("blue_ha\n")
+            await self.expect(self.popup).to_be_hidden()
+            await field.fill("Blue_Coat, 蓝发, keep_this")
+            await field.evaluate("(el) => el.setSelectionRange(11, 13)")
+            await self.expect(first).to_contain_text("blue_hair")
+            box = await self.popup.bounding_box()
+            self.assertTrue(0 <= box["x"] and box["x"] + box["width"] <= 390)
+            if field is body:
+                await field.press("Tab")
+            else:
+                await first.click()
+            await self.expect(field).to_have_value(expected)
+            await self.expect(field).to_be_focused()
+            self.assertEqual(await field.evaluate("el => el.selectionStart"), len("Blue_Coat, blue hair"))
+
+            if field is not body:
+                literal = page.locator("#mossText")
+                await literal.fill("BLUE_HAIR")
+                await literal.press("Enter")
+                await page.keyboard.insert_text("蓝发")
+                await literal.press("Tab")
+                await self.expect(literal).to_have_value("BLUE_HAIR\n蓝发")
+            settings = validate_settings(await page.evaluate("readSettings()"))
+            graph = templates.submission(settings, 123, 234, "moss/editor", "test", 1)["prompt"]
+            positive = graph["moss:primary:positive"]["inputs"]["text"]
+            if field is body:
+                self.assertEqual(positive, expected)
+            else:
+                layout = json.loads(graph[positive[0]]["inputs"]["value"])
+                self.assertEqual(layout["summary"]["caption"], expected)
+                self.assertEqual(layout["items"][0]["caption"], expected)
+                self.assertEqual(layout["items"][0]["text"], "BLUE_HAIR\n蓝发")
+        self.assertEqual(self.requests.count(("POST", "/api/prompt-editor/accept")), 2)
+
+    async def test_moss_composition_and_late_results_respect_edit_target(self):
+        page = self.page
+        await self.switch_profile("moss_image")
+        await page.locator("#singleWorkbenchTab").click()
+        await page.locator("#mossLayoutPanel summary").click()
+        await page.locator("#mossAdd").click()
+        first = self.popup.get_by_role("option").first
+        body, region = page.locator("#single_positive_prompt"), page.locator("#mossCaption")
+        ime = await self.context.new_cdp_session(page)
+        try:
+            for field in (body, region):
+                await field.focus()
+                await ime.send("Input.imeSetComposition", {"text": "蓝发", "selectionStart": 2, "selectionEnd": 2})
+                await field.dispatch_event("keydown", {"key": "Tab", "isComposing": True})
+                await self.expect(self.popup).to_be_hidden()
+                await ime.send("Input.insertText", {"text": "蓝发"})
+                await self.expect(first).to_contain_text("blue_hair")
+                await field.press("Escape")
+                await self.expect(field).to_have_value("蓝发")
+        finally:
+            await ime.detach()
+        # Two regions reuse one textarea and can contain identical text.
+        await page.locator("#mossAdd").click()
+        await region.fill("蓝发")
+        await self.expect(first).to_contain_text("blue_hair")
+        await page.locator("#mossItem").select_option("0")
+        await page.keyboard.press("Tab")
+        self.assertEqual(await page.evaluate("readSettings().moss_layout.items.map(x => x.caption)"), ["蓝发", "蓝发"])
+        gate = self.hold("GET", "/api/prompt-editor/search")
+        await body.fill("blue_ey")
+        await self.entered(gate)
+        await region.fill("sunflow")
+        await self.expect(first).to_contain_text("sunflower")
+        await self.release(gate)
+        await self.expect(first).to_contain_text("sunflower")
+        await region.press("Tab")
+        await self.expect(body).to_have_value("blue_ey")
+        await self.expect(region).to_have_value("sunflower")
+
+    async def test_moss_other_fields_keep_their_original_completion_rules(self):
+        page = self.page
+        await self.switch_profile("moss_image")
+        await page.locator("details:has(#quality_prompt) > summary").click()
+
+        async def accept_tag(field):
+            await field.fill("blue_ey")
+            await self.expect(self.popup.get_by_role("option").first).to_contain_text("blue_eyes")
+            await field.press("Enter")
+            await self.expect(field).to_have_value("blue_eyes")
+
+        await accept_tag(page.locator("#extra_prompt"))
+        await page.locator("#mossPromptSource").select_option("krea_cards")
+        motif = page.locator("#kreaCastAxis-motif")
+        await motif.locator('[data-mode="fixed"]').click()
+        # Advance the editor debounce, including for inputs that must not search.
+        await page.clock.install()
+        searches = self.requests.count(("GET", "/api/prompt-editor/search"))
+        await motif.locator("[data-fixed]").fill("blue_ey")
+        await page.clock.run_for(100)
+        await page.locator("#singleWorkbenchTab").click()
+        for selector in ("#singleNegative", "#single_prefix", "#single_suffix"):
+            await page.locator(selector).fill("blue_ey")
+            await page.clock.run_for(100)
+            await self.expect(self.popup).to_be_hidden()
+        self.assertEqual(self.requests.count(("GET", "/api/prompt-editor/search")), searches)
+        await page.locator("#singleCategory_prompt").click()
+        await page.locator("#promptDeskReverse").click()
+        await page.evaluate("""() => {
+          promptReverseApplyResult(promptReverseDraft(), {source: "tagger", text: "sky"});
+          promptReverseRender();
+        }""")
+        await accept_tag(page.locator("#reverseResult"))
 
     async def test_real_workbench_with_comfy_offline(self):
         # Reserve a loopback port without listening so no installed Comfy service is contacted.

@@ -256,7 +256,7 @@
   if (typeof module !== "undefined" && module.exports) module.exports = publicApi;
   if (typeof document === "undefined") return;
   const fieldIds = new Set([
-    "single_positive_prompt", "singleNegative", "single_prefix", "single_suffix", "manual_artist",
+    "single_positive_prompt", "singleNegative", "single_prefix", "single_suffix", "mossCaption", "manual_artist",
     "quality_prompt", "extra_prompt", "negative_prompt", "face_positive_prompt", "face_negative_prompt",
     "customPrompt", "kreaMotifText", "sharedFavoriteText",
     "rewriteSource", "rewriteResult", "reverseResult", "reverseNegative",
@@ -274,6 +274,13 @@
     if (!isField(field)) return null;
     const profile = currentProfile();
     const single = singleWorkbenchActive();
+    if (profile === "moss_image" && single && (field.id === "single_positive_prompt" || field.id === "mossCaption")) {
+      // Regions share one textarea. Equal text and caret positions alone do not identify its owner.
+      const region = field.id === "mossCaption" ? mossEditor.items[mossEditor.selected] : null;
+      if (field.id === "mossCaption" && !region) return null;
+      return { profile, mode: "prose", negative: false, artist: false, mossDescription: true, region };
+    }
+    if (field.id === "mossCaption") return null;
     const tagResult = field.id === "reverseResult" && promptReverseDraft(profile).source === "tagger";
     const tagPool = !single && (profile === "anima" || profile === "moss_image" && byId("mossPromptSource")?.value === "anima_tags");
     const libraryTag = field.id === "customPrompt" && currentProfile(activeSection) === "anima"
@@ -327,7 +334,8 @@
   }
   function same(a, b) {
     return a && b && a.field === b.field && a.value === b.value && a.start === b.start && a.end === b.end
-      && a.profile === b.profile && a.mode === b.mode && a.artist === b.artist && a.negative === b.negative;
+      && a.profile === b.profile && a.mode === b.mode && a.artist === b.artist && a.negative === b.negative
+      && a.mossDescription === b.mossDescription && a.region === b.region;
   }
   function snapshot() {
     if (!active || document.activeElement !== active || !active.isConnected || !active.getClientRects().length) return null;
@@ -488,7 +496,8 @@
       const prefix = context.value.slice(0, start).match(/(?:^|[,，､\r\n])[ \t]*(by[ \t]+)$/iu);
       if (prefix) start -= prefix[1].length;
     }
-    if (replace(context.field, start, span.end, result.insert_text)) {
+    const insertion = context.mossDescription ? result.insert_text.replaceAll("_", " ") : result.insert_text;
+    if (replace(context.field, start, span.end, insertion)) {
       void request("/api/prompt-editor/accept", {method: "POST", body: JSON.stringify({
         name: result.name, profile: context.profile, negative: context.negative,
       })}).catch(() => {});
@@ -513,6 +522,10 @@
       return;
     }
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || !same(shown, snapshot())) return;
+    if (shown.mossDescription && event.key === "Enter") {
+      cancel();
+      return; // Let the textarea insert a native line break.
+    }
     if (!["ArrowUp", "ArrowDown", "Escape", "Enter", "Tab"].includes(event.key)) return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (event.key === "Escape") { cancel(); last = snapshot(); }

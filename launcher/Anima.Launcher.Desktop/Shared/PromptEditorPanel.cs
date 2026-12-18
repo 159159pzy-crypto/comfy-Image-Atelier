@@ -6,7 +6,7 @@ public sealed class PromptEditorPanel : UserControl
 {
     private readonly ToggleSwitch enabled = Switch("提示词编辑增强总开关");
     private readonly CheckBox anima = new() { Content = "Anima" };
-    private readonly CheckBox moss = new() { Content = "MOSS-Image（标签模式）" };
+    private readonly CheckBox moss = new() { Content = "MOSS-Image（标签和单图描述）" };
     private readonly CheckBox krea = new() { Content = "Krea 2" };
     private readonly CheckBox chinese = new() { Content = "显示中文释义" };
     private readonly CheckBox aliases = new() { Content = "搜索别名" };
