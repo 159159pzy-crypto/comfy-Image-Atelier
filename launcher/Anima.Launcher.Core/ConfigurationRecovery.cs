@@ -13,9 +13,12 @@ public static class ConfigurationRecovery
         {
             using var file = JsonDocument.Parse(json);
             if (file.RootElement.ValueKind != JsonValueKind.Object) return;
+            var seen = false;
             foreach (var entry in file.RootElement.EnumerateObject())
             {
                 if (!entry.Name.Equals("selectedProfile", StringComparison.OrdinalIgnoreCase)) continue;
+                if (seen) throw new InvalidDataException("配置中的 selectedProfile 重复。");
+                seen = true;
                 if (entry.Value.ValueKind != JsonValueKind.String)
                     throw new InvalidDataException("模型档案 selectedProfile 须为字符串。");
                 _ = ModelProfilesManifest.Bundled.Get(entry.Value.GetString()!);

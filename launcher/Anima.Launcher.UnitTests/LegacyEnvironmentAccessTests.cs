@@ -42,6 +42,44 @@ public sealed class LegacyEnvironmentAccessTests : IDisposable
     }
 
     [Theory]
+    [InlineData("selectedProfile", "future", "anima")]
+    [InlineData("SelectedProfile", "future", "anima")]
+    [InlineData("SELECTEDPROFILE", "krea2", "anima")]
+    [InlineData("selectedProfile", "moss", "moss_image")]
+    [InlineData("SelectedProfile", "anima", "future")]
+    public void DuplicateProfileFieldsCannotHideAnEarlierSelection(string key, string first, string last)
+    {
+        Directory.CreateDirectory(State);
+        var original = $$"""{"schemaVersion":1,"{{key}}":"{{first}}","selectedProfile":"{{last}}"}""";
+        File.WriteAllText(ConfigFile, original);
+        Assert.Throws<InvalidDataException>(() => Reader().Load());
+        Assert.Throws<InvalidDataException>(() => JsonFile.Read<LauncherConfig>(ConfigFile));
+        Assert.Throws<InvalidDataException>(() => ConfigurationRecovery.Recover(original, out _));
+        var plan = Frozen(new()) with { ConfigurationJson = original };
+        Assert.Throws<InvalidDataException>(() => plan.CreateConfig());
+        Assert.Equal(original, plan.ConfigurationJson);
+        Assert.Equal(original, File.ReadAllText(ConfigFile));
+        Assert.Single(Directory.EnumerateFiles(State));
+    }
+
+    [Theory]
+    [InlineData("{}", "anima")]
+    [InlineData("""{"SelectedProfile":"Krea 2"}""", "krea2")]
+    [InlineData("""{"SELECTEDPROFILE":"moss-image"}""", "moss_image")]
+    public void AUniqueLegacyProfileFieldRetainsItsMeaning(string original, string expected)
+    {
+        Directory.CreateDirectory(State);
+        File.WriteAllText(ConfigFile, original);
+        var loaded = Reader().Load();
+        Assert.Equal(expected, loaded.SelectedProfile);
+        loaded.SelectedProfile = "Krea";
+        loaded.Validate(validateArguments: false);
+        Assert.Equal("krea2", loaded.SelectedProfile);
+        Assert.Equal(original, File.ReadAllText(ConfigFile));
+        Assert.Single(Directory.EnumerateFiles(State));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void LegacyImportsAreProtectedEvenAfterConfigurationRecovery(bool recover)

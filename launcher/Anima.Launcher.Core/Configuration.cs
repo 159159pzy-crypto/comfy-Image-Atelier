@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Anima.Launcher.Core;
@@ -16,8 +17,15 @@ public static class JsonFile
     }
 }
 
-public sealed class LauncherConfig
+public sealed class LauncherConfig : IJsonOnDeserializing, IJsonOnDeserialized
 {
+    // System.Text.Json matches names case-insensitively here. Reject a second
+    // assignment during reads, including reads of frozen configuration JSON.
+    // Ordinary edits and canonicalization after a read remain unrestricted.
+    private bool? profileSeenInJson;
+    void IJsonOnDeserializing.OnDeserializing() => profileSeenInJson = false;
+    void IJsonOnDeserialized.OnDeserialized() => profileSeenInJson = null;
+
     public int SchemaVersion { get; set; } = 1;
     public string ComfyRoot { get; set; } = "";
     public string InstallRoot { get; set; } = "";
@@ -43,7 +51,16 @@ public sealed class LauncherConfig
     public bool InstallPending { get; set; }
     public bool StartOnLaunch { get; set; }
     public bool AutoCheckUpdates { get; set; } = true;
-    public string SelectedProfile { get; set; } = ModelProfilesManifest.Bundled.DefaultProfile;
+    public string SelectedProfile
+    {
+        get;
+        set
+        {
+            if (profileSeenInJson is true) throw new InvalidDataException("配置中的 selectedProfile 重复。");
+            if (profileSeenInJson is false) profileSeenInJson = true;
+            field = value;
+        }
+    } = ModelProfilesManifest.Bundled.DefaultProfile;
     public string PinnedAppRoot { get; set; } = "";
     public int ComfyPort { get; set; } = 8188;
     public int WebPort { get; set; } = 8190;
