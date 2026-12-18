@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from .workflow import WorkflowError
+from .creative import CreativeStore
+from .creative_assets import publish_asset, verify_asset
 from .prompt_image_cache import PromptImageCache
 
 
@@ -19,8 +21,10 @@ logger = logging.getLogger(__name__)
 class ImportedImageService:
     """Keep file workers serialized until their atomic writes have finished."""
 
-    def __init__(self, history: Any, input_images: Any, prompt_images: Any, comfy: Any):
+    def __init__(self, history: Any, input_images: Any, prompt_images: Any, comfy: Any, *,
+                 creative: CreativeStore | None = None):
         self.history = history
+        self.creative = creative
         self.stores = {"input": input_images, "prompt": prompt_images}
         self.comfy = comfy
         self._lock = asyncio.Lock()
@@ -91,13 +95,16 @@ class ImportedImageService:
                   source_image_id: int | None = None) -> dict[str, Any]:
         async with self._lock:
             store = self._store(kind)
-            self.history.ensure_writable()
+            (self.creative or self.history).ensure_writable()
             kwargs = {"filename": filename}
             if kind == "input":
                 kwargs["source_image_id"] = source_image_id
 
             async def add() -> dict[str, Any]:
-                result = await self._thread(store.add, body, **kwargs)
+                if self.creative is not None:
+                    result = await publish_asset(self, kind, lambda staged: staged.add(body, **kwargs))
+                else:
+                    result = await self._thread(store.add, body, **kwargs)
                 if kind == "prompt":
                     await self._register_prompt(result["id"], uploaded=True)
                 return result
@@ -109,16 +116,20 @@ class ImportedImageService:
     async def adopt_prompt(self, asset_id: str) -> dict[str, Any]:
         async with self._lock:
             self.history.ensure_writable()
+            if self.creative is not None:
+                self.creative.ensure_writable()
             source = self._store("prompt", asset_id)
             destination = self._store("input")
 
-            def transfer() -> dict[str, Any]:
+            def transfer(target: Any) -> dict[str, Any]:
                 path = self._checked_path(source, asset_id)
                 record = source.get(asset_id)
-                return destination.adopt_normalized_png(path, record)
+                return target.adopt_normalized_png(path, record)
 
             async def operation() -> dict[str, Any]:
-                result = await self._thread(transfer)
+                await verify_asset(self, "prompt", asset_id)
+                result = (await publish_asset(self, "input", transfer) if self.creative is not None
+                          else await self._thread(transfer, destination))
                 await self._register_prompt(asset_id)
                 return result
 
@@ -133,6 +144,7 @@ class ImportedImageService:
                 return store.get(asset_id)
 
             async def operation() -> dict[str, Any]:
+                await verify_asset(self, kind, asset_id)
                 result = await self._thread(read)
                 if kind == "prompt":
                     await self._register_prompt(asset_id)
@@ -150,6 +162,7 @@ class ImportedImageService:
                 return path.read_bytes()
 
             async def operation() -> bytes:
+                await verify_asset(self, kind, asset_id)
                 result = await self._thread(read)
                 if kind == "prompt":
                     await self._register_prompt(asset_id)
@@ -165,6 +178,7 @@ class ImportedImageService:
                 self._checked_path(store, asset_id)
                 return store.prepare(asset_id, width, height, fit)
 
+            await verify_asset(self, "input", asset_id)
             return await self._thread(prepare)
 
     async def upload_comfy(self, body: bytes, filename: str) -> str:

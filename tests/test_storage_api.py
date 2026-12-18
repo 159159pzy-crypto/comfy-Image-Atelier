@@ -61,6 +61,7 @@ class FakeComfy:
 
 STORE_FILES = {
     "history": "history.sqlite3",
+    "creative": "creative.sqlite3",
     "catalog_natural_text": "catalog_natural_text.json",
     "custom_prompts": "custom_prompts.json",
     "style_presets": "style_presets.json",

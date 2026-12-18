@@ -20,15 +20,18 @@ from pathlib import Path
 from typing import Iterator
 
 from .history import HistoryMigrationError, _inspect_history
+from .creative import DATABASE as CREATIVE, MARKER as CREATIVE_MARKER, CreativeStore, inspect_creative
+from .creative_assets import index_existing
 from .pair_history import convert_history, verify_converted
-from .persistence import atomic_write_bytes
+from .persistence import StorageReadOnlyError, atomic_write_bytes
 from .workbench_directory import directory_writer
 
 PAIRS = ".atelier-pairs"
 HISTORY = "history.sqlite3"
 MARKER = ".history.sqlite3.atelier"
 FORMAT = 1
-SQLITE_FILES = (HISTORY, HISTORY + "-shm", HISTORY + "-wal", HISTORY + "-journal")
+SQLITE_FILES = tuple(name + suffix for name in (HISTORY, CREATIVE) for suffix in ("", "-shm", "-wal", "-journal"))
+DATABASE_FILES = (*SQLITE_FILES, MARKER, CREATIVE_MARKER)
 
 
 class PairError(RuntimeError):
@@ -41,10 +44,11 @@ class DataPair:
     storage: Path
     active: str
     library_id: str | None
+    creative_id: str | None = None
 
     def description(self) -> dict:
         return {"format": FORMAT, "active": self.active, "data_dir": str(self.root),
-                "active_data_dir": str(self.storage), "library_id": self.library_id}
+                "active_data_dir": str(self.storage), "library_id": self.library_id, "creative_id": self.creative_id}
 
 
 def check_root(root: Path) -> None:
@@ -171,7 +175,7 @@ def _read(path: Path) -> dict:
     if (not isinstance(record, dict) or type(record.get("format")) is not int or record["format"] != FORMAT
             or record.get("active") not in ("current", "legacy")
             or any(not isinstance(record.get(key), str) or not re.fullmatch(r"[0-9a-f]{32}", record[key])
-                   for key in ("slot", "library_id"))
+                   for key in ("slot", "library_id", "creative_id"))
             or type(record.get("had_history")) is not bool or not isinstance(record.get("verification"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", record["verification"])):
         raise PairError("资料配对记录损坏或版本不兼容")
@@ -179,7 +183,7 @@ def _read(path: Path) -> dict:
 
 
 def _legacy_stamp(root: Path) -> dict:
-    return {name: _sha(root / name) for name in (*SQLITE_FILES, MARKER) if (root / name).exists()}
+    return {name: _sha(root / name) for name in DATABASE_FILES if (root / name).exists()}
 
 
 def _prepare(root: Path, managed: Path, guard: ExitStack, locked: set[str]) -> dict:
@@ -188,13 +192,15 @@ def _prepare(root: Path, managed: Path, guard: ExitStack, locked: set[str]) -> d
         raise PairError("无法确认旧资料已停写，数据库文件集合已变化")
     # The available space check precedes all copies. Leave room for the SQLite
     # transaction, the pre-migration backup and the derived search index.
-    required = 2 * sum(files.values()) + 3 * files.get(HISTORY, 0) + 8 * 1024 * 1024
+    required = 2 * sum(files.values()) + 3 * (files.get(HISTORY, 0) + files.get(CREATIVE, 0)) + 8 * 1024 * 1024
     if shutil.disk_usage(root).free < required:
         raise PairError(f"资料转换空间不足，至少需要 {required:,} 字节可用空间")
-    if "creative.sqlite3" in files:
-        raise PairError("未配对的创作库，请核对原资料和程序版本")
-    if not set(SQLITE_FILES[1:]).intersection(files):
-        _inspect_history(root / HISTORY, root / MARKER)
+    if not set(SQLITE_FILES[1:4]).intersection(files):
+        library_id = _inspect_history(root / HISTORY, root / MARKER)
+        if CREATIVE in files or CREATIVE_MARKER in files:
+            if not library_id:
+                raise PairError("未配对的创作库，请核对原资料和程序版本")
+            inspect_creative(root / CREATIVE, library_id)
     if os.name == "nt":
         for name in files.keys() - set(SQLITE_FILES):
             guard.enter_context(_deny_legacy_write(root / name))
@@ -216,15 +222,25 @@ def _prepare(root: Path, managed: Path, guard: ExitStack, locked: set[str]) -> d
     if _fingerprints(candidate, _inventory(candidate)) != original:
         raise PairError("待转换资料与备份不一致")
     identity, columns, facts = convert_history(candidate)
+    creative = CreativeStore(candidate, library_id=identity)
+    try:
+        creative.ensure_writable()
+        index_existing(candidate, creative, rollback=True)
+        creative_id = creative.database_id
+    finally:
+        creative.close_unstarted()
+    if not creative_id or inspect_creative(candidate / CREATIVE, identity, creative_id) is None:
+        raise PairError("无法重开配套的创作库")
     for name, (_, digest) in original.items():
-        if name not in SQLITE_FILES and name != MARKER:
+        if name not in DATABASE_FILES:
             if _sha(candidate / name) != digest:
                 raise PairError(f"资料转换后资产校验失败：{name}")
     _write(slot / "verification.json", {"format": FORMAT, "files": original, "history": facts})
     verify_converted(candidate, identity, columns, facts)
     return {"format": FORMAT, "slot": ident, "active": "current", "library_id": identity,
+            "creative_id": creative_id,
             "had_history": HISTORY in original, "verification": _sha(slot / "verification.json"),
-            "legacy": {name: original[name][1] for name in (*SQLITE_FILES, MARKER) if name in original}}
+            "legacy": {name: original[name][1] for name in DATABASE_FILES if name in original}}
 
 
 def _verify_legacy(root: Path, slot: Path, record: dict) -> None:
@@ -232,11 +248,11 @@ def _verify_legacy(root: Path, slot: Path, record: dict) -> None:
         raise PairError("升级前的历史资料已被替换或修改，不能交给旧版写入")
     if record["had_history"] and not (root / HISTORY).is_file():
         raise PairError("升级前的历史库已丢失，不能启动旧版")
-    if any((root / name).exists() for name in SQLITE_FILES[1:]):
+    if any((root / name).exists() for name in SQLITE_FILES[1:4]):
         # A previous successful conversion proves exactly one database + sidecar set.
         # Do not open the original to check it: even a read can trigger journal recovery.
         original = json.loads((slot / "verification.json").read_bytes())["files"]
-        for name in (*SQLITE_FILES, MARKER):
+        for name in DATABASE_FILES:
             path = root / name
             actual = [_ordinary(path).st_size, _sha(path)] if os.path.lexists(path) else None
             if actual != original.get(name):
@@ -327,6 +343,8 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
                     _verify_legacy(root, slot, record)
                 elif _inspect_history(current / HISTORY, current / MARKER) != record["library_id"]:
                     raise PairError("新版历史库与资料配对记录不一致，请一起恢复同一份备份")
+                else:
+                    inspect_creative(current / CREATIVE, record["library_id"], record["creative_id"])
             if create and _fingerprints(root, _inventory(root, root=True)) != original:
                 raise PairError("无法确认旧资料已停写，升级期间源目录发生变化")
             if switching and target == "current" and not create:
@@ -351,10 +369,10 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
                 if (not (current / MARKER).is_file()
                         or (current / MARKER).read_bytes() != ("v1:" + record["library_id"]).encode("ascii")):
                     raise PairError("配对资料标记丢失或被替换")
-                selected = DataPair(root, current, target, record["library_id"])
+                selected = DataPair(root, current, target, record["library_id"], record["creative_id"])
             else:
                 selected = DataPair(root, root, target, None)
-        except (HistoryMigrationError, OSError, sqlite3.Error, ValueError, KeyError) as error:
+        except (HistoryMigrationError, StorageReadOnlyError, OSError, sqlite3.Error, ValueError, KeyError) as error:
             raise PairError(f"资料核对未通过：{error}") from error
         guard.close()
         yield selected

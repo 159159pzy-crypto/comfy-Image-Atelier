@@ -38,6 +38,7 @@ from .image_location import ImageLocationError, reveal_image
 from .prompt_images import PromptImageStore
 from .single_workbench import SINGLE_DEFAULTS, active_lora_pipelines
 from .history import ArtworkCollectionConflict, HistoryStore
+from .creative import CreativeStore
 from .workbench_directory import WorkbenchBusy, directory_writer
 from .data_pair import PAIRS, DataPair, PairError, check_root, paired_directory
 from .history_filters import HistoryFilterError, HistoryFilterService, parse_content_filters, validate_query
@@ -121,6 +122,7 @@ logger = logging.getLogger(__name__)
 # aiohttp 4 将移除字符串 app key;统一使用 AppKey(消除弃用告警)。
 COMFY_KEY: web.AppKey[Any] = web.AppKey("comfy", object)
 HISTORY_KEY: web.AppKey[Any] = web.AppKey("history", object)
+CREATIVE_KEY = web.AppKey("creative", CreativeStore)
 HISTORY_FILTERS_KEY: web.AppKey[Any] = web.AppKey("history_filters", object)
 MANAGER_KEY: web.AppKey[Any] = web.AppKey("manager", object)
 CATALOG_KEY: web.AppKey[Any] = web.AppKey("catalog", object)
@@ -420,15 +422,22 @@ def _build_workbench(
     root: Path, storage: Path, *, history_path: str | Path | None = None, **options: Any,
 ) -> web.Application:
     history = HistoryStore(history_path or storage / "history.sqlite3", recover=False)
+    creative = None
     try:
-        return _configure_workbench(root, storage, history, **options)
+        pair = options.get("pair")
+        creative = CreativeStore(storage, library_id=pair.library_id if pair else history.library_id,
+                                 expected=pair.creative_id if pair else None)
+        return _configure_workbench(root, storage, history, creative, **options)
     except BaseException:
+        if creative is not None:
+            creative.close_unstarted()
         history.close_unstarted()
         raise
 
 
 def _configure_workbench(
-    root: Path, storage: Path, history: HistoryStore, *, writer: ExitStack | None = None, comfy: Any | None = None,
+    root: Path, storage: Path, history: HistoryStore, creative: CreativeStore, *,
+    writer: ExitStack | None = None, comfy: Any | None = None,
     pair: DataPair | None = None,
     custom_prompts_path: str | Path | None = None,
     style_presets_path: str | Path | None = None, lora_trigger_overrides_path: str | Path | None = None,
@@ -478,7 +487,7 @@ def _configure_workbench(
     manager.draw_store = draw_store
     manager.krea_motifs = krea_motifs
     manager.lora_library = lora_library
-    imported_images = ImportedImageService(history, input_images, prompt_images, client)
+    imported_images = ImportedImageService(history, input_images, prompt_images, client, creative=creative)
     manager.imported_images = imported_images
     artwork_deletion = ArtworkDeletionService(history, thumbnails)
     exports = ArtworkExportService(storage, history, client, manager)
@@ -486,6 +495,7 @@ def _configure_workbench(
     startup_warnings = [
         *catalog.load_warnings,
         *history.load_warnings,
+        *creative.load_warnings,
         *custom_prompts.load_warnings,
         *natural_texts.load_warnings,
         *style_presets.load_warnings,
@@ -525,6 +535,7 @@ def _configure_workbench(
     app[ALLOWED_HOSTNAMES_KEY] = frozenset(LOCAL_HOSTNAMES | normalized_trusted_hostnames)
     app[COMFY_KEY] = client
     app[HISTORY_KEY] = history
+    app[CREATIVE_KEY] = creative
     app[HISTORY_FILTERS_KEY] = history_filters
     app[MANAGER_KEY] = manager
     app[CATALOG_KEY] = catalog
@@ -586,7 +597,8 @@ def _configure_workbench(
                 },
                 "storage_status": {
                     store.store_name: {**store.storage_status(), "path": str(store.path)}
-                    for store in (history, custom_prompts, natural_texts, style_presets, lora_trigger_overrides, lora_library_store, prompt_rules, krea_motifs, favorite_extensions, resource_usages)
+                    for store in (history, creative, custom_prompts, natural_texts, style_presets, lora_trigger_overrides,
+                                  lora_library_store, prompt_rules, krea_motifs, favorite_extensions, resource_usages)
                 },
                 "warnings": startup_warnings,
             }
@@ -2354,7 +2366,7 @@ def _configure_workbench(
         # Drain services before their HTTP client and history database, even if
         # one cleanup fails. AsyncExitStack runs callbacks in reverse order.
         async with AsyncExitStack() as stack:
-            for close in (history.close, close_client, thumbnails.close, imported_images.close,
+            for close in (history.close, creative.close, close_client, thumbnails.close, imported_images.close,
                           manager.shutdown, imported_images.prompt_cache.stop, lora_library.close,
                           style_preset_covers.close, exports.close):
                 stack.push_async_callback(close)
