@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="/static/moss-layout.css?v=20261127-model-spacing">
   <link rel="stylesheet" href="/static/prompt-editor.css?v=20261204-dialog">
   <link rel="stylesheet" href="/static/single-details.css?v=20261024-motion">
-  <link rel="stylesheet" href="/static/history-detail.css?v=20261120-sharp-detail">
+  <link rel="stylesheet" href="/static/history-detail.css?v=20261218-artwork-details">
   <link rel="stylesheet" href="/static/history-filters.css?v=20261115-filter-window">
   <link rel="stylesheet" href="/static/character-classification.css?v=20261111-local-classification">
   <link rel="stylesheet" href="/static/artwork-favorites.css?v=20261204-download-icon">
@@ -897,9 +897,9 @@
         <div id="detailActionFold" class="detail-action-fold" hidden inert>
         <div id="detailActionFoldContent" class="detail-action-fold-content">
           <div id="detailMoreActions" class="detail-action-panel" data-detail-panel="more" hidden>
+            <button id="reproduceImage" class="history-action-row" type="button" title="查看原种子重跑选项" aria-expanded="false" aria-controls="replayDrawer">复现此图</button>
             <button id="sendToSingle" class="history-action-row" type="button">送到单图工作台</button>
             <button id="useAsInputImage" class="history-action-row" type="button">用作图生图</button>
-            <button id="revealImageFile" class="history-action-row" type="button" title="在资源管理器中选中原图">打开所在文件夹</button>
             <button id="deleteRecord" class="history-action-row danger-text" type="button">删除作品</button>
           </div>
         <div id="detailDrawerHome" class="detail-drawer-home">
@@ -933,7 +933,7 @@
         </div>
         <footer class="detail-footer detail-primary-actions" aria-label="作品操作">
           <button id="restoreSettings" class="button primary" type="button">载入设置</button>
-          <button id="reproduceImage" class="button ghost" type="button" title="查看原种子重跑选项，展开后按 ↑ 进入选项" aria-expanded="false" aria-controls="replayDrawer">复现此图</button>
+          <button id="revealImageFile" class="button ghost" type="button" title="在资源管理器中选中原图">打开所在文件夹</button>
           <button id="variantButton" class="button ghost" type="button" title="查看变体与重新抽取选项，展开后按 ↑ 进入选项" aria-expanded="false" aria-controls="variantDrawer">再抽变体</button>
           <button class="button ghost" type="button" data-detail-action="more" title="展开后按 ↑ 进入选项" aria-expanded="false" aria-controls="detailMoreActions">更多</button>
           <input id="variantCount" hidden type="number" min="1" max="100" value="4" aria-label="变体数量">
@@ -1018,7 +1018,7 @@
   <script src="/static/single-input.js?v=20261127-moss" defer></script>
   <script src="/static/moss-workbench.js?v=20261211-moss-resume" defer></script>
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
-  <script src="/static/single-details.js?v=20261127-moss" defer></script>
+  <script src="/static/single-details.js?v=20261218-artwork-details" defer></script>
   <script src="/static/krea-cast.js?v=20261218-profiles" defer></script>
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
@@ -1031,7 +1031,7 @@
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20261218-profiles" defer></script>
+  <script src="/static/app.js?v=20261218-artwork-details" defer></script>
   <script src="/static/prompt-editor.js?v=20261218-moss-description" defer></script>
 </body>
 </html>

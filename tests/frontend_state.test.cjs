@@ -874,13 +874,16 @@ test('terminal refresh waits for an in-flight older page and resolves only after
 
 test('staging a fullscreen bitmap does not commit single detail before decode succeeds', () => {
   const ctx = createFrontendContext({ imagePreview: { context: { kind: 'single', record: singleRecord(20) } }, selectedRecord: { id: 99 }, renderDetail() { throw new Error('Single browsing rendered random detail'); } });
-  for (const name of ['currentPreviewRecord', 'setCurrentPreviewRecord']) vm.runInContext(functionSource(name), ctx);
+  Object.assign(ctx, { detailContext: null, regenerationRequest: 0, regenerationOptions: {}, closeRegenerationDrawers() {} });
+  for (const name of ['currentPreviewRecord', 'setCurrentPreviewRecord', 'updateDetailRecord']) vm.runInContext(functionSource(name), ctx);
   ctx.setCurrentPreviewRecord(singleRecord(10));
   assert.equal(ctx.currentPreviewRecord().id, 10); assert.equal(ctx.selectedRecord.id, 99);
   ctx.imagePreview.context = { kind: 'random' };
   ctx.renderDetail = record => { ctx.rendered = record.id; };
   ctx.setCurrentPreviewRecord({ id: 98 });
   assert.equal(ctx.selectedRecord.id, 98); assert.equal(ctx.rendered, 98);
+  assert.equal(ctx.regenerationOptions, null);
+  assert.equal(ctx.regenerationRequest, 1);
 });
 
 test('a failed single bitmap preserves detail and supports retry without a sidebar', async () => {

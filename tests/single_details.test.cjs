@@ -3,8 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+let artworkFacts;
+test.before(async () => {
+  ({ artworkFacts } = await import('../static/modules/artwork-details.mjs'));
+});
 function context() {
-  const ctx = vm.createContext({ escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;') });
+  const ctx = vm.createContext({ artworkFacts, escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;') });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-details.js'), 'utf8'), ctx);
   return ctx;
 }
@@ -74,7 +78,8 @@ test('img2img details use the recorded asset, denoise and fit and sparse old rec
   assert.equal(old.positive, ''); assert.equal(new Map(old.basic).get('主模型'), undefined);
   assert.equal(old.repairs[0].enabled, undefined);
   assert.equal(old.lorasKnown, false);
-  assert.match(ctx.singleDetailRows(old.basic), /未记录/);
+  assert.doesNotMatch(ctx.singleDetailRows(old.basic), /未记录|主模型|工作流版本|图像种子/);
+  assert.deepEqual([...new Map(old.basic).keys()], ['来源', '最终图片尺寸']);
 });
 test('historical text is escaped in generated detail markup', () => {
   assert.equal(context().singleDetailRows([['模型', '<img onerror="bad">']]).includes('<img'), false);
@@ -188,7 +193,7 @@ test('missing extra parameters remain unknown and unused encoders are omitted', 
   assert.equal(data.stages[0].otherGroups.some(group => group.title === '参考图 VAE 编码'), false);
   const vae = data.stages[0].otherGroups.find(group => group.title === '底图 VAE 解码');
   assert.ok(vae.rows.every(row => row[1] === undefined));
-  assert.match(ctx.singleDetailOtherParameters([vae]), /未记录/);
+  assert.equal(ctx.singleDetailOtherParameters([vae]), '', 'a missing VAE configuration must not create an empty disclosure');
   saved.settings.generation_mode = 'img2img';
   saved.settings.single.vae_encode = { tiled: true, tile_size: 256 };
   saved.settings.single.krea_variance = { enabled: true, auto_strength_factor: 0, noise_insert: 'disabled' };
@@ -229,7 +234,7 @@ test('reference load failure only changes the thumbnail status and late image ev
       getAttribute() { return this.src; } }, variantButton: {}, reproduceImage: {}, redrawSections: {},
     variantModes: { querySelectorAll: () => [] },
     replayDrawer: { querySelector: () => ({}) } };
-  ctx.renderSingleDetail(saved);
+  ctx.renderArtworkDetails(saved);
   assert.doesNotMatch(ctx.ui.detailStats.innerHTML, /a{64}/);
   const params = ctx.ui.detailStats.innerHTML;
   thumbnail.onerror();
@@ -255,8 +260,8 @@ test('reference load failure only changes the thumbnail status and late image ev
 test('the compact summary keeps historical model, zero seed and independent image dimensions', () => {
   const ctx = context(), saved = record(), before = JSON.stringify(saved);
   const rows = ctx.singleDetailSummary(ctx.singleDetailData(saved)), summary = new Map(rows);
-  assert.deepEqual([...summary.keys()], ['主模型', '生成／采样', '图像种子', '底图尺寸', '最终图片尺寸']);
-  assert.deepEqual(Array.from(rows, row => row[2]), ['model', 'generation-sampling', 'sample-seed', 'base-size', 'output-size']);
+  assert.deepEqual([...summary.keys()], ['来源', '模型档案', '主模型', '生成／采样', '图像种子', '底图尺寸', '最终图片尺寸', '负向条件']);
+  assert.deepEqual(Array.from(rows, row => row[2]), ['source', 'profile', 'model', 'generation-sampling', 'sample-seed', 'base-size', 'output-size', 'negative-mode']);
   assert.equal(summary.get('主模型'), 'actual/model');
   assert.equal(summary.get('图像种子'), 0);
   assert.equal(summary.get('生成／采样'), '文生图 · 普通采样');
@@ -270,14 +275,15 @@ test('summary combines recorded generation and sampling modes without inventing 
   saved.settings.generation_mode = 'img2img'; saved.settings.base_mode = 'dual_sampler';
   assert.equal(new Map(ctx.singleDetailSummary(ctx.singleDetailData(saved))).get('生成／采样'), '图生图 · 双采样');
   delete saved.settings.base_mode;
-  assert.equal(new Map(ctx.singleDetailSummary(ctx.singleDetailData(saved))).get('生成／采样'), '图生图 · 未记录');
+  assert.equal(new Map(ctx.singleDetailSummary(ctx.singleDetailData(saved))).get('生成／采样'), '图生图');
   delete saved.settings.generation_mode;
   assert.equal(new Map(ctx.singleDetailSummary(ctx.singleDetailData(saved))).get('生成／采样'), undefined);
   saved.settings.base_mode = 'normal';
-  assert.equal(new Map(ctx.singleDetailSummary(ctx.singleDetailData(saved))).get('生成／采样'), '未记录 · 普通采样');
+  assert.equal(new Map(ctx.singleDetailSummary(ctx.singleDetailData(saved))).get('生成／采样'), '普通采样');
   const legacy = ctx.singleDetailSummary(ctx.singleDetailData({}));
   assert.equal(new Map(legacy).get('图像种子'), undefined);
-  assert.match(ctx.singleDetailRows(legacy), /data-detail-value="generation-sampling"><dt>生成／采样<\/dt><dd>未记录<\/dd>/);
+  assert.doesNotMatch(ctx.singleDetailRows(legacy), /generation-sampling|未记录/);
+  assert.deepEqual([...new Map(legacy).keys()], ['最终图片尺寸']);
 });
 
 test('summary model hover text is complete and escaped, and seeds remain complete including zero', () => {
@@ -315,13 +321,23 @@ test('all six groups start closed and retain model, prompt, LoRA, repair and ref
   assert.match(markup, /Sesqui 潜空间模型/);
 });
 
-test('sparse legacy records show unknown statuses while txt2img reference is explicitly inapplicable', () => {
+test('sparse legacy records suppress missing groups while txt2img reference is explicitly inapplicable', () => {
   const ctx = context();
   const old = ctx.singleDetailGroups(ctx.singleDetailData({ settings: { workbench: 'single' } }));
-  assert.match(old, /采样阶段<\/span><small>未记录/);
-  assert.match(old, /参考图<\/span><small>未记录/);
+  assert.equal(old, '');
   assert.doesNotMatch(old, /<small>1 段|未使用<\/p>/);
   assert.match(ctx.singleDetailGroups(ctx.singleDetailData(record())), /文生图未使用参考图/);
+});
+
+test('a partial old post-processing snapshot preserves off and zero without a version or unused defaults', () => {
+  const ctx = context();
+  const data = ctx.singleDetailData({ settings: { workbench: 'random', upscalers: {
+    pixel_hires: { enabled: true, percent: 0 }, dlss: { enabled: false }, post_sampler: { enabled: true },
+  } } });
+  const html = ctx.singleDetailGroups(data);
+  assert.match(html, /缩图比例<\/dt><dd>0%/);
+  assert.match(html, /DLSS<\/span><span>未启用/);
+  assert.doesNotMatch(html, /工作流版本|跳过缩图|SeedVR2|未记录/);
 });
 
 test('opening one top-level historical group closes its siblings and leaves nested details independent', () => {

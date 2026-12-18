@@ -109,17 +109,20 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
 
         self.comfy.image_bytes = image_bytes
         for seq, workbench in enumerate(("random", "single"), 1):
+            settings = {"model_profile": "moss_image", "workbench": workbench, "base_mode": "dual_sampler", "cfg": 99}
+            if workbench == "single":
+                settings["moss_layout"] = {"items": [
+                    {"label": "text", "caption": "招牌", "text": "Cloud\nTea", "bbox": [0, 0.1, 0.4, 1]},
+                ]}
             record = await history.add_image(
                 batch_id="historical-moss", sequence=seq, prompt_id=workbench, image={"filename": f"{workbench}.png"},
                 sample_seed=960, prompt_seed=123, positive_prompt="Leaf", negative_prompt="",
-                settings={"model_profile": "moss_image", "workbench": workbench, "base_mode": "dual_sampler"},
-                execution_context=execution)
+                settings=settings, execution_context=execution)
             await self.page.evaluate("() => loadHistory(1)")
             card = self.page.locator(f'#gallery [data-record-id="{record["id"]}"] .image-card-open')
             await card.click()
             detail = self.page.locator("#detailDialog")
-            if workbench == "single":
-                await detail.locator('[data-single-detail-group="sampling"] > summary').click()
+            await detail.locator('[data-single-detail-group="sampling"] > summary').click()
             actual = detail.locator("[data-moss-sampling]")
             await actual.locator("summary").click()
             first, second = actual.locator("section").nth(0), actual.locator("section").nth(1)
@@ -128,6 +131,15 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
             for value in ("第二段采样", "实际种子961", "起始步12", "结束步30", "CFG2.25", "采样器euler", "调度器simple", "Spectrum开启"):
                 await self.expect(second).to_contain_text(value)
             await self.expect(actual.locator("section").nth(2)).to_contain_text("order2")
+            await self.expect(detail.locator("#detailSelection")).not_to_contain_text("CFG99")
+            if workbench == "single":
+                await detail.locator('[data-single-detail-group="layout"] > summary').click()
+                layout = detail.locator("[data-detail-layout]")
+                await self.expect(layout).to_be_visible()
+                self.assertIn("Cloud\nTea", await layout.text_content())
+                await self.expect(layout).to_contain_text("0, 0.1, 0.4, 1")
+            else:
+                await self.expect(detail.locator("[data-detail-layout]")).to_have_count(0)
             await self.page.keyboard.press("Escape")
             await self.expect(detail).to_be_hidden()
 

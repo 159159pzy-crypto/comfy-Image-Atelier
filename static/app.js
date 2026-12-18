@@ -447,6 +447,7 @@ let config = { catalog: { counts: {} } };
 let currentBatch = null;
 let stopRequestId = "";
 let selectedRecord = null;
+let artworkFacts;
 let detailContext = null;
 const imagePreview = {
   phase: "closed", token: 0, zoom: 1, fit: 1, x: 0, y: 0, width: 0, height: 0,
@@ -2922,73 +2923,13 @@ function renderDetail(record, sourceImage = null) {
   resetRevealImageFile();
   prepareDetailImage(record, sourceImage);
   ui.detailImage.alt = record.filename ? `生成结果：${record.filename}` : "生成结果";
-  ui.detailMeta.textContent = `${record.created_at || ""} · ${record.filename || ""}`;
-  ui.detailPositive.value = record.positive_prompt || record.resolved_prompt || "";
-  ui.detailNegative.value = record.negative_prompt || "";
-  if (typeof modelProfileDirectory !== "undefined" && modelProfileDirectory) {
-    try { record = { ...record, settings: modelProfileDirectory.historySettings(record) }; }
-    catch (error) {
-      if (typeof resetSingleDetail === "function") resetSingleDetail(false);
-      ui.detailStats.textContent = "";
-      ui.detailSelection.textContent = error.message;
-      return;
-    }
-  }
-  if ((record.settings?.workbench || record.workbench) === "single" && typeof renderSingleDetail === "function") {
-    renderSingleDetail(record);
-    return;
-  }
-  const settings = normalizeSettings(record.settings || {});
-  if (typeof resetSingleDetail === "function") resetSingleDetail(settings.model_profile === "krea2" || settings.model_profile === "moss_image" && settings.prompt_source === "krea_cards");
-  const selected = record.resolved_selection || {};
-  const cast = selected.krea_cast?.[0];
-  const mossPeople = selected.moss_people?.[0];
-  let people = `${settings.female_count || 0} 女 / ${settings.male_count || 0} 男`;
-  if (cast?.character_mode === "off") people = "由母题决定";
-  else if (cast?.actors) people = `${cast.actors.length} 人`;
-  else if (mossPeople?.source === "draw") people = `抽取 ${mossPeople.count} 人`;
-  else if (mossPeople?.source === "fixed") people = "固定角色文本";
-  else if (mossPeople?.source === "none") people = "未抽取角色";
-  const stats = [
-    ["尺寸", `${settings.width} × ${settings.height}`],
-    ["采样", `${settings.sampler_name} / ${settings.scheduler} / ${settings.steps} steps / CFG ${settings.cfg}`],
-    ["图像种子", record.sample_seed],
-    ["提示词种子", record.prompt_seed],
-    ["人物", people],
-    ["负向条件", settings.zero_negative ? "置零" : "使用负面提示词"],
-  ];
-  if (settings.model_profile === "moss_image") stats.push(["模型档案", `MOSS-Image ${String(settings.moss_variant || "sft").toUpperCase()}`],
-    ["提示词来源", settings.prompt_source === "krea_cards" ? "Krea 三卡" : "Anima 标签池"], ["Spectrum", settings.spectrum_enabled ? "开启" : "关闭"]);
-  ui.detailNegative.closest("label").firstChild.textContent = settings.zero_negative ? "负面提示词 · 编码后条件置零" : "负面提示词";
-  ui.detailStats.innerHTML = stats
-    .map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`)
-    .join("");
-  const activeLoras = (settings.loras || []).filter((item) => item.enabled);
-  const loraText = activeLoras.length
-    ? activeLoras.map((item) => `${escapeHtml(item.filename)} × ${escapeHtml(item.strength)}`).join("、")
-    : "未使用";
-  const drawn = Array.isArray(cast?.actors)
-    ? [`<span><b>母题</b>${escapeHtml(cast.motif?.title || (cast.motif_source_mode === "fixed" ? "固定母题" : "关闭"))}</span>`,
-       ...(cast.motif?.body_field ? [
-         `<span><b>本次正文</b>${cast.motif.body_field === "composition_text" ? `组合正文 · v${escapeHtml(cast.motif.composition_version || 1)}` : "原始正文"}</span>`,
-       ] : []),
-       ...((cast.motif?.effective_text || cast.motif?.text) ? [
-         `<details class="cast-history-body"><summary>查看使用的母题正文</summary><p>${escapeHtml(cast.motif.effective_text ?? cast.motif.text)}</p></details>`,
-       ] : []),
-       ...cast.actors.map((actor, index) => {
-         const character = actor.written?.character || actor.character?.text || actor.character?.title;
-         const outfit = actor.written ? [...new Set(Object.values(actor.written.clothing || {}).filter(Boolean))].join(" / ")
-           : actor.outfit?.text || actor.outfit?.title;
-         return `<span><b>第 ${index + 1} 位</b>${escapeHtml([character, outfit].filter(Boolean).join(" · ") || "未记录")}</span>`;
-       }),
-       ...(cast.warnings || []).map(warning => `<span><b>装配提示</b>${escapeHtml(warning)}</span>`)].join("")
-    : SECTIONS.map(section => `<span><b>${SECTION_META[section].label}</b>${(selected[section] || []).map(item => escapeHtml(item.title)).join("、") || "未使用"}</span>`).join("");
-  const actualSampling = typeof mossSamplingHistoryMarkup === "function" ? mossSamplingHistoryMarkup(record) : "";
-  ui.detailSelection.innerHTML = `<span class="kicker">ACTUAL DRAW</span><div>${drawn}<span><b>LoRA</b>${loraText}</span></div>${actualSampling}${loraRuntimeMarkup(record.lora_runtime)}${typeof resourceResolutionRecordMarkup === "function" ? resourceResolutionRecordMarkup(record) : ""}`;
+  ui.detailMeta.textContent = [record.created_at, record.filename].filter(Boolean).join(" · ");
+  renderArtworkDetails(record);
 }
 
 function updateDetailRecord(record, sourceImage = null) {
   if (typeof closeArtworkPopovers === "function") closeArtworkPopovers({ restoreFocus: false, immediate: true });
+  if (typeof invalidateHistoryTransfer === "function") invalidateHistoryTransfer();
   selectedRecord = record;
   ++regenerationRequest;
   regenerationOptions = null;
@@ -3011,12 +2952,18 @@ function suppressDetailReturnFocus() {
   if (detailContext) detailContext.returnFocus = null;
 }
 function invalidateHistoryTransfer() {
-  if (typeof singleWorkbenchState !== "undefined") singleWorkbenchState.historyTransferRequest = (singleWorkbenchState.historyTransferRequest || 0) + 1;
+  if (typeof singleWorkbenchState === "undefined") return;
+  singleWorkbenchState.historyTransferRequest = (singleWorkbenchState.historyTransferRequest || 0) + 1;
+  if (!singleWorkbenchState.historyTransferBusy) return;
+  singleWorkbenchState.historyTransferOwner = null;
+  singleWorkbenchState.historyTransferBusy = false;
+  const trigger = document.getElementById("useAsInputImage");
+  if (trigger) { trigger.disabled = false; trigger.removeAttribute("aria-busy"); }
 }
 function finishDetailClose() {
   if (ui.detailDialog.open) return;
   if (typeof closeArtworkPopovers === "function") closeArtworkPopovers({ restoreFocus: false, immediate: true });
-  if (typeof singleWorkbenchState !== "undefined") singleWorkbenchState.historyTransferRequest = (singleWorkbenchState.historyTransferRequest || 0) + 1;
+  if (typeof invalidateHistoryTransfer === "function") invalidateHistoryTransfer();
   resetRevealImageFile();
   const context = detailContext;
   closeImagePreview({ immediate: true, restoreFocus: false });
@@ -3099,7 +3046,8 @@ function currentPreviewRecord() {
 }
 function setCurrentPreviewRecord(record) {
   if (imagePreview.context?.kind === "single") imagePreview.context.record = record;
-  else { selectedRecord = record; if (record) renderDetail(record); }
+  else if (record) updateDetailRecord(record);
+  else selectedRecord = null;
 }
 
 function previewHistoryView() { return historyViewState(imagePreview.context?.historyView || (typeof detailContext !== "undefined" ? detailContext?.historyView : null)); }
@@ -4089,25 +4037,26 @@ function regenerationReasons(mode) {
   return regenerationOptions?.modes?.[mode]?.reasons || [];
 }
 
-function renderRegenerationOptions() {
+function renderRegenerationOptions({ preserveSelection = false } = {}) {
   if (!regenerationOptions || !selectedRecord) return;
   if (typeof updateHistoricalResourceLabels === "function") updateHistoricalResourceLabels();
-  const issues = regenerationOptions.modes?.replay?.resourceIssues || regenerationOptions.resourceIssues || [];
-  const issueText = issues.length
-    ? `<strong>无法生成</strong><span>${issues.map((item) => `${escapeHtml(item.label)}：${escapeHtml(item.name)}`).join("<br>")}</span>`
-    : `<strong>资源检查通过</strong><span>模型、已启用 LoRA、高清模型与采样资源均可用。</span>`;
-  ui.replayStatus.dataset.state = issues.length ? "error" : "ok";
-  ui.replayStatus.innerHTML = issueText;
+  const replay = regenerationOptions.modes?.replay;
+  const issues = replay?.resourceIssues ?? regenerationOptions.resourceIssues ?? [];
+  const reasons = [...regenerationReasons("replay"), ...issues.map(item => [item.label, item.name].filter(Boolean).join("："))].filter(Boolean);
+  const available = Boolean(replay?.available && !issues.length && !reasons.length);
+  ui.replayStatus.dataset.state = available ? "ok" : "error";
+  ui.replayStatus.innerHTML = available
+    ? "<strong>资源检查通过</strong><span>所选方式可用。</span>"
+    : `<strong>当前方式不可用</strong><span>${[...new Set(reasons)].map(escapeHtml).join("<br>") || "请重新检查历史记录与本地资源。"}</span>`;
   if (typeof renderHistoricalResourceChanges === "function") renderHistoricalResourceChanges(ui.replayStatus, "replay");
-  ui.variantStatus.dataset.state = issues.length ? "error" : "ok";
-  ui.variantStatus.innerHTML = issueText;
-  const singleRecord = (selectedRecord.settings?.workbench || selectedRecord.workbench) === "single";
-  ui.replaySeedSummary.innerHTML = `<span><b>图像种子</b>${escapeHtml(selectedRecord.sample_seed)}</span>${singleRecord ? "" : `<span><b>提示词种子</b>${escapeHtml(selectedRecord.prompt_seed)}</span>`}`;
-  ui.confirmReplay.disabled = !regenerationOptions.modes?.replay?.available;
+  ui.replaySeedSummary.innerHTML = [["图像种子", selectedRecord.sample_seed], ["提示词种子", selectedRecord.prompt_seed]]
+    .filter(([, value]) => value != null && value !== "")
+    .map(([title, value]) => `<span><b>${title}</b>${escapeHtml(value)}</span>`).join("");
+  ui.confirmReplay.disabled = !available || submitInFlight;
   for (const input of ui.redrawSections.querySelectorAll("input")) {
     const section = regenerationOptions.sections?.[input.value];
     input.disabled = !section?.canRedraw;
-    input.checked = false;
+    if (!preserveSelection || input.disabled) input.checked = false;
     input.closest("label").hidden = !section?.canRedraw;
   }
   updateVariantDrawer();
@@ -4116,19 +4065,29 @@ function renderRegenerationOptions() {
 async function loadRegenerationOptions() {
   if (!selectedRecord) return null;
   if (regenerationOptions) return regenerationOptions;
-  const requestId = ++regenerationRequest;
+  const requestId = ++regenerationRequest, record = selectedRecord;
+  ui.confirmReplay.disabled = ui.confirmVariant.disabled = true;
+  ui.replaySeedSummary.textContent = "";
+  ui.confirmVariant.textContent = "正在检查…";
+  if (typeof updateHistoricalResourceLabels === "function") updateHistoricalResourceLabels();
+  for (const input of ui.redrawSections.querySelectorAll("input")) {
+    input.disabled = true;
+    input.checked = false;
+    input.closest("label").hidden = true;
+  }
   ui.replayStatus.dataset.state = "pending";
   ui.replayStatus.textContent = "正在检查历史记录与本地资源…";
   ui.variantStatus.dataset.state = "pending";
   ui.variantStatus.textContent = "正在检查历史记录与本地资源…";
   try {
-    const value = await request(`/api/history/${selectedRecord.id}/regeneration-options`);
-    if (requestId !== regenerationRequest || !selectedRecord) return null;
+    const value = await request(`/api/history/${record.id}/regeneration-options`);
+    if (requestId !== regenerationRequest || selectedRecord !== record) return null;
     regenerationOptions = value;
     renderRegenerationOptions();
     return value;
   } catch (error) {
-    if (requestId !== regenerationRequest) return null;
+    if (requestId !== regenerationRequest || selectedRecord !== record) return null;
+    ui.confirmVariant.textContent = "暂不可用";
     for (const status of [ui.replayStatus, ui.variantStatus]) {
       status.dataset.state = "error";
       status.textContent = error.message;
@@ -4146,12 +4105,15 @@ async function openRegenerationDrawer(kind, trigger) {
     return;
   }
   if (typeof closeDetailActionPanels === "function") closeDetailActionPanels();
-  regenerationTrigger = trigger;
+  // The replay button lives inside More, which is hidden while replay is open.
+  const fromMore = trigger.closest?.("#detailMoreActions");
+  regenerationTrigger = fromMore ? document.querySelector('[data-detail-action="more"]') : trigger;
   const token = drawer.regenerationOpenToken = {};
   drawer.regenerationCloseToken = null;
   drawer.classList.remove("closing");
   setDetailActionPanelVisible(drawer, true);
   trigger.setAttribute("aria-expanded", "true");
+  if (fromMore) ui.closeReplayDrawer.focus({ preventScroll: true });
   const record = selectedRecord;
   await loadRegenerationOptions();
   if (selectedRecord !== record || drawer.regenerationOpenToken !== token || drawer.hidden || drawer.classList.contains("closing")) return;
@@ -4173,6 +4135,7 @@ function setRedrawSectionsVisible(visible) {
 }
 
 function updateVariantDrawer() {
+  if (!regenerationOptions) return;
   const mode = selectedRegenerationMode();
   const sections = selectedRedrawSections();
   setRedrawSectionsVisible(mode === "content_redraw");
@@ -4197,10 +4160,11 @@ function updateVariantDrawer() {
         reasons.push(value.preserveReason || `请同时重抽 ${section}：缺少可靠的历史快照`);
     }
   }
-  ui.confirmVariant.disabled = !available || issues.length > 0 || reasons.length > 0 || (mode === "content_redraw" && !sections.length);
+  ui.confirmVariant.disabled = (typeof submitInFlight !== "undefined" && submitInFlight) || !available || issues.length > 0 || reasons.length > 0 || (mode === "content_redraw" && !sections.length);
   if (issues.length) {
     ui.variantStatus.dataset.state = "error";
-    ui.variantStatus.innerHTML = `<strong>无法生成</strong><span>${issues.map(item => `${escapeHtml(item.label)}：${escapeHtml(item.name)}`).join("<br>")}</span>`;
+    const messages = [...reasons, ...issues.map(item => [item.label, item.name].filter(Boolean).join("："))].filter(Boolean);
+    ui.variantStatus.innerHTML = `<strong>无法生成</strong><span>${[...new Set(messages)].map(escapeHtml).join("<br>") || "请重新检查所选方式。"}</span>`;
   } else if (reasons.length || !available) {
     ui.variantStatus.dataset.state = "error";
     ui.variantStatus.innerHTML = `<strong>当前方式不可用</strong><span>${reasons.map(escapeHtml).join("<br>") || "请重新检查所选方式。"}</span>`;
@@ -4212,36 +4176,44 @@ function updateVariantDrawer() {
 }
 
 async function submitRegeneration(mode, count = 1, sections = []) {
-  if (!selectedRecord || submitInFlight) return false;
+  const button = mode === "replay" ? ui.confirmReplay : ui.confirmVariant;
+  if (!selectedRecord || submitInFlight || button.disabled || !regenerationOptions?.modes?.[mode]?.available) return false;
+  const record = selectedRecord, owner = detailContext, requestId = regenerationRequest;
+  const current = () => selectedRecord === record && detailContext === owner && regenerationRequest === requestId;
   submitInFlight = true;
   ui.confirmReplay.disabled = true;
   ui.confirmVariant.disabled = true;
   try {
     const body = mode === "replay" ? { mode } : { mode, count };
     if (mode === "content_redraw") body.sections = sections;
-    const state = await request(`/api/history/${selectedRecord.id}/regenerate`, {
+    const state = await request(`/api/history/${record.id}/regenerate`, {
       method: "POST",
       body: JSON.stringify(body),
     });
-    if (typeof notifyResourceReplacements === "function") notifyResourceReplacements(state.resource_resolution?.replacements || [], selectedRecord.settings || {});
+    if (!current()) return true;
+    if (typeof notifyResourceReplacements === "function") notifyResourceReplacements(state.resource_resolution?.replacements || [], record.settings || {});
     toast(state.status === "queued" ? `已加入队列,第 ${state.position} 位` : "批次已开始");
     closeRegenerationDrawers(false);
     suppressDetailReturnFocus();
     motionDialog(ui.detailDialog, false);
     return true;
   } catch (error) {
+    if (!current()) {
+      toast(`${record.filename || "作品 #" + record.id} 重生成失败，${error.message}`);
+      return false;
+    }
     toast(error.message);
     regenerationOptions = null;
     await loadRegenerationOptions();
     return false;
   } finally {
     submitInFlight = false;
+    if (regenerationOptions) renderRegenerationOptions({ preserveSelection: true });
     try {
       renderBatchPayload(await request("/api/batches/current"));
     } catch {
       updateGenerationAvailability();
     }
-    if (regenerationOptions) renderRegenerationOptions();
   }
 }
 
@@ -7869,6 +7841,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
   try {
     applyTheme(initialTheme());
     const startup = await startupModule;
+    artworkFacts = startup.artworkFacts;
     const payload = await request("/api/config");
     config = payload;
     defaults = payload.defaults;

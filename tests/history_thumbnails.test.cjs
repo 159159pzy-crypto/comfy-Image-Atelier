@@ -117,17 +117,22 @@ test('unchanged refresh preserves image nodes and focus targets; metadata and cl
   assert.equal(gallery.children[1], nodes[0]);
 });
 
-test('details load the original for both workbenches and release it only after the dialog closes', () => {
+test('details load the original for both workbenches and release it only after the dialog closes', async () => {
+  const { artworkFacts } = await import('../static/modules/artwork-details.mjs');
   const image = element('img');
   image.decode = async () => {};
-  const negativeLabel = { firstChild: { textContent: '' } };
+  const negativeLabel = { firstChild: { textContent: '' } }, positiveLabel = { firstChild: {} };
   const ctx = vm.createContext({
     ui: { detailImage: image, detailImageStatus: element('span'),
-      detailDialog: { open: true }, detailMeta: {}, detailPositive: {}, detailNegative: { closest: () => negativeLabel }, detailStats: {}, detailSelection: {} },
-    resetRevealImageFile() {}, renderSingleDetail() {}, resetSingleDetail() {}, closeRegenerationDrawers() {},
-    normalizeSettings: settings => ({ ...settings, loras: [] }), SECTIONS: [], escapeHtml: String,
+      detailDialog: { open: true, classList: { toggle() {}, remove() {} } }, detailMeta: {}, detailPositive: { closest: () => positiveLabel },
+      detailNegative: { closest: () => negativeLabel }, detailStats: element('dl'), detailSelection: element('section'),
+      detailMain: { append() {} }, detailScroll: {}, variantButton: {}, reproduceImage: {}, redrawSections: {},
+      variantModes: { querySelectorAll: () => [] }, replayDrawer: { querySelector: () => ({}) } },
+    artworkFacts, selectedRecord: null, resetRevealImageFile() {}, closeRegenerationDrawers() {},
+    normalizeSettings: () => { throw Error('editor defaults cannot supply historical facts'); }, escapeHtml: String,
     detailContext: { origin: 'random' }, closeImagePreview() {}, regenerationRequest: 0, regenerationOptions: {}, document: { querySelector: () => null },
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-details.js'), 'utf8'), ctx);
   load(ctx, 'loraRuntimeMarkup', 'clearDetailImage', 'prepareDetailImage', 'renderDetail', 'finishDetailClose');
   for (const zero of [true, false]) {
     const item = record(7); item.settings.zero_negative = zero; item.negative_prompt = 'original negative';

@@ -13,7 +13,7 @@ function harness({ reduced = false, load = async () => ({}), copyHeight = 800, h
   const button = (id, controls) => ({ id, tabIndex: 0, disabled: false, expanded: 'false',
     getAttribute(name) { return name === 'aria-controls' ? controls : this.expanded; },
     setAttribute(name, value) { if (name === 'aria-expanded') this.expanded = value; },
-    closest() { return this; }, focus(options) { document.activeElement = this; this.focusOptions = options; },
+    closest(selector) { return selector === "button[aria-controls]" ? this : null; }, focus(options) { document.activeElement = this; this.focusOptions = options; },
   });
   const makePanel = (id, height) => {
     const item = button(`${id}-first`);

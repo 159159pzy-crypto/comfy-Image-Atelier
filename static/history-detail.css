@@ -60,7 +60,7 @@
 #detailImage[data-pending="loading"] + #detailImageStatus { animation: detail-loading-hint 180ms step-end; }
 @keyframes detail-loading-hint { from { opacity: 0; } to { opacity: 1; } }
 #detailImage.image-preview-source-hidden + #detailImageStatus { visibility: hidden; }
-.history-host .detail-copy { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; min-width: 0; min-height: 0; padding: 0; overflow: hidden; }
+.history-host .detail-copy { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto; min-width: 0; min-height: 0; padding: 0; overflow: hidden; }
 .history-host .detail-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; margin: 0; padding: 10px 20px; border-bottom: 1px solid var(--separator); }
 .history-host .detail-header > div { min-width: 0; }
 .history-host .detail-header .kicker { font-size: 12px; line-height: 1.5; letter-spacing: 0; text-transform: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -85,6 +85,11 @@
 .history-host .detail-copy dl { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 0 18px; }
 .history-host .detail-copy dl > div { min-width: 0; }
 .history-host .detail-copy dd { font-size: 13px; overflow-wrap: anywhere; }
+.history-host #detailStats [data-detail-value="model"] { grid-column: 1 / -1; }
+.history-host [data-detail-layout] dd, .history-host .artwork-draw { white-space: pre-wrap; overflow-wrap: anywhere; }
+.history-host .artwork-draw { display: grid; gap: 6px; margin: 12px 0; }
+.history-host .artwork-draw b { margin-right: 8px; }
+.history-host .single-detail-group-content label[hidden] { display: none; }
 
 .history-source-switch button:active:not(:disabled) { background: var(--surface-pressed); transition-duration: 80ms; }
 

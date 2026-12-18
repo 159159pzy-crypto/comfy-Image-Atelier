@@ -24,6 +24,33 @@ function setup() {
   return { ctx, calls, notices, button, pending, attributes };
 }
 
+test('a late replay submission never replaces the next record, its mode choices or its status', async () => {
+  for (const success of [true, false]) {
+    const pending = deferred(), calls = [], effects = [];
+    const ctx = vm.createContext({
+      selectedRecord: { id: 7 }, detailContext: {}, regenerationRequest: 3, submitInFlight: false,
+      regenerationOptions: { modes: { replay: { available: true } } },
+      ui: { confirmReplay: { disabled: false }, confirmVariant: { disabled: false } },
+      request(url) { calls.push(url); return url === '/api/batches/current' ? {} : pending.promise; },
+      closeRegenerationDrawers() { effects.push('drawer'); }, suppressDetailReturnFocus() {}, motionDialog() { effects.push('close'); },
+      loadRegenerationOptions() { effects.push('reload'); }, renderBatchPayload() {}, updateGenerationAvailability() {},
+      renderRegenerationOptions(options) { if (!options?.preserveSelection) effects.push('reset'); },
+      notifyResourceReplacements() { effects.push('old resource'); }, toast() {},
+    });
+    vm.runInContext(functionSource('submitRegeneration'), ctx);
+    const submitting = ctx.submitRegeneration('replay');
+    assert.equal(await ctx.submitRegeneration('replay'), false, 'duplicate submission');
+    ctx.selectedRecord = { id: 8 }; ctx.regenerationRequest++;
+    ctx.regenerationOptions = { modes: { replay: { available: false } } };
+    if (success) pending.resolve({ status: 'queued', position: 1 });
+    else pending.reject(new Error('old failure'));
+    assert.equal(await submitting, success);
+    assert.deepEqual(calls, ['/api/history/7/regenerate', '/api/batches/current']);
+    assert.deepEqual(effects, []);
+    assert.equal(await ctx.submitRegeneration('replay'), false);
+  }
+});
+
 test('both workbenches submit only the record id, prevent duplicate requests and restore button state', async () => {
   for (const workbench of ['single', 'random']) {
     const h = setup(); h.ctx.selectedRecord.settings = { workbench };

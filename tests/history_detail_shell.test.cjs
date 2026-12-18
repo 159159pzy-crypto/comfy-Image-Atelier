@@ -114,6 +114,7 @@ test('X, backdrop and final Escape invalidate a pending import before the close 
     const trigger = { setAttribute() {}, removeAttribute() {} };
     const h = dismissalContext({ document: { getElementById: () => trigger }, currentProfile: () => 'anima',
       readSettings: () => ({}),
+      singleHistoryTriggerSnapshots: () => ({}), singleHistoryEditablePrompt: () => ({ text: 'cloud' }),
       detailContext: { origin: 'random' }, selectedRecord: image, request: () => pending.promise,
       singleWorkbenchSwitch: () => switches.push('switch'), toast() {},
     });
@@ -124,9 +125,11 @@ test('X, backdrop and final Escape invalidate a pending import before the close 
     vm.runInContext(workbench.slice(start, end), h.ctx);
     const importing = h.ctx.singleWorkbenchFromHistory(image, true);
     assert.equal(h.ctx.singleWorkbenchState.historyTransferRequest, 1);
+    assert.equal(trigger.disabled, true, 'fixture must reach the pending image request');
     const event = { target: h.host, prevented: false, preventDefault() { this.prevented = true; } };
     h.events[close](event);
     assert.equal(h.ctx.singleWorkbenchState.historyTransferRequest, 2, close);
+    assert.equal(trigger.disabled, false, 'a stale transfer must release its action before the old request settles');
     assert.equal(h.host.open, true, 'native close has not fired yet');
     assert.ok(h.calls.includes('close-intent'));
     pending.resolve({ id: 'imported-reference' }); await importing;

@@ -105,7 +105,8 @@ test('a superseded element decode cannot commit a record or overwrite the newest
   h.ctx.imagePreviewFrame = () => ({ transform: 'none' }); h.ctx.imagePreviewReducedMotion = () => true;
   h.ctx.previewPositionLabel = () => ''; h.ctx.preloadPreviewNeighbors = () => {}; h.ctx.renderDetail = () => {};
   h.image.decode = () => h.image.src.endsWith('/2') ? old.promise : Promise.resolve();
-  for (const name of ['currentPreviewRecord', 'setCurrentPreviewRecord', 'switchPreviewImage']) install(h.ctx, app, name);
+  Object.assign(h.ctx, { detailContext: null, regenerationRequest: 0, regenerationOptions: {}, closeRegenerationDrawers() {} });
+  for (const name of ['currentPreviewRecord', 'setCurrentPreviewRecord', 'switchPreviewImage', 'updateDetailRecord']) install(h.ctx, app, name);
   h.ctx.imagePreview.navigationRequest = 1; h.ctx.imagePreview.phase = 'switching';
   const first = h.ctx.switchPreviewImage(record(2), 1); await flush();
   assert.equal(h.ctx.selectedRecord.id, 1, 'preparing a bitmap does not commit its detail');

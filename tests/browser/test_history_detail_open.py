@@ -1,4 +1,5 @@
-"""Chromium acceptance for details that only present the decoded original artwork."""
+"""Chromium acceptance for historical facts, original artwork and action ownership."""
+import asyncio
 import importlib
 import io
 import os
@@ -67,6 +68,163 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await card.locator(".image-card-open").click()
         await self.expect(self.dialog).to_be_visible()
 
+    async def test_both_workbenches_show_saved_facts_and_never_fill_sparse_rows_from_current_settings(self):
+        history = self.app[HISTORY_KEY]
+        await history.create_batch("same-facts", 2, {})
+        for seq, workbench in enumerate(("random", "single"), 1):
+            settings = {
+                "workbench": workbench, "model_profile": "anima", "model_name": "requested.safetensors",
+                "width": 512, "height": 640, "base_mode": "normal", "steps": 12, "cfg": 0,
+                "sampler_name": "euler", "scheduler": "simple", "loras": [], "zero_negative": False,
+                "single": {"normal_pipeline": "primary", "zero_negative": False},
+                "upscalers": {"face_refine": {"enabled": False}},
+            }
+            record = await history.add_image(
+                batch_id="same-facts", sequence=seq, prompt_id=workbench, image={"filename": "single.png"},
+                sample_seed=0, prompt_seed=0, positive_prompt="Clouds\n<blue>", negative_prompt="",
+                bound_resources={"unet": "real/cloud.safetensors", "loras": []}, settings=settings,
+            )
+            self.cards[workbench + "-full"] = self.page.locator(f'#gallery .image-card[data-record-id="{record["id"]}"]')
+        await self.show_gallery()
+        expected = None
+        for workbench, label in (("random", "随机工作台"), ("single", "单图工作台")):
+            await self.open_card(workbench + "-full")
+            await self.expect(self.dialog.locator('[data-detail-value="output-size"] dd')).to_have_text("960 × 1440")
+            rows = await self.dialog.locator("#detailStats > div").evaluate_all(
+                "rows => rows.map(row => [row.querySelector('dt').textContent, row.querySelector('dd').textContent])")
+            facts = dict(rows)
+            self.assertEqual(facts["来源"], label)
+            self.assertEqual(facts["模型档案"], "Anima")
+            self.assertEqual(facts["主模型"], "real/cloud.safetensors")
+            self.assertEqual(facts["图像种子"], "0")
+            self.assertEqual(facts["提示词种子"], "0")
+            self.assertEqual(facts["底图尺寸"], "512 × 640")
+            self.assertEqual(facts["最终图片尺寸"], "960 × 1440")
+            details = self.dialog.locator("#detailSelection")
+            await self.expect(details.locator('[data-single-detail-group="sampling"]')).to_contain_text("CFG0")
+            await self.expect(details.locator('[data-single-detail-group="loras"]')).to_contain_text("未使用")
+            await self.expect(details.locator('[data-single-detail-group="repairs"]')).to_contain_text("脸部细化未启用")
+            await self.expect(details.locator('[data-single-detail-group="repairs"]')).not_to_contain_text("SeedVR2")
+            await self.expect(details.locator("#detailPositive")).to_have_value("Clouds\n<blue>")
+            await self.expect(details.locator("#detailNegative")).to_have_value("")
+            shared = [row for row in rows if row[0] != "来源"]
+            if expected is not None:
+                self.assertEqual(shared, expected)
+            expected = shared
+            await self.page.keyboard.press("Escape")
+            await self.open_card(workbench)
+            await self.expect(self.dialog.locator('[data-detail-value="output-size"] dd')).to_have_text(
+                " × ".join(map(str, self.sizes[workbench])))
+            content = await self.dialog.locator("#detailMain").text_content()
+            for value in ("主模型", "底图尺寸", "CFG", "工作流版本", "未记录", "SeedVR2", "0 女", "负向条件", "未使用"):
+                self.assertNotIn(value, content)
+            await self.page.keyboard.press("Escape")
+
+    async def test_narrow_keyboard_replay_returns_focus_to_visible_more_and_shows_its_own_reason(self):
+        async def options(route):
+            await route.fulfill(json={"modes": {
+                "replay": {"available": False, "reasons": ["历史提示词缺失"]},
+                "prompt_variant": {"available": True, "reasons": []},
+            }})
+
+        await self.page.route("**/regeneration-options", options)
+        await self.show_gallery()
+        await self.open_card("random")
+        await self.page.set_viewport_size({"width": 320, "height": 568})
+        dock = self.dialog.locator(".detail-primary-actions")
+        await self.expect(dock.locator("#revealImageFile")).to_be_in_viewport(ratio=1)
+        self.assertTrue(await self.dialog.locator(".detail-copy").evaluate("node => node.scrollWidth === node.clientWidth"))
+        more = dock.locator('[data-detail-action="more"]')
+        await more.press("Enter")
+        await more.press("ArrowUp")
+        replay = self.dialog.locator("#detailMoreActions #reproduceImage")
+        await self.expect(replay).to_be_focused()
+        await self.expect(replay).to_be_in_viewport()
+        await self.page.keyboard.press("Enter")
+        close = self.dialog.locator("#closeReplayDrawer")
+        await self.expect(close).to_be_focused()
+        await self.expect(close).to_be_in_viewport(ratio=1)
+        await self.expect(self.dialog.locator("#replayStatus")).to_contain_text("历史提示词缺失")
+        await self.expect(self.dialog.locator("#confirmReplay")).to_be_disabled()
+        await self.page.keyboard.press("Escape")
+        await self.expect(more).to_be_focused()
+        await self.expect(more).to_be_in_viewport()
+        await dock.locator("#variantButton").click()
+        await self.expect(self.dialog.locator("#confirmVariant")).to_be_enabled()
+        await self.expect(self.dialog.locator("#variantStatus")).not_to_contain_text("历史提示词缺失")
+        await self.page.keyboard.press("Escape")
+        await self.expect(dock.locator("#variantButton")).to_be_focused()
+        self.assertFalse(any(path.endswith("/regenerate") for _, path in self.requests))
+
+    async def test_unknown_profile_preserves_the_original_text_and_seeds_for_reading(self):
+        history = self.app[HISTORY_KEY]
+        await history.create_batch("unknown-profile", 1, {})
+        saved = await history.add_image(
+            batch_id="unknown-profile", sequence=1, prompt_id="retired", image={"filename": "single.png"},
+            sample_seed=0, prompt_seed=71, positive_prompt="Moon\ncloud", negative_prompt="grain",
+            settings={"workbench": "random", "model_profile": "retired_architecture"},
+        )
+        self.cards["retired"] = self.page.locator(f'#gallery .image-card[data-record-id="{saved["id"]}"]')
+        await self.show_gallery()
+        await self.open_card("retired")
+        await self.expect(self.dialog.locator('[data-detail-value="profile"] dd')).to_have_text("retired_architecture")
+        await self.expect(self.dialog.locator('[data-detail-value="sample-seed"] dd')).to_have_text("0")
+        await self.expect(self.dialog.locator('[data-detail-value="prompt-seed"] dd')).to_have_text("71")
+        await self.dialog.locator('[data-single-detail-group="prompts"] > summary').click()
+        await self.expect(self.dialog.locator("#detailPositive")).to_have_value("Moon\ncloud")
+        await self.expect(self.dialog.locator("#detailNegative")).to_have_value("grain")
+        self.assertFalse(any(path.endswith("/regenerate") for _, path in self.requests))
+
+    async def test_preview_switch_discards_cached_permissions_and_late_checks_without_any_submit(self):
+        await self.show_gallery()
+        await self.open_card("single")
+        first, second = (self.paths[workbench].rsplit("/", 1)[-1] for workbench in ("single", "random"))
+        entered, release = asyncio.Event(), asyncio.Event()
+        requests = []
+
+        async def options(route):
+            current = route.request.url.split("/")[-2]
+            requests.append(current)
+            allowed = current == first
+            if not allowed:
+                entered.set()
+                await release.wait()
+            await route.fulfill(json={"modes": {
+                "replay": {"available": allowed},
+                "prompt_variant": {"available": allowed, "reasons": [] if allowed else ["旧图限制"]},
+            }})
+
+        await self.page.route("**/regeneration-options", options)
+        variant = self.dialog.locator("#variantButton")
+        confirm = self.dialog.locator("#confirmVariant")
+        await variant.click()
+        await self.expect(confirm).to_be_enabled()
+
+        async def navigate(button, workbench):
+            await self.image.click()
+            await self.page.locator(button).click()
+            await self.expect(self.dialog.locator("#detailMeta")).to_contain_text(workbench + ".png")
+            await self.page.keyboard.press("Escape")
+            await self.expect(self.image).to_have_attribute("src", self.paths[workbench])
+
+        try:
+            await navigate("#imagePreviewNext", "random")
+            await variant.click()
+            await self.expect(confirm).to_be_disabled()
+            await asyncio.wait_for(entered.wait(), 4)
+            await navigate("#imagePreviewPrevious", "single")
+            await variant.click()
+            await self.expect(confirm).to_be_enabled()
+            async with self.page.expect_response(f"**/history/{second}/regeneration-options"):
+                release.set()
+            await self.page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            await self.expect(self.dialog.locator("#variantStatus")).not_to_contain_text("旧图限制")
+            await self.expect(confirm).to_be_enabled()
+            self.assertEqual(requests, [first, second, first])
+            self.assertFalse(any(path.endswith("/regenerate") for _, path in self.requests))
+        finally:
+            release.set()
+
     async def test_motif_only_krea_history_shows_three_actions_and_preserves_snapshot(self):
         settings = {"workbench": "random", "model_profile": "krea2",
                     "krea_cast": {"version": 2, "character_mode": "off", "motif_mode": "fixed",
@@ -114,6 +272,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.show_gallery()
         await self.open_card("legacy")
         await self.expect(self.dialog.locator("#detailPositive")).to_have_value(saved_prompt)
+        await self.dialog.locator('[data-detail-action="more"]').click()
         await self.dialog.get_by_role("button", name="原样复现", exact=True).click()
         await self.expect(self.dialog.locator("#confirmReplay")).to_be_enabled()
         await self.dialog.locator("#closeReplayDrawer").click()
