@@ -173,7 +173,13 @@ class InputImageStore:
             raise WorkflowError("输入图片目标尺寸必须为 1-4096 范围内的整数")
         with self._processing_lock:
             try:
-                with Image.open(self.image_path(asset_id)) as original:
+                # Decode the exact bytes that passed the content check, even if
+                # the filename is replaced after admission or during preparation.
+                with self.image_path(asset_id).open("rb") as stream:
+                    body = stream.read(_MAX_NORMALIZED_BYTES + 1)
+                if len(body) > _MAX_NORMALIZED_BYTES or hashlib.sha256(body).hexdigest() != asset_id:
+                    raise WorkflowError("参考图内容校验失败，请重新导入原图")
+                with Image.open(io.BytesIO(body)) as original:
                     if original.format != "PNG" or original.width * original.height > MAX_IMAGE_PIXELS:
                         raise ValueError("invalid stored image")
                     size = (width, height)

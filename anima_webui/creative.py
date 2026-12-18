@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Callable, TypeVar
 
@@ -183,8 +183,17 @@ class CreativeStore(StorageProtection):
         return await asyncio.get_running_loop().run_in_executor(self._executor, self._execute, operation, False)
 
     async def write(self, operation: Callable[[sqlite3.Connection], T]) -> T:
-        async with self.write_guard:
+        async with self.exclusive_writer() as write:
+            return await write(operation)
+
+    @asynccontextmanager
+    async def exclusive_writer(self):
+        """Keep new references out of a file removal without holding an SQL transaction over IO."""
+        async def transaction(operation: Callable[[sqlite3.Connection], T]) -> T:
             return await asyncio.get_running_loop().run_in_executor(self._executor, self._execute, operation, True)
+
+        async with self.write_guard:
+            yield transaction
 
     def initialize(self, operation: Callable[[sqlite3.Connection], T]) -> T:
         """Only for constructing a workbench before its asynchronous services start."""

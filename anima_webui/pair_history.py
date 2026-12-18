@@ -193,6 +193,20 @@ def convert_history(directory: Path) -> tuple[str, dict, dict]:
         identity = store.library_id
     finally:
         store.close_unstarted()
+    # The old cache's absolute paths and private owner still belong to the
+    # rollback program. Archive the registrations on the private copy only.
+    # The leases remain live. Recheck all original values under their new names.
+    archive = ("prompt_image_cache_state", "prompt_image_cache_files")
+    if any(table in columns for table in archive):
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for table in archive:
+                if table not in columns:
+                    continue
+                saved = "before_pair_" + table
+                db.execute(f"ALTER TABLE {_quote(table)} RENAME TO {_quote(saved)}")
+                columns[saved] = columns.pop(table)
+                expected[saved] = expected.pop(table)
     return identity, columns, expected
 
 

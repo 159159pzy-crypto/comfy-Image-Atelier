@@ -8,6 +8,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import stat
 import time
 from typing import Any
 import uuid
@@ -175,7 +176,10 @@ class PromptImageCache:
         connection = self.history.connection
         candidates = []
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "managed_image_files" in tables:
+        # An older program may still own every non-namespaced upload. Only a
+        # private filename containing our current owner can be reclaimed here.
+        shared = self.service.creative is None
+        if shared and "managed_image_files" in tables:
             for row in connection.execute("SELECT * FROM managed_image_files WHERE kind='comfy_input'"):
                 record = dict(row)
                 match = re.fullmatch(r"AnimaStudio/reverse-([a-f0-9]{64})\.png", record.get("relative_path", ""))
@@ -187,7 +191,8 @@ class PromptImageCache:
             if (settings.get("kind") == "reverse" and settings.get("method", "vision") != "metadata"
                     and settings.get("executor") != "direct"
                     and isinstance(asset_id, str) and ASSET_ID.fullmatch(asset_id)):
-                candidates.append({"asset_id": asset_id, "relative_path": f"AnimaStudio/reverse-{asset_id}.png"})
+                if shared:
+                    candidates.append({"asset_id": asset_id, "relative_path": f"AnimaStudio/reverse-{asset_id}.png"})
                 # Recover an upload that reached ComfyUI immediately before a
                 # process crash prevented registration of its private filename.
                 candidates.append({"asset_id": asset_id, "relative_path": f"AnimaStudio/reverse-{self.owner}-{asset_id}.png"})
@@ -324,10 +329,18 @@ class PromptImageCache:
             references.update(json.loads(row[0]))
         for row in connection.execute("SELECT asset_id FROM prompt_image_cache_files WHERE protect_until>?", (now,)):
             references.add(row[0])
-        for row in connection.execute("SELECT settings_json FROM prompt_jobs WHERE status IN ('queued','running','stopping')"):
+        # Only terminal states from this protocol release their inputs.
+        # Unknown queue formats must never be interpreted as an empty queue.
+        for row in connection.execute("""SELECT settings_json,status FROM prompt_jobs
+            WHERE status IS NULL OR status NOT IN ('completed','cancelled','error','failed','stopped')"""):
+            if row[1] not in {"queued", "running", "stopping", "interrupted"}:
+                raise WorkflowError("提示词任务状态不明，已保留反推缓存")
             settings = json.loads(row[0])
             if settings.get("kind") == "reverse":
-                references.add(settings.get("image_id"))
+                image_id = settings.get("image_id")
+                if not isinstance(image_id, str) or not ASSET_ID.fullmatch(image_id):
+                    raise WorkflowError("反推任务的图片引用无法核对，已保留缓存")
+                references.add(image_id)
         return references
 
     def _runtime_references(self) -> set[str]:
@@ -410,7 +423,55 @@ class PromptImageCache:
                     connection.execute("DELETE FROM prompt_image_cache_files WHERE kind=? AND root=? AND relative_path=?", key)
         return errors
 
-    def _delete(self, row: dict[str, Any], remote_root: Path | None) -> tuple[int, int, str] | None:
+    @staticmethod
+    def _file_stamp(path: Path):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise WorkflowError("反推缓存文件不是受管普通文件，保留原件")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    def _verify_removal(self, row: dict[str, Any], remote_root: Path | None) -> dict:
+        stamps = {}
+        for path, digest in self._row_paths(row, remote_root):
+            stamps[path] = self._file_stamp(path)
+            if stamps[path] and self._digest(path) != digest:
+                raise WorkflowError("反推缓存文件内容已变化，保留文件")
+        return stamps
+
+    async def _remove_if_unused(self, row, remote_root):
+        # Large file reads must not hold either database transaction. The image
+        # service and admission guard have already reserved the in-use objects.
+        stamps = await self.service._thread(self._verify_removal, row, remote_root)
+        creative = self.service.creative
+        if creative is None:
+            return await self.history._call(self._delete, row, remote_root, stamps)
+
+        def can_remove(db):
+            if db.execute("SELECT 1 FROM asset_references WHERE kind='prompt' AND asset_id=? LIMIT 1",
+                          (row["asset_id"],)).fetchone():
+                return False
+            if row["kind"] == "local":
+                # Never take ownership of unindexed, partial, or changed files
+                # just because they happened to be under the cache directory.
+                return db.execute("""SELECT 1 FROM assets WHERE kind='prompt' AND asset_id=?
+                    AND sha256=? AND metadata_sha256=?""", (row["asset_id"], row["sha256"],
+                                                           row["metadata_sha256"])).fetchone() is not None
+            return row["kind"] == "comfy" and Path(row["relative_path"]).name.startswith(f"reverse-{self.owner}-")
+
+        async with creative.exclusive_writer() as write:
+            if not await write(can_remove):
+                return None
+            result = await self.history._call(self._delete, row, remote_root, stamps)
+            if result and not result[2] and row["kind"] == "local":
+                await write(lambda db: db.execute(
+                    "DELETE FROM assets WHERE kind='prompt' AND asset_id=?", (row["asset_id"],)))
+            return result
+
+    def _delete(self, row: dict[str, Any], remote_root: Path | None, stamps: dict) -> tuple[int, int, str] | None:
         """Final persistent reference check and unlink share the DB transaction."""
         self.history.ensure_writable()
         connection = self.history.connection
@@ -423,13 +484,12 @@ class PromptImageCache:
                 connection.commit()
                 return None
             paths = self._row_paths(row, remote_root)
-            for path, digest in paths:
-                if path.exists() and (not path.is_file() or self._digest(path) != digest):
-                    raise WorkflowError("反推缓存文件内容已变化，保留文件")
+            if stamps != {path: self._file_stamp(path) for path, _ in paths}:
+                raise WorkflowError("反推缓存文件在清理前发生变化，保留文件")
             count, freed, error = 0, 0, ""
             try:
                 for path, _ in paths:
-                    if path.exists():
+                    if stamps[path] is not None:
                         size = path.stat().st_size
                         path.unlink()
                         count += 1
@@ -489,7 +549,7 @@ class PromptImageCache:
                             if row["kind"] == "comfy" and (remote_root is None or not await self._comfy_idle()):
                                 result["skipped_files"] += 1
                                 continue
-                            deleted = await self.service._finish(self.history._call(self._delete, row, remote_root))
+                            deleted = await self.service._finish(self._remove_if_unused(row, remote_root))
                             if deleted is None:
                                 result["skipped_files"] += 1
                             else:

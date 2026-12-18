@@ -12,9 +12,11 @@ from unittest.mock import patch
 from aiohttp import FormData
 from aiohttp.test_utils import TestClient, TestServer
 
+from anima_webui.creative import replace_asset_references
 from anima_webui.data_pair import paired_directory
 from anima_webui.input_images import InputImageStore
-from anima_webui.server import HISTORY_KEY, IMPORTED_IMAGES_KEY, create_app
+from anima_webui.prompt_jobs import PromptJobStore
+from anima_webui.server import HISTORY_KEY, IMPORTED_IMAGES_KEY, MANAGER_KEY, create_app
 from anima_webui.workbench_directory import directory_writer
 from test_prompt_image_cache_api import source_image
 from test_server import FakeComfy, _write_fake_tools
@@ -142,6 +144,31 @@ class CreativeAssetTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 400)
             self.assertIn("校验", (await response.json())["error"])
         self.assertEqual(path.read_bytes(), data)
+        settings = {"workbench": "single", "generation_mode": "img2img",
+                    "single": {"positive_prompt": "sunlit teapot", "input_image_id": first["id"]}}
+        response = await self.client.post("/api/batches", json=settings)
+        self.assertEqual(response.status, 400, await response.text())
+        self.assertIn("校验", (await response.json())["error"])
+        manager = self.app[MANAGER_KEY]
+        self.assertFalse(manager.queue)
+        self.assertFalse(manager.comfy.submissions)
+
+    async def test_changed_between_check_and_decoding_never_reaches_prepared_pixels(self):
+        await self.start()
+        first = await self.upload()
+        other = await self.upload("navy")
+        self.assertEqual(first["size"], other["size"])
+        path = self.directory / "input-images" / (first["id"] + ".png")
+        replacement = path.with_name(other["id"] + ".png")
+        prepare = InputImageStore.prepare
+
+        def swap(store, *args):
+            path.write_bytes(replacement.read_bytes())
+            return prepare(store, *args)
+
+        with patch.object(InputImageStore, "prepare", swap):
+            response = await self.client.get(f"/api/input-images/{first['id']}/prepared?width=512&height=512")
+        self.assertEqual(response.status, 400)
 
     async def test_failed_metadata_write_preserves_the_previous_asset(self):
         await self.start()
@@ -174,3 +201,64 @@ class CreativeAssetTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(pair.storage / "creative.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM assets WHERE asset_id=?", (asset["id"],)).fetchone(), (1,))
         self.assertEqual(old.read_bytes(), before)
+
+    async def expire_cache(self):
+        cache = self.images.prompt_cache
+        cache.clock = lambda: 4_200_000_000.0
+        cache.max_bytes = 0
+        return await cache.run()
+
+    async def test_all_draft_and_candidate_references_must_be_released_before_cleanup(self):
+        await self.start()
+        item = await self.upload(kind="prompt")
+        identity = item["id"]
+        owners = ("draft", "recovery")
+        for owner in owners:
+            await self.images.creative.write(lambda db: replace_asset_references(
+                db, owner, "one", [("prompt", identity)]))
+        await self.stop()
+        await self.start()
+        for owner in owners:
+            self.assertEqual((await self.expire_cache())["deleted_files"], 0)
+            await self.images.creative.write(lambda db: replace_asset_references(db, owner, "one", []))
+        self.assertEqual((await self.expire_cache())["deleted_files"], 2)
+        self.assertEqual((await self.client.get(item["image_url"])).status, 404)
+        self.assertEqual((await self.upload(kind="prompt"))["id"], identity)
+
+    async def test_untrusted_or_busy_creative_store_disables_cleanup(self):
+        await self.start()
+        item = await self.upload(kind="prompt")
+        with closing(sqlite3.connect(self.directory / "creative.sqlite3")) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.assertEqual((await self.expire_cache())["deleted_files"], 0)
+            db.rollback()
+        self.images.creative._protect_storage("unavailable")
+        self.assertEqual((await self.expire_cache())["deleted_files"], 0)
+        self.assertEqual((await self.client.get(item["image_url"])).status, 200)
+
+    async def test_unknown_persisted_prompt_queue_state_blocks_cleanup(self):
+        await self.start()
+        item = await self.upload(kind="prompt")
+        jobs = PromptJobStore(self.history)
+        job = await jobs.create({"kind": "reverse", "image_id": item["id"]}, "fingerprint")
+        await jobs.update(job["id"], status="waiting_new_protocol")
+        self.assertEqual((await self.expire_cache())["deleted_files"], 0)
+        self.assertEqual((await self.client.get(item["image_url"])).status, 200)
+
+    async def test_pair_upgrade_preserves_old_files_and_allows_new_cache_entries(self):
+        await self.start()
+        old = await self.upload(kind="prompt")
+        owner = self.images.prompt_cache.owner
+        await self.stop()
+        with directory_writer(self.directory), paired_directory(self.directory) as pair:
+            pass
+        await self.start()
+        self.assertFalse(self.images.prompt_cache._suspended)
+        self.assertTrue(self.images.prompt_cache.owner)
+        self.assertNotEqual(owner, self.images.prompt_cache.owner)
+        new = await self.upload("green", kind="prompt")
+        self.assertEqual((await self.expire_cache())["deleted_files"], 2)
+        self.assertEqual((await self.client.get(new["image_url"])).status, 404)
+        self.assertEqual((await self.client.get(old["image_url"])).status, 200)
+        for root in (pair.storage, self.directory, pair.storage.parent / "source"):
+            self.assertTrue((root / "prompt-images" / (old["id"] + ".png")).is_file())

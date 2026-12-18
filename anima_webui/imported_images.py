@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 from pathlib import Path
@@ -121,13 +122,17 @@ class ImportedImageService:
             source = self._store("prompt", asset_id)
             destination = self._store("input")
 
-            def transfer(target: Any) -> dict[str, Any]:
-                path = self._checked_path(source, asset_id)
-                record = source.get(asset_id)
-                return target.adopt_normalized_png(path, record)
-
             async def operation() -> dict[str, Any]:
-                await verify_asset(self, "prompt", asset_id)
+                proof = await verify_asset(self, "prompt", asset_id)
+
+                def transfer(target: Any) -> dict[str, Any]:
+                    path = self._checked_path(source, asset_id)
+                    record = source.get(asset_id)
+                    result = target.adopt_normalized_png(path, record)
+                    if proof is not None and result["id"] != proof.digest:
+                        raise WorkflowError("反推图片在转为参考图时发生变化，请重新核对")
+                    return result
+
                 result = (await publish_asset(self, "input", transfer) if self.creative is not None
                           else await self._thread(transfer, destination))
                 await self._register_prompt(asset_id)
@@ -156,14 +161,17 @@ class ImportedImageService:
         async with self._lock:
             store = self._store(kind, asset_id)
 
-            def read() -> bytes:
+            def read(expected: str | None) -> bytes:
                 path = self._checked_path(store, asset_id)
                 store.get(asset_id)
-                return path.read_bytes()
+                body = path.read_bytes()
+                if expected and hashlib.sha256(body).hexdigest() != expected:
+                    raise WorkflowError("导入图片在读取期间发生变化，内容校验失败")
+                return body
 
             async def operation() -> bytes:
-                await verify_asset(self, kind, asset_id)
-                result = await self._thread(read)
+                proof = await verify_asset(self, kind, asset_id)
+                result = await self._thread(read, proof.digest if proof else None)
                 if kind == "prompt":
                     await self._register_prompt(asset_id)
                 return result

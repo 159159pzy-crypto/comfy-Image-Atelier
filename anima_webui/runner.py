@@ -335,6 +335,14 @@ class BatchManager:
             result["original_selection"] = copy.deepcopy(original_selection)
         return result
 
+    async def _validate_input_image(self, asset_id: str) -> None:
+        if self.imported_images is not None:
+            await self.imported_images.read("input", asset_id)
+        elif self.input_images is not None:
+            self.input_images.get(asset_id)
+        else:
+            raise KeyError(asset_id)
+
     async def resource_issues(self, overrides: dict[str, Any], *, inventory: dict[str, Any] | None = None) -> list[dict[str, str]]:
         # Keep diagnostics for callers that still submit a v1 settings
         # object, while treating a clean v2 payload as authoritative.  The
@@ -365,9 +373,7 @@ class BatchManager:
                 all_loras.extend(settings["single"]["loras_secondary"])
             if settings.get("generation_mode") == "img2img":
                 try:
-                    if self.input_images is None:
-                        raise KeyError(settings["single"]["input_image_id"])
-                    self.input_images.get(settings["single"]["input_image_id"])
+                    await self._validate_input_image(settings["single"]["input_image_id"])
                 except KeyError:
                     issues.append({"type": "input_image", "name": settings["single"]["input_image_id"], "label": "输入图片"})
         available_loras = {
@@ -959,7 +965,7 @@ class BatchManager:
                 if settings.get("generation_mode") == "img2img":
                     if self.input_images is None:
                         raise WorkflowError("输入图片服务不可用")
-                    self.input_images.get(settings["single"]["input_image_id"])
+                    await self._validate_input_image(settings["single"]["input_image_id"])
             if self.catalog and not settings["krea_cast"]["enabled"] and settings.get("workbench") != "single" and not (
                 regeneration and regeneration.get("mode") in {"replay", "prompt_variant"}
             ):

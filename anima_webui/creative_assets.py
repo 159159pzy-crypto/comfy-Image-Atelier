@@ -93,7 +93,7 @@ def index_existing(directory: Path, creative: CreativeStore, *, rollback: bool) 
         creative.initialize(record)
 
 
-async def verify_asset(service: Any, kind: str, identity: str) -> None:
+async def verify_asset(service: Any, kind: str, identity: str) -> Asset | None:
     library = service.creative
     if library is None:
         return
@@ -102,6 +102,7 @@ async def verify_asset(service: Any, kind: str, identity: str) -> None:
         exists = await library.read(item.check)
         if not exists and not library.read_only_reason:
             await library.write(lambda db: item.register(db, "legacy"))
+    return item
 
 
 def _stage(folder: Path, store: Any, kind: str, operation: Callable) -> tuple[dict, Asset, bool]:
