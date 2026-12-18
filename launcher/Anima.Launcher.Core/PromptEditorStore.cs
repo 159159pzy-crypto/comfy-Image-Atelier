@@ -50,6 +50,12 @@ public sealed class PromptEditorStore
     private string DictionaryPath => Path.Combine(directory, "dictionaries.json");
     private string ResetMarker => Path.Combine(directory, ".reset-pending");
 
+    public static PromptEditorStore ForWorkbench(LauncherConfig config)
+    {
+        ExternalWorkbench.ValidateDataDirectory(config);
+        return new(WorkbenchDataPair.ActiveDirectory(config));
+    }
+
     public PromptEditorStore(string dataDirectory)
     {
         if (string.IsNullOrWhiteSpace(dataDirectory)) throw new ArgumentException("未设置工作台数据目录。");

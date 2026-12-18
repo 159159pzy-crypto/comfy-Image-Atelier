@@ -68,7 +68,7 @@ internal sealed class AssistantConfiguration
     {
         if (!Path.IsPathFullyQualified(config.DataDir)) throw new InvalidDataException("请先设置工作台数据目录。");
         ExternalWorkbench.ValidateDataDirectory(config);
-        directory = Path.Combine(config.DataDir, "ai");
+        directory = Path.Combine(WorkbenchDataPair.ActiveDirectory(config), "ai");
         if (config.ReadOnlyConnection && ExternalWorkbench.InsideEnvironment(directory, config.ComfyRoot))
             throw new InvalidDataException("AI 配置目录不能位于只读 ComfyUI 环境中。");
         path = Path.Combine(directory, "config.json");

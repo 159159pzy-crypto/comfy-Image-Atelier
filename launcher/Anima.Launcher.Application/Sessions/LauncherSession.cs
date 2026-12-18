@@ -828,6 +828,7 @@ internal partial class LauncherSession : IDisposable
         var newStarted = false;
         try
         {
+            await Services.SelectWorkbenchDataAsync(previous, Config, hostRuntime.Runtime, ct);
             await Services.Start(Config, hostRuntime.Runtime, ct);
             newStarted = true;
             // Publish the new pointer only after both services are healthy.
@@ -844,6 +845,12 @@ internal partial class LauncherSession : IDisposable
                 try { await Services.StopOwnedAsync("WebUI"); }
                 catch (Exception ex) { AppendLog("新版服务清理失败：" + ex.Message); }
             }
+            try
+            {
+                using var recoveryData = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+                await Services.SelectWorkbenchDataAsync(Config, previous, hostRuntime.Runtime, recoveryData.Token);
+            }
+            catch (Exception ex) { AppendLog("原版本资料尚未核对，禁止混用目录：" + ex.Message); }
             Config = previous;
             try { Save(); }
             catch (Exception ex) { AppendLog("原版本配置恢复写入失败：" + ex.Message); }
@@ -1023,6 +1030,8 @@ internal partial class LauncherSession : IDisposable
                 }
             }
         }
+        if (!await ServiceManager.PortOpen(restored.WebPort, ct))
+            await Services.SelectWorkbenchDataAsync(live, restored, hostRuntime.Runtime, ct);
         if (workbenchWasRunning) await Services.StartWebUIForSoftwareUpdateAsync(restored, hostRuntime.Runtime, ct);
         Config = restored;
         Save();
@@ -1049,6 +1058,8 @@ internal partial class LauncherSession : IDisposable
         var previousFile = Path.Combine(hostRuntime.StateDir, "launcher.previous.json");
         if (!File.Exists(previousFile)) throw new IOException("还没有可回退的上一工作台版本。");
         var previous = JsonFile.Read<LauncherConfig>(previousFile);
+        if (!SamePath(previous.DataDir, Config.DataDir))
+            throw new InvalidDataException("上一版本属于另一份资料，不能自动回退。");
         await TransitionVersionAsync(previous.AppRoot, previous.AppRoot, ct);
         SetStatus("已恢复上一版本并固定使用；主动应用新版后才解除固定。");
     }

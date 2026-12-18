@@ -39,6 +39,7 @@ from .prompt_images import PromptImageStore
 from .single_workbench import SINGLE_DEFAULTS, active_lora_pipelines
 from .history import ArtworkCollectionConflict, HistoryStore
 from .workbench_directory import WorkbenchBusy, directory_writer
+from .data_pair import PAIRS, DataPair, PairError, check_root, paired_directory
 from .history_filters import HistoryFilterError, HistoryFilterService, parse_content_filters, validate_query
 from .http_security import (
     SQLITE_MAX_INTEGER,
@@ -393,9 +394,18 @@ def create_app(
     storage = Path(data_dir) if data_dir is not None else _default_data_dir(root)
     writer = ExitStack()
     try:
+        check_root(storage)
         storage = writer.enter_context(directory_writer(storage, Path(history_path) if history_path else None))
+        pair = None
+        if (storage / PAIRS).exists():
+            if any((history_path, custom_prompts_path, style_presets_path, lora_trigger_overrides_path,
+                    prompt_replacements_path)):
+                raise PairError("已配对的工作台不能混用其他资料路径")
+            pair = writer.enter_context(paired_directory(storage))
+            storage = pair.storage
         return _build_workbench(
-            root, storage, writer=writer, comfy=comfy, history_path=history_path, custom_prompts_path=custom_prompts_path,
+            root, storage, writer=writer, pair=pair, comfy=comfy, history_path=history_path,
+            custom_prompts_path=custom_prompts_path,
             style_presets_path=style_presets_path, lora_trigger_overrides_path=lora_trigger_overrides_path,
             prompt_replacements_path=prompt_replacements_path, anima_tools_dir=anima_tools_dir,
             builtin_pools=builtin_pools, trusted_hostnames=trusted_hostnames, resource_paths=resource_paths,
@@ -419,6 +429,7 @@ def _build_workbench(
 
 def _configure_workbench(
     root: Path, storage: Path, history: HistoryStore, *, writer: ExitStack | None = None, comfy: Any | None = None,
+    pair: DataPair | None = None,
     custom_prompts_path: str | Path | None = None,
     style_presets_path: str | Path | None = None, lora_trigger_overrides_path: str | Path | None = None,
     prompt_replacements_path: str | Path | None = None, anima_tools_dir: str | Path | None = None,
@@ -2164,7 +2175,10 @@ def _configure_workbench(
             "app": "anima-random-studio",
             "app_dir": str(root.resolve()),
             "python_executable": sys.executable,
-            "data_dir": str(storage.resolve()),
+            "data_dir": str(pair.root if pair else storage.resolve()),
+            "active_data_dir": str(storage.resolve()),
+            "data_format": pair.description()["format"] if pair else None,
+            "library_id": history.library_id,
             "comfy_url": getattr(client, "base_url", "local"),
             "idle_shutdown_supported": shutdown_token is not None,
         })
@@ -2394,6 +2408,7 @@ def main() -> None:
     parser.add_argument("--comfy-url", default="http://127.0.0.1:8188")
     parser.add_argument("--anima-tools-dir", default=None)
     parser.add_argument("--data-dir", default=None, help="用户数据目录；源码运行默认使用项目 data，wheel 使用用户数据目录")
+    parser.add_argument("--select-data", choices=("current", "legacy"), help="停写后验证并选择配套资料，完成后退出")
     parser.add_argument("--resource-paths", default=None, help="启动器解析的模型相对路径映射 JSON")
     parser.add_argument(
         "--trusted-host",
@@ -2411,16 +2426,23 @@ def main() -> None:
     family = socket.AF_INET6 if host == "::1" else socket.AF_INET
     with ExitStack() as stack:
         try:
+            check_root(storage)
             storage = stack.enter_context(directory_writer(storage))
+            if args.select_data:
+                pair = stack.enter_context(paired_directory(storage, args.select_data, verify=True))
+                print(json.dumps(pair.description()), flush=True)
+                return
             listener = stack.enter_context(socket.socket(family, socket.SOCK_STREAM))
             if os.name == "nt":
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             listener.bind((host, args.port))
-        except (OSError, WorkbenchBusy) as exc:
+            pair = stack.enter_context(paired_directory(storage))
+            storage = pair.storage
+        except (OSError, WorkbenchBusy, PairError) as exc:
             raise SystemExit(f"无法启动工作台：{exc}") from exc
         _setup_logging(APP_DIR, storage)
         app = _build_workbench(
-            APP_DIR, storage, comfy=ComfyClient(args.comfy_url),
+            APP_DIR, storage, pair=pair, comfy=ComfyClient(args.comfy_url),
             anima_tools_dir=args.anima_tools_dir, trusted_hostnames=set(args.trusted_host),
             resource_paths=json.loads(Path(args.resource_paths).read_text(encoding="utf-8")) if args.resource_paths else None,
             shutdown_token=args.shutdown_token,

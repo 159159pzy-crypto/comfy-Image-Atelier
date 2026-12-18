@@ -75,26 +75,28 @@ public static class ExternalWorkbench
         return root;
     }
 
+    internal static string ResolveDirectory(string value)
+    {
+        var full = Path.GetFullPath(value);
+        var current = Path.GetPathRoot(full)!;
+        foreach (var part in full[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var directory = new DirectoryInfo(Path.Combine(current, part));
+            current = directory.LinkTarget is null ? directory.FullName : directory.ResolveLinkTarget(true)!.FullName;
+        }
+        return Path.TrimEndingDirectorySeparator(current);
+    }
+
     public static bool InsideEnvironment(string path, string comfyRoot)
     {
         if (string.IsNullOrWhiteSpace(comfyRoot)) return false;
-        static string ResolveDirectory(string value)
-        {
-            var full = Path.GetFullPath(value);
-            var current = Path.GetPathRoot(full)!;
-            foreach (var part in full[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-            {
-                var directory = new DirectoryInfo(Path.Combine(current, part));
-                current = directory.LinkTarget is null ? directory.FullName : directory.ResolveLinkTarget(true)!.FullName;
-            }
-            return Path.TrimEndingDirectorySeparator(current);
-        }
         var relative = Path.GetRelativePath(ResolveDirectory(comfyRoot), ResolveDirectory(path));
         return !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
     internal static void ValidateDataDirectory(LauncherConfig config)
     {
+        WorkbenchDataPair.ValidateRoot(config.DataDir);
         if (config.ReadOnlyConnection && !string.IsNullOrWhiteSpace(config.DataDir) && !string.IsNullOrWhiteSpace(config.ComfyRoot)
             && InsideEnvironment(config.DataDir, config.ComfyRoot))
             throw new InvalidDataException($"工作台数据目录位于只读环境中：{config.DataDir}。请将工作台数据目录移至此环境之外，再重新连接。");

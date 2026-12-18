@@ -5,6 +5,70 @@ using Anima.Launcher.Core;
 
 internal static class SoftwareUpdateServiceTests
 {
+    // Run with the repository test Python (including the workbench dependencies) on PATH.
+    public static async Task<int> DataPair(string repository, string work, RuntimeManifest manifest)
+    {
+        var python = Commands.Find("python.exe") ?? throw new IOException("Workbench test Python is required.");
+        var versions = Directory.CreateDirectory(Path.Combine(work, "versions")).FullName;
+        var data = Directory.CreateDirectory(Path.Combine(work, "data")).FullName;
+        var old = new LauncherConfig
+        {
+            AppRoot = Directory.CreateDirectory(Path.Combine(versions, "old")).FullName,
+            DataDir = data, Python = python, ComfyRoot = Directory.CreateDirectory(Path.Combine(work, "comfy")).FullName,
+            WebPort = FreePort(), ComfyPort = FreePort(), SetupComplete = true
+        };
+        File.WriteAllText(Path.Combine(old.AppRoot, "run.py"),
+            "from pathlib import Path\nPath('should-never-start').touch()\nraise SystemExit(111)");
+        var next = old.Clone();
+        next.AppRoot = repository;
+        var services = new ServiceManager(work, _ => { });
+        var marker = Path.Combine(data, ".atelier-pairs", "pair.json");
+        var passed = 0;
+        void Check(bool ok, string message)
+        {
+            if (!ok) throw new Exception("FAIL: " + message);
+            Console.WriteLine("PASS: " + message); passed++;
+        }
+        async Task Switch(LauncherConfig previous, LauncherConfig target) =>
+            await services.SwitchWorkbenchWhenIdleAsync(previous, target, manifest, versions, false);
+        var path = Path.Combine(data, "history.sqlite3");
+        await File.WriteAllTextAsync(path, "damaged customer file");
+        try { await Switch(old, next); Check(false, "a stopped update must not silently accept a corrupt library"); }
+        catch (IOException) { }
+        Check(!File.Exists(marker) && File.ReadAllText(path) == "damaged customer file", "failed conversion leaves original intact");
+        File.Delete(path);
+        PromptEditorStore.ForWorkbench(old).Save(new() { MaxResults = 4 });
+        await Switch(old, next);
+        var state = JsonFile.Read<System.Text.Json.JsonElement>(marker);
+        var current = Path.Combine(data, ".atelier-pairs", state.GetProperty("slot").GetString()!, "current");
+        Check(state.GetProperty("active").GetString() == "current" && File.Exists(Path.Combine(current, "history.sqlite3"))
+            && !File.Exists(path), "a stopped update prepares a verified workbench copy before publishing");
+        var mixed = old.Clone();
+        mixed.DataDir = current;
+        try { ServiceManager.WebUiArguments(mixed, "", new Dictionary<string, string>()); Check(false, "no managed path to old code"); }
+        catch (InvalidDataException) { passed++; }
+        try { ServiceManager.WebUiArguments(old, "", new Dictionary<string, string>()); Check(false, "old start before rollback"); }
+        catch (InvalidDataException) { passed++; }
+        File.WriteAllText(Path.Combine(current, "increment"), "new-only");
+        Check(PromptEditorStore.ForWorkbench(next).ReadSettings().MaxResults == 4, "old editor preferences copied");
+        PromptEditorStore.ForWorkbench(next).Save(new() { MaxResults = 9 });
+        await new AssistantConfiguration(next).Update(doc => doc.ExpandPrompts.Add("test", new("test", "sample", "")), default);
+        Check(File.Exists(Path.Combine(current, "ai", "config.json")) && !File.Exists(Path.Combine(data, "ai", "config.json")),
+            "assistant settings follow the same copy as the workbench");
+        await Switch(next, old);
+        Check(PromptEditorStore.ForWorkbench(old).ReadSettings().MaxResults == 4, "old preferences isolated on rollback");
+        Check(JsonFile.Read<System.Text.Json.JsonElement>(marker).GetProperty("active").GetString() == "legacy"
+            && !File.Exists(Path.Combine(old.AppRoot, "should-never-start")), "rollback uses new verifier without probing the old executable");
+        var args = ServiceManager.WebUiArguments(old, "", new Dictionary<string, string>());
+        Check(args[args.IndexOf("--data-dir") + 1] == data, "legacy receives only the original location");
+        await Switch(old, next);
+        Check(PromptEditorStore.ForWorkbench(next).ReadSettings().MaxResults == 9, "new preferences available on return");
+        Check(File.ReadAllText(Path.Combine(current, "increment")) == "new-only" &&
+              JsonFile.Read<System.Text.Json.JsonElement>(marker).GetProperty("slot").GetString() == state.GetProperty("slot").GetString(),
+              "returning to the new program preserves its increments");
+        return passed;
+    }
+
     public static async Task<int> Run(string work, RuntimeManifest manifest)
     {
         var python = Commands.Find("python.exe") ?? throw new IOException("Python is required for software-update service fixtures.");

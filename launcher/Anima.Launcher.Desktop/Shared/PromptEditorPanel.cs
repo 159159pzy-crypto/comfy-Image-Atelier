@@ -66,7 +66,7 @@ public sealed class PromptEditorPanel : UserControl
         Unloaded += (_, _) => App.Shared.FieldsReloaded -= OnReload;
     }
 
-    private static PromptEditorStore Store() => new(App.Shared.Config.DataDir);
+    private static PromptEditorStore Store() => PromptEditorStore.ForWorkbench(App.Shared.Config);
     private static TextBlock Info() => new SelectableTextBlock { TextWrapping = TextWrapping.Wrap };
     private static ToggleSwitch Switch(string name)
     {

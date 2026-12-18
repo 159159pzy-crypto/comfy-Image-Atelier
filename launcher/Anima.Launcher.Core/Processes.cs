@@ -144,7 +144,8 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             if (!value.TryGetProperty("comfy_url", out var comfy) || comfy.ValueKind != JsonValueKind.String || comfy.GetString() is not { Length: > 0 } comfyUrl) return false;
             return Path.GetFullPath(appDir).Equals(Path.GetFullPath(config.AppRoot), StringComparison.OrdinalIgnoreCase)
                 && Path.GetFullPath(dataDir).Equals(Path.GetFullPath(config.DataDir), StringComparison.OrdinalIgnoreCase)
-                && comfyUrl.TrimEnd('/') == config.ComfyUrl;
+                && comfyUrl.TrimEnd('/') == config.ComfyUrl
+                && WorkbenchDataPair.Matches(value, config);
         }
         catch { return false; }
     }
@@ -396,6 +397,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
 
     public static List<string> WebUiArguments(LauncherConfig config, string resourceFile, IReadOnlyDictionary<string, string> nodeDirectories)
     {
+        WorkbenchDataPair.ValidateLaunch(config);
         var args = new List<string> { Path.Combine(config.AppRoot, "run.py"), "--host", "127.0.0.1", "--port", config.WebPort.ToString(), "--comfy-url", config.ComfyUrl, "--data-dir", config.DataDir, "--resource-paths", resourceFile, "--no-browser" };
         if (nodeDirectories.TryGetValue(AnimaToolsDiscovery.NodeId, out var tools) && Directory.Exists(tools))
         {
@@ -824,6 +826,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             // A service started after the update snapshot belongs to a newer
             // user action; do not silently stop it or change its configuration.
             if (running) throw new IdleShutdownException(IdleShutdownResult.IdentityMismatch);
+            await SelectWorkbenchDataAsync(previous, target, manifest, ct);
             return;
         }
         if (running)
@@ -836,6 +839,8 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 if (stopped != IdleShutdownResult.Stopped) throw new IdleShutdownException(stopped);
             }
         }
+        if (!await PortOpen(target.WebPort, ct))
+            await SelectWorkbenchDataAsync(previous, target, manifest, ct);
         await StartWebUIForSoftwareUpdateAsync(target, manifest, ct);
     }
 

@@ -58,6 +58,8 @@ jobs:
         run: ./launcher/scripts/Prepare-DownloadTools.ps1
       - name: Build the Avalonia desktop launcher
         run: dotnet build launcher/Anima.Launcher.Desktop -c Release --no-restore
+      - name: Check stopped upgrades and rollback with the real workbench command
+        run: dotnet run --project launcher/Anima.Launcher.Tests -c Release --no-restore -- --data-pair-only
       - name: Run Avalonia desktop tests
         run: dotnet test launcher/Anima.Launcher.DesktopTests -c Release --no-restore --logger "trx;LogFileName=desktop.trx" --results-directory "${{ runner.temp }}/launcher-results"
       - name: Run xUnit and all isolated Windows fixture groups

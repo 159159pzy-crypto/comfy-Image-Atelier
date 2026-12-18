@@ -245,6 +245,11 @@ if (args.Contains("--command-process-lifetime-only"))
     count += await CommandProcessLifetimeTests.Run(work);
     Console.WriteLine($"{count} command process lifetime checks passed; artifacts: {work}"); return;
 }
+if (args.Contains("--data-pair-only"))
+{
+    count += await SoftwareUpdateServiceTests.DataPair(root, work, manifest);
+    Console.WriteLine($"{count} workbench data checks passed."); return;
+}
 if (args.Contains("--software-update-service-only"))
 {
     count += await SoftwareUpdateServiceTests.Run(work, manifest);
