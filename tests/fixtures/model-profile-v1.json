@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "default": "anima",
+  "valid": {
+    "anima": "anima",
+    " Anima ": "anima",
+    "anima_v1": "anima",
+    "anima1": "anima",
+    "ANIMA-BASE": "anima",
+    "krea2": "krea2",
+    "Krea 2": "krea2",
+    " krea-2 ": "krea2",
+    "Krea": "krea2",
+    "moss_image": "moss_image",
+    "MOSS-Image": "moss_image",
+    " moss ": "moss_image"
+  },
+  "invalid": ["krea2-test", "not-krea2", "moss-test", "__proto__", "unknown", "   ", "", null, 5, false, ["anima"]],
+  "modes": {
+    "anima": { "random": ["anima_tags"], "single": ["txt2img", "img2img"] },
+    "krea2": { "random": ["krea_cards"], "single": ["txt2img", "img2img"] },
+    "moss_image": { "random": ["anima_tags", "krea_cards"], "single": ["txt2img", "img2img"] }
+  }
+}

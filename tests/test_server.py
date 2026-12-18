@@ -189,6 +189,54 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             if value is not None:
                 os.environ[name] = value
 
+    async def test_public_profiles_and_unknown_selection_fail_before_any_submission(self):
+        samples = json.loads((APP_DIR / "tests/fixtures/model-profile-v1.json").read_text(encoding="utf-8"))
+        config = await (await self.client.get("/api/config")).json()
+        self.assertEqual(config["model_profile_version"], samples["version"])
+        self.assertEqual(config["default_model_profile"], samples["default"])
+        resources = await (await self.client.get("/api/resources?model_profile=krea-2")).json()
+        self.assertEqual(resources["model_profile"], "krea2")
+        self.assertEqual(resources["model_profile_version"], config["model_profile_version"])
+        for profile, expected in samples["modes"].items():
+            actual = config["model_profiles"][profile]["capabilities"]
+            self.assertEqual(actual, resources["model_profiles"][profile]["capabilities"])
+            self.assertEqual({name: actual[name] for name in expected}, expected)
+        for raw in samples["invalid"]:
+            for workbench in ("single", "random"):
+                with self.subTest(raw=raw, workbench=workbench):
+                    response = await self.client.post("/api/batches", json={
+                        "model_profile": raw, "workbench": workbench, "count": 1,
+                    })
+                    self.assertEqual(response.status, 400)
+                    error = await response.json()
+                    self.assertIn("model_profile", error["error"])
+                    self.assertEqual(error["code"], "unknown_model_profile")
+        self.assertEqual(self.comfy.submissions, [])
+        self.assertEqual((await (await self.client.get("/api/batches/current")).json())["queue"], [])
+
+    async def test_history_rejects_unknown_or_conflicting_profiles_even_offline_without_rewriting(self):
+        history = self.client.server.app[HISTORY_KEY]
+        self.comfy.status = mock.AsyncMock(side_effect=ComfyError("offline"))
+        for index, (selected, bound) in enumerate(((None, "anima"), ("anima", "future"), ("anima", "moss"))):
+            with self.subTest(selected=selected, bound=bound):
+                settings = {**DEFAULT_SETTINGS, "model_profile": selected}
+                batch = f"unknown-profile-{index}"
+                await history.create_batch(batch, 1, settings)
+                image = await history.add_image(
+                    batch_id=batch, sequence=1, prompt_id="old", image={"filename": "old.png", "type": "output"},
+                    positive_prompt="saved", negative_prompt="negative", sample_seed=123, prompt_seed=456,
+                    settings=settings, bound_resources={"model_profile": bound},
+                )
+                before = await history.get_image(image["id"])
+                endpoint = f"/api/history/{image['id']}"
+                for response in (await self.client.get(endpoint + "/regeneration-options"),
+                                 await self.client.post(endpoint + "/regenerate", json={"mode": "replay"})):
+                    self.assertEqual(response.status, 400)
+                    self.assertEqual((await response.json())["code"], "unknown_model_profile")
+                self.assertEqual(await history.get_image(image["id"]), before)
+        self.comfy.status.assert_not_awaited()
+        self.assertEqual(self.comfy.submissions, [])
+
     async def test_index_and_status(self):
         response = await self.client.get("/")
         self.assertEqual(response.status, 200)

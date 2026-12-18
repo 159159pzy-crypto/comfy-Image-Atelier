@@ -427,7 +427,7 @@ class HistoryStore(StorageProtection):
     def _unprofiled_rows(
         connection: sqlite3.Connection,
     ) -> tuple[list[tuple[str, Any]], list[tuple[int, Any, str]]]:
-        """Return rows whose settings JSON has no usable profile marker."""
+        """Only a missing marker is a pre-profile record. Never rewrite an explicit one."""
 
         def is_unprofiled(raw_json: Any) -> bool:
             try:
@@ -436,8 +436,7 @@ class HistoryStore(StorageProtection):
                 return False
             if not isinstance(value, dict):
                 return False
-            profile = value.get("model_profile")
-            return profile is None or isinstance(profile, str) and not profile.strip()
+            return "model_profile" not in value
 
         batches = [
             (str(row[0]), row[1])
@@ -449,7 +448,7 @@ class HistoryStore(StorageProtection):
             for row in connection.execute(
                 "SELECT id, settings_json, bound_resources_json FROM images"
             )
-            if is_unprofiled(row[1])
+            if is_unprofiled(row[1]) and is_unprofiled(row[2])
         ]
         return batches, images
 

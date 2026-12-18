@@ -14,7 +14,7 @@ from typing import Any
 from .prompt_lex import artist_tags, split_tags
 from .five_pool_tags import moss_parts
 from .async_utils import serialized_mutation
-from .model_profiles import MODEL_PROFILE_IDS, normalize_model_profile
+from .model_profiles import MODEL_PROFILE_IDS, ModelProfileError, normalize_model_profile, normalize_profile_map
 from .persistence import StorageProtection, backup_for_migration
 from .workflow import WorkflowError
 
@@ -175,10 +175,10 @@ class PromptRuleStore(StorageProtection):
             if not isinstance(payload, dict) or payload.get("version") not in (1, 2):
                 raise WorkflowError("提示词规则文件版本无效")
             legacy = payload["version"] == 1
-            profiles = {"anima": payload} if legacy else payload.get("profiles")
-            if not isinstance(profiles, dict) or set(profiles) - set(MODEL_PROFILE_IDS):
+            profiles = {normalize_model_profile(payload.get("model_profile", "anima")): payload} if legacy else payload.get("profiles")
+            if not isinstance(profiles, dict):
                 raise WorkflowError("提示词规则文件内容无效")
-            for profile, data in profiles.items():
+            for profile, data in normalize_profile_map(profiles).items():
                 if not isinstance(data, dict):
                     raise WorkflowError("提示词规则档案内容无效")
                 disabled, rules = data.get("disabledBuiltins", []), data.get("rules", [])
@@ -197,6 +197,9 @@ class PromptRuleStore(StorageProtection):
                     self._write_text(self._serialized())
                 except OSError as error:
                     self._protect_storage(f"规则迁移无法安全写入({error})，继续使用旧规则")
+        except ModelProfileError as error:
+            self._protect_storage(f"提示词规则档案无法识别({error})，原文件未改动")
+            self._reset()
         except (OSError, UnicodeError, json.JSONDecodeError, WorkflowError) as error:
             self._recover_load_failure(error, fallback="默认规则")
             self._reset()
@@ -590,6 +593,8 @@ class PromptRuleStore(StorageProtection):
     ) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise WorkflowError("自定义提示词规则必须是对象")
+        if "model_profile" in payload and normalize_model_profile(payload["model_profile"]) != model_profile:
+            raise ModelProfileError("规则与所在档案的 model_profile 不一致")
         rule_id = str(payload.get("id") or "").strip()
         source = str(payload.get("from") or "").strip()
         target = str(payload.get("to") or "").strip()

@@ -382,6 +382,14 @@ function singleWorkbenchPersist(event) {
 function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, settings = null, poolDraft = null } = {}) {
   if (!singleWorkbenchState.ready) return;
   if (singleWorkbenchState.initializing && save) return false;
+  if (typeof modelProfileDirectory !== "undefined" && modelProfileDirectory) {
+    profile = modelProfileDirectory.resolve(profile);
+    const source = settings || singleWorkbenchState.drafts[mode]?.[profile]?.settings;
+    if (source && Object.hasOwn(source, "model_profile") && modelProfileDirectory.resolve(source.model_profile) !== profile)
+      throw new Error("草稿与目标模型档案不一致。");
+    if (mode === "single" && !modelProfileDirectory.modes(profile, mode).includes(source?.generation_mode ?? "txt2img"))
+      throw new Error("当前模型档案不支持此单图模式。");
+  }
   if (globalThis.SinglePoolUI?.active()) SinglePoolUI.close();
   if (save) singleWorkbenchPersist();
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
@@ -636,6 +644,8 @@ function singleWorkbenchSettingsImportCurrent(owner) {
 }
 async function singleWorkbenchRestoreHistory(record) {
   const owner = singleWorkbenchBeginSettingsImport(record);
+  if (typeof modelProfileDirectory !== "undefined" && modelProfileDirectory)
+    record = { ...record, settings: modelProfileDirectory.historySettings(record) };
   if (typeof canonicalizeWorkflowSettings === "function") record = { ...record, settings: await canonicalizeWorkflowSettings(record.settings || {}) };
   if (!singleWorkbenchSettingsImportCurrent(owner)) return false;
   const mode = record.settings?.workbench === "single" ? "single" : "random";
@@ -749,6 +759,8 @@ async function singleWorkbenchFromHistory(record, asImage = false) {
   singleWorkbenchState.historyTransferBusy = true;
   if (trigger) { trigger.disabled = true; trigger.setAttribute("aria-busy", "true"); }
   try {
+  if (typeof modelProfileDirectory !== "undefined" && modelProfileDirectory)
+    record = { ...record, settings: modelProfileDirectory.historySettings(record) };
   const snapshots = singleHistoryTriggerSnapshots(record);
   let editable = singleHistoryEditablePrompt(record);
   if (editable instanceof Promise) editable = await editable;
@@ -813,7 +825,7 @@ async function singleWorkbenchApplyPreset(item, { isCurrent = () => true } = {})
   if (processing !== null) captured.single.prompt_processing = JSON.parse(processing);
   const stillCurrent = () => isCurrent() && singleWorkbenchSettingsImportCurrent(owner)
     && (processing === null || processing === JSON.stringify(singleWorkbenchState.single.prompt_processing || {}));
-  const profile = item.model_profile || item.settings?.model_profile || "anima";
+  const profile = stylePresetItemProfile(item);
   if (profile !== currentProfile()) throw new Error("请先切换到预设所属模型");
   const resolved = await request(`/api/style-presets/${encodeURIComponent(item.id)}/resolve`, {
     method: "POST", body: JSON.stringify({ settings: captured, model_profile: profile }),

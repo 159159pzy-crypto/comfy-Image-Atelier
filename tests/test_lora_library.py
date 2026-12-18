@@ -267,6 +267,16 @@ class LoraLibraryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual((await self.service.query({"model_profile": "krea2"}))["total"], 0)
 
+    async def test_unclassified_lora_never_inherits_anima_override_for_the_same_name(self):
+        filename = "people/hero-0.safetensors"
+        await self.triggers.set(filename, ["private trigger"], "anima")
+        self.client.raw[0]["base_model"] = "unknown"
+        item = next(row for row in await self.service.inventory() if row["filename"] == filename)
+        self.assertIsNone(item["model_profile"])
+        self.assertFalse(item["trigger_override"])
+        self.assertEqual(item["trigger_words"], ["@hero_0"])
+        self.assertEqual(self.triggers.get(filename, "anima"), ["private trigger"])
+
     async def test_selection_covers_all_pages_and_is_snapshot(self):
         self.client.raw = LibraryClient(75).raw
         page = await self.service.query({"limit": 60})

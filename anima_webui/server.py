@@ -64,9 +64,13 @@ from .style_preset_covers import StylePresetCoverStore
 from .thumbnails import ThumbnailStore
 from .workflow import RETIRED_KREA_POOL, WorkflowError, WorkflowTemplates, normalize_lora_path, validate_settings
 from .model_profiles import (
+    DEFAULT_MODEL_PROFILE,
     MODEL_PROFILE_IDS,
+    MODEL_PROFILE_VERSION,
+    ModelProfileError,
     model_profile_defaults,
     normalize_model_profile,
+    recorded_profile,
     profile_public,
 )
 from .launcher import configure_resources
@@ -267,8 +271,12 @@ async def error_middleware(request: web.Request, handler: Any) -> web.StreamResp
                                       "recovery_required": False}, status=503)
     except ArtworkCollectionConflict as error:
         response = web.json_response(error.payload, status=409)
-    except WorkflowError as error:
-        response = web.json_response({"error": str(error)}, status=400)
+    except (WorkflowError, ModelProfileError) as error:
+        reason = error if isinstance(error, ModelProfileError) else error.__cause__
+        payload = {"error": str(error)}
+        if isinstance(reason, ModelProfileError):
+            payload["code"] = "unknown_model_profile"
+        response = web.json_response(payload, status=400)
     except CharacterReviewRequired as error:
         response = web.json_response(
             {"error": str(error), "code": "character_review_required", "characters": error.pending},
@@ -554,6 +562,8 @@ def _configure_workbench(
         return web.json_response(
             {
                 "defaults": startup_defaults,
+                "model_profile_version": MODEL_PROFILE_VERSION,
+                "default_model_profile": DEFAULT_MODEL_PROFILE,
                 "model_profiles": {profile_id: profile_public(profile_id) for profile_id in MODEL_PROFILE_IDS},
                 "single_defaults": SINGLE_DEFAULTS,
                 "comfy_url": getattr(client, "base_url", "local"),
@@ -1065,6 +1075,7 @@ def _configure_workbench(
             if not details["available"]["model"] and profile_model_name not in details["missing"]:
                 details["missing"].append(profile_model_name)
             profile_details[profile_id] = details
+        inventory["model_profile_version"] = MODEL_PROFILE_VERSION
         inventory["model_profiles"] = profile_details
         return web.json_response(inventory)
 
@@ -1388,10 +1399,10 @@ def _configure_workbench(
     async def launcher_test_generation(request: web.Request) -> web.Response:
         history.ensure_writable()
         body = await _json_body(request)
-        if (set(body) - {"model_profile", "moss_variant"} or body.get("model_profile") not in ("anima", "krea2", "moss_image")
-                or ("moss_variant" in body and (body["model_profile"] != "moss_image" or body["moss_variant"] not in ("sft", "base")))):
+        profile = normalize_model_profile(body.get("model_profile"))
+        if (set(body) - {"model_profile", "moss_variant"}
+                or ("moss_variant" in body and (profile != "moss_image" or body["moss_variant"] not in ("sft", "base")))):
             raise WorkflowError("请选择有效的模型档案。")
-        profile = body["model_profile"]
         return await submit_batch({
             "model_profile": profile, "workbench": "single", "base_mode": "normal",
             **({"moss_variant": body["moss_variant"]} if "moss_variant" in body else {}),
@@ -1405,6 +1416,8 @@ def _configure_workbench(
         return web.json_response(await history.batch_result(request.match_info["batch_id"]))
 
     async def submit_batch(body: dict[str, Any], *, only_if_idle: bool = False) -> web.Response:
+        if "model_profile" in body:
+            body["model_profile"] = normalize_model_profile(body["model_profile"])
         editor_replacements = body.pop("resource_replacements", [])
         if not isinstance(editor_replacements, list) or len(editor_replacements) > 32:
             raise WorkflowError("resource_replacements 必须是最多 32 项的数组")
@@ -1746,8 +1759,16 @@ def _configure_workbench(
             page=page, limit=limit, revision=request.query.get("group_revision"),
         ))
 
-    async def _regeneration_context(record: dict[str, Any], *, check_live_pools: bool = True) -> dict[str, Any]:
+    async def _regeneration_record(image_id: int) -> dict[str, Any]:
+        record = await history.get_image(image_id)
         settings = dict(record.get("settings") or {})
+        profile = recorded_profile(settings, record.get("bound_resources") or {})
+        if profile is not None:
+            settings["model_profile"] = profile
+        return {**record, "settings": settings}
+
+    async def _regeneration_context(record: dict[str, Any], *, check_live_pools: bool = True) -> dict[str, Any]:
+        settings = record["settings"]
         retired_pool = retired_pool_in_history(settings, record.get("resolved_selection"))
         settings.pop("krea_prompt_pool", None)
         positive = ""
@@ -1863,7 +1884,7 @@ def _configure_workbench(
         return context
 
     async def regeneration_options(request: web.Request) -> web.Response:
-        record = await history.get_image(_image_id(request.match_info["image_id"]))
+        record = await _regeneration_record(_image_id(request.match_info["image_id"]))
         context = await _regeneration_context(record)
         resources_ok = not context["resourceIssues"] and not history.read_only_reason
         frozen_context = {**context, "resourceIssues": context["frozenResourceIssues"]}
@@ -1925,7 +1946,7 @@ def _configure_workbench(
         mode = body.get("mode")
         if not isinstance(mode, str) or mode not in {"replay", "prompt_variant", "content_redraw", "settings_reroll"}:
             raise WorkflowError("mode 无效")
-        record = await history.get_image(image_id)
+        record = await _regeneration_record(image_id)
         if mode == "content_redraw" and is_krea_random(record.get("settings") or {}):
             raise WorkflowError("当前随机提示词来源仅支持按配置整组重抽")
         await client.status()

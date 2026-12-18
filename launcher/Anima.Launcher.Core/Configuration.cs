@@ -43,7 +43,7 @@ public sealed class LauncherConfig
     public bool InstallPending { get; set; }
     public bool StartOnLaunch { get; set; }
     public bool AutoCheckUpdates { get; set; } = true;
-    public string SelectedProfile { get; set; } = "anima";
+    public string SelectedProfile { get; set; } = ModelProfilesManifest.Bundled.DefaultProfile;
     public string PinnedAppRoot { get; set; } = "";
     public int ComfyPort { get; set; } = 8188;
     public int WebPort { get; set; } = 8190;
@@ -72,7 +72,7 @@ public sealed class LauncherConfig
         if (SchemaVersion != 1) throw new InvalidDataException("不支持此配置版本，请使用对应版本的启动器。");
         if (ExternalEnvironmentMode is not (null or "readOnly" or "repair"))
             throw new InvalidDataException("无法识别此环境的连接方式，请重新检查导入设置。");
-        if (SelectedProfile is not ("anima" or "krea2" or "moss_image")) throw new InvalidDataException("请选择有效的图像模型档案。");
+        SelectedProfile = ModelProfilesManifest.Bundled.Get(SelectedProfile).Id;
         NetworkPolicySnapshot.ValidateSettings(NetworkMode, ProxyAddress);
         if (ComfyPort is < 1024 or > 65535 || WebPort is < 1024 or > 65535 || ComfyPort == WebPort) throw new InvalidDataException("端口需为 1024–65535 的两个不同值。");
         foreach (var url in new[] { GitMirror, ModelMirror, PipIndex, CustomRepository }.Where(x => x.Length > 0)) Safety.Https(url.Replace("{url}", "https://github.com/example/repo.git"));
@@ -122,20 +122,6 @@ public sealed record ModelItem(string Id, string Name, string Group, string Cate
         : Size > 0 && Regex.IsMatch(Sha256 ?? "", "^[a-fA-F0-9]{64}$") && Urls.Length > 0;
 }
 public sealed record ModelManifest(int SchemaVersion, ModelItem[] Models);
-public sealed record ModelProfileDefinition(string Id, string Label, string ModelName, string ClipName, string VaeName, string ClipType, string Seedvr2Model, string Seedvr2Vae);
-public sealed record ModelProfilesManifest(int SchemaVersion, string DefaultProfile, ModelProfileDefinition[] Profiles)
-{
-    public ModelProfileDefinition Get(string id) => SchemaVersion == 1
-        ? Profiles.SingleOrDefault(p => p.Id == id) ?? throw new InvalidDataException($"未知模型档案：{id}")
-        : throw new InvalidDataException("不支持的模型档案版本。");
-    public ModelItem[] RequiredModels(ModelManifest models, string id)
-    {
-        var profile = Get(id);
-        return new[] { ("diffusion_models", profile.ModelName), ("text_encoders", profile.ClipName), ("vae", profile.VaeName) }
-            .Select(required => models.Models.SingleOrDefault(m => m.Category == required.Item1 && m.RelativePath == required.Item2)
-                ?? throw new InvalidDataException($"模型清单缺少 {profile.Label} 的 {required.Item2}")).ToArray();
-    }
-}
 public sealed record SourceProfile(string Id, string Name, string GitTemplate, string HuggingFaceBase, string PipIndex);
 public sealed record SourceManifest(int SchemaVersion, SourceProfile[] Profiles);
 

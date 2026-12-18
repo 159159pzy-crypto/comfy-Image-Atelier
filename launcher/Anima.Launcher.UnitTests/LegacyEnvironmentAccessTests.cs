@@ -28,6 +28,20 @@ public sealed class LegacyEnvironmentAccessTests : IDisposable
     public void Dispose() => sandbox.Delete(true);
 
     [Theory]
+    [InlineData("\"future\"")]
+    [InlineData("null")]
+    [InlineData("0")]
+    public void AnExplicitUnknownProfileNeverStartsRecoveryAsAnima(string value)
+    {
+        Directory.CreateDirectory(State);
+        var original = $$"""{"schemaVersion":1,"selectedProfile":{{value}},"webPort":-1}""";
+        File.WriteAllText(ConfigFile, original);
+        Assert.Throws<InvalidDataException>(() => Reader().Load());
+        Assert.Equal(original, File.ReadAllText(ConfigFile));
+        Assert.Single(Directory.EnumerateFiles(State));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void LegacyImportsAreProtectedEvenAfterConfigurationRecovery(bool recover)

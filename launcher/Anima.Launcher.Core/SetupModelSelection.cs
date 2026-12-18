@@ -55,6 +55,7 @@ public static class SetupModelSelection
     public static ImmutableArray<SetupModelChoice> Choices(ModelManifest models, ModelProfilesManifest profiles, string profile,
         bool includeBase = false, IEnumerable<string>? selectedModelIds = null)
     {
+        profile = profiles.Get(profile).Id;
         var required = (includeBase ? [] : profiles.RequiredModels(models, profile).Select(model => model.Id)).ToHashSet(StringComparer.Ordinal);
         var byId = models.Models.ToDictionary(model => model.Id, StringComparer.Ordinal);
         var choices = ImmutableArray.CreateBuilder<SetupModelChoice>();

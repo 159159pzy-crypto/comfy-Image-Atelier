@@ -151,6 +151,31 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.locator("#importCustom").click()
         await self.expect(self.page.locator("#importDialog")).to_be_visible()
 
+    async def test_profile_directory_uses_config_and_rejects_unknown_before_editing(self):
+        page = self.page
+        result = await page.evaluate("""() => {
+            const before = JSON.stringify(readSettings());
+            const errors = [];
+            for (const marker of [null, "", "new-krea2", "__proto__", "future"]) {
+                try { applySettings({...readSettings(), model_profile: marker}); }
+                catch (error) { errors.push(error.code); }
+            }
+            return {same: before === JSON.stringify(readSettings()), errors,
+                    profiles: Array.from(ui.model_profile.options, option => option.value),
+                    aliases: ["Anima1", "Krea 2", "krea-2", "moss"].map(value => normalizeProfileId(value))};
+        }""")
+        self.assertTrue(result["same"])
+        self.assertEqual(result["errors"], ["unknown_model_profile"] * 5)
+        self.assertEqual(result["profiles"], ["anima", "krea2", "moss_image"])
+        self.assertEqual(result["aliases"], ["anima", "krea2", "krea2", "moss_image"])
+        await self.switch_profile("moss_image")
+        await page.locator("#mossPromptSource").select_option("krea_cards")
+        self.assertTrue(await page.evaluate("kreaCastActive()"))
+        await page.locator("#mossPromptSource").select_option("anima_tags")
+        self.assertFalse(await page.evaluate("kreaCastActive()"))
+        await page.locator("#singleWorkbenchTab").click()
+        self.assertEqual(await page.evaluate("readSettings().model_profile"), "moss_image")
+
     async def test_local_lora_selection_and_usage_without_manager(self):
         from test_local_lora_catalog import LocalOnlyPeer
         from anima_webui.server import LORA_TRIGGER_OVERRIDES_KEY

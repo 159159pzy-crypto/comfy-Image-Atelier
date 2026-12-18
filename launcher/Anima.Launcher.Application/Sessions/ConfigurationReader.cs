@@ -44,9 +44,18 @@ internal sealed class ConfigurationReader(string configFile, SessionRuntime host
     {
         // A changed ComfyUI version or an invalid editable argument must not erase the
         // selected environment. Surface it in settings/startup while preserving the configuration.
-        try { var loaded = JsonFile.Read<LauncherConfig>(configFile); loaded.Validate(validateArguments: false); return loaded; }
+        string? original = null;
+        try
+        {
+            original = File.ReadAllText(configFile);
+            var loaded = System.Text.Json.JsonSerializer.Deserialize<LauncherConfig>(original, JsonFile.Options)
+                ?? throw new InvalidDataException("启动器配置无效。");
+            loaded.Validate(validateArguments: false);
+            return loaded;
+        }
         catch (Exception ex)
         {
+            if (original is not null) ConfigurationRecovery.RequireSupportedProfile(original);
             try
             {
                 var backup = configFile + ".corrupt-" + DateTime.Now.ToString("yyyyMMddHHmmssfff");

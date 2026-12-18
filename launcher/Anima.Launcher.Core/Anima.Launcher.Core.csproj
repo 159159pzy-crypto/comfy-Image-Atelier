@@ -20,6 +20,7 @@
     <EmbeddedResource Include="../scripts/patch_forbidden_vision.py" LogicalName="Anima.Launcher.Core.patch_forbidden_vision.py" />
     <EmbeddedResource Include="../scripts/check_triton.py" LogicalName="Anima.Launcher.Core.check_triton.py" />
     <EmbeddedResource Include="../scripts/check_nvidia_runtime.py" LogicalName="Anima.Launcher.Core.check_nvidia_runtime.py" />
+    <EmbeddedResource Include="../manifests/model-profiles.json" LogicalName="Anima.Launcher.Core.model-profiles.json" />
     <EmbeddedResource Include="../manifests/nvidia-runtime.json" LogicalName="Anima.Launcher.Core.nvidia-runtime.json" />
     <EmbeddedResource Include="../manifests/runtime-dependencies.json" LogicalName="Anima.Launcher.Core.runtime-dependencies.json" />
     <EmbeddedResource Include="../manifests/comfy-pinned-requirements.json" LogicalName="Anima.Launcher.Core.comfy-pinned-requirements.json" />

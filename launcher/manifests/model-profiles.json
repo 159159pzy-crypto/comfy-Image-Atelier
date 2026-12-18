@@ -1,6 +1,50 @@
 {
   "schemaVersion": 1,
   "defaultProfile": "anima",
+  "capabilities": {
+    "anima": {
+      "aliases": [
+        "anima1",
+        "anima_v1",
+        "anima-base"
+      ],
+      "random": [
+        "anima_tags"
+      ],
+      "single": [
+        "txt2img",
+        "img2img"
+      ]
+    },
+    "krea2": {
+      "aliases": [
+        "krea",
+        "krea 2",
+        "krea-2"
+      ],
+      "random": [
+        "krea_cards"
+      ],
+      "single": [
+        "txt2img",
+        "img2img"
+      ]
+    },
+    "moss_image": {
+      "aliases": [
+        "moss-image",
+        "moss"
+      ],
+      "random": [
+        "anima_tags",
+        "krea_cards"
+      ],
+      "single": [
+        "txt2img",
+        "img2img"
+      ]
+    }
+  },
   "profiles": [
     {
       "id": "anima",
@@ -10,7 +54,12 @@
       "vaeName": "qwen_image_vae.safetensors",
       "clipType": "stable_diffusion",
       "seedvr2Model": "seedvr2_3b_int8_convrot.safetensors",
-      "seedvr2Vae": "ema_vae_fp16.safetensors"
+      "seedvr2Vae": "ema_vae_fp16.safetensors",
+      "resourceIds": {
+        "model": "anima-base-v1",
+        "clip": "qwen-text",
+        "vae": "qwen-vae"
+      }
     },
     {
       "id": "krea2",
@@ -20,7 +69,12 @@
       "vaeName": "qwen_image_vae.safetensors",
       "clipType": "krea2",
       "seedvr2Model": "seedvr2_3b_int8_convrot.safetensors",
-      "seedvr2Vae": "ema_vae_fp16.safetensors"
+      "seedvr2Vae": "ema_vae_fp16.safetensors",
+      "resourceIds": {
+        "model": "krea2-turbo",
+        "clip": "qwen3vl-krea2",
+        "vae": "qwen-vae"
+      }
     },
     {
       "id": "moss_image",
@@ -30,7 +84,12 @@
       "vaeName": "flux2-vae_small.safetensors",
       "clipType": "moss_image",
       "seedvr2Model": "seedvr2_3b_int8_convrot.safetensors",
-      "seedvr2Vae": "ema_vae_fp16.safetensors"
+      "seedvr2Vae": "ema_vae_fp16.safetensors",
+      "resourceIds": {
+        "model": "moss-sft",
+        "clip": "moss-text",
+        "vae": "moss-vae"
+      }
     }
   ]
 }

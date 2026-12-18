@@ -964,7 +964,7 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         raise WorkflowError(f"未知参数: {', '.join(sorted(unknown))}")
 
     raw_profile = source.get("model_profile")
-    if raw_profile is None:
+    if "model_profile" not in source:
         old_model = str(source.get("model_name") or "").casefold()
         krea_name = MODEL_PROFILES["krea2"]["model_name"].casefold()
         raw_profile = "krea2" if old_model == krea_name else DEFAULT_MODEL_PROFILE
@@ -986,7 +986,7 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     if not isinstance(workbench, str) or workbench not in {"random", "single"}:
         raise WorkflowError("workbench 必须是 random 或 single")
     generation_mode = source.get("generation_mode", "txt2img")
-    if not isinstance(generation_mode, str) or generation_mode not in {"txt2img", "img2img"}:
+    if not isinstance(generation_mode, str) or generation_mode not in profile["single_modes"]:
         raise WorkflowError("generation_mode 必须是 txt2img 或 img2img")
     if workbench == "random" and generation_mode != "txt2img":
         raise WorkflowError("随机工作台仅支持文生图")
@@ -1005,7 +1005,7 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         variant = result["moss_variant"]
         if not isinstance(variant, str) or variant not in MOSS_VARIANTS:
             raise WorkflowError("moss_variant 必须为 sft 或 base")
-        if result["prompt_source"] not in ("anima_tags", "krea_cards"):
+        if result["prompt_source"] not in profile["random_modes"]:
             raise WorkflowError("prompt_source 必须为 anima_tags 或 krea_cards")
         result["spectrum_enabled"] = _boolean("spectrum_enabled", result["spectrum_enabled"])
         result["moss_layout"] = validate_layout(result["moss_layout"])

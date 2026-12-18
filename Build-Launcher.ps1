@@ -58,7 +58,7 @@ try {
                 ForEach-Object { $_.FullName.Substring($repo.Length + 1) }
         }
     }
-    foreach ($required in @('static/atelier.svg','static/index.html','static/styles.css','static/modules/startup.mjs','static/modules/draft-recovery.mjs')) {
+    foreach ($required in @('static/atelier.svg','static/index.html','static/styles.css','static/modules/startup.mjs','static/modules/draft-recovery.mjs','static/modules/model-profiles.mjs')) {
         if ($required -notin ($files -replace '\\','/')) { throw "Missing workbench resource: $required" }
     }
     foreach ($file in $files | Sort-Object -Unique) {

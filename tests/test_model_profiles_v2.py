@@ -1,4 +1,5 @@
 import copy
+import json
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ sys.path.insert(0, str(APP_DIR))
 from anima_webui.model_profiles import (  # noqa: E402
     DEFAULT_MODEL_PROFILE,
     MODEL_PROFILE_IDS,
+    MODEL_PROFILE_VERSION,
     MODEL_PROFILES,
     ModelProfileError,
     get_model_profile,
@@ -131,6 +133,31 @@ class ModelProfileContractTests(unittest.TestCase):
         for invalid in (None, 1, "", "other"):
             with self.subTest(invalid=invalid), self.assertRaises(ModelProfileError):
                 normalize_model_profile(invalid)
+
+    def test_profile_contract_matches_the_launcher_and_both_workbenches(self):
+        samples = json.loads((APP_DIR / "tests/fixtures/model-profile-v1.json").read_text(encoding="utf-8"))
+        exported = json.loads((APP_DIR / "launcher/manifests/model-profiles.json").read_text(encoding="utf-8"))
+        self.assertEqual(MODEL_PROFILE_VERSION, samples["version"])
+        self.assertEqual(exported["schemaVersion"], samples["version"])
+        self.assertEqual(exported["defaultProfile"], DEFAULT_MODEL_PROFILE)
+        self.assertEqual(DEFAULT_MODEL_PROFILE, samples["default"])
+        self.assertEqual(tuple(samples["modes"]), MODEL_PROFILE_IDS)
+        for profile, expected in samples["modes"].items():
+            data = profile_public(profile)
+            capabilities = data["capabilities"]
+            self.assertEqual(capabilities, exported["capabilities"][profile])
+            self.assertEqual({key: capabilities[key] for key in expected}, expected)
+            for alias in capabilities["aliases"]:
+                self.assertEqual(normalize_model_profile(alias), profile)
+            capabilities["random"].clear()
+            self.assertEqual(profile_public(profile)["capabilities"]["random"], expected["random"])
+        for raw, profile in samples["valid"].items():
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_model_profile(raw), profile)
+                self.assertEqual(validate_settings({"model_profile": raw})["model_profile"], profile)
+        for raw in samples["invalid"]:
+            with self.subTest(raw=raw), self.assertRaisesRegex(WorkflowError, "model_profile"):
+                validate_settings({"model_profile": raw})
 
     def test_profile_values_are_returned_as_defensive_copies(self):
         profile = get_model_profile("anima")

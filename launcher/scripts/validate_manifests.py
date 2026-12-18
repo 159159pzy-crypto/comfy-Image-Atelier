@@ -14,7 +14,24 @@ def read(file: Path) -> dict:
     return json.loads(file.read_text(encoding="utf-8-sig"))
 
 
+def profile_aliases(manifest: dict) -> dict[str, str]:
+    ids = {profile["id"] for profile in manifest["profiles"]}
+    if manifest["defaultProfile"] not in ids or manifest["capabilities"].keys() != ids:
+        raise ValueError("Unknown default model profile or missing profile capabilities")
+    aliases = {}
+    for profile, capabilities in manifest["capabilities"].items():
+        for alias in (profile, *capabilities["aliases"]):
+            if not alias or alias != alias.strip().lower() or alias in aliases:
+                raise ValueError("Invalid or duplicate model profile alias")
+            aliases[alias] = profile
+    return aliases
+
+
 def validate_config(config: dict) -> None:
+    selected = config.get("selectedProfile")
+    if isinstance(selected, str):
+        aliases = profile_aliases(read(ROOT / "manifests/model-profiles.json"))
+        config = {**config, "selectedProfile": aliases.get(selected.strip().lower())}
     validator = Draft202012Validator(read(ROOT / "schemas/launcher.schema.json"))
     validator.validate(config)
     if config.get("webPort", 8190) == config.get("comfyPort", 8188):
@@ -39,8 +56,13 @@ def validate_manifests(directory: Path) -> None:
             if len({item["id"].casefold() for item in items}) != len(items):
                 raise ValueError(f"{name}.{key}: duplicate id")
     profiles = manifests["model-profiles"]
-    if profiles["defaultProfile"] not in {p["id"] for p in profiles["profiles"]}:
-        raise ValueError("Unknown default model profile")
+    profile_aliases(profiles)
+    models = {model["id"]: model for model in manifests["model-manifest"]["models"]}
+    for profile in profiles["profiles"]:
+        for role, category in (("model", "diffusion_models"), ("clip", "text_encoders"), ("vae", "vae")):
+            model = models.get(profile["resourceIds"][role])
+            if not model or model["category"] != category or model["relativePath"] != profile[role + "Name"]:
+                raise ValueError(f"{profile['id']}: missing or mismatched {role} resource")
     runtime = manifests["launcher-manifest"]
     if runtime["version"] != (ROOT / "version.txt").read_text().strip():
         raise ValueError("Launcher version mismatch")

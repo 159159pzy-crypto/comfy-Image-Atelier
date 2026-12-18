@@ -76,7 +76,7 @@ public sealed record InstallationPlan(
     public long RuntimeArtifactEnvironmentReserve { get; init; }
     public long RuntimeArtifactCacheReserve { get; init; }
     public LauncherConfig CreateConfig() => JsonSerializer.Deserialize<LauncherConfig>(ConfigurationJson, JsonFile.Options)!;
-    public string Describe() => $"{(Fresh ? "新建 NVIDIA 环境" : "补齐现有环境")} · {(SelectedProfile == "anima" ? "Anima" : "Krea 2")}\n" +
+    public string Describe() => $"{(Fresh ? "新建 NVIDIA 环境" : "补齐现有环境")} · {FrozenProfile?.Label ?? ModelProfilesManifest.Bundled.Get(SelectedProfile).Label}\n" +
         $"ComfyUI：{ComfyRoot}\n" + (Release is null ? "" : $"稳定版本：{Release.Tag} · {Release.Commit[..12]}（已固定，继续安装不会换版）\n") +
         (NodeVersions.Length == 0 ? "" : "新装节点提交已固定：\n" + string.Join("\n", NodeVersions.Select(node => $"{node.Id} · {node.Branch} · {node.Commit[..12]}" + (node.Archived == true ? "（仓库已归档）" : ""))) + "\n") + $"运行工具与缓存：{RuntimeRoot}\n" +
         (SupersededNodeVersions.Length == 0 ? "" : "若存在以下旧提交的暂存目录，确认安装时会将其保留为停用备份：" +

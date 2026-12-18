@@ -12,9 +12,9 @@ from .async_utils import serialized_mutation
 from .persistence import StorageProtection, backup_for_migration
 from .model_profiles import (
     DEFAULT_MODEL_PROFILE,
-    MODEL_PROFILE_IDS,
     ModelProfileError,
     normalize_model_profile,
+    normalize_profile_map,
 )
 from .workflow import WorkflowError, normalize_lora_path
 
@@ -77,19 +77,20 @@ class LoraTriggerOverrideStore(StorageProtection):
             profile_overrides: dict[str, dict[str, list[str]]] = {}
             migrated_legacy = payload.get("version") == 1
             if migrated_legacy:
-                profile_overrides[DEFAULT_MODEL_PROFILE] = self._normalize_map(raw_overrides)
+                profile = normalize_model_profile(payload.get("model_profile", DEFAULT_MODEL_PROFILE))
+                profile_overrides[profile] = self._normalize_map(raw_overrides)
             else:
-                if len(raw_overrides) > len(MODEL_PROFILE_IDS) + 16:
-                    raise WorkflowError("LoRA 触发词覆盖配置过多")
-                for raw_profile, values in raw_overrides.items():
-                    profile = self._profile(raw_profile)
+                for profile, values in normalize_profile_map(raw_overrides).items():
                     if not isinstance(values, dict):
                         raise WorkflowError("LoRA 触发词覆盖内容无效")
                     profile_overrides[profile] = self._normalize_map(values)
             if sum(len(values) for values in profile_overrides.values()) > MAX_OVERRIDES:
                 raise WorkflowError(f"LoRA 触发词覆盖不能超过 {MAX_OVERRIDES} 项")
-        except (OSError, UnicodeError, json.JSONDecodeError, WorkflowError) as error:
-            self._recover_load_failure(error)
+        except (OSError, UnicodeError, json.JSONDecodeError, WorkflowError, ModelProfileError) as error:
+            if isinstance(error, ModelProfileError):
+                self._protect_storage(f"LoRA 触发词档案无法识别({error})，原文件未改动")
+            else:
+                self._recover_load_failure(error)
             self.profile_overrides = {}
             self.overrides = {}
             return
@@ -114,7 +115,7 @@ class LoraTriggerOverrideStore(StorageProtection):
     @staticmethod
     def _profile(value: Any) -> str:
         try:
-            return normalize_model_profile(value or DEFAULT_MODEL_PROFILE)
+            return normalize_model_profile(value)
         except ModelProfileError as error:
             raise WorkflowError(str(error)) from error
 

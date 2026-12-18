@@ -45,6 +45,12 @@ Linux CI 使用 `python -m playwright install --with-deps chromium` 安装系统
 
 LoRA 缓存回归通过标准化重建次数检查性能，避免机器速度影响 CI；本地计时比较应使用相同的 1000 项资源清单，预热后连续执行 60 次单项查询，并同时验证刷新及失效行为。
 
+## 模型档案与启动器
+
+`anima_webui/model_profiles.py` 定义 v1 规范标识、旧别名、两台可用模式与默认模型资源 ID。工作台通过 `/api/config` 提供能力，`/api/resources` 补充当前可用性。只有缺字段的旧记录才按旧版规则选档。显式空值、未知值和相互矛盾的档案标记都应保留原数据并报告错误。
+
+修改档案后运行 `python launcher/scripts/export_model_profiles.py` 生成安装与诊断所需的子集，再用 `python launcher/scripts/validate_manifests.py` 校验资源 ID、类别与文件名。下载地址、摘要与许可仍在 `launcher/manifests/model-manifest.json`。请在 `tests/fixtures/model-profile-v1.json` 同步跨语言用例，并验证旧下载计划仍使用确认时的快照。
+
 ## 提交修复
 
 1. 写清触发条件、预期行为和实际行为；异步问题优先用事件控制时序复现，不依赖不稳定的长时间休眠。

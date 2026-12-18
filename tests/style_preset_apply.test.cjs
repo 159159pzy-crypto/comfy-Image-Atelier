@@ -6,6 +6,11 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8');
 const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
+let normalizeProfileId;
+test.before(async () => {
+  const { createProfileDirectory } = await import('../static/modules/model-profiles.mjs');
+  normalizeProfileId = createProfileDirectory(require('./helpers/model-profile-config.cjs')()).resolve;
+});
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 function setup() {
   const draft = { pipeline_version: 5, workbench: 'single', generation_mode: 'img2img', model_profile: 'anima', cfg: 4,
@@ -20,12 +25,24 @@ function setup() {
     applySettings: (value, options) => applied.push({ value: plain(value), options }),
     canonicalizeWorkflowSettings: () => { throw new Error('must not expand a sparse preset'); },
   });
+  ctx.normalizeProfileId = normalizeProfileId;
+  vm.runInContext(app.slice(app.indexOf('function stylePresetItemProfile('), app.indexOf('function syncStylePresetControls(')), ctx);
   vm.runInContext(source, ctx);
   const state = vm.runInContext('singleWorkbenchState', ctx); state.mode = 'single'; state.ready = true; state.single = plain(draft.single);
   return { ctx, draft, state, elements, pending, applied, confirmations };
 }
 const item = { id: 'preset-A', model_profile: 'anima', settings: { cfg: 7 } };
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+test('unknown and contradictory profile markers never send a preset resolution request', async () => {
+  const h = setup();
+  for (const preset of [{ ...item, model_profile: null }, { ...item, model_profile: '' },
+    { ...item, settings: { model_profile: 'future' } }, { ...item, settings: { model_profile: 'krea' } }]) {
+    await assert.rejects(h.ctx.singleWorkbenchApplyPreset(preset), /模型档案|model_profile/);
+  }
+  assert.equal(h.ctx.stylePresetItemProfile({ model_profile: 'Krea 2', settings: { model_profile: 'krea' } }), 'krea2');
+  assert.equal(h.pending.length, 0);
+});
 
 test('library application reports failures in the active surface and ignores stale errors', async () => {
   const start = app.indexOf('async function applyStylePreset(');

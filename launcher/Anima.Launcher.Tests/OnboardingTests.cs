@@ -115,10 +115,16 @@ internal static class OnboardingTests
             throw new Exception("Explicit missing Python was silently replaced.");
         }
         catch (FileNotFoundException) { Check(Inventory.FindPython(comfy, "") == python, "only automatically selected interpreters can fall back"); }
-        var invalid = JsonSerializer.Serialize(new { comfyRoot = comfy, python, webPort = 22, selectedProfile = "missing", networkMode = "direct" });
+        var invalid = JsonSerializer.Serialize(new { comfyRoot = comfy, python, webPort = 22, networkMode = "direct" });
         var repairedConfig = ConfigurationRecovery.Recover(invalid, out var defaults);
         Check(repairedConfig.ComfyRoot == comfy && repairedConfig.Python == python && repairedConfig.NetworkMode == "direct"
-            && repairedConfig.SelectedProfile == "anima" && repairedConfig.WebPort == 8190 && defaults.Length == 2, "field recovery keeps the original environment and valid settings");
+            && repairedConfig.SelectedProfile == "anima" && repairedConfig.WebPort == 8190 && defaults.SequenceEqual(["webPort"]), "field recovery keeps the original environment and valid settings");
+        try
+        {
+            ConfigurationRecovery.Recover(JsonSerializer.Serialize(new { comfyRoot = comfy, python, webPort = 22, selectedProfile = "missing" }), out _);
+            throw new Exception("Unknown model profile was reset to Anima.");
+        }
+        catch (InvalidDataException ex) { Check(ex.Message.Contains("档案"), "unknown profiles cannot be repaired by changing the selected model"); }
         var zipPath = Path.Combine(state, "payload.zip");
         using (var archive = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
         using (var writer = new StreamWriter(archive.CreateEntry("run.py").Open())) writer.Write("verified");

@@ -36,7 +36,7 @@ function kreaFixedKey(section, settings) {
   return section === "motif" && settings.character_mode !== "off" ? "motif_composition_fixed" : section + "_fixed";
 }
 function kreaCastActive() {
-  return (currentProfile() === "krea2" || currentProfile() === "moss_image" && castElement("mossPromptSource")?.value === "krea_cards") && draft?.krea_cast?.enabled === true
+  return draft?.krea_cast?.enabled === true && modelProfileDirectory?.randomMode(currentProfile(), castElement("mossPromptSource")?.value) === "krea_cards"
     && !(typeof singleWorkbenchActive === "function" && singleWorkbenchActive());
 }
 function kreaCastUsesCatalog(section) {

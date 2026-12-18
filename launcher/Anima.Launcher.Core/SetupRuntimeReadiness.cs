@@ -107,6 +107,9 @@ public sealed class SetupRuntimeReadiness : IDisposable
                     selectedProfiles = selectedProfiles.Where(profile => profile.Id != moss.Id).ToArray();
                 selectedProfiles = [.. selectedProfiles, moss with { ModelName = mossBase.RelativePath }];
             }
+            if (configuration is not null)
+                foreach (var id in selectedProfiles.Select(profile => profile.Id).Distinct())
+                    profiles.CheckWorkbench(configuration.Value, id);
             foreach (var validationProfile in selectedProfiles)
             foreach (var selectedVariant in variants)
             {

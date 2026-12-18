@@ -220,6 +220,28 @@ class HistoryMigrationTests(unittest.IsolatedAsyncioTestCase):
                     row[1] for row in backup.execute("PRAGMA table_info(images)")
                 })
 
+    async def test_explicit_profile_markers_remain_untouched_even_when_unrecognized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            _create_legacy_history(path)
+            with closing(sqlite3.connect(path)) as connection:
+                connection.execute("ALTER TABLE images ADD COLUMN bound_resources_json TEXT NOT NULL DEFAULT '{}'")
+                connection.execute("UPDATE batches SET settings_json=? WHERE id='legacy'", (json.dumps({"model_profile": None}),))
+                connection.execute("UPDATE images SET settings_json=? WHERE batch_id='legacy'", (json.dumps({"model_profile": " "}),))
+                connection.execute("UPDATE images SET settings_json='{}', bound_resources_json=? WHERE batch_id='tagged'",
+                                   (json.dumps({"model_profile": "future"}),))
+                connection.commit()
+            for _ in range(2):
+                store = HistoryStore(path)
+                try:
+                    self.assertIsNone((await store.get_batch("legacy"))["settings"]["model_profile"])
+                    items = {item["batch_id"]: item for item in (await store.list_images(limit=10))["items"]}
+                    self.assertEqual(items["legacy"]["settings"], {"model_profile": " "})
+                    self.assertEqual(items["tagged"]["bound_resources"], {"model_profile": "future"})
+                    self.assertEqual(items["tagged"]["settings"], {})
+                finally:
+                    await store.close()
+
     async def test_legacy_records_are_backed_up_and_migrated_to_anima_once(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "history.sqlite3"

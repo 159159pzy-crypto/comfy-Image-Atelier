@@ -474,6 +474,8 @@ let draft = { modes: {}, counts: {}, fixed: {}, pools: {}, loras: [], managedTri
 // 模型档案分别保存随机池、LoRA 与触发词草稿；仅写入浏览器草稿，不发送给后端。
 let profileDrafts = {};
 let profileResources = {};
+/** @type {ReturnType<typeof import("./modules/model-profiles.mjs").createProfileDirectory> | null} */
+let modelProfileDirectory = null;
 let activeProfileId = "anima";
 let activeSection = "character";
 let poolPage = 1;
@@ -979,9 +981,10 @@ function initialTheme() {
 }
 
 function normalizeProfileId(value) {
-  const normalized = String(value || "").trim().toLowerCase();
-  if (["moss", "moss-image", "moss_image"].includes(normalized)) return "moss_image";
-  return normalized === "krea2" || normalized.includes("krea2") ? "krea2" : "anima";
+  if (modelProfileDirectory) return modelProfileDirectory.resolve(value);
+  // Before /api/config arrives only the initial unedited form exists.
+  if (value === undefined || value === activeProfileId) return activeProfileId;
+  throw new Error("模型档案尚未加载。");
 }
 // Rendering may expose legacy aliases; serialization retains the source contract.
 const pipelineContractState = { source: {}, version: 5, persistenceBlocked: false };
@@ -1041,14 +1044,14 @@ function normalizeUpscalers(value, fallback = null, profile = "anima", pipelineV
 }
 function profileDefaults(profile) {
   const id = normalizeProfileId(profile);
-  const value = resources.model_profiles?.[id] || resources.profiles?.[id] || profileResources?.[id];
+  const value = profileConfig(id);
   return value?.defaults && typeof value.defaults === "object" ? value.defaults : {};
 }
 function profileSettingsDefaults(profile) {
   const id = normalizeProfileId(profile);
   const saved = defaults?.profile_settings?.[id] || defaults?.profiles?.[id]?.settings;
   if (saved) return { ...saved, pipeline_version: 5 };
-  if (normalizeProfileId(defaults?.model_profile || "anima") === id) return { ...defaults, pipeline_version: 5 };
+  if (normalizeProfileId(defaults?.model_profile) === id) return { ...defaults, pipeline_version: 5 };
   const bound = profileConfig(id);
   return { ...defaults, ...bound.defaults, model_profile: id,
     ...Object.fromEntries(["model_name", "clip_name", "vae_name", "clip_type"].map(key => [key, bound[key] || ""])),
@@ -1063,7 +1066,7 @@ function profileConfig(profile) {
 }
 function profileLabel(profile) {
   const value = profileConfig(profile);
-  return value.label || ({ anima: "Anima", krea2: "Krea 2", moss_image: "MOSS-Image" }[normalizeProfileId(profile)]);
+  return value.label || value.id;
 }
 function profileStateFrom(settings) {
   return {
@@ -1119,7 +1122,7 @@ function profileDraftFromDraft() {
 function restoreProfileDraft(profile, settings = {}, { preferStored = true } = {}) {
   const stored = profileDrafts[normalizeProfileId(profile)];
   const targetProfile = normalizeProfileId(profile);
-  const sourceProfile = normalizeProfileId(settings?.model_profile || targetProfile);
+  const sourceProfile = normalizeProfileId(Object.hasOwn(settings, "model_profile") ? settings.model_profile : targetProfile);
   const profileDefault = profileSettingsDefaults(profile);
   const source = (preferStored ? stored : null) || (settings && settings.modes ? settings : profileStateFrom({ ...profileDefault, ...settings }));
   draft = {
@@ -1204,9 +1207,10 @@ function switchProfileDraft(nextProfile, { applyDefaults = true } = {}) {
 function normalizeSettings(raw) {
   const merged = copyPoolSettings({ ...defaults, ...raw });
   merged.zero_negative = raw?.zero_negative === true;
-  const legacyModelProfile = /krea2/i.test(String(raw?.model_name || "")) ? "krea2" : null;
-  merged.model_profile = normalizeProfileId(raw?.model_profile ?? legacyModelProfile ?? defaults?.model_profile ?? "anima");
-  const settingsProfile = normalizeProfileId(raw?.model_profile ?? defaults?.model_profile ?? "anima");
+  const legacyKrea = !Object.hasOwn(raw || {}, "model_profile") && typeof raw?.model_name === "string"
+    && raw.model_name.toLowerCase() === profileConfig("krea2").model_name?.toLowerCase();
+  merged.model_profile = normalizeProfileId(legacyKrea ? "krea2" : raw?.model_profile);
+  const settingsProfile = normalizeProfileId(defaults?.model_profile);
   merged.model_name = String(raw?.model_name ?? (settingsProfile === merged.model_profile ? defaults?.model_name : null) ?? profileConfig(merged.model_profile).model_name ?? "");
   for (const key of ["clip_name", "vae_name"]) merged[key] = String(raw?.[key] ?? (settingsProfile === merged.model_profile ? defaults?.[key] : null) ?? profileConfig(merged.model_profile)[key] ?? "");
   merged.base_mode = raw?.base_mode === "dual_sampler"
@@ -1232,7 +1236,7 @@ function normalizeSettings(raw) {
   merged.lora_managed_triggers = normalizeTriggerWords(raw?.lora_managed_triggers || defaults?.lora_managed_triggers || []);
   // 旧设置仅用于读取迁移；提交时 readSettings 只会序列化 upscalers。
   const oldHires = raw?.hires || null;
-  const defaultRepair = normalizeUpscalers(normalizeProfileId(defaults?.model_profile || "anima") === merged.model_profile ? defaults?.upscalers : null, null, merged.model_profile);
+  const defaultRepair = normalizeUpscalers(normalizeProfileId(defaults?.model_profile) === merged.model_profile ? defaults?.upscalers : null, null, merged.model_profile);
   Object.assign(defaultRepair.face_refine, defaultUpscalers(merged.model_profile).face_refine);
   merged.upscalers = normalizeUpscalers(raw?.upscalers, defaultRepair, merged.model_profile, raw?.pipeline_version ?? 2);
   if (oldHires && !raw?.upscalers) {
@@ -2921,6 +2925,15 @@ function renderDetail(record, sourceImage = null) {
   ui.detailMeta.textContent = `${record.created_at || ""} · ${record.filename || ""}`;
   ui.detailPositive.value = record.positive_prompt || record.resolved_prompt || "";
   ui.detailNegative.value = record.negative_prompt || "";
+  if (typeof modelProfileDirectory !== "undefined" && modelProfileDirectory) {
+    try { record = { ...record, settings: modelProfileDirectory.historySettings(record) }; }
+    catch (error) {
+      if (typeof resetSingleDetail === "function") resetSingleDetail(false);
+      ui.detailStats.textContent = "";
+      ui.detailSelection.textContent = error.message;
+      return;
+    }
+  }
   if ((record.settings?.workbench || record.workbench) === "single" && typeof renderSingleDetail === "function") {
     renderSingleDetail(record);
     return;
@@ -6499,10 +6512,6 @@ function modelLabel(value) {
     .pop();
   return filename.replace(/\.(safetensors|ckpt|pth)$/i, "");
 }
-function profileEntries() {
-  const source = resources.model_profiles || resources.profiles || {};
-  return Object.entries(source).filter(([id, value]) => value && typeof value === "object").map(([id, value]) => ({ id: normalizeProfileId(id), ...value }));
-}
 function updateProfileResources() {
   const profile = profileConfig(currentProfile());
   ui.modelProfileHint.textContent = currentProfile() === "moss_image" ? "主模型按所选 SFT 或 Base 版本匹配，文本编码器与 VAE 使用 MOSS 兼容资源。" : `${profileLabel(currentProfile())} 使用兼容的主模型、文本编码器与 VAE；缺失时自动选择可用模型。`;
@@ -6510,13 +6519,7 @@ function updateProfileResources() {
   ui.model_name.title = `${profileLabel(currentProfile())} 主模型`;
 }
 function profileOptionsFromResources() {
-  const entries = profileEntries();
-  if (entries.length) return entries;
-  return [
-    { id: "anima", label: "Anima" },
-    { id: "krea2", label: "Krea 2" },
-    { id: "moss_image", label: "MOSS-Image" },
-  ];
+  return modelProfileDirectory?.choices || [];
 }
 async function loadResources({ refresh = false } = {}) {
   if (typeof invalidateResourceResolution === "function") invalidateResourceResolution();
@@ -6557,6 +6560,8 @@ async function loadResources({ refresh = false } = {}) {
     }
     const payload = clone(cached || await pending);
     if (generation !== cache.generation || requestId !== resourceRequest || selectedProfile !== currentProfile()) return;
+    if (payload.model_profile_version !== undefined && payload.model_profile_version !== config.model_profile_version)
+      throw new Error("资源清单与本机模型档案版本不同，请刷新工作台。");
     const modelProfiles = payload.model_profiles || payload.profiles || {};
     resources = {
       models: Array.isArray(payload.models) ? payload.models : [],
@@ -6853,7 +6858,11 @@ function initializePresetScroll() {
   updatePresetScroll();
 }
 function stylePresetItemProfile(item) {
-  return normalizeProfileId(item.settings?.model_profile || item.model_profile || "anima");
+  const settings = item.settings || {};
+  const profile = normalizeProfileId(Object.hasOwn(item, "model_profile") ? item.model_profile : settings.model_profile);
+  if (Object.hasOwn(settings, "model_profile") && normalizeProfileId(settings.model_profile) !== profile)
+    throw new Error("风格预设与设置的模型档案不一致。");
+  return profile;
 }
 function syncStylePresetControls() {
   const busy = stylePresetCreates.has(currentProfile());
@@ -6973,7 +6982,7 @@ async function updateStylePreset(item, changes) {
   if (stylePresetWrites.has(item.id)) return;
   const profile = stylePresetItemProfile(item);
   if (changes.settings && (currentProfile() !== profile
-    || changes.settings.model_profile && normalizeProfileId(changes.settings.model_profile) !== profile)) {
+    || Object.hasOwn(changes.settings, "model_profile") && normalizeProfileId(changes.settings.model_profile) !== profile)) {
     toast("不能跨模型档案覆盖风格预设，请在当前档案另存新预设");
     return;
   }
@@ -7863,6 +7872,10 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
     const payload = await request("/api/config");
     config = payload;
     defaults = payload.defaults;
+    if (payload.model_profiles) {
+      modelProfileDirectory = startup.createProfileDirectory(payload);
+      ui.model_profile.replaceChildren(...modelProfileDirectory.choices.map(item => new Option(item.label, item.id)));
+    }
     renderStorageStatus();
     for (const warning of payload.warnings || []) toast(warning);
     document.addEventListener("visibilitychange", () => {

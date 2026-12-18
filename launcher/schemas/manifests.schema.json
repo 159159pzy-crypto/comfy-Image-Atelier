@@ -327,7 +327,8 @@
       "required": [
         "schemaVersion",
         "defaultProfile",
-        "profiles"
+        "profiles",
+        "capabilities"
       ],
       "properties": {
         "schemaVersion": {
@@ -347,7 +348,8 @@
               "modelName",
               "clipName",
               "vaeName",
-              "clipType"
+              "clipType",
+              "resourceIds"
             ],
             "properties": {
               "id": {
@@ -373,10 +375,71 @@
               "clipType": {
                 "type": "string",
                 "minLength": 1
+              },
+              "resourceIds": {
+                "type": "object",
+                "required": [
+                  "model",
+                  "clip",
+                  "vae"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "clip": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "vae": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
               }
             }
           },
           "minItems": 1
+        },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "aliases",
+              "random",
+              "single"
+            ],
+            "properties": {
+              "aliases": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true
+              },
+              "random": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "single": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            }
+          }
         }
       }
     },

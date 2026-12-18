@@ -12,7 +12,7 @@ from typing import Any
 from .async_utils import serialized_mutation
 from .catalog import SECTIONS, CatalogError, PromptCatalog, normalize_text
 from .comfy import ComfyError
-from .model_profiles import normalize_model_profile
+from .model_profiles import normalize_model_profile, normalize_profile_map
 from .persistence import StorageProtection, StorageReadOnlyError, backup_for_migration
 
 
@@ -254,8 +254,7 @@ class FavoritesExtensionStore(StorageProtection):
                 if not isinstance(profiles, dict):
                     raise ValueError("收藏档案格式无效")
                 normalized: dict[str, dict[str, Any]] = {}
-                for profile, sections in profiles.items():
-                    profile = normalize_model_profile(profile)
+                for profile, sections in normalize_profile_map(profiles).items():
                     if profile == "krea2":
                         normalized[profile] = sections  # Keep retired data intact on expression updates.
                         continue

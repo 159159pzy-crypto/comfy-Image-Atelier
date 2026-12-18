@@ -378,7 +378,9 @@ class LoraLibraryService:
             resource_id = saved_matches[0][0] if len(saved_matches) == 1 else "lora_" + hashlib.sha256(path_key.encode()).hexdigest()[:24]
             local = saved.get(resource_id, {})
             source_words = match.get("trigger_words", []) if match else _trigger_words(raw)
-            words, overridden = self.trigger_store.effective(filename, source_words, profile if profile in MODEL_PROFILE_IDS else "anima")
+            # Unclassified files have no namespace for a user's saved overrides.
+            words, overridden = (self.trigger_store.effective(filename, source_words, profile)
+                                 if profile in MODEL_PROFILE_IDS else (source_words, False))
             preview = str(raw.get("preview_url") or "")
             result.append({"id": resource_id, "name": normalize_lora_path(filename), "filename": filename,
                            "normalized_path": normalize_lora_path(filename), "file_path": path, "root": root,

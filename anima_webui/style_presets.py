@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .async_utils import serialized_mutation
-from .model_profiles import DEFAULT_MODEL_PROFILE, ModelProfileError, normalize_model_profile
+from .model_profiles import DEFAULT_MODEL_PROFILE, ModelProfileError, normalize_model_profile, recorded_profile
 from .persistence import StorageProtection, backup_for_migration
 from .preset_contract import deep_merge, normalize_include, normalize_source, preset_settings, resolve_settings
 from .prompt_rules import PromptRuleStore
@@ -119,9 +119,8 @@ class StylePresetStore(StorageProtection):
         raw = payload.get("settings", {})
         if not isinstance(raw, dict):
             raise WorkflowError("风格预设 settings 必须是对象")
-        profile = _profile(force_model_profile or payload.get("model_profile")
-                           or raw.get("model_profile", DEFAULT_MODEL_PROFILE))
-        if force_model_profile is None and "model_profile" in raw and _profile(raw["model_profile"]) != profile:
+        profile = _profile(payload.get("model_profile", raw.get("model_profile", DEFAULT_MODEL_PROFILE)))
+        if "model_profile" in raw and _profile(raw["model_profile"]) != profile:
             raise WorkflowError("风格预设模型档案不一致")
         flags = normalize_include(None if legacy else payload.get("include"))
         origin = normalize_source(None if legacy else payload.get("source"), raw)
@@ -192,6 +191,8 @@ class StylePresetStore(StorageProtection):
             cleaned = False
             for group in raw_groups:
                 try:
+                    if isinstance(group, dict):
+                        recorded_profile(group)
                     normalized = self._normalize_group(group)
                     if any(entry["id"] == normalized["id"] or
                            entry["model_profile"] == normalized["model_profile"] and
@@ -199,6 +200,8 @@ class StylePresetStore(StorageProtection):
                         raise WorkflowError("分组 ID 或名称重复")
                     self.groups.append(normalized)
                 except (WorkflowError, TypeError, ValueError) as error:
+                    if isinstance(error, ModelProfileError):
+                        self._protect_storage(f"预设分组档案无法识别({error})，原文件未改动")
                     cleaned = True
                     self.load_warnings.append(f"预设分组无法读取({error}),已跳过")
             for index, raw in enumerate(values):
@@ -209,21 +212,26 @@ class StylePresetStore(StorageProtection):
                         if isinstance(candidate.get("settings"), dict):
                             candidate["settings"] = {key: value for key, value in candidate["settings"].items()
                                                      if key in PRESET_SETTING_KEYS}
-                    if isinstance(candidate, dict) and isinstance(candidate.get("groups"), list):
+                    profile = None
+                    if isinstance(candidate, dict):
                         settings = candidate.get("settings")
-                        profile = candidate.get("model_profile", settings.get("model_profile", "anima") if isinstance(settings, dict) else "anima")
-                        known = {group["id"] for group in self.groups if group["model_profile"] == profile}
+                        profile = recorded_profile(candidate, settings if isinstance(settings, dict) else {})
+                    if isinstance(candidate, dict) and isinstance(candidate.get("groups"), list):
+                        known = {group["id"] for group in self.groups if group["model_profile"] == (profile or DEFAULT_MODEL_PROFILE)}
                         kept = [group for group in candidate["groups"] if isinstance(group, str) and group in known]
                         if kept != candidate["groups"]:
                             cleaned = True
                             candidate["groups"] = kept
+                    force_legacy = version == 1 and profile is None
                     item = self._normalize_item(candidate, legacy=version < 3,
-                                                force_model_profile=DEFAULT_MODEL_PROFILE if version == 1 else None)
+                                                force_model_profile=DEFAULT_MODEL_PROFILE if force_legacy else None)
                     if any(entry["id"] == item["id"] for entry in self.items):
                         raise WorkflowError("预设 ID 重复")
                     self._ensure_unique_name(item["name"], model_profile=item["model_profile"])
                     self.items.append(item)
                 except (WorkflowError, TypeError, ValueError) as error:
+                    if isinstance(error, ModelProfileError):
+                        self._protect_storage(f"风格预设档案无法识别({error})，原文件未改动")
                     cleaned = True
                     self.cover_references_complete = False
                     name = raw.get("name") if isinstance(raw, dict) else index + 1
@@ -232,6 +240,8 @@ class StylePresetStore(StorageProtection):
             self.cover_references_complete = False
             self._recover_load_failure(error)
             self.items, self.groups = [], []
+            return
+        if self.read_only_reason:
             return
         if version < STORE_VERSION or cleaned:
             try:
@@ -243,7 +253,7 @@ class StylePresetStore(StorageProtection):
                 self._protect_storage(f"风格预设已在内存迁移，但迁移备份或写回失败({error})")
 
     def list(self, model_profile: str | None = None) -> dict[str, Any]:
-        profile = _profile(model_profile) if model_profile is not None and str(model_profile).strip() else None
+        profile = _profile(model_profile) if model_profile is not None else None
         items = [item for item in self.items if profile is None or item["model_profile"] == profile]
         items = sorted(items, key=lambda item: (
             item["favorite"], item["favorite_at"] if item["favorite"] else item["updated_at"], item["updated_at"],
@@ -274,8 +284,8 @@ class StylePresetStore(StorageProtection):
         raw = payload.get("settings", {})
         if not isinstance(raw, dict):
             raise WorkflowError("风格预设 settings 必须是对象")
-        profile = _profile(payload.get("model_profile") or raw.get("model_profile")
-                           or (previous or {}).get("model_profile", DEFAULT_MODEL_PROFILE))
+        fallback = (previous or {}).get("model_profile", DEFAULT_MODEL_PROFILE)
+        profile = _profile(payload.get("model_profile", raw.get("model_profile", fallback)))
         if "model_profile" in raw and _profile(raw["model_profile"]) != profile:
             raise WorkflowError("风格预设模型档案不一致")
         flags = normalize_include(payload.get("include", (previous or {}).get("include")))

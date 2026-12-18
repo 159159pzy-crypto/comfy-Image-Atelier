@@ -17,8 +17,9 @@ def export_profiles(root: Path) -> dict:
     return {
         "schemaVersion": source["MODEL_PROFILE_VERSION"],
         "defaultProfile": source["DEFAULT_MODEL_PROFILE"],
+        "capabilities": {key: source["profile_capabilities"](key) for key in source["MODEL_PROFILE_IDS"]},
         "profiles": [
-            {target: profile[name] for name, target in fields.items()}
+            {**{target: profile[name] for name, target in fields.items()}, "resourceIds": profile["resource_ids"]}
             for profile in source["MODEL_PROFILES"].values()
         ],
     }

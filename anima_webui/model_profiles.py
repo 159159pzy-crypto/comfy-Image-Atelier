@@ -1,9 +1,7 @@
-"""Model profiles used by the v2 workflow.
+"""Versioned model profiles shared by the workbench and launcher export.
 
-The profile is the single source of truth for resources which must change
-together when the user switches between Anima and Krea 2.  Keeping this data
-outside :mod:`workflow` also lets the API and the front end inspect the same
-contract without importing the workflow renderer.
+Capabilities describe supported editing modes, independently of the installed
+files, loader choices and evidence for an actual generation.
 """
 from __future__ import annotations
 
@@ -17,7 +15,7 @@ class ModelProfileError(ValueError):
 
 MODEL_PROFILE_VERSION = 1
 DEFAULT_MODEL_PROFILE = "anima"
-MODEL_PROFILE_IDS = ("anima", "krea2", "moss_image")
+SINGLE_MODES = ("txt2img", "img2img")
 MOSS_VARIANTS = {
     "sft": "moss_image_sft_int8_convrot.safetensors",
     "base": "moss_image_base_int8_convrot.safetensors",
@@ -42,6 +40,10 @@ MODEL_PROFILES: dict[str, dict[str, Any]] = {
     "anima": {
         "id": "anima",
         "label": "Anima",
+        "aliases": ("anima1", "anima_v1", "anima-base"),
+        "random_modes": ("anima_tags",),
+        "single_modes": SINGLE_MODES,
+        "resource_ids": {"model": "anima-base-v1", "clip": "qwen-text", "vae": "qwen-vae"},
         "model_name": "anima-base-v1.0.safetensors",
         "clip_name": "qwen_3_06b_base.safetensors",
         "vae_name": "qwen_image_vae.safetensors",
@@ -91,6 +93,10 @@ MODEL_PROFILES: dict[str, dict[str, Any]] = {
     "krea2": {
         "id": "krea2",
         "label": "Krea 2",
+        "aliases": ("krea", "krea 2", "krea-2"),
+        "random_modes": ("krea_cards",),
+        "single_modes": SINGLE_MODES,
+        "resource_ids": {"model": "krea2-turbo", "clip": "qwen3vl-krea2", "vae": "qwen-vae"},
         "model_name": "krea2_turbo_int8_convrot.safetensors",
         "clip_name": "qwen3vl_4b_fp8_scaled.safetensors",
         "vae_name": "qwen_image_vae.safetensors",
@@ -133,6 +139,10 @@ MODEL_PROFILES: dict[str, dict[str, Any]] = {
     },
     "moss_image": {
         "id": "moss_image", "label": "MOSS-Image",
+        "aliases": ("moss-image", "moss"),
+        "random_modes": ("anima_tags", "krea_cards"),
+        "single_modes": SINGLE_MODES,
+        "resource_ids": {"model": "moss-sft", "clip": "moss-text", "vae": "moss-vae"},
         "model_name": MOSS_VARIANTS["sft"],
         "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
         "vae_name": "flux2-vae_small.safetensors", "clip_type": "moss_image",
@@ -163,21 +173,32 @@ MODEL_PROFILES: dict[str, dict[str, Any]] = {
     },
 }
 
-# Human-friendly values are accepted at API boundaries.  Persisted values are
-# always the stable lower-case ids above.
-_ALIASES = {
-    "anima": "anima",
-    "anima1": "anima",
-    "anima_v1": "anima",
-    "anima-base": "anima",
-    "krea": "krea2",
-    "krea2": "krea2",
-    "krea 2": "krea2",
-    "krea-2": "krea2",
-    "moss_image": "moss_image",
-    "moss-image": "moss_image",
-    "moss": "moss_image",
-}
+MODEL_PROFILE_IDS = tuple(MODEL_PROFILES)
+
+
+def _profile_aliases() -> dict[str, str]:
+    aliases = {}
+    for profile_id, profile in MODEL_PROFILES.items():
+        if profile["id"] != profile_id or not profile["random_modes"] or not profile["single_modes"]:
+            raise ModelProfileError(f"模型档案 {profile_id} 缺少双工作台定义")
+        for alias in (profile_id, *profile["aliases"]):
+            if not alias or alias != alias.strip().lower() or alias in aliases:
+                raise ModelProfileError(f"模型档案别名重复或无效 {alias}")
+            aliases[alias] = profile_id
+    return aliases
+
+
+_ALIASES = _profile_aliases()
+
+
+def profile_capabilities(profile_id: str) -> dict[str, list[str]]:
+    """Return the same v1 capability fields for /api/config and the offline launcher."""
+    profile = MODEL_PROFILES[profile_id]
+    return {
+        "aliases": list(profile["aliases"]),
+        "random": list(profile["random_modes"]),
+        "single": list(profile["single_modes"]),
+    }
 
 
 def normalize_model_profile(value: Any) -> str:
@@ -185,13 +206,36 @@ def normalize_model_profile(value: Any) -> str:
 
     if not isinstance(value, str):
         raise ModelProfileError("model_profile 必须是字符串")
-    key = value.strip().casefold()
+    key = value.strip().lower()
     profile_id = _ALIASES.get(key)
     if profile_id is None:
         raise ModelProfileError(
             f"model_profile 无效，可选值: {', '.join(MODEL_PROFILE_IDS)}"
         )
     return profile_id
+
+
+def normalize_profile_map(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Reject collisions before a second legacy spelling can overwrite a namespace."""
+    normalized = {}
+    for name, value in values.items():
+        profile = normalize_model_profile(name)
+        if profile in normalized:
+            raise ModelProfileError(f"model_profile 重复，多个档案标识指向 {profile}")
+        normalized[profile] = value
+    return normalized
+
+
+def recorded_profile(*sources: Mapping[str, Any]) -> str | None:
+    """Resolve explicit identity across snapshots. Only a missing field is legacy."""
+    profile = None
+    for source in sources:
+        if "model_profile" in source:
+            current = normalize_model_profile(source["model_profile"])
+            if profile is not None and current != profile:
+                raise ModelProfileError("记录中的 model_profile 不一致，请检查原始记录")
+            profile = current
+    return profile
 
 
 def get_model_profile(value: Any = DEFAULT_MODEL_PROFILE) -> dict[str, Any]:
@@ -346,6 +390,7 @@ def profile_public(
         "vae_name": profile["vae_name"],
         "clip_type": profile["clip_type"],
         "prompt_mode": profile["prompt_mode"],
+        "capabilities": profile_capabilities(profile["id"]),
         "defaults": copy.deepcopy(profile["defaults"]),
         "dual_defaults": copy.deepcopy(profile["dual_defaults"]),
         "face_refine_defaults": copy.deepcopy(profile["face_refine_defaults"]),

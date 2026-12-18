@@ -6,10 +6,17 @@ const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../static/krea-cast.js"), "utf8");
 const raw = value => JSON.parse(JSON.stringify(value));
 
+let modelProfileDirectory;
+test.before(async () => {
+  const { createProfileDirectory } = await import("../static/modules/model-profiles.mjs");
+  modelProfileDirectory = createProfileDirectory(require("./helpers/model-profile-config.cjs")());
+});
+
 function setup() {
   const draft = {};
   const env = require("./helpers/frontend-context.cjs")({
     draft, currentProfile: () => "krea2", singleWorkbenchActive: () => false,
+    modelProfileDirectory, document: { getElementById: () => null },
   });
   vm.runInContext(source, env);
   return {env, draft, view: vm.runInContext("kreaCastView", env)};
