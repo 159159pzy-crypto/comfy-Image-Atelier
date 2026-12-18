@@ -949,6 +949,8 @@ class BatchManager:
                 replacements = merge_resource_replacements((resource_resolution or {}).get("replacements", []), resolved["replacements"])
                 resource_resolution = {"version": 1, "replacements": replacements, "resourceChanged": resources_changed(replacements),
                                        "resources": copy.deepcopy(resolved.get("resources", []))}
+                if "spectrum_inputs" in resolved:
+                    resource_resolution["spectrum_inputs"] = copy.deepcopy(resolved["spectrum_inputs"])
             if native_five and "manual_artist" in overrides:
                 settings["manual_artist"] = overrides["manual_artist"].strip()
             cast_sources = self.prepare_cast_sources(settings, regeneration, rules=rules)
@@ -1264,16 +1266,8 @@ class BatchManager:
             for sequence in range(1, settings["count"] + 1):
                 if self.stop_requested:
                     break
-                spectrum_inputs = None
+                spectrum_inputs = (resource_resolution or {}).get("spectrum_inputs")
                 frozen = (regeneration or {}).get("frozen_spectrum")
-                if self.resource_resolver is not None:
-                    frozen_check = await self.resource_resolver(settings, refresh=True, **({"frozen_spectrum": frozen} if frozen is not None else {}))
-                    frozen_files = {"resources": [item for item in (resource_resolution or {}).get("resources", [])
-                                                  if item.get("fingerprint")]}
-                    if frozen_check["issues"] or frozen_check["replacements"] or await compare_frozen_resources(self.comfy, frozen_files, frozen_check):
-                        detail = "；".join(item["message"] for item in frozen_check["issues"])
-                        raise WorkflowError("入队后资源已变化，请重新提交任务：" + (detail or "已冻结的模型不可用或文件已变化"))
-                    spectrum_inputs = frozen_check.get("spectrum_inputs")
                 if settings.get("spectrum_enabled") and spectrum_inputs is None:
                     from .moss_workflow import spectrum_parameters
                     inventory = await self.comfy.resource_inventory()
@@ -1443,6 +1437,21 @@ class BatchManager:
                 for key in ("progress_stage", "progress_stage_label", "failed_stage", "failed_stage_label"):
                     self.state.pop(key, None)
                 self.state["preview_status"] = "waiting"
+                # Dynamic bindings, reference uploads and the renderer can change the
+                # graph after admission. Check the actual object headed to /prompt.
+                if self.resource_resolver is not None:
+                    checked = await self.resource_resolver(
+                        effective_settings, refresh=True, submission=payload,
+                        frozen_spectrum=spectrum_inputs if spectrum_inputs is not None else frozen,
+                    )
+                    frozen_files = {"resources": [item for item in (resource_resolution or {}).get("resources", [])
+                                                  if item.get("fingerprint")]}
+                    changes = await compare_frozen_resources(self.comfy, frozen_files, checked)
+                    if checked["issues"] or checked["replacements"] or changes:
+                        detail = "；".join(item["message"] for item in checked["issues"] + changes)
+                        raise WorkflowError("入队后资源已变化，请重新提交任务：" + (detail or "已冻结的模型不可用或文件已变化"))
+                if self.stop_requested:
+                    break
                 prompt_id = await self.comfy.submit(payload)
                 self.state["prompt_id"] = prompt_id
                 try:

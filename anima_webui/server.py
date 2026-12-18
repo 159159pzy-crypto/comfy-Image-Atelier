@@ -1273,7 +1273,8 @@ def _configure_workbench(
                 raise WorkflowError(f"LoRA 不适用于 {profile} 档案: {name}；{reason}")
 
     async def resolve_generation_settings(raw: dict[str, Any], *, refresh: bool = False,
-                                          frozen_spectrum: dict | None = None) -> dict[str, Any]:
+                                          frozen_spectrum: dict | None = None,
+                                          submission: dict[str, Any] | None = None) -> dict[str, Any]:
         settings = validate_settings(raw)
         if raw.get("model_name"):
             settings["model_name"] = raw["model_name"]
@@ -1292,6 +1293,7 @@ def _configure_workbench(
             await validate_resource_ownership(effective, validate_model=False, refresh=refresh)
         except (WorkflowError, ComfyError) as error:
             issues.append({"module": "loras", "field": "loras", "code": "lora_unavailable", "message": str(error)})
+        await resource_service.verify_workflow(templates, resolution, inventory, submission=submission)
         try:
             legacy_issues = await manager.resource_issues(effective, inventory=inventory)
         except ComfyError as error:

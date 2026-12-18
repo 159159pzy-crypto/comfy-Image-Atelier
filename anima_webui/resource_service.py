@@ -5,6 +5,8 @@ import copy
 from typing import Any
 
 from .comfy import ComfyError
+from .workflow import WorkflowError, WorkflowTemplates
+from .workflow_requirements import graph_issues, submission_issues
 from .model_profiles import MODEL_PROFILE_IDS
 from .resource_resolution import build_resource_catalog, changed_frozen_resources, resolve_resources
 
@@ -109,6 +111,28 @@ class ResourceService:
             inventory["seedvr2_models"] = [item["name"] for item in catalog if "seedvr2.model" in item.get("roles", [])]
             inventory["seedvr2_vaes"] = [item["name"] for item in catalog if "seedvr2.vae" in item.get("roles", [])]
         return inventory
+
+    async def verify_workflow(self, templates: WorkflowTemplates, resolution: dict, inventory: dict, *,
+                              submission: dict | None = None) -> None:
+        """Use one verifier before admission and again on the final submission."""
+        settings, issues = resolution["effective_settings"], resolution["issues"]
+        try:
+            graph = submission["prompt"] if submission is not None else templates.preview_graph(
+                settings, spectrum_inputs=resolution.get("spectrum_inputs"),
+            )
+            read_schemas = getattr(self.client, "workflow_schemas", None)
+            if read_schemas:
+                schemas = await read_schemas({node["class_type"] for node in graph.values()})
+                inventory = {**inventory, "workflow_schemas": schemas}
+            requirements = (submission_issues(submission, settings, inventory) if submission is not None
+                            else graph_issues(graph, settings, inventory))
+            for item in requirements:
+                if not any(row["field"] == item["field"] and row["code"] == item["code"] for row in issues):
+                    issues.append(item)
+        except (WorkflowError, ComfyError) as error:
+            if not any(str(error) in item["message"] for item in issues):
+                issues.append({"module": "base", "field": "workflow", "code": "invalid_workflow", "message": str(error)})
+        resolution["ready"] = not issues
 
     @staticmethod
     def resolve(settings: dict[str, Any], inventory: dict[str, Any], *, frozen_spectrum: dict | None = None) -> dict[str, Any]:

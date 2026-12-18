@@ -356,6 +356,45 @@ _OUTPUT_NAMES = {
 }
 
 
+def workflow_widgets(kind: str, inputs: dict[str, Any]) -> list[Any]:
+    """Project API values in ComfyUI widget order, including linked seed placeholders."""
+    widget_names = _WIDGETS.get(kind)
+    if widget_names is None:
+        # Spectrum's scalar input order comes from this peer's object_info;
+        # plugin releases have changed widget positions and added switches.
+        widget_names = [name for name, value in inputs.items() if not _link(value)]
+    values = []
+    for name in widget_names:
+        if name == "@fixed":
+            values.append("fixed")
+            continue
+        value = inputs.get(name, "default" if name == "device" else "image" if name == "upload" else None)
+        if _link(value):
+            value = 0
+        if isinstance(value, dict) and "__value__" in value:
+            value = value["__value__"]
+        values.append(copy.deepcopy(value))
+    return values
+
+
+def attached_loaders(workflow: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Map v2 subgraph widget owners to graphToPrompt's group:node ids."""
+    groups = {group["id"]: group for group in workflow["definitions"]["subgraphs"]}
+    return {f"{outer['id']}:{inner['id']}": inner for outer in workflow["nodes"]
+            for inner in groups.get(outer["type"], {}).get("nodes", [])}
+
+
+def record_v2_workflow(api: dict[str, Any], workflow: dict[str, Any]) -> None:
+    """Keep the original v2 attachment but never ship a different model choice in it."""
+    extra = workflow.setdefault("extra", {})
+    if "pipeline_api_ids" not in extra:
+        owners = attached_loaders(workflow)
+        for key, node in api.items():
+            if node["class_type"] in {"UNETLoader", "CLIPLoader", "VAELoader"} and key in owners:
+                owners[key]["widgets_values"] = workflow_widgets(node["class_type"], node["inputs"])
+    extra["pipeline"] = {"version": 2, "api_prompt": copy.deepcopy(api)}
+
+
 def export_ui_workflow(api: dict[str, Any], template: dict[str, Any], *, pipeline_version: int = 3) -> dict[str, Any]:
     """Flatten the executable graph into an editable ComfyUI 0.4 workflow.
 
@@ -376,22 +415,7 @@ def export_ui_workflow(api: dict[str, Any], template: dict[str, Any], *, pipelin
         properties.update({"Node name for S&R": kind, "pipeline_api_id": key,
                            "pipeline_stage": source.get("_meta", {}).get("pipeline_stage", "base")})
         inputs = source["inputs"]
-        widget_names = _WIDGETS.get(kind)
-        if widget_names is None:
-            # Spectrum's scalar input order comes from this peer's object_info;
-            # plugin releases have changed widget positions and added switches.
-            widget_names = [name for name, value in inputs.items() if not _link(value)]
-        values = []
-        for name in widget_names:
-            if name == "@fixed":
-                values.append("fixed")
-                continue
-            value = inputs.get(name, "default" if name == "device" else "image" if name == "upload" else None)
-            if _link(value):
-                value = 0
-            if isinstance(value, dict) and "__value__" in value:
-                value = value["__value__"]
-            values.append(copy.deepcopy(value))
+        values = workflow_widgets(kind, inputs)
         output_types = _OUTPUTS.get(kind)
         if output_types is None:
             output_types = [out.get("type", "*") for out in example.get("outputs", [])]

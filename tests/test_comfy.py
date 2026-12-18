@@ -326,6 +326,21 @@ class FakeInventoryClient(ComfyClient):
 
 
 class InventoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_workflow_schemas_only_include_requested_nodes_and_reject_unreadable_inputs(self):
+        class SchemaPeer(FakeInventoryClient):
+            async def object_info(self):
+                return {
+                    "Sampler": {"input": {"required": {"model": ["MODEL"]}, "optional": {"flag": ["BOOLEAN"]}}},
+                    "Other": {"input": {"required": {"image": [["private.png"]]}}},
+                    "Broken": {"input": {"required": ["malformed"]}},
+                }
+        peer = SchemaPeer()
+        self.assertEqual(await peer.workflow_schemas({"Sampler", "Absent"}), {
+            "Sampler": {"required": {"model": ["MODEL"]}, "optional": {"flag": ["BOOLEAN"]}},
+        })
+        with self.assertRaisesRegex(ComfyError, "Broken"):
+            await peer.workflow_schemas({"Broken"})
+
     async def test_basic_resources_work_without_optional_upscaler(self):
         class NoUpscaler(FakeInventoryClient):
             async def object_info(self):

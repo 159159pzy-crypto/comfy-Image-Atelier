@@ -245,6 +245,13 @@ def get_model_profile(value: Any = DEFAULT_MODEL_PROFILE) -> dict[str, Any]:
     return copy.deepcopy(MODEL_PROFILES[profile_id])
 
 
+def base_resource_roles(settings: Mapping[str, Any]) -> dict[str, str]:
+    """Roles are profile-specific even when multiple profiles name the same file."""
+    profile = normalize_model_profile(settings.get("model_profile", DEFAULT_MODEL_PROFILE))
+    model = settings.get("moss_variant", "sft") if profile == "moss_image" else "model"
+    return {"model_name": f"{profile}.{model}", "clip_name": f"{profile}.clip", "vae_name": f"{profile}.vae"}
+
+
 def model_profile_defaults(value: Any = DEFAULT_MODEL_PROFILE) -> dict[str, Any]:
     """Return settings controlled by a profile.
 

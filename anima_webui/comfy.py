@@ -482,6 +482,23 @@ class ComfyClient:
         inventory = await self.lora_inventory()
         return [str(item["filename"]) for item in inventory.get("items") or []]
 
+    async def workflow_schemas(self, classes: set[str]) -> dict[str, dict[str, Any]]:
+        """Read only this graph's schemas from the same cached /object_info snapshot.
+
+        Do not publish the complete input registry (including local image lists)
+        through /api/resources or persist it with a batch.
+        """
+        info = await self.object_info()
+        schemas = {}
+        for name in sorted(classes & info.keys()):
+            node = info[name]
+            inputs = node.get("input") if isinstance(node, dict) else None
+            if (not isinstance(inputs, dict)
+                    or any(not isinstance(inputs.get(group, {}), dict) for group in ("required", "optional"))):
+                raise ComfyError(f"无法读取节点 {name} 的输入定义，请检查插件版本")
+            schemas[name] = inputs
+        return schemas
+
     async def resource_inventory(self) -> dict[str, Any]:
         object_info = await self.object_info()
 

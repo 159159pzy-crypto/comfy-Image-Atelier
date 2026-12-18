@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .model_profiles import MODEL_PROFILE_IDS, MOSS_VARIANTS, get_model_profile
+from .model_profiles import MODEL_PROFILE_IDS, MOSS_VARIANTS, base_resource_roles, get_model_profile
 from .comfy_extension.atelier_resources.inspector import MOSS_MODEL_DIGESTS
 from .resource_usage import RESOURCE_ROLES, ResourceUsageStore, apply_usage
 
@@ -143,6 +143,22 @@ def changed_frozen_resources(expected: dict[str, Any], actual: dict[str, Any]) -
     return issues
 
 
+def capability_issue(inventory: dict[str, Any], profile_id: str, module: str, key: str) -> dict[str, str] | None:
+    """Share the legacy-peer policy between plan checks and the rendered graph."""
+    capabilities = inventory.get("capabilities") or (inventory.get("resource_inspection") or {}).get("capabilities") or {}
+    value = capabilities.get(key)
+    if not isinstance(value, dict):
+        # Legacy peers may not support capability inspection. A missing report
+        # is not a successful probe. MOSS Sesqui requires an explicit Flux2 result.
+        if profile_id != "moss_image" or key != "sesqui.Flux2":
+            return None
+        value = {"message": "未能确认 upscaler_Flux2.safetensors，请更新 ComfyUI 资源检查扩展或改用 bicubic 放大"}
+    if value.get("status") == "ready":
+        return None
+    return {"module": module, "field": "capabilities." + key, "code": "dependency_" + str(value.get("status") or "unknown"),
+            "message": str(value.get("message") or "尚未确认模块依赖，请检查运行环境")}
+
+
 def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, frozen_spectrum: dict | None = None) -> dict[str, Any]:
     """Resolve missing weights without mutating settings or choosing unknowns.
 
@@ -222,15 +238,16 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
         else:
             issue(module, field, "missing_model", f"缺少可用于当前模块的模型：{current or recommended}")
 
+    roles = base_resource_roles(settings)
     if profile_id == "moss_image":
         variant = settings.get("moss_variant", "sft")
-        choose("base", "model_name", "models", "moss_image." + variant, MOSS_VARIANTS[variant])
+        choose("base", "model_name", "models", roles["model_name"], MOSS_VARIANTS[variant])
         if "moss_image" not in (inventory.get("clip_types") or []):
             issue("base", "clip_type", "missing_encoder_type", "当前 ComfyUI 的 CLIPLoader 未提供 moss_image 类型")
     else:
-        choose("base", "model_name", "models", profile_id + ".model", profile["model_name"])
-    choose("base", "clip_name", "clips", profile_id + ".clip", profile["clip_name"])
-    choose("base", "vae_name", "vaes", profile_id + ".vae", profile["vae_name"])
+        choose("base", "model_name", "models", roles["model_name"], profile["model_name"])
+    choose("base", "clip_name", "clips", roles["clip_name"], profile["clip_name"])
+    choose("base", "vae_name", "vaes", roles["vae_name"], profile["vae_name"])
     if effective.get("clip_type") != profile["clip_type"]:
         replacements.append({"module": "base", "field": "clip_type", "from": str(effective.get("clip_type") or ""), "to": profile["clip_type"], "reason": "incompatible_encoder_type"})
         effective["clip_type"] = profile["clip_type"]
@@ -291,21 +308,10 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
     if version < 3 and stages.get("nvidia", {}).get("enabled"):
         node("nvidia", "DLSS5NeuralRender")
 
-    capabilities = inventory.get("capabilities") or (inventory.get("resource_inspection") or {}).get("capabilities") or {}
-
     def capability(module: str, key: str) -> None:
-        value = capabilities.get(key)
-        # Older peers have no capabilities API. Do not invent success; the
-        # node/resource checks still run and the UI can show probe support.
-        if not isinstance(value, dict):
-            if profile_id == "moss_image" and key == "sesqui.Flux2":
-                issue(module, "capabilities." + key, "dependency_unknown",
-                      "未能确认 upscaler_Flux2.safetensors，请更新 ComfyUI 资源检查扩展或改用 bicubic 放大")
-            return
-        status = value.get("status")
-        if status != "ready":
-            issue(module, "capabilities." + key, "dependency_" + str(status or "unknown"),
-                  str(value.get("message") or "尚未确认模块依赖，请检查运行环境"))
+        missing = capability_issue(inventory, profile_id, module, key)
+        if missing:
+            issues.append(missing)
 
     if dual:
         config = (settings.get("single") or {}).get("dual", {}) if settings.get("workbench") == "single" else settings.get("dual") or stages.get("latent", {})

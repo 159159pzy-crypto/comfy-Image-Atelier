@@ -51,6 +51,10 @@ LoRA 缓存回归通过标准化重建次数检查性能，避免机器速度影
 
 修改档案后运行 `python launcher/scripts/export_model_profiles.py` 生成安装与诊断所需的子集，再用 `python launcher/scripts/validate_manifests.py` 校验资源 ID、类别与文件名。下载地址、摘要与许可仍在 `launcher/manifests/model-manifest.json`。请在 `tests/fixtures/model-profile-v1.json` 同步跨语言用例，并验证旧下载计划仍使用确认时的快照。
 
+## 工作流依赖检查
+
+新增节点时，使用 `tests/test_workflow_requirements.py` 的双工作台用例，对照真实渲染出的 API 图、随图工作流及实际送往 FakeComfy 的数据。让所需节点逐个缺失，确认资源预检及入队均拒绝。只在派发前变化的依赖也必须阻止提交。模型角色沿采样器的模型输入查找，SeedVR2 使用独立的加载器。静态安装清单仍由 `tests/test_runtime_dependency_contract.py` 检查。
+
 ## 提交修复
 
 1. 写清触发条件、预期行为和实际行为；异步问题优先用事件控制时序复现，不依赖不稳定的长时间休眠。

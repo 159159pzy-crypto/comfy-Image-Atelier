@@ -2779,6 +2779,21 @@ class WorkflowTemplates:
             return cls(read_json(v2_api), read_json(v2_ui))
         return cls(read_json(directory / "workflow_api.json"), read_json(directory / "workflow_ui.json"))
 
+    def preview_graph(
+        self, settings: dict[str, Any], *, spectrum_inputs: dict | None = None,
+    ) -> dict[str, Any]:
+        """Render the actual selected path without drawing a pool, uploading, or dispatching.
+
+        The input image name is assigned only after a successful upload. Its local
+        identity is checked by the caller, and the remote reference at dispatch.
+        """
+        reference = {"input_image": "preview.png"} if settings["generation_mode"] == "img2img" else None
+        graph, _ = render_workflows(
+            self.api, self.ui, settings, 1, 1, "preview", resolved_prompt_full="preview",
+            single_runtime=reference, execution_nonce=1, spectrum_inputs=spectrum_inputs,
+        )
+        return graph
+
     def submission(
         self,
         settings: dict[str, Any],
@@ -2798,7 +2813,7 @@ class WorkflowTemplates:
         resolved_resources: bool = False,
         spectrum_inputs: dict | None = None,
     ) -> dict[str, Any]:
-        return build_submission(
+        payload = build_submission(
             self.api,
             self.ui,
             settings,
@@ -2817,3 +2832,11 @@ class WorkflowTemplates:
             execution_nonce=execution_nonce,
             spectrum_inputs=spectrum_inputs,
         )
+        # Keep the historical template-only v2 export byte-compatible. Once the
+        # queue has resolved actual files, bind the editable attachment as well.
+        if resolved_resources and self.is_v2:
+            png = payload["extra_data"]["extra_pnginfo"]
+            if png["anima_random_webui"]["settings"]["pipeline_version"] == 2:
+                from .pipeline_v3 import record_v2_workflow
+                record_v2_workflow(payload["prompt"], png["workflow"])
+        return payload
