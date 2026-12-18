@@ -74,6 +74,71 @@ export function openDraftSource(io) {
 }
 
 /**
+ * Resolve all keys before consuming any values. Two aliases for one profile
+ * leave no unambiguous winner, regardless of insertion or response order.
+ * @param {Fields} group
+ * @param {(name: string) => string} profileId
+ * @param {string[]} issues
+ * @param {string} label
+ */
+function profileSlots(group, profileId, issues, label) {
+  /** @type {Map<string, {name: string, value: unknown}>} */
+  const slots = new Map();
+  const seen = new Set();
+  for (const [name, value] of Object.entries(group)) {
+    try {
+      const profile = profileId(name);
+      if (!profile || Object.hasOwn(Object.prototype, profile)) throw new Error("档案标识无效");
+      if (seen.has(profile)) {
+        slots.delete(profile);
+        throw new Error("档案标识重复");
+      }
+      seen.add(profile);
+      slots.set(profile, { name, value });
+    } catch (error) {
+      issues.push(`${label} ${name} · ${reason(error)}`);
+    }
+  }
+  return slots;
+}
+
+/**
+ * Legacy v4 and current workbench drafts both carry editor-only profile
+ * snapshots. Verify their explicit identities before a slot key can replace
+ * them or feed foreign fixed text into an otherwise valid draft.
+ * @param {unknown} group
+ * @param {(name: string) => string} profileId
+ * @param {string[]} issues
+ * @param {string} [label]
+ */
+export function restoreEditorProfiles(group, profileId, issues, label = "旧版档案") {
+  /** @type {Record<string, Fields>} */
+  const profiles = {};
+  if (group === undefined) return profiles;
+  if (!fields(group)) {
+    issues.push(`${label}格式无效`);
+    return profiles;
+  }
+  for (const [profile, { name, value }] of profileSlots(group, profileId, issues, label)) {
+    try {
+      if (!fields(value)) throw new Error("档案编辑状态无效");
+      for (const source of [value, value.sourceSettings]) {
+        if (source == null) continue;
+        if (!fields(source)) throw new Error("档案参数格式无效");
+        if (Object.hasOwn(source, "model_profile") &&
+            (typeof source.model_profile !== "string" || profileId(source.model_profile) !== profile)) {
+          throw new Error("model_profile 与保存位置不符");
+        }
+      }
+      profiles[profile] = value;
+    } catch (error) {
+      issues.push(`${label} ${name} · ${reason(error)}`);
+    }
+  }
+  return profiles;
+}
+
+/**
  * Recover each slot independently into a new map. Do not let an unavailable
  * profile or an invalid inactive draft invalidate all the other settings.
  * @param {Fields} source
@@ -97,18 +162,15 @@ export async function restoreDrafts(source, { profileId, migrate, normalize }) {
       issues.push(`${label}草稿格式无效`);
       continue;
     }
-    const seen = new Set();
-    for (const [name, value] of Object.entries(group)) {
+    for (const [profile, { name, value }] of profileSlots(group, profileId, issues, label)) {
       pending.push((async () => {
         try {
-          const profile = profileId(name);
-          if (!profile || Object.hasOwn(Object.prototype, profile) || seen.has(profile)) {
-            throw new Error("档案缺失或重复");
-          }
-          seen.add(profile);
           if (!fields(value) || !fields(value.settings)) throw new Error("工作台参数缺失");
-          const entry = migrate(value);
+          const entry = { ...migrate(value) };
           if (!fields(entry.settings)) throw new Error("草稿迁移失败");
+          if (fields(entry.profileDrafts)) {
+            entry.profileDrafts = restoreEditorProfiles(entry.profileDrafts, profileId, issues, `${label} ${name} 编辑档案`);
+          }
           validateEditorFields(entry, profile);
           const settings = await normalize({ model_profile: profile, workbench: mode, ...entry.settings });
           if ((settings.model_profile !== undefined && settings.model_profile !== profile)

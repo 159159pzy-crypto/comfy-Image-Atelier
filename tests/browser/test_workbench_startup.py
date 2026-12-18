@@ -46,6 +46,76 @@ class WorkbenchStartupTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#single_positive_prompt")).to_have_value("keep my text")
         self.assertEqual(await self.page.evaluate("localStorage.getItem(DRAFT_KEY)"), "{broken")
 
+    async def test_legacy_profile_aliases_and_unknown_nested_settings_are_isolated(self):
+        await self.page.add_init_script("""(() => {
+          localStorage.removeItem("anima-studio:workbenches:v1");
+          window.legacy = JSON.stringify({
+            version: 4, settings: {model_profile: 'moss', pipeline_version: 5, extra_prompt: "current"},
+            profileDrafts: {
+              anima: {pipeline_version: 5, sourceSettings: {model_profile: "future"}, extra_prompt: "foreign text"},
+              "Krea 2": {pipeline_version: 5, sourceSettings: {model_profile: 'krea-2'}, extra_prompt: "preserved Krea"}
+            }
+          });
+          localStorage.setItem("anima-random-studio:draft:v4", window.legacy);
+        })()""")
+        await self.page.reload()
+        await self.page.wait_for_function("initialized")
+        await self.expect(self.page.locator("#draftStatus")).to_contain_text("原内容已保留")
+        await self.expect(self.page.locator("#historyCount")).to_contain_text("张图片")
+        self.assertEqual(await self.page.evaluate("readSettings().model_profile"), "moss_image")
+        await self.page.locator("#model_profile").select_option("krea2")
+        self.assertEqual(await self.page.evaluate("readSettings().extra_prompt"), "preserved Krea")
+        await self.page.locator("#model_profile").select_option("anima")
+        self.assertNotEqual(await self.page.evaluate("readSettings().extra_prompt"), "foreign text")
+        await self.page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        self.assertTrue(await self.page.evaluate("localStorage.getItem(DRAFT_KEY) === window.legacy"))
+        self.assertIsNone(await self.page.evaluate("localStorage.getItem(WORKBENCH_DRAFT_KEY)"))
+
+    async def test_current_draft_keeps_valid_text_without_importing_another_profiles_editor(self):
+        await self.save_single()
+        await self.page.add_init_script("""(() => {
+          const key = 'anima-studio:workbenches:v1';
+          const saved = JSON.parse(localStorage.getItem(key));
+          const slot = saved.drafts.random.anima;
+          slot.settings.extra_prompt = "valid text";
+          slot.profileDrafts = {anima: {sourceSettings: {model_profile: null}, fixed: {pose: "foreign pose"}}};
+          window.original = JSON.stringify(saved);
+          localStorage.setItem(key, window.original);
+        })()""")
+        await self.page.reload()
+        await self.assert_live()
+        await self.expect(self.page.locator("#draftStatus")).to_contain_text("原内容已保留")
+        await self.page.locator("#randomWorkbenchTab").click()
+        self.assertEqual(await self.page.evaluate("readSettings().extra_prompt"), "valid text")
+        self.assertNotEqual(await self.page.evaluate("draft.fixed.pose"), "foreign pose")
+        await self.page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        self.assertTrue(await self.page.evaluate("localStorage.getItem(WORKBENCH_DRAFT_KEY) === window.original"))
+
+    async def test_unrecognized_legacy_active_profile_does_not_supply_or_hide_other_profiles(self):
+        await self.page.add_init_script("""(() => {
+          localStorage.removeItem("anima-studio:workbenches:v1");
+          window.legacy = JSON.stringify({
+            version: 4, settings: {model_profile: "future", negative_prompt: "foreign negative"},
+            profileDrafts: {
+              anima1: {pipeline_version: 5, sourceSettings: {model_profile: "anima"}, extra_prompt: "saved Anima"},
+              "Krea 2": {pipeline_version: 5, sourceSettings: {model_profile: "krea2"}, extra_prompt: "saved Krea"}
+            }
+          });
+          localStorage.setItem("anima-random-studio:draft:v4", window.legacy);
+        })()""")
+        await self.page.reload()
+        await self.page.wait_for_function("initialized")
+        await self.expect(self.page.locator("#draftStatus")).to_contain_text("原内容已保留")
+        for profile, text in (("anima", "saved Anima"), ("krea2", "saved Krea")):
+            await self.page.locator("#model_profile").select_option(profile)
+            settings = await self.page.evaluate("readSettings()")
+            self.assertEqual(settings["model_profile"], profile)
+            self.assertEqual(settings["extra_prompt"], text)
+            self.assertNotEqual(settings["negative_prompt"], "foreign negative")
+        await self.page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        self.assertTrue(await self.page.evaluate("localStorage.getItem(DRAFT_KEY) === window.legacy"))
+        self.assertIsNone(await self.page.evaluate("localStorage.getItem(WORKBENCH_DRAFT_KEY)"))
+
     async def test_invalid_inactive_draft_cannot_block_or_replace_other_drafts(self):
         await self.save_single()
         await self.page.add_init_script("""(() => {
@@ -133,3 +203,23 @@ class WorkbenchStartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.page.evaluate("localStorage.getItem(WORKBENCH_DRAFT_KEY)"), before)
         await self.expect(self.page.locator("#draftStatus")).to_contain_text("其他窗口")
         await self.expect(self.page.locator("#single_positive_prompt")).to_have_value("keep my text")
+
+    async def test_unknown_active_selector_does_not_replace_a_valid_random_slot_with_defaults(self):
+        await self.save_single()
+        await self.page.add_init_script("""(() => {
+          const key = "anima-studio:workbenches:v1";
+          const saved = JSON.parse(localStorage.getItem(key));
+          saved.profile = "future";
+          saved.drafts.random.anima.settings.extra_prompt = "saved random";
+          window.original = JSON.stringify(saved);
+          localStorage.setItem(key, window.original);
+        })()""")
+        await self.page.reload()
+        await self.page.wait_for_function("initialized")
+        await self.expect(self.page.locator("#draftStatus")).to_contain_text("原内容已保留")
+        await self.page.locator("#singleWorkbenchTab").click()
+        await self.assert_live()
+        await self.page.locator("#randomWorkbenchTab").click()
+        self.assertEqual(await self.page.evaluate("readSettings().extra_prompt"), "saved random")
+        await self.page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        self.assertTrue(await self.page.evaluate("localStorage.getItem(WORKBENCH_DRAFT_KEY) === window.original"))

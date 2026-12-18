@@ -337,9 +337,10 @@ function singleWorkbenchCapture() {
     ...(settings.model_profile === "moss_image" && settings.workbench === "single" ? { favoriteSource: document.getElementById("mossFavoriteSource")?.value || "motif" } : {}) };
 }
 function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
+  // Legacy profile keys and source identities were checked before applying
+  // the active draft. Only unambiguous, canonical slots reach this migration.
   const drafts = {};
   for (const [profile, stored] of Object.entries(legacyProfiles || {})) {
-    if (!["anima", "krea2", "moss_image"].includes(profile) || !stored || typeof stored !== "object") continue;
     // Inactive v4 profile drafts may still contain nested v2 stages even when
     // the active profile was upgraded while loading the page.
     const restored = { ...singleWorkbenchClone(settings), ...singleWorkbenchClone(stored.sourceSettings || {}), pipeline_version: stored.pipeline_version ?? 2, model_profile: profile, workbench: "random", generation_mode: "txt2img" };
@@ -853,7 +854,7 @@ async function singleWorkbenchApplyPreset(item, { isCurrent = () => true } = {})
   if (resolved.notice) toast(resolved.notice);
   return true;
 }
-async function initializeSingleWorkbench({ legacyRestored = false, source, issues, restoreDrafts }) {
+async function initializeSingleWorkbench({ legacyRestored = false, independentProfiles, source, issues, restoreDrafts }) {
   singleWorkbenchState.initializing = true;
   // Bootstrap from the settings that were applied, not transient DOM values
   // while the shared controls are being built or moved into their workbench.
@@ -868,7 +869,10 @@ async function initializeSingleWorkbench({ legacyRestored = false, source, issue
   if (typeof initializePromptAssistant === "function") initializePromptAssistant();
   if (legacyRestored) document.getElementById("singleSeedMode").value = "random";
   const saved = source.saved;
-  if (!saved) {
+  if (!saved && independentProfiles) {
+    // A rejected active profile cannot contribute any of its shared fields.
+    state.drafts.random = singleWorkbenchLegacyDrafts({}, independentProfiles);
+  } else if (!saved) {
     const legacy = bootstrap || singleWorkbenchCapture();
     state.drafts.random = singleWorkbenchLegacyDrafts(legacy.settings, legacy.profileDrafts);
     state.drafts.random[currentProfile()] = legacy;
@@ -880,11 +884,20 @@ async function initializeSingleWorkbench({ legacyRestored = false, source, issue
   });
   state.drafts = restored.drafts;
   issues.push(...restored.issues);
-  if (saved) {
+  if (saved || independentProfiles) {
+    let mode = "random", profile = currentProfile();
+    if (saved) {
+      try {
+        profile = normalizeProfileId(saved.profile);
+        mode = saved.mode;
+      } catch (error) {
+        // An invalid selection does not invalidate the default editor's own draft.
+        issues.push(error.message);
+      }
+    }
     try {
-      const profile = normalizeProfileId(saved.profile);
-      singleWorkbenchSwitch(saved.mode, profile, { save: false });
-      ui.draftStatus.textContent = `已恢复草稿 ${formatSavedTime(saved.savedAt)}`;
+      singleWorkbenchSwitch(mode, profile, { save: false });
+      if (saved) ui.draftStatus.textContent = `已恢复草稿 ${formatSavedTime(saved.savedAt)}`;
     } catch (error) {
       issues.push(error.message);
       singleWorkbenchSwitch("random", defaults.model_profile, { save: false, settings: randomWorkbenchDefaultSettings(defaults.model_profile) });

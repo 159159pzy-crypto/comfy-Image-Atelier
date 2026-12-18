@@ -1,4 +1,4 @@
-export { openDraftSource, restoreDrafts } from "./draft-recovery.mjs";
+export { openDraftSource, restoreDrafts, restoreEditorProfiles } from "./draft-recovery.mjs";
 export { createProfileDirectory } from "./model-profiles.mjs";
 export { artworkFacts } from "./artwork-details.mjs";
 

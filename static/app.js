@@ -1523,7 +1523,7 @@ function loadStoredView() {
   } catch { /* An invalid or inaccessible view must not prevent draft recovery. */ }
 }
 
-async function loadStoredDraft(signal) {
+async function loadStoredDraft(signal, restoreEditorProfiles, issues) {
   try {
     let raw;
     for (const key of [DRAFT_KEY, ...LEGACY_DRAFT_KEYS]) {
@@ -1543,8 +1543,12 @@ async function loadStoredDraft(signal) {
       }
     }
     if (payload.version === 1 && isLegacyDefaultLoras(settings.loras)) settings.loras = [];
+    // Keep the independently identified editors available even if the active
+    // settings below belong to an unsupported profile.
+    if (payload.profileDrafts !== undefined) {
+      profileDrafts = copyPoolSettings(restoreEditorProfiles(payload.profileDrafts, normalizeProfileId, issues));
+    }
     settings = await canonicalizeWorkflowSettings(settings, signal);
-    profileDrafts = payload.profileDrafts && typeof payload.profileDrafts === "object" ? copyPoolSettings(payload.profileDrafts) : {};
     applySettings(settings, { useProfileDraft: true });
     ui.draftStatus.textContent = `已恢复草稿 ${formatSavedTime(payload.savedAt)}`;
     return true;
@@ -7883,11 +7887,13 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
         });
         const issues = source.issue ? [source.issue] : [];
         let restored = false;
+        let independentProfiles = null;
         if (!source.saved) {
           try {
-            restored = await loadStoredDraft(AbortSignal.timeout(10000));
+            restored = await loadStoredDraft(AbortSignal.timeout(10000), startup.restoreEditorProfiles, issues);
           } catch (error) {
             issues.push(error.message);
+            if (Object.keys(profileDrafts).length) independentProfiles = profileDrafts;
             profileDrafts = {};
           }
         }
@@ -7896,7 +7902,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
           ui.draftStatus.textContent = "使用模板默认设置";
         }
         if (typeof initializeSingleWorkbench === "function") {
-          await initializeSingleWorkbench({ legacyRestored: restored, source, issues, restoreDrafts: startup.restoreDrafts });
+          await initializeSingleWorkbench({ legacyRestored: restored, independentProfiles, source, issues, restoreDrafts: startup.restoreDrafts });
         }
         initializeLoraManager();
         if (typeof StudioMotion !== "undefined") {
