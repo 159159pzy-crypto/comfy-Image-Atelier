@@ -14,6 +14,9 @@ import aiohttp
 from PIL import Image, UnidentifiedImageError
 
 from . import image_location
+from .comfy_extension.atelier_resources.model_protocol import (
+    CHECK, LOADER, VERSION as LOAD_VERSION, ModelReceipt, ModelTarget, validate_selection,
+)
 from .resource_classification import classify_resources, merge_inspected_loras
 from .workflow import WorkflowError, normalize_lora_path
 
@@ -642,6 +645,42 @@ class ComfyClient:
                 result = {"version": 1, "supported": False, "items": [], "capabilities": {}, "error": str(error)}
             self._inspection_cache[selected] = (now, result)
             return result
+
+    async def model_load_capability(self) -> dict[str, Any]:
+        """Negotiated separately. inspect v1 and installation alone are never evidence."""
+        try:
+            result = await self._json("GET", "/anima/model-load", allow_redirects=False)
+        except ComfyHTTPError as error:
+            if error.status not in {404, 405, 501}:
+                raise
+            return {"supported": False}
+        if (type(result.get("version")) is not int or result["version"] != LOAD_VERSION
+                or result.get("supported") is not True or result.get("loader") != LOADER
+                or result.get("check") != CHECK or result.get("scope") != "cold"):
+            return {"supported": False}
+        return result
+
+    async def prepare_model_load(self, unet_name: str, fingerprint: str, *,
+                                 original: ModelReceipt | None = None) -> ModelTarget:
+        """Pin a selected object. Only a verified previous load can qualify a rename."""
+        if original is not None and type(original) is not ModelReceipt:
+            raise ComfyError("原主模型缺少可信的加载凭据")
+        try:
+            validate_selection(unet_name, fingerprint)
+            if not (await self.model_load_capability())["supported"]:
+                raise ComfyError("当前 ComfyUI 缺少主模型核验能力")
+            request = {"version": LOAD_VERSION, "unet_name": unet_name, "fingerprint": fingerprint}
+            result = await self._json("POST", "/anima/model-load/target", json=request,
+                                      timeout=RESOURCE_INSPECTION_TIMEOUT, allow_redirects=False)
+            if (type(result.get("version")) is not int or
+                    any(result.get(k) != value for k, value in request.items())):
+                raise ComfyError("主模型核验对象与本次选择不一致")
+            target = ModelTarget(unet_name, fingerprint, result.get("sha256"))
+        except ValueError as error:
+            raise ComfyError(str(error)) from error
+        if original is not None and target.sha256 != original.attempt.target.sha256:
+            raise ComfyError("当前文件与原主模型的内容摘要不同")
+        return target
 
     async def favorites(self) -> dict[str, Any]:
         return await self._json("GET", "/anima-tools/favorites")

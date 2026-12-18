@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .comfy_extension.atelier_resources.model_protocol import ModelAttempt
 from .single_workbench import SINGLE_DEFAULTS, validate_single_settings
 from .sampling import (
     latent_upscale_node, validate_random_dual, validate_resize_options, validate_resize_scale,
@@ -2781,6 +2782,7 @@ class WorkflowTemplates:
 
     def preview_graph(
         self, settings: dict[str, Any], *, spectrum_inputs: dict | None = None,
+        model_load: ModelAttempt | None = None,
     ) -> dict[str, Any]:
         """Render the actual selected path without drawing a pool, uploading, or dispatching.
 
@@ -2792,6 +2794,9 @@ class WorkflowTemplates:
             self.api, self.ui, settings, 1, 1, "preview", resolved_prompt_full="preview",
             single_runtime=reference, execution_nonce=1, spectrum_inputs=spectrum_inputs,
         )
+        if model_load is not None:
+            from .model_load import bind_model
+            bind_model(graph, model_load)
         return graph
 
     def submission(
@@ -2812,6 +2817,7 @@ class WorkflowTemplates:
         execution_nonce: int | None = None,
         resolved_resources: bool = False,
         spectrum_inputs: dict | None = None,
+        model_load: ModelAttempt | None = None,
     ) -> dict[str, Any]:
         payload = build_submission(
             self.api,
@@ -2839,4 +2845,7 @@ class WorkflowTemplates:
             if png["anima_random_webui"]["settings"]["pipeline_version"] == 2:
                 from .pipeline_v3 import record_v2_workflow
                 record_v2_workflow(payload["prompt"], png["workflow"])
+        if model_load is not None:
+            from .model_load import bind_submission
+            bind_submission(payload, self.ui, model_load)
         return payload

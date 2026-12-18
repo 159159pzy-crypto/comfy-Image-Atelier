@@ -10,6 +10,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
+from .comfy_extension.atelier_resources.model_protocol import CHECK, LOADER, SOURCE_SOCKET
 from .sampling import latent_upscale_node, pixel_hires_resizes
 
 
@@ -297,6 +298,8 @@ def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: d
 # Widget order is part of ComfyUI's editable-workflow format, unlike the API
 # input dictionary. Explicit contracts avoid exporting stale template values.
 _WIDGETS = {
+    LOADER: ["unet_name", "weight_dtype", "fingerprint", "sha256"],
+    CHECK: ["unet_name", "weight_dtype", "fingerprint", "sha256", "attempt_id"],
     "VRAM_Debug": ["empty_cache", "gc_collect", "unload_all_models"],
     "PrimitiveInt": ["value", "@fixed"], "ComfyMathExpression": ["expression"],
     "PrimitiveStringMultiline": ["value"],
@@ -331,6 +334,7 @@ _WIDGETS = {
         "noise_distribution", "granularity"],
 }
 _OUTPUTS = {
+    LOADER: [SOURCE_SOCKET], CHECK: ["MODEL"],
     "VRAM_Debug": ["*", "IMAGE", "MODEL", "INT", "INT"],
     "PrimitiveInt": ["INT"], "ComfyMathExpression": ["FLOAT", "INT", "BOOLEAN"],
     "PrimitiveStringMultiline": ["STRING"],
@@ -349,6 +353,7 @@ _OUTPUTS = {
     "SkipLayerGuidanceDiTSimple": ["MODEL"], "SpectrumMOSSImageAdaptive": ["MODEL"],
 }
 _INPUT_SOCKETS = {
+    CHECK: [("source", SOURCE_SOCKET)],
     "VRAM_Debug": [("any_input", "*"), ("image_pass", "IMAGE"), ("model_pass", "MODEL")],
 }
 _OUTPUT_NAMES = {

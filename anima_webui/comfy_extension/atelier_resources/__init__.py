@@ -6,10 +6,11 @@ import logging
 
 from .inspector import inspect_inventory, inspect_lora_files, resource_sha256
 from .memory_cleanup import CleanupUnavailable, cleanup_if_idle
+from .model_nodes import CLASSES, register_load_routes
 
 logger = logging.getLogger(__name__)
 
-NODE_CLASS_MAPPINGS = {}
+NODE_CLASS_MAPPINGS = CLASSES
 NODE_DISPLAY_NAME_MAPPINGS = {}
 
 
@@ -20,6 +21,8 @@ def register_routes() -> None:
     from comfy import model_management
     from server import PromptServer
     from .capabilities import inspect_capabilities, probe_native
+
+    register_load_routes(PromptServer.instance.routes, web, folder_paths, nodes)
 
     @PromptServer.instance.routes.post("/anima/resources/sha256")
     @PromptServer.instance.routes.post("/anima/resources/lora-sha256")

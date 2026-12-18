@@ -5,8 +5,10 @@ import copy
 from typing import Any
 
 from .comfy import ComfyError
+from .comfy_extension.atelier_resources.model_protocol import ModelAttempt
+from .model_load import checked_attempt
 from .workflow import WorkflowError, WorkflowTemplates
-from .workflow_requirements import graph_issues, submission_issues
+from .workflow_requirements import graph_issues, main_model_loader, submission_issues
 from .model_profiles import MODEL_PROFILE_IDS
 from .resource_resolution import build_resource_catalog, changed_frozen_resources, resolve_resources
 
@@ -113,13 +115,19 @@ class ResourceService:
         return inventory
 
     async def verify_workflow(self, templates: WorkflowTemplates, resolution: dict, inventory: dict, *,
-                              submission: dict | None = None) -> None:
+                              submission: dict | None = None, model_load: ModelAttempt | None = None) -> None:
         """Use one verifier before admission and again on the final submission."""
         settings, issues = resolution["effective_settings"], resolution["issues"]
         try:
             graph = submission["prompt"] if submission is not None else templates.preview_graph(
-                settings, spectrum_inputs=resolution.get("spectrum_inputs"),
+                settings, spectrum_inputs=resolution.get("spectrum_inputs"), model_load=model_load,
             )
+            if model_load is not None:
+                negotiate = getattr(self.client, "model_load_capability", None)
+                if not negotiate or not (await negotiate()).get("supported"):
+                    raise WorkflowError("当前 ComfyUI 缺少主模型核验能力")
+                if checked_attempt(graph, main_model_loader(graph))[1] != model_load:
+                    raise WorkflowError("实际工作流缺少与本次尝试匹配的主模型核验")
             read_schemas = getattr(self.client, "workflow_schemas", None)
             if read_schemas:
                 schemas = await read_schemas({node["class_type"] for node in graph.values()})

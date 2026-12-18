@@ -62,6 +62,11 @@ internal static class ResourcePolicyTests
         var source = Path.Combine(config.AppRoot, "anima_webui", "comfy_extension", "atelier_resources");
         Directory.CreateDirectory(source);
         await File.WriteAllTextAsync(Path.Combine(source, "__init__.py"), "# version one\n");
+        config.ExternalEnvironmentMode = "readOnly";
+        var skipped = ResourceInspectionExtension.Ensure(config, false);
+        Check(!skipped.Available && !skipped.Changed && !Directory.Exists(Path.Combine(config.ComfyRoot, "custom_nodes")),
+            "a read-only connection never installs bundled inspection or verification nodes");
+        config.ExternalEnvironmentMode = null;
         var deferred = ResourceInspectionExtension.Ensure(config, true);
         Check(!deferred.Changed && !Directory.Exists(Path.Combine(config.ComfyRoot, "custom_nodes")), "running external ComfyUI is not modified to install a new extension");
         var installed = ResourceInspectionExtension.Ensure(config, false);
@@ -69,10 +74,18 @@ internal static class ResourcePolicyTests
         Check(installed.Available && installed.Changed && File.ReadAllText(target) == "# version one\n", "bundled extension is copied and owned by a content receipt");
         Check(!ResourceInspectionExtension.Ensure(config, false).Changed, "identical extension installation is idempotent");
         await File.WriteAllTextAsync(Path.Combine(source, "__init__.py"), "# version two\n");
-        Check(!ResourceInspectionExtension.Ensure(config, true).Changed && File.ReadAllText(target).Contains("one"), "running extension update waits for a normal restart");
+        await File.WriteAllTextAsync(Path.Combine(source, "model_nodes.py"), "# verification nodes fixture\n");
+        var nodes = Path.Combine(Path.GetDirectoryName(target)!, "model_nodes.py");
+        config.ExternalEnvironmentMode = "readOnly";
+        Check(!ResourceInspectionExtension.Ensure(config, false).Changed && !File.Exists(nodes),
+            "read-only connections preserve existing inspect-only extensions");
+        config.ExternalEnvironmentMode = null;
+        Check(!ResourceInspectionExtension.Ensure(config, true).Changed && File.ReadAllText(target).Contains("one") && !File.Exists(nodes), "running extension update waits for a normal restart");
         Check(ResourceInspectionExtension.Ensure(config, false).Changed && File.ReadAllText(target).Contains("two")
             && Directory.EnumerateDirectories(Path.Combine(config.ComfyRoot, ".anima-extension-backups")).Count() == 1,
             "managed extension update verifies old files and preserves a backup outside custom_nodes");
+        Check(File.ReadAllText(nodes) == "# verification nodes fixture\n",
+            "the bundled model verification nodes are included in the hash-owned upgrade");
         await File.WriteAllTextAsync(target, "# user customization\n");
         Check(!ResourceInspectionExtension.Ensure(config, false).Changed && File.ReadAllText(target).Contains("customization"), "user modified extension is never overwritten");
 

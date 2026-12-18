@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .comfy_extension.atelier_resources.model_protocol import CHECK, LOADER
 from .model_profiles import base_resource_roles, get_model_profile
 from .pipeline_v3 import _link, attached_loaders, workflow_widgets
 from .resource_resolution import capability_issue
@@ -40,6 +41,13 @@ def model_loaders(graph: Graph) -> ModelLoaders:
         node = graph[key]
         if node["class_type"] == "UNETLoader":
             return key
+        if node["class_type"] == CHECK:
+            source_id = origin(node["inputs"].get("source"))
+            if node["inputs"]["source"][1] != 0 or graph[source_id]["class_type"] != LOADER:
+                raise WorkflowError("主模型核验节点未连接到受保护的加载器")
+            return source_id
+        if node["class_type"] == LOADER:
+            raise WorkflowError("主模型加载器缺少本次采样前核验")
         inputs = node["inputs"]
         if node["class_type"] == "ComfySwitchNode":
             # The v2 attachment switches LoRA stacks, both rooted in one model.
@@ -71,7 +79,11 @@ def model_loaders(graph: Graph) -> ModelLoaders:
             raise WorkflowError("SeedVR2 缺少独立的 VAE 加载器")
     if len(main) != 1 or seed_model in main:
         raise WorkflowError("采样使用的主模型加载器缺失、不唯一或与 SeedVR2 混用")
-    return ModelLoaders(main.pop(), seed_model, seed_vae)
+    primary = main.pop()
+    if any(node["class_type"] in (CHECK, LOADER) for node in graph.values()):
+        from .model_load import checked_attempt
+        checked_attempt(graph, primary)
+    return ModelLoaders(primary, seed_model, seed_vae)
 
 
 def main_model_loader(graph: Graph) -> str:
@@ -128,7 +140,7 @@ def _resource_issues(graph: Graph, settings: dict, inventory: dict) -> list[Issu
         problems.append(_issue("seedvr2", "upscalers.seedvr2", "wrong_resource", "SeedVR2 采样分支与设置不一致"))
     for key, node in graph.items():
         kind, values = node["class_type"], node["inputs"]
-        if kind == "UNETLoader":
+        if kind in {"UNETLoader", LOADER}:
             if key == loaders.main:
                 file("base", "model_name", "models", roles["model_name"], settings["model_name"], values.get("unet_name"))
             elif key == loaders.seed_model:

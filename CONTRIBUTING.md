@@ -55,6 +55,10 @@ LoRA 缓存回归通过标准化重建次数检查性能，避免机器速度影
 
 新增节点时，使用 `tests/test_workflow_requirements.py` 的双工作台用例，对照真实渲染出的 API 图、随图工作流及实际送往 FakeComfy 的数据。让所需节点逐个缺失，确认资源预检及入队均拒绝。只在派发前变化的依赖也必须阻止提交。模型角色沿采样器的模型输入查找，SeedVR2 使用独立的加载器。静态安装清单仍由 `tests/test_runtime_dependency_contract.py` 检查。
 
+主模型加载使用独立的 `GET /anima/model-load` 能力和 `POST /anima/model-load/target` 当前对象核验。旧 `inspect` v1、模型用途、索引摘要和启动器安装凭据均不代表实际加载。使用 `ComfyClient.prepare_model_load` 取得对象，再为每次尝试传入 `target.for_attempt(attempt_id)`。预检、实际构图和派发校验应使用同一 `model_load`，禁止核验失败后改用原生节点重试。
+
+扩展只读取已注册、目标唯一的 safetensors 主模型。Windows 本地固定磁盘保留拒绝写入的文件句柄，Linux 需要可封存的匿名内存文件，后者在加载时可能要额外容纳一份权重。通过同一对象创建写时复制视图并直接传递状态字典，避免再次按文件名打开。先用 `tests/test_model_load.py` 的临时文件和替身验证换件、改名、扩展依赖及工作流信息，再在隔离的真实环境单独验证加载与采样。
+
 ## 提交修复
 
 1. 写清触发条件、预期行为和实际行为；异步问题优先用事件控制时序复现，不依赖不稳定的长时间休眠。
