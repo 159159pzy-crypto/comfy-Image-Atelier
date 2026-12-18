@@ -2,6 +2,9 @@
 anima_webui/prompt_editor_assets/*.txt text eol=lf
 anima_webui/prompt_editor_assets/manifest.json text eol=lf
 anima_webui/prompt_editor_assets/*.gz binary
+# Preserve the bytes used by the offline default pool builder on Windows too.
+anima_webui/pool_defaults/*.json text eol=lf
+sources/pool_defaults/*.json text eol=lf
 # Local acceptance history stays in Git but is not part of source release archives.
 docs/launcher-onboarding-style-acceptance-2026-10-22.md export-ignore
 docs/launcher-model-onboarding-acceptance-2026-10-24.md export-ignore
