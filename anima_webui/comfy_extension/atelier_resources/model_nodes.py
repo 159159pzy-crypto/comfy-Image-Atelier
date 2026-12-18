@@ -4,9 +4,13 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict, dataclass
 import inspect
+import uuid
 
+from .model_cache import Source, Sources
 from .model_protocol import CHECK, FORMATS, LOADER, SOURCE_SOCKET, VERSION, WEIGHT_DTYPES, ModelTarget
-from .model_source import ModelProof, protection_available
+from .model_source import protection_available
+
+_SOURCES = Sources()
 
 
 def _fields():
@@ -30,11 +34,36 @@ def _options(torch, weight_dtype):
     raise ValueError("主模型加载精度不支持")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _Loaded:
-    proof: ModelProof
+    source: Source
     weight_dtype: str
     model: object
+    load_id: str
+
+    @property
+    def proof(self):
+        return self.source.proof
+
+
+def _build_model(proof, weight_dtype, *, disable_dynamic=False):
+    """The optional Comfy clone factory must never capture a filesystem path."""
+    import folder_paths
+    import torch
+    from comfy import sd
+
+    options = _options(torch, weight_dtype)
+    proof.check(folder_paths)
+    state, metadata = proof.state_dict(torch)
+    proof.check(folder_paths)
+    extra = {"disable_dynamic": True} if disable_dynamic else {}
+    model = sd.load_diffusion_model_state_dict(state, model_options=options, metadata=metadata, **extra)
+    if model is None or getattr(model, "cached_patcher_init", None) is not None:
+        raise ValueError("当前 ComfyUI 无法保持可核验的主模型来源")
+    if hasattr(model, "cached_patcher_init"):
+        model.cached_patcher_init = (_build_model, (proof, weight_dtype))
+    proof.check(folder_paths)
+    return model
 
 
 class VerifiedLoader:
@@ -46,25 +75,28 @@ class VerifiedLoader:
     def INPUT_TYPES(cls):
         return {"required": _fields()}
 
+    @classmethod
+    def IS_CHANGED(cls, unet_name, fingerprint, **kwargs):
+        # Comfy includes class, weight_dtype and all literal inputs (including
+        # SHA-256) in the key. Only change the extra stamp when proof is lost.
+        source = _SOURCES.get(unet_name, fingerprint)
+        _SOURCES.reserve(source)
+        return source.revision
+
     def load_model(self, unet_name, weight_dtype, fingerprint, sha256):
         import folder_paths
-        import torch
-        from comfy import sd
 
         target = ModelTarget(unet_name, fingerprint, sha256)
-        options = _options(torch, weight_dtype)
-        proof = ModelProof(folder_paths, unet_name, fingerprint)
+        if weight_dtype not in WEIGHT_DTYPES:
+            raise ValueError("主模型加载精度不支持")
+        source = _SOURCES.get(unet_name, fingerprint)
+        proof = source.acquire(folder_paths)
         if proof.target != target:
             raise ValueError("主模型内容摘要与本次选择不一致")
-        state, metadata = proof.state_dict(torch)
-        proof.check(folder_paths)
-        # The ordinary path loader would also register a filename-based reload
-        # factory. Passing the state directly keeps that bypass out of the patcher.
-        model = sd.load_diffusion_model_state_dict(state, model_options=options, metadata=metadata)
-        if model is None or getattr(model, "cached_patcher_init", None):
-            raise ValueError("当前 ComfyUI 无法保持可核验的主模型来源")
-        proof.check(folder_paths)
-        return (_Loaded(proof, weight_dtype, model),)
+        model = _build_model(proof, weight_dtype)
+        weights = _Loaded(source, weight_dtype, model, uuid.uuid4().hex)
+        _SOURCES.issue(weights)
+        return (weights,)
 
 
 class CheckModelLoad:
@@ -76,15 +108,26 @@ class CheckModelLoad:
     def INPUT_TYPES(cls):
         return {"required": {"source": (SOURCE_SOCKET,), **_fields(), "attempt_id": ("STRING",)}}
 
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        # A dragged PNG can be submitted repeatedly with the same attempt id.
+        # Also invalidate the dependent branch in that case, not the loader.
+        return uuid.uuid4().hex
+
     def check_model(self, source, unet_name, weight_dtype, fingerprint, sha256, attempt_id):
         import folder_paths
         target = ModelTarget(unet_name, fingerprint, sha256)
         attempt = target.for_attempt(attempt_id)
-        if (type(source) is not _Loaded or source.proof.target != target
+        if (type(source) is not _Loaded or not _SOURCES.owns(source)
+                or source.proof is None or source.proof.target != target
                 or source.weight_dtype != weight_dtype or source.model is None):
             raise ValueError("主模型加载来源或精度与本次尝试不匹配")
+        factory = (_build_model, (source.proof, weight_dtype))
+        if getattr(source.model, "cached_patcher_init", factory) != factory:
+            raise ValueError("主模型延迟读取来源已变化")
         source.proof.check(folder_paths)
-        return {"ui": {"atelier_model_load": [attempt.evidence(weight_dtype)]}, "result": (source.model,)}
+        evidence = attempt.evidence(weight_dtype, source.load_id)
+        return {"ui": {"atelier_model_load": [evidence]}, "result": (source.model,)}
 
 
 CLASSES = {LOADER: VerifiedLoader, CHECK: CheckModelLoad}
@@ -106,7 +149,7 @@ def capability(folders, nodes):
     except (ImportError, AttributeError, TypeError, ValueError):
         return unavailable
     return {"version": VERSION, "supported": True, "loader": LOADER, "check": CHECK,
-            "formats": list(FORMATS), "scope": "cold"}
+            "formats": list(FORMATS), "scope": "attempt"}
 
 
 def register_load_routes(routes, web, folders, nodes):
@@ -129,7 +172,7 @@ def register_load_routes(routes, web, folders, nodes):
             return web.json_response({"error": "主模型核验请求格式或版本无效"}, status=400)
         try:
             async with budget:
-                proof = await asyncio.to_thread(ModelProof, folders, body["unet_name"], body["fingerprint"])
+                proof = await asyncio.to_thread(_SOURCES.prepare, folders, body["unet_name"], body["fingerprint"])
             return web.json_response({"version": VERSION, **asdict(proof.target)})
         except ValueError as error:
             return web.json_response({"error": str(error)}, status=409)

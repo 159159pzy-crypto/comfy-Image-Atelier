@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import importlib.util
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -205,6 +206,21 @@ def test_malformed_tensors_never_reach_model_or_tensor_builder(runtime, monkeypa
     assert not runtime.calls
 
 
+def test_cold_only_extension_is_not_accepted_for_cached_attempts():
+    async def old(request):
+        return web.json_response({"version": 1, "supported": True, "loader": LOADER, "check": CHECK, "scope": "cold"})
+
+    app = web.Application()
+    app.router.add_get("/anima/model-load", old)
+
+    async def run(client):
+        assert not (await client.model_load_capability())["supported"]
+        with pytest.raises(ComfyError, match="核验能力"):
+            await client.prepare_model_load("main.safetensors", "v2:" + "a" * 64)
+
+    asyncio.run(with_client(app, run))
+
+
 def test_old_inspect_v1_does_not_promise_loading():
     async def legacy(request):
         return web.json_response({"version": 1, "items": [], "capabilities": {}, "supported": True})
@@ -348,3 +364,247 @@ def test_api_png_and_editable_graph_agree_with_independent_seedvr2(runtime, vers
     broken = copy.deepcopy(payload)
     broken["prompt"][old_main]["inputs"]["sha256"] = "0" * 64
     assert any(i["code"] == "main_model" for i in submission_issues(broken, settings, {}))
+
+
+def signature(kind, values):
+    node = atelier_resources.NODE_CLASS_MAPPINGS[kind]
+    return node.IS_CHANGED(**values)
+
+
+def count_hashes(monkeypatch):
+    called = []
+    native = hashlib.file_digest
+
+    def counted(stream, algorithm):
+        called.append(algorithm)
+        return native(stream, algorithm)
+
+    monkeypatch.setattr(hashlib, "file_digest", counted)
+    return called
+
+
+def test_source_is_protected_and_read_views_are_private(runtime):
+    folders = runtime.folders
+    source = load(target_fields(folders))
+    if os.name == "nt":
+        with pytest.raises(PermissionError):
+            with folders.path.open("r+b"):
+                pytest.fail("writing through a second handle must be denied")
+    else:
+        import fcntl
+        descriptor = source.proof.stream.fileno()
+        sealed = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL
+        assert fcntl.fcntl(descriptor, fcntl.F_GET_SEALS) & sealed == sealed
+        with pytest.raises(OSError):
+            os.write(descriptor, b"bad")
+    source.model.buffer[:] = b"xyz"
+    second_view, _ = source.proof.state_dict(runtime.torch)
+    assert bytes(second_view["weight"].buffer) == b"abc"
+    assert folders.path.read_bytes() == tiny()
+
+
+def test_concurrent_verification_hashes_once_then_releases_abandoned_reservation(runtime, monkeypatch):
+    from anima_webui.comfy_extension.atelier_resources.model_cache import Sources
+
+    hashes = count_hashes(monkeypatch)
+    folders = runtime.folders
+    sources = Sources()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        calls = [pool.submit(sources.prepare, folders, folders.name, folders.fingerprint) for _ in range(8)]
+        assert len({call.result() for call in calls}) == 1
+    assert len(hashes) == 1
+    revision = sources.pending.revision
+    sources.expire("other")
+    assert sources.pending.revision == revision
+    sources.expire(revision)
+    assert sources.pending is sources.timer is None
+    assert sources.get(folders.name, folders.fingerprint).revision != revision
+
+
+def test_protected_reloads_and_lazy_reads_never_resolve_a_new_file(runtime, monkeypatch):
+    folders = runtime.folders
+    fields = target_fields(folders)
+    calls = count_hashes(monkeypatch)
+
+    def build(state_dict, **kwargs):
+        return SimpleNamespace(cached_patcher_init=None, tensor=state_dict["weight"], options=kwargs)
+
+    monkeypatch.setattr(runtime.sd, "load_diffusion_model_state_dict", build)
+    source = load(fields)
+    model = check(source, fields)["result"][0]
+    rebuild, args = model.cached_patcher_init
+    delegate = rebuild(*args, disable_dynamic=True)
+    assert delegate.options["disable_dynamic"]
+    model.cached_patcher_init = (object(), ("other",))
+    with pytest.raises(ValueError, match="延迟"):
+        check(source, fields)
+    model.cached_patcher_init = (rebuild, args)
+    assert len(calls) == 1
+    folders.path.rename(folders.path.with_name("previous.safetensors"))
+    folders.path.write_bytes(tiny(b"bad"))
+    assert bytes(model.tensor.buffer) == bytes(delegate.tensor.buffer) == b"abc"
+    with pytest.raises(ValueError, match="变化"):
+        rebuild(*args)
+    with pytest.raises(ValueError, match="变化"):
+        check(source, fields, "attempt-2")
+
+
+def test_stale_or_unproven_cache_is_unusable_and_recovery_rehashes(runtime, monkeypatch):
+    from dataclasses import replace
+
+    fields = target_fields(runtime.folders)
+    hashes = count_hashes(monkeypatch)
+    nonce = signature(LOADER, fields)
+    source = load(fields)
+    assert signature(LOADER, fields) == nonce
+    assert signature(CHECK, fields) != signature(CHECK, fields)
+    for wrong in (object(), None, replace(source, model=object())):
+        with pytest.raises(ValueError):
+            check(wrong, fields)
+    with pytest.raises(ValueError):
+        check(source, {**fields, "weight_dtype": "fp8_e5m2"})
+    with pytest.raises(ValueError):
+        check(source, {**fields, "sha256": "f" * 64})
+    source.proof.stream.close()
+    with pytest.raises(ValueError):
+        check(source, fields)
+    assert signature(LOADER, fields) != nonce
+    renewed = load(fields)
+    assert bytes(check(renewed, fields, "second")["result"][0].buffer) == b"abc"
+    assert len(runtime.calls) == len(hashes) == 2
+    with pytest.raises(ValueError):
+        check(source, fields)
+    dtype = {**fields, "weight_dtype": "fp8_e5m2"}
+    changed = load(dtype)
+    assert check(changed, dtype, "third")["result"][0] is not renewed.model
+    assert runtime.calls[-1][0] == {"dtype": "e5m2"}
+    assert len(runtime.calls) == 3 and len(hashes) == 2
+
+
+def test_attempt_gate_blocks_ambiguous_and_replaced_objects_on_a_hot_cache(runtime):
+    folders = runtime.folders
+    fields = target_fields(folders)
+    source = load(fields)
+    samples = []
+
+    def sample_once(attempt):
+        model = check(source, fields, attempt)["result"][0]
+        samples.append(bytes(model.buffer))
+
+    sample_once("one")
+    other = folders.roots[1] / folders.name
+    other.parent.mkdir()
+    other.write_bytes(tiny(b"new"))
+    with pytest.raises(ValueError, match="唯一"):
+        sample_once("two")
+    folders.path.rename(folders.path.with_name("previous.safetensors"))
+    other.rename(folders.path)
+    with pytest.raises(ValueError, match="变化"):
+        sample_once("three")
+    assert samples == [b"abc"]
+
+
+def test_http_cold_then_cached_attempts_yield_checked_receipts_and_keep_seeds(runtime, monkeypatch):
+    from anima_webui.model_load import model_load_receipt
+
+    app = routes(monkeypatch)
+    settings = settings_for("anima", "random")
+    folders = runtime.folders
+    settings["model_name"] = folders.name
+    template = WorkflowTemplates.load(Path(__file__).resolve().parents[1] / "templates")
+    hashes = count_hashes(monkeypatch)
+    weights, entries, samples, checks = {}, {}, [], []
+
+    async def submit(request):
+        graph = (await request.json())["prompt"]
+        source_id = main_model_loader(graph)
+        gate_id = next(k for k, v in graph.items() if v["class_type"] == CHECK)
+        output_id = next(k for k, v in graph.items() if v["class_type"] == "SaveImage")
+        fields = graph[source_id]["inputs"]
+        key = (signature(LOADER, fields), tuple(sorted(fields.items())))
+        if key not in weights:
+            weights[key] = load(fields)
+        attempt_id = graph[gate_id]["inputs"]["attempt_id"]
+        checks.append(attempt_id)
+        result = check(weights[key], fields, attempt_id)
+        samples.append(bytes(result["result"][0].buffer))
+        prompt_id = f"prompt-{len(samples)}"
+        entries[prompt_id] = {
+            "prompt": [1, prompt_id, graph, {}, [output_id]],
+            "outputs": {gate_id: result["ui"], output_id: {"images": [{"filename": prompt_id + ".png",
+                                                                     "type": "output", "subfolder": ""}]}},
+            "status": {"completed": True, "status_str": "success"},
+        }
+        return web.json_response({"prompt_id": prompt_id})
+
+    async def history(request):
+        prompt_id = request.match_info["prompt_id"]
+        return web.json_response({prompt_id: entries[prompt_id]})
+
+    app.router.add_post("/prompt", submit)
+    app.router.add_get("/history/{prompt_id}", history)
+
+    async def run(client):
+        assert (await client.model_load_capability())["scope"] == "attempt"
+        receipts = []
+        for index, attempt_id in enumerate(("one", "two")):
+            target = await client.prepare_model_load(folders.name, folders.fingerprint)
+            payload = template.submission(settings, 42, 23, "prefix", "client", 1, resolved_prompt_full="apple",
+                                          execution_nonce=101 + index, resolved_resources=True,
+                                          model_load=target.for_attempt(attempt_id))
+            extra = payload["extra_data"]["extra_pnginfo"]
+            assert extra["workflow"]["extra"]["pipeline"]["execution_nonce"] == 101 + index
+            assert extra["anima_random_webui"]["sample_seed"] == 42
+            assert extra["anima_random_webui"]["prompt_seed"] == 23
+            prompt_id = await client.submit(payload)
+            entry = await client.wait_for_history(prompt_id)
+            receipt = model_load_receipt(payload, entry, prompt_id)
+            assert receipt.attempt == target.for_attempt(attempt_id)
+            receipts.append(receipt)
+        assert receipts[0].source_id == receipts[1].source_id
+        assert samples == [b"abc", b"abc"] and checks == ["one", "two"]
+        assert len(hashes) == len(runtime.calls) == 1
+        assert len(weights) == 1
+        gate = next(k for k, v in payload["prompt"].items() if v["class_type"] == CHECK)
+        for mutation in ("id", "status", "attempt", "source", "dtype", "sha", "stale", "wire",
+                         "missing", "duplicate", "cached", "preview", "unrelated", "scope", "wire_type"):
+            wrong = copy.deepcopy(entry)
+            record = wrong["outputs"][gate]["atelier_model_load"][0]
+            if mutation == "id":
+                wrong["prompt"][1] = "other"
+            elif mutation == "status":
+                wrong["status"]["completed"] = False
+            elif mutation == "attempt":
+                record["attempt_id"] = "one"
+            elif mutation == "source":
+                record.pop("source_id")
+            elif mutation == "dtype":
+                record["weight_dtype"] = "fp8_e5m2"
+            elif mutation == "sha":
+                record["sha256"] = "e" * 64
+            elif mutation == "stale":
+                wrong["outputs"][gate] = entries["prompt-1"]["outputs"][gate]
+            elif mutation == "wire":
+                wrong["prompt"][2][gate]["inputs"]["source"] = ["other", 0]
+            elif mutation == "wire_type":
+                wrong["prompt"][2][gate]["inputs"]["source"][1] = False
+                with pytest.raises(WorkflowError):
+                    main_model_loader(wrong["prompt"][2])
+            elif mutation == "missing":
+                wrong["outputs"].pop(gate)
+            elif mutation == "duplicate":
+                wrong["outputs"]["other"] = wrong["outputs"][gate]
+            elif mutation == "cached":
+                wrong["status"]["messages"] = [["execution_cached", {"nodes": [gate]}]]
+            elif mutation == "preview":
+                images = next(v["images"] for v in wrong["outputs"].values() if "images" in v)
+                images[0]["type"] = "temp"
+            elif mutation == "unrelated":
+                key = next(k for k, value in wrong["outputs"].items() if "images" in value)
+                wrong["outputs"]["other"] = wrong["outputs"].pop(key)
+            elif mutation == "scope":
+                record["scope"] = "cold"
+            with pytest.raises(ValueError):
+                model_load_receipt(payload, wrong, prompt_id)
+
+    asyncio.run(with_client(app, run))

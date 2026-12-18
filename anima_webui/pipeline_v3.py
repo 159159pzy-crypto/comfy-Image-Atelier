@@ -38,7 +38,7 @@ class BaseGraph:
 
 def _link(value: Any) -> bool:
     return (isinstance(value, list) and len(value) == 2 and isinstance(value[0], str)
-            and isinstance(value[1], int))
+            and type(value[1]) is int)
 
 
 def stage_order(version: int) -> tuple[str, ...]:

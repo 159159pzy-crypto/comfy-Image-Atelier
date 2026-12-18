@@ -656,7 +656,7 @@ class ComfyClient:
             return {"supported": False}
         if (type(result.get("version")) is not int or result["version"] != LOAD_VERSION
                 or result.get("supported") is not True or result.get("loader") != LOADER
-                or result.get("check") != CHECK or result.get("scope") != "cold"):
+                or result.get("check") != CHECK or result.get("scope") != "attempt"):
             return {"supported": False}
         return result
 

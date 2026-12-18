@@ -53,9 +53,11 @@ class ModelAttempt:
         if not isinstance(value, str) or not value.strip() or len(value) > 128 or not value.isprintable():
             raise ValueError("缺少有效的模型核验尝试标识")
 
-    def evidence(self, weight_dtype: str) -> dict:
-        return {"version": VERSION, "loader": LOADER, "check": CHECK,
-                "attempt_id": self.attempt_id, **self.target.inputs(weight_dtype)}
+    def evidence(self, weight_dtype: str, source_id: str) -> dict:
+        if not isinstance(source_id, str) or not re.fullmatch(r"[0-9a-f]{32}", source_id):
+            raise ValueError("缺少实际加载来源标识")
+        return {"version": VERSION, "scope": "attempt", "loader": LOADER, "check": CHECK,
+                "attempt_id": self.attempt_id, "source_id": source_id, **self.target.inputs(weight_dtype)}
 
 
 @dataclass(frozen=True)
@@ -63,10 +65,14 @@ class ModelReceipt:
     """Constructed by matching the check node's actual output to an expected attempt."""
     attempt: ModelAttempt
     weight_dtype: str
+    source_id: str
 
     @classmethod
     def verified(cls, attempt: ModelAttempt, weight_dtype: str, output: dict) -> ModelReceipt:
         records = output.get("atelier_model_load") if isinstance(output, dict) else None
-        if records != [attempt.evidence(weight_dtype)] or type(records[0]["version"]) is not int:
+        if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
+            raise ValueError("缺少唯一的主模型加载凭据")
+        source_id = records[0].get("source_id")
+        if records[0] != attempt.evidence(weight_dtype, source_id) or type(records[0]["version"]) is not int:
             raise ValueError("主模型加载凭据与本次尝试不匹配")
-        return cls(attempt, weight_dtype)
+        return cls(attempt, weight_dtype, source_id)
