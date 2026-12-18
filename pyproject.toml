@@ -37,6 +37,7 @@ include = ["anima_webui*"]
 
 [tool.setuptools.data-files]
 "share/comfy-image-atelier/static" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]
+"share/comfy-image-atelier/static/modules" = ["static/modules/*.mjs"]
 "share/comfy-image-atelier/templates" = ["templates/*.json"]
 
 [tool.setuptools.dynamic]

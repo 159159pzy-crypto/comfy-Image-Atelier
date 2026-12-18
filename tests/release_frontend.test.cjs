@@ -141,7 +141,7 @@ function submitContext() {
   const gates = [], posts = []; let submit;
   const ctx = vm.createContext({
     ui: { settingsForm: { addEventListener: (_name, callback) => { submit = callback; } }, startButton: {} },
-    submitInFlight: false, settings: { workbench: 'random', model_profile: 'anima', extra_prompt: 'original', loras: [{ filename: 'old' }] },
+    initialized: true, submitInFlight: false, settings: { workbench: 'random', model_profile: 'anima', extra_prompt: 'original', loras: [{ filename: 'old' }] },
     clone: plain, singleWorkbenchActive: () => ctx.settings.workbench === 'single', singleWorkbenchInputBlocked: () => false,
     singleWorkbenchSeeds: () => ({ sample_seed: 777 }),
     currentPromptFields: () => ({}), readSettings: () => ctx.settings, persistNow() {},
@@ -160,6 +160,13 @@ async function drainSubmit(promise, gates) {
   while (!done) { while (gates.length) gates.shift().resolve({ fields: {} }); await new Promise(setImmediate); }
   await promise;
 }
+test('a submit event during draft recovery cannot post partially initialized settings', async () => {
+  const { ctx, submit, posts } = submitContext();
+  ctx.initialized = false;
+  await submit();
+  assert.deepEqual(posts, []);
+  assert.equal(ctx.submitInFlight, false);
+});
 test('submit locks once and posts one immutable snapshot without frontend generation normalization', async () => {
   const { ctx, gates, posts, submit } = submitContext();
   const first = submit();

@@ -29,7 +29,7 @@ function setup(profile, workbench, version = 5, source = null) {
   }
   const sourceImage = { input_image_id: 'chosen-original', positive_prompt: 'original prompt' };
   const ctx = vm.createContext({
-    ui, document: { getElementById: id => ui[id] || null }, clone: plain, submitInFlight: false, resourcesLoaded: false, resourceError: '', resources: {},
+    ui, document: { getElementById: id => ui[id] || null }, clone: plain, initialized: true, submitInFlight: false, resourcesLoaded: false, resourceError: '', resources: {},
     pipelineContractState: { version, source: { upscalers: source || {} } }, currentPipelineVersion: () => version,
     currentProfile: () => profile, profileLabel: value => value, profileConfig: () => ({}),
     refreshCurrentModelSelection() {}, updateProfileResources() {}, updateGenerationAvailability() {},

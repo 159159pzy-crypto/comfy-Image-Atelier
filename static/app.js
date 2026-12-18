@@ -972,7 +972,8 @@ function applyTheme(theme, persist = false) {
 }
 
 function initialTheme() {
-  const saved = localStorage.getItem(THEME_KEY);
+  let saved;
+  try { saved = localStorage.getItem(THEME_KEY); } catch { /* Optional preference. */ }
   if (saved === "light" || saved === "dark") return saved;
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
@@ -985,10 +986,10 @@ function normalizeProfileId(value) {
 // Rendering may expose legacy aliases; serialization retains the source contract.
 const pipelineContractState = { source: {}, version: 5, persistenceBlocked: false };
 function currentPipelineVersion() { return pipelineContractState.version; }
-async function canonicalizeWorkflowSettings(settings) {
+async function canonicalizeWorkflowSettings(settings, signal) {
   const input = copyPoolSettings(settings);
   delete input.resource_replacements;
-  const payload = await request("/api/settings/normalize", { method: "POST", body: JSON.stringify({ settings: input }) });
+  const payload = await request("/api/settings/normalize", { method: "POST", body: JSON.stringify({ settings: input }), signal });
   if (!payload?.settings || typeof payload.settings !== "object") throw new Error("设置校验未返回有效参数");
   const result = withAuthoredPromptFields(payload.settings, input);
   if (Array.isArray(settings.resource_replacements)) result.resource_replacements = clone(settings.resource_replacements);
@@ -1514,19 +1515,19 @@ function loadStoredView() {
         filters: { ...defaultView().filters, ...(payload.views[section]?.filters || {}) },
       };
     if (SECTIONS.includes(payload.activeSection)) activeSection = payload.activeSection;
-  } catch {
-    localStorage.removeItem(VIEW_KEY);
-  }
+  } catch { /* An invalid or inaccessible view must not prevent draft recovery. */ }
 }
 
-async function loadStoredDraft() {
+async function loadStoredDraft(signal) {
   try {
-    const current = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
-    const legacy = current
-      ? null
-      : LEGACY_DRAFT_KEYS.map((key) => JSON.parse(localStorage.getItem(key) || "null")).find(Boolean);
-    const payload = current || legacy;
-    if (!payload) return false;
+    let raw;
+    for (const key of [DRAFT_KEY, ...LEGACY_DRAFT_KEYS]) {
+      raw = localStorage.getItem(key);
+      if (raw != null) break;
+    }
+    if (raw == null) return false;
+    const payload = JSON.parse(raw);
+    if (!payload) throw new Error("旧草稿内容无效");
     if (![1, 2, 3, 4].includes(payload.version) || !payload.settings || typeof payload.settings !== "object") throw new Error("草稿格式无效");
     let settings = clone(payload.settings);
     if (payload.version < 4) {
@@ -1537,14 +1538,14 @@ async function loadStoredDraft() {
       }
     }
     if (payload.version === 1 && isLegacyDefaultLoras(settings.loras)) settings.loras = [];
-    settings = await canonicalizeWorkflowSettings(settings);
+    settings = await canonicalizeWorkflowSettings(settings, signal);
     profileDrafts = payload.profileDrafts && typeof payload.profileDrafts === "object" ? copyPoolSettings(payload.profileDrafts) : {};
     applySettings(settings, { useProfileDraft: true });
     ui.draftStatus.textContent = `已恢复草稿 ${formatSavedTime(payload.savedAt)}`;
     return true;
   } catch (error) {
     pipelineContractState.persistenceBlocked = true;
-    throw new Error(`草稿加载失败，原内容已保留：${error.message}`);
+    throw new Error(`旧草稿加载失败，原内容已保留：${error.message}`);
   }
 }
 
@@ -2064,6 +2065,10 @@ function generationClassificationIssues(settings = null) {
 }
 function updateGenerationAvailability() {
   if (!ui.startButton) return;
+  if (typeof initialized !== "undefined" && !initialized) {
+    ui.startButton.disabled = true;
+    return;
+  }
   if (typeof scheduleResourceResolution === "function") scheduleResourceResolution();
   const issues = generationClassificationIssues();
   if (typeof kreaCastIssue === "function" && kreaCastActive()) { const issue = kreaCastIssue(); if (issue) issues.push(issue); }
@@ -7350,7 +7355,7 @@ async function submitBatch(settings, seeds = null) {
 }
 ui.settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (submitInFlight) return;
+  if (!initialized || submitInFlight) return;
   try {
     const single = typeof singleWorkbenchActive === "function" && singleWorkbenchActive();
     if (single && singleWorkbenchInputBlocked()) throw new Error("参考图正在读取或不可用，请等待、重新添加或移除");
@@ -7812,13 +7817,19 @@ ui.resetSettings.addEventListener("click", () => {
 ui.clearDraft.addEventListener("click", () => {
   if (!confirm("清除本地草稿并恢复默认设置？收藏不会被删除。")) return;
   const restart = pipelineContractState.persistenceBlocked;
+  try {
+    if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.source) singleWorkbenchState.source.clear();
+    else if (typeof WORKBENCH_DRAFT_KEY !== "undefined") localStorage.removeItem(WORKBENCH_DRAFT_KEY);
+    localStorage.removeItem(DRAFT_KEY);
+    for (const key of LEGACY_DRAFT_KEYS) localStorage.removeItem(key);
+    localStorage.removeItem(VIEW_KEY);
+  } catch (error) {
+    toast(`清除草稿失败：${error.message}`);
+    return;
+  }
   pipelineContractState.persistenceBlocked = false;
-  localStorage.removeItem(DRAFT_KEY);
   if (typeof promptAssistantClear === "function") promptAssistantClear();
-  if (typeof WORKBENCH_DRAFT_KEY !== "undefined") localStorage.removeItem(WORKBENCH_DRAFT_KEY);
   if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.ready) { singleWorkbenchState.drafts = { random: {}, single: {} }; singleWorkbenchState.mode = "random"; }
-  for (const key of LEGACY_DRAFT_KEYS) localStorage.removeItem(key);
-  localStorage.removeItem(VIEW_KEY);
   if (restart) {
     // pagehide runs before reload; keep its autosave from recreating the
     // explicitly cleared draft from the partially initialized form.
@@ -7845,32 +7856,77 @@ document.addEventListener("keydown", (event) => {
   if (ui.poolDrawer.classList.contains("open")) closePool();
 });
 
-async function initialize() {
-  applyTheme(initialTheme());
+async function initialize(startupModule = import("./modules/startup.mjs")) {
   try {
+    applyTheme(initialTheme());
+    const startup = await startupModule;
     const payload = await request("/api/config");
     config = payload;
     defaults = payload.defaults;
     renderStorageStatus();
-    // 启动期数据文件恢复等服务端警告(如坏文件已备份重建)逐条提示。
     for (const warning of payload.warnings || []) toast(warning);
-    loadStoredView();
-    const restored = await loadStoredDraft();
-    if (!restored) {
-      applySettings(typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(defaults.model_profile) : defaults);
-      ui.draftStatus.textContent = "使用模板默认设置";
-    }
-    if (typeof initializeSingleWorkbench === "function") await initializeSingleWorkbench({ legacyRestored: Boolean(restored) });
-    if (typeof initializeHistoryDetail === "function") initializeHistoryDetail();
-    if (typeof initializeArtworkFavorites === "function") initializeArtworkFavorites();
-    if (typeof ArtworkExports !== "undefined") ArtworkExports.initialize();
-    if (typeof historyFiltersInit === "function") historyFiltersInit();
-    initializeLoraManager();
-    if (typeof StudioMotion !== "undefined") {
-      StudioMotion.bindDisclosures(document);
-      StudioMotion.bindDialogs(document);
-    }
-    initialized = true;
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        pollIdleTicks = 0;
+        pollBatch();
+        refreshConnection();
+      }
+    });
+    await startup.startWorkbench({
+      history() {
+        if (typeof initializeHistoryDetail === "function") initializeHistoryDetail();
+        if (typeof initializeArtworkFavorites === "function") initializeArtworkFavorites();
+        if (typeof ArtworkExports !== "undefined") ArtworkExports.initialize();
+        if (typeof historyFiltersInit === "function") historyFiltersInit();
+        return loadHistory(1);
+      },
+      tasks() {
+        setInterval(pollBatch, 400);
+        return pollBatch();
+      },
+      environment() {
+        setInterval(refreshConnection, 5000);
+        return refreshConnection();
+      },
+      async drafts() {
+        loadStoredView();
+        const source = startup.openDraftSource({
+          read: () => localStorage.getItem(WORKBENCH_DRAFT_KEY),
+          write: value => localStorage.setItem(WORKBENCH_DRAFT_KEY, value),
+          remove: () => localStorage.removeItem(WORKBENCH_DRAFT_KEY),
+        });
+        const issues = source.issue ? [source.issue] : [];
+        let restored = false;
+        if (!source.saved) {
+          try {
+            restored = await loadStoredDraft(AbortSignal.timeout(10000));
+          } catch (error) {
+            issues.push(error.message);
+            profileDrafts = {};
+          }
+        }
+        if (!restored) {
+          applySettings(typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(defaults.model_profile) : defaults);
+          ui.draftStatus.textContent = "使用模板默认设置";
+        }
+        if (typeof initializeSingleWorkbench === "function") {
+          await initializeSingleWorkbench({ legacyRestored: restored, source, issues, restoreDrafts: startup.restoreDrafts });
+        }
+        initializeLoraManager();
+        if (typeof StudioMotion !== "undefined") {
+          StudioMotion.bindDisclosures(document);
+          StudioMotion.bindDialogs(document);
+        }
+        initialized = true;
+        for (const element of [ui.settingsForm, ui.count, document.getElementById("workbenchSwitch")]) element.inert = false;
+        updateGenerationAvailability();
+        await Promise.all([loadResources(), loadLoraInventory(), loadArtistFavorites(), loadStylePresets()]);
+      },
+    }, (part, error) => {
+      const name = { history: "作品库", tasks: "任务", environment: "环境", drafts: "草稿" }[part];
+      ui.appError.textContent += `${name}初始化失败：${error?.message || error} `;
+      ui.appError.hidden = false;
+    });
   } catch (error) {
     const message = `界面初始化失败：${error.message}`;
     ui.appError.textContent = message;
@@ -7878,24 +7934,5 @@ async function initialize() {
     toast(message);
     return;
   }
-  // Resource inventories can be slow; progress monitoring must already work.
-  setInterval(pollBatch, 400);
-  setInterval(refreshConnection, 5000);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      pollIdleTicks = 0;
-      pollBatch();
-      refreshConnection();
-    }
-  });
-  await Promise.allSettled([
-    loadResources(),
-    refreshConnection(),
-    pollBatch(),
-    loadHistory(1),
-    loadLoraInventory(),
-    loadArtistFavorites(),
-    loadStylePresets(),
-  ]);
 }
 initialize();

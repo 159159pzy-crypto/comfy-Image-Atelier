@@ -48,17 +48,17 @@ try {
     }
     if ($sourceKind -eq 'git-checkout') {
         $files += @(& git -C $repo -c core.quotePath=false ls-files --cached --others --exclude-standard -- anima_webui static templates) |
-            Where-Object { $_ -match '\.(py|json|js|css|html|svg)$' -or $_ -match '^anima_webui/krea_defaults/covers/[^/]+\.webp$' }
+            Where-Object { $_ -match '\.(py|json|js|mjs|css|html|svg)$' -or $_ -match '^anima_webui/krea_defaults/covers/[^/]+\.webp$' }
         if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate application files.' }
     } else {
         foreach ($folder in @('anima_webui', 'static', 'templates')) {
             $files += Get-ChildItem -LiteralPath (Join-Path $repo $folder) -File -Recurse |
-                Where-Object { ($_.Extension -in '.py', '.json', '.js', '.css', '.html', '.svg' -and $_.FullName -notmatch '__pycache__') -or
+                Where-Object { ($_.Extension -in '.py', '.json', '.js', '.mjs', '.css', '.html', '.svg' -and $_.FullName -notmatch '__pycache__') -or
                     ($_.Extension -eq '.webp' -and $_.DirectoryName -eq (Join-Path $repo 'anima_webui\krea_defaults\covers')) } |
                 ForEach-Object { $_.FullName.Substring($repo.Length + 1) }
         }
     }
-    foreach ($required in @('static/atelier.svg','static/index.html','static/styles.css')) {
+    foreach ($required in @('static/atelier.svg','static/index.html','static/styles.css','static/modules/startup.mjs','static/modules/draft-recovery.mjs')) {
         if ($required -notin ($files -replace '\\','/')) { throw "Missing workbench resource: $required" }
     }
     foreach ($file in $files | Sort-Object -Unique) {

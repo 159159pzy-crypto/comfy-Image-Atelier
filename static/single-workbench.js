@@ -354,18 +354,29 @@ function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
   }
   return copyPoolSettings(drafts);
 }
-function singleWorkbenchPersist() {
+function singleWorkbenchPersist(event) {
   if (!singleWorkbenchState.ready) return false;
-  if (typeof pipelineContractState !== "undefined" && pipelineContractState.persistenceBlocked) return true;
   if (singleWorkbenchState.restoring || singleWorkbenchState.initializing) return true;
   const state = singleWorkbenchState;
+  const blocked = typeof pipelineContractState !== "undefined" && pipelineContractState.persistenceBlocked;
+  if (blocked && event?.type === "pagehide") return true;
+  // Keep unsaved work in this window across switches, even in recovery mode.
   state.drafts[state.mode][currentProfile()] = singleWorkbenchCapture();
+  if (blocked) return true;
   try {
     const savedAt = new Date().toISOString();
-    localStorage.setItem(WORKBENCH_DRAFT_KEY, JSON.stringify({ version: 1, mode: state.mode, profile: currentProfile(), drafts: state.drafts, savedAt }));
-    localStorage.setItem(VIEW_KEY, JSON.stringify({ version: 1, activeSection, views: poolViews }));
+    const value = JSON.stringify({ version: 1, mode: state.mode, profile: currentProfile(), drafts: state.drafts, savedAt });
+    if (state.source) state.source.save(value);
+    else localStorage.setItem(WORKBENCH_DRAFT_KEY, value);
+    ui.draftStatus.title = "";
     ui.draftStatus.textContent = `本地草稿已保存 ${formatSavedTime(savedAt)}`;
-  } catch { ui.draftStatus.textContent = "浏览器未允许保存草稿"; }
+  } catch (error) {
+    ui.draftStatus.title = ui.draftStatus.textContent = `草稿未保存：${error.message || "浏览器未允许保存草稿"}`;
+    return true;
+  }
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ version: 1, activeSection, views: poolViews }));
+  } catch { ui.draftStatus.textContent = "草稿已保存，词池浏览位置未保存"; }
   return true;
 }
 function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, settings = null, poolDraft = null } = {}) {
@@ -830,7 +841,7 @@ async function singleWorkbenchApplyPreset(item, { isCurrent = () => true } = {})
   if (resolved.notice) toast(resolved.notice);
   return true;
 }
-async function initializeSingleWorkbench({ legacyRestored = false } = {}) {
+async function initializeSingleWorkbench({ legacyRestored = false, source, issues, restoreDrafts }) {
   singleWorkbenchState.initializing = true;
   // Bootstrap from the settings that were applied, not transient DOM values
   // while the shared controls are being built or moved into their workbench.
@@ -840,28 +851,39 @@ async function initializeSingleWorkbench({ legacyRestored = false } = {}) {
   singleWorkbenchBuild();
   if (typeof initializeMossWorkbench === "function") initializeMossWorkbench();
   const state = singleWorkbenchState;
+  state.source = source;
   state.ready = true;
   if (typeof initializePromptAssistant === "function") initializePromptAssistant();
   if (legacyRestored) document.getElementById("singleSeedMode").value = "random";
-  const legacy = bootstrap || singleWorkbenchCapture();
-  state.drafts.random = singleWorkbenchLegacyDrafts(legacy.settings, legacy.profileDrafts);
-  state.drafts.random[currentProfile()] = legacy;
-  let saved = null;
-  try {
-    const value = JSON.parse(localStorage.getItem(WORKBENCH_DRAFT_KEY) || "null", discardLegacyPoolField);
-    if (value && (value.version !== 1 || !value.drafts?.random || !value.drafts?.single)) throw new Error("工作台草稿格式无效");
-    saved = value;
-    const drafts = saved?.drafts || state.drafts;
-    if (typeof canonicalizeWorkflowSettings === "function") await Promise.all(Object.values(drafts).flatMap(profiles => Object.values(profiles || {})).map(async entry => {
-      if (!entry?.settings || typeof entry.settings !== "object") throw new Error("工作台参数缺失");
-      entry.settings = await canonicalizeWorkflowSettings(entry.settings);
-    }));
-  } catch (error) {
-    if (typeof pipelineContractState !== "undefined") pipelineContractState.persistenceBlocked = true;
-    throw new Error(`工作台草稿加载失败，原内容已保留：${error.message}`);
+  const saved = source.saved;
+  if (!saved) {
+    const legacy = bootstrap || singleWorkbenchCapture();
+    state.drafts.random = singleWorkbenchLegacyDrafts(legacy.settings, legacy.profileDrafts);
+    state.drafts.random[currentProfile()] = legacy;
   }
-  if (saved) { state.drafts = saved.drafts; singleWorkbenchSwitch(saved.mode === "single" ? "single" : "random", normalizeProfileId(saved.profile), { save: false }); }
-  else singleWorkbenchRenderMode();
+  const restored = await restoreDrafts(saved?.drafts || state.drafts, {
+    profileId: normalizeProfileId,
+    migrate: copyPoolSettings,
+    normalize: settings => canonicalizeWorkflowSettings(settings, AbortSignal.timeout(10000)),
+  });
+  state.drafts = restored.drafts;
+  issues.push(...restored.issues);
+  if (saved) {
+    try {
+      const profile = normalizeProfileId(saved.profile);
+      singleWorkbenchSwitch(saved.mode, profile, { save: false });
+      ui.draftStatus.textContent = `已恢复草稿 ${formatSavedTime(saved.savedAt)}`;
+    } catch (error) {
+      issues.push(error.message);
+      singleWorkbenchSwitch("random", defaults.model_profile, { save: false, settings: randomWorkbenchDefaultSettings(defaults.model_profile) });
+    }
+  } else singleWorkbenchRenderMode();
+  if (issues.length) {
+    // All profiles currently share one browser key. Never serialize fallback
+    // settings over the original, including during switches and pagehide.
+    pipelineContractState.persistenceBlocked = true;
+    ui.draftStatus.title = ui.draftStatus.textContent = `草稿恢复不完整，原内容已保留。编辑仅保留在本窗口。${issues.join("；")}`;
+  }
   document.querySelectorAll("[data-workbench]").forEach(button => { if (button.tagName === "BUTTON") button.addEventListener("click", () => singleWorkbenchSwitch(button.dataset.workbench)); });
   document.getElementById("workbenchSwitch").addEventListener("keydown", event => { if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); const mode = ["ArrowLeft", "Home"].includes(event.key) ? "single" : "random"; singleWorkbenchSwitch(mode); document.querySelector(`#workbenchSwitch [data-workbench="${mode}"]`).focus({ preventScroll: true }); });
   if (typeof ResizeObserver !== "undefined") {

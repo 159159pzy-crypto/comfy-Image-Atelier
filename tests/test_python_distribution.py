@@ -8,11 +8,11 @@ from importlib.resources import files
 
 def test_python_distribution_declares_runtime_resources():
     root = Path(__file__).resolve().parents[1]
-    frontend = {p for folder in ("static", "templates") for p in (root / folder).iterdir() if p.is_file()}
+    frontend = {p for folder in ("static", "templates") for p in (root / folder).rglob("*") if p.is_file()}
     config = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["tool"]["setuptools"]
-    included = {p for folder in ("static", "templates")
-                for pattern in config["data-files"][f"share/comfy-image-atelier/{folder}"]
-                for p in root.glob(pattern)}
+    included = {root / folder.removeprefix("share/comfy-image-atelier/") / p.name
+                for folder, patterns in config["data-files"].items()
+                for pattern in patterns for p in root.glob(pattern)}
     assert frontend <= included
     assert "pool_defaults/*.json" in config["package-data"]["anima_webui"]
     packaged = files("anima_webui") / "pool_defaults"

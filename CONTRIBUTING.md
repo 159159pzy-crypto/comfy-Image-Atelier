@@ -9,6 +9,8 @@ Comfy Image Atelier 是每位用户在自己电脑上运行的 ComfyUI 工作台
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e '.[dev]'
+npm ci --ignore-scripts
+npm run check:js
 .\.venv\Scripts\python.exe scripts/check_release.py
 ```
 
@@ -16,7 +18,9 @@ Linux / macOS 使用 `.venv/bin/python`。质量检查还需要 Node.js 22 或�
 
 `check_release.py` 检查版本、模板、公开文件、模型档案导出、Python 静态检查、所有前端脚本语法、Python / Node 回归及脸部细化补丁测试。公开文件检查覆盖 Git 已跟踪及尚未提交的非忽略文件，可在暂存前运行；发布时新文件仍需纳入提交，新公开 Markdown 还要明确加入 `scripts/check_release_content.py` 白名单。测试使用临时目录、ComfyUI 替身与本机模拟 AI 服务，不会运行真实推理。
 
-针对单个问题可先运行：
+浏览器直接加载 `static/modules/` 下的原生 `.mjs` 模块。新模块以 JSDoc 描述输入、输出和跨模块数据，用 `npm run check:js` 和 CI 共用的固定版 TypeScript 做严格类型检查，不生成文件。保持顶层脚本与 CommonJS 测试入口可用。普通用户启动工作台无需安装 Node 或执行构建。
+
+针对单个问题可先运行
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q tests/test_server.py

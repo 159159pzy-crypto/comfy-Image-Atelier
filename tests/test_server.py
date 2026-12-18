@@ -240,6 +240,14 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             static_response.headers["Cache-Control"],
             "no-cache, max-age=0, must-revalidate",
         )
+        modules = list((APP_DIR / "static/modules").glob("*.mjs"))
+        self.assertIn("startup.mjs", {module.name for module in modules})
+        for module in modules:
+            response = await self.client.get(f"/static/modules/{module.name}")
+            self.assertEqual(response.status, 200, module.name)
+            self.assertIn(response.content_type, {"application/javascript", "text/javascript"})
+            self.assertEqual(response.headers["Cache-Control"], "no-cache, max-age=0, must-revalidate")
+            self.assertEqual(await response.read(), module.read_bytes())
         status = await (await self.client.get("/api/status")).json()
         self.assertTrue(status["online"])
         self.assertEqual(status["device"], "GPU")

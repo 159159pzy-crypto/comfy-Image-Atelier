@@ -6,6 +6,8 @@ const vm = require('node:vm');
 const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const single = fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8');
 const clone = value => JSON.parse(JSON.stringify(value));
+let modules;
+test.before(async () => { modules = await import('../static/modules/startup.mjs'); });
 function install(ctx, name) {
   let start = app.indexOf(`function ${name}(`);
   if (app.slice(start - 6, start) === 'async ') start -= 6;
@@ -16,7 +18,8 @@ function startup(stored = null) {
   const nodes = new Map(), writes = [], captures = [];
   const source = { pipeline_version: 5, model_profile: 'anima', workbench: 'random', count: 10, width: 832, height: 1216, steps: 30, dual: null };
   const node = id => { if (!nodes.has(id)) nodes.set(id, { value: '0', addEventListener() {}, focus() {} }); return nodes.get(id); };
-  const ctx = vm.createContext({ clone, pipelineContractState: { version: 5, source, persistenceBlocked: false }, profileDrafts: {},
+  const ctx = vm.createContext({ AbortSignal, clone, pipelineContractState: { version: 5, source, persistenceBlocked: false }, profileDrafts: {},
+    formatSavedTime: () => 'now',
     currentProfile: () => 'anima', normalizeProfileId: value => value, SECTIONS: [],
     document: { getElementById: node, querySelectorAll: () => [] }, ui: { settingsForm: node('form'), model_name: node('model'), draftStatus: {} },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem(key, value) { writes.push(key); storage.set(key, value); }, removeItem: key => storage.delete(key) },
@@ -30,7 +33,15 @@ function startup(stored = null) {
   ctx.singleWorkbenchBuild = () => {};
   ctx.singleWorkbenchRenderMode = ctx.singleWorkbenchResources = () => {};
   ctx.singleWorkbenchCapture = () => { captures.push(true); return { settings: { count: 0, width: 0, height: 0, steps: 0 }, profileDrafts: {} }; };
-  return { ctx, state, source, storage, writes, captures };
+  const key = 'anima-studio:workbenches:v1';
+  const initialize = () => ctx.initializeSingleWorkbench({
+    issues: [], restoreDrafts: modules.restoreDrafts, source: modules.openDraftSource({
+      read: () => ctx.localStorage.getItem(key),
+      write: value => ctx.localStorage.setItem(key, value),
+      remove: () => ctx.localStorage.removeItem(key),
+    }),
+  });
+  return { ctx, state, source, storage, writes, captures, initialize };
 }
 
 test('workflow normalization posts a pure settings envelope without mutating its source', async () => {
@@ -48,7 +59,7 @@ test('workflow normalization posts a pure settings envelope without mutating its
 test('startup bootstraps its random draft from applied settings and cannot save or switch during validation', async () => {
   const h = startup(); let resolve; const checked = [];
   h.ctx.canonicalizeWorkflowSettings = settings => { checked.push(clone(settings)); return new Promise(yes => { resolve = () => yes(settings); }); };
-  const initializing = h.ctx.initializeSingleWorkbench();
+  const initializing = h.initialize();
   assert.equal(h.state.initializing, true);
   assert.equal(h.ctx.singleWorkbenchPersist(), true);
   assert.equal(h.ctx.singleWorkbenchSwitch('single'), false);
@@ -65,9 +76,15 @@ test('invalid inactive workbench drafts stay intact and block pagehide autosave'
   const saved = { version: 1, mode: 'single', profile: 'anima', drafts: { random: { anima: { settings: { count: 0 } } }, single: { anima: { settings: { pipeline_version: 4, count: 1 } } } } };
   const h = startup(saved), before = h.storage.get('anima-studio:workbenches:v1');
   h.ctx.canonicalizeWorkflowSettings = async settings => { if (settings.count === 0) throw new Error('生成数量无效'); return settings; };
-  await assert.rejects(h.ctx.initializeSingleWorkbench(), /原内容已保留.*生成数量无效/);
+  const opened = [];
+  h.ctx.singleWorkbenchSwitch = (mode, profile) => opened.push([mode, profile]);
+  await h.initialize();
+  assert.match(h.ctx.ui.draftStatus.textContent, /原内容已保留.*生成数量无效/);
+  assert.deepEqual(opened, [['single', 'anima']]);
+  assert.equal(h.state.drafts.random.anima, undefined);
+  assert.equal(h.state.drafts.single.anima.settings.count, 1);
   assert.equal(h.ctx.pipelineContractState.persistenceBlocked, true);
-  h.ctx.singleWorkbenchPersist();
+  h.ctx.singleWorkbenchPersist({ type: 'pagehide' });
   assert.equal(h.storage.get('anima-studio:workbenches:v1'), before);
   assert.equal(h.writes.length, 0);
 });
@@ -113,7 +130,7 @@ test('inactive workbench profiles discard obsolete pool policies in nested sourc
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-pool-text.js'), 'utf8'), h.ctx);
   h.ctx.SECTIONS = ['pose'];
   h.ctx.singleWorkbenchSwitch = () => {};
-  await h.ctx.initializeSingleWorkbench();
+  await h.initialize();
   const migrated = h.state.drafts.random.krea2;
   assert.doesNotMatch(JSON.stringify(migrated), /"draw"|kreaPromptPoolMode|kreaPromptPoolAvoid/);
   assert.deepEqual(clone(migrated.settings.pools.pose.excluded_ids), ['skip']);

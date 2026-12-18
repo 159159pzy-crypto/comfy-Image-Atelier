@@ -126,16 +126,19 @@ test('slow startup resources do not delay polling or visibility recovery', async
   let finished = false, connectionChecks = 0, progress = 0;
   Object.assign(ctx, {
     initialTheme: () => 'dark', applyTheme() {}, renderStorageStatus() {}, initializeLoraManager() {},
-    loadStoredView() {}, loadStoredDraft: () => true,
-    ui: { appError: {}, draftStatus: {} }, initialized: false,
+    AbortSignal, loadStoredView() {}, loadStoredDraft: () => true, updateGenerationAvailability() {},
+    localStorage: { getItem: () => null }, WORKBENCH_DRAFT_KEY: 'draft',
+    ui: { appError: {}, draftStatus: {}, settingsForm: {}, count: {} }, initialized: false,
     loadResources: () => resources.promise,
     loadHistory: async () => {},
     loadLoraInventory: async () => {}, loadArtistFavorites: async () => {}, loadStylePresets: async () => {},
     refreshConnection: async () => { connectionChecks++; },
     reply: url => response(url === '/api/config' ? { defaults: {}, warnings: [] } : { batch: batch('krea-batch', ++progress) }),
   });
+  ctx.document.getElementById = () => ({});
   load(ctx, 'initialize');
-  const initialization = ctx.initialize().then(() => { finished = true; });
+  const startup = await import('../static/modules/startup.mjs');
+  const initialization = ctx.initialize(startup).then(() => { finished = true; });
   await flush();
   assert.equal(finished, false, 'resource loading is still pending');
   assert.equal(ctx.initialized, true);

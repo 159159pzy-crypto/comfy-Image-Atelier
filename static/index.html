@@ -7,7 +7,8 @@
   <title>Comfy Image Atelier</title>
   <script>
     (() => {
-      const saved = localStorage.getItem("anima-random-studio:theme:v1");
+      let saved;
+      try { saved = localStorage.getItem("anima-random-studio:theme:v1"); } catch { /* Storage can be disabled. */ }
       const theme = saved === "light" || saved === "dark"
         ? saved
         : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
@@ -15,7 +16,7 @@
     })();
   </script>
   <link rel="icon" href="/static/atelier.svg?v=pixel-1" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261211-pixel">
+  <link rel="stylesheet" href="/static/styles.css?v=20261218-draft-status">
   <link rel="stylesheet" href="/static/single-layout.css?v=20261204-motif-pool">
   <link rel="stylesheet" href="/static/moss-layout.css?v=20261127-model-spacing">
   <link rel="stylesheet" href="/static/prompt-editor.css?v=20261204-dialog">
@@ -39,7 +40,7 @@
       <img class="brand-mark" src="/static/atelier.svg?v=pixel-1" alt="" width="40" height="40">
       <span class="brand-copy"><strong>Comfy Image Atelier</strong><small>Comfy 图像工坊</small></span>
     </a>
-    <nav id="workbenchSwitch" class="workbench-switch" role="tablist" aria-label="工作台">
+    <nav id="workbenchSwitch" class="workbench-switch" role="tablist" aria-label="工作台" inert>
       <span class="workbench-switch-thumb" aria-hidden="true"></span>
       <button id="singleWorkbenchTab" type="button" role="tab" aria-selected="false" tabindex="-1" data-workbench="single" aria-controls="singleWorkbenchControls">单图 <small>进阶创作</small></button>
       <button id="randomWorkbenchTab" type="button" role="tab" aria-selected="true" data-workbench="random" aria-controls="randomPromptControls">随机 <small>灵感探索</small></button>
@@ -57,9 +58,9 @@
 
   <main class="workspace" data-mobile-view="settings">
     <aside class="control-panel glass">
-      <form id="settingsForm">
+      <form id="settingsForm" inert>
         <div class="panel-title">
-          <div><span class="kicker">COMPOSITION</span><h1>生成设置</h1><small id="draftStatus" class="draft-status">本地草稿待保存</small></div>
+          <div><span class="kicker">COMPOSITION</span><h1>生成设置</h1><small id="draftStatus" class="draft-status" role="status">正在恢复草稿…</small></div>
           <div class="draft-actions"><button id="resetSettings" class="icon-button dark" type="button" title="恢复默认设置" aria-label="恢复默认设置">↺</button><button id="clearDraft" class="icon-button dark" type="button" title="清除本地草稿" aria-label="清除本地草稿">⌫</button></div>
 
         </div>
@@ -372,7 +373,7 @@
   </aside>
 
   <div class="command-deck glass" role="group" aria-label="生成控制">
-    <label class="quantity-field"><span>批次数量</span><input id="count" form="settingsForm" type="number" min="1" max="1000" step="1" required></label>
+    <label class="quantity-field"><span>批次数量</span><input id="count" form="settingsForm" type="number" min="1" max="1000" step="1" required inert></label>
     <div class="batch-summary" aria-live="polite">
       <div class="batch-summary-copy"><span id="batchState">等待任务</span><small id="sampleProgress" hidden></small><button id="queueBadge" class="queue-badge" type="button" hidden aria-haspopup="true" aria-expanded="false">队列 0</button><strong id="progressCount">0 / 0</strong></div>
       <div class="progress-track"><div id="progressFill"></div></div>
@@ -382,7 +383,7 @@
     </div>
     <div class="top-actions">
       <button id="stopButton" class="button ghost" type="button" disabled>停止</button>
-      <button id="startButton" class="button primary" type="submit" form="settingsForm">开始生成</button>
+      <button id="startButton" class="button primary" type="submit" form="settingsForm" disabled>开始生成</button>
     </div>
   </div>
 
@@ -1013,7 +1014,7 @@
   <script src="/static/shared-favorites.js?v=20261204-motif-pool" defer></script>
   <script src="/static/prompt-reverse.js?v=20261211-direct-ai" defer></script>
   <script src="/static/prompt-assistant.js?v=20261211-direct-ai" defer></script>
-  <script src="/static/single-workbench.js?v=20261204-motif-pool" defer></script>
+  <script src="/static/single-workbench.js?v=20261218-draft-recovery" defer></script>
   <script src="/static/single-input.js?v=20261127-moss" defer></script>
   <script src="/static/moss-workbench.js?v=20261211-moss-resume" defer></script>
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
@@ -1030,7 +1031,7 @@
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20261204-cast-composition" defer></script>
+  <script src="/static/app.js?v=20261218-startup" defer></script>
   <script src="/static/prompt-editor.js?v=20261218-moss-description" defer></script>
 </body>
 </html>

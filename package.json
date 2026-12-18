@@ -1,0 +1,10 @@
+{
+  "name": "comfy-image-atelier",
+  "private": true,
+  "scripts": {
+    "check:js": "tsc -p jsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

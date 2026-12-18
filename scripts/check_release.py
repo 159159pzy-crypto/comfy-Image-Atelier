@@ -47,7 +47,7 @@ def main() -> None:
     run(sys.executable, "launcher/scripts/export_model_profiles.py", "--check")
     run(sys.executable, "-m", "ruff", "check", "anima_webui", "tests", "scripts", "run.py", "generate_templates.py")
     run(sys.executable, "-m", "compileall", "-q", "anima_webui", "tests", "scripts", "run.py", "generate_templates.py")
-    for path in sorted((ROOT / "static").glob("*.js")):
+    for path in sorted(p for p in (ROOT / "static").rglob("*") if p.suffix in {".js", ".mjs"}):
         run("node", "--check", str(path))
     if not args.skip_tests:
         run(sys.executable, "-m", "pytest", "-q")
