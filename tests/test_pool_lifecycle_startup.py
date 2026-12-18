@@ -3,6 +3,7 @@ import asyncio
 import copy
 import hashlib
 import json
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,6 +61,7 @@ async def leave_pending(world, section="pose"):
     journal = world.lifecycle._journal(profile)
     journal.write_text(json.dumps({
         "version": 1, "id": f"pending-{profile}", "profile": profile,
+        "environment_id": world.comfy.environment_id,
         "before_hash": hashlib.sha256(source_bytes).hexdigest(),
         "after_hash": hashlib.sha256(b"source write never happened").hexdigest(),
         "commit_decided": False,
@@ -81,6 +83,54 @@ def test_startup_recovers_existing_journal_before_any_http_request(tmp_path, sec
             restored = (world.comfy.favorites_data["pose"] if section == "pose" else
                         app[FAVORITES_KEY].expression_store.get("anima", "expression"))
             assert restored == pending.before
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", [None, "different-install"])
+def test_unproven_journal_is_isolated_even_at_same_comfy_address(tmp_path, source):
+    async def run():
+        world = prepare(tmp_path)
+        pending = await leave_pending(world)
+        value = json.loads(pending.journal.read_bytes())
+        value.pop("environment_id", None)
+        if source:
+            value["environment_id"] = source
+        raw = json.dumps(value).encode()
+        pending.journal.write_bytes(raw)
+        with patch.object(world.comfy, "favorites", wraps=world.comfy.favorites) as read, \
+                patch.object(world.comfy, "save_favorites", wraps=world.comfy.save_favorites) as write:
+            app = create_app(app_dir=APP_DIR, comfy=world.comfy, data_dir=tmp_path, anima_tools_dir=world.tools)
+            async with TestClient(TestServer(app)) as client:
+                assert (await client.get("/api/config")).status == 200
+                response = await client.get("/api/custom-prompts?section=pose")
+                payload = await response.json()
+                assert response.status == 503 and payload["recovery_required"]
+                assert "环境" in payload["error"]
+                assert pending.journal.read_bytes() == raw
+                assert pending.source.path.read_bytes() == pending.source_bytes
+                read.assert_not_awaited()
+                write.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_recovery_never_compensates_a_replacement_environment(tmp_path):
+    async def run():
+        world = prepare(tmp_path)
+        pending = await leave_pending(world)
+        original = pending.journal.read_bytes()
+        favorites = world.comfy.favorites
+
+        async def switch_during_read():
+            result = await favorites()
+            world.comfy.environment_id = "replacement"
+            return result
+
+        with patch.object(world.comfy, "favorites", side_effect=switch_during_read), \
+                patch.object(world.comfy, "save_favorites", wraps=world.comfy.save_favorites) as write:
+            result = await world.lifecycle.recover_pending()
+            write.assert_not_awaited()
+            assert result["anima"]["recovery_required"] and "环境" in result["anima"]["error"]
+            assert pending.journal.read_bytes() == original
     asyncio.run(run())
 
 
@@ -159,6 +209,7 @@ async def leave_v4_character_journal(world, committed):
     journal = world.lifecycle._journal("anima")
     journal.write_text(json.dumps({
         "version": 1, "id": "pending-v4", "profile": "anima",
+        "environment_id": world.comfy.environment_id,
         "before_hash": hashlib.sha256(before_bytes).hexdigest(),
         "after_hash": hashlib.sha256(after_bytes).hexdigest(), "commit_decided": committed,
         "favorites": {"character": [{"key": favorite_key("character", before["items"][0]),

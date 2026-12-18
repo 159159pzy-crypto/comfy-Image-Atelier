@@ -201,12 +201,13 @@ class StorageRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         await mutations(store)[0]()
                     self.assertEqual(memory_state(store), before)
 
-    async def test_history_failed_quarantine_has_empty_view_and_rejects_all_writes(self):
+    async def test_history_corruption_has_unavailable_view_and_rejects_all_writes(self):
         path = self.root / "history.sqlite3"
         original = b"not a sqlite database; original data must remain"
         path.write_bytes(original)
-        with patch("anima_webui.history.backup_corrupt_file", side_effect=PermissionError("locked source")):
+        with patch("anima_webui.persistence.os.replace", side_effect=PermissionError("locked source")) as replace:
             store = HistoryStore(path)
+            replace.assert_not_called()
         try:
             self.assertFalse(store.available)
             self.assertFalse(store.storage_status()["available"])
@@ -232,7 +233,7 @@ class StorageRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await store.close()
         original = path.read_bytes()
         with patch.object(HistoryStore, "_open", side_effect=sqlite3.OperationalError("database is locked")), patch(
-            "anima_webui.history.backup_corrupt_file"
+            "anima_webui.persistence.os.replace"
         ) as backup:
             store = HistoryStore(path)
         try:
@@ -250,7 +251,7 @@ class StorageRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await store.close()
         original = path.read_bytes()
         with patch.object(HistoryStore, "_backup_before_migration", side_effect=HistoryMigrationError("backup denied")), patch(
-            "anima_webui.history.backup_corrupt_file"
+            "anima_webui.persistence.os.replace"
         ) as quarantine:
             store = HistoryStore(path)
         try:

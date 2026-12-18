@@ -156,16 +156,18 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await reopened.get_batch("batch"))["id"], "batch")
             await reopened.close()
 
-    async def test_corrupt_database_is_backed_up_and_rebuilt(self):
-        # 回归 #P2-4:坏数据库不再阻断启动,改名备份后重建并给出警告。
+    async def test_corrupt_database_is_preserved_and_never_represents_an_empty_queue(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "history.sqlite3"
             path.write_bytes(b"this is not a sqlite database")
             store = HistoryStore(path)
             try:
                 self.assertEqual(len(store.load_warnings), 1)
-                self.assertIn("history.sqlite3.corrupt.bak", store.load_warnings[0])
-                self.assertTrue(path.with_name("history.sqlite3.corrupt.bak").is_file())
+                self.assertIn("history.sqlite3", store.load_warnings[0])
+                self.assertEqual(path.read_bytes(), b"this is not a sqlite database")
+                self.assertFalse(store.available)
+                self.assertTrue(store.storage_status()["read_only"])
+                self.assertFalse(list(path.parent.glob("*.corrupt*")))
                 self.assertEqual((await store.list_images())["total"], 0)
             finally:
                 await store.close()

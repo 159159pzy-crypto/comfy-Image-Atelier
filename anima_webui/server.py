@@ -8,10 +8,10 @@ import ipaddress
 import json
 import logging
 import os
+import socket
 import sys
-import threading
 import webbrowser
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from email.utils import formatdate
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
@@ -38,6 +38,7 @@ from .image_location import ImageLocationError, reveal_image
 from .prompt_images import PromptImageStore
 from .single_workbench import SINGLE_DEFAULTS, active_lora_pipelines
 from .history import ArtworkCollectionConflict, HistoryStore
+from .workbench_directory import WorkbenchBusy, directory_writer
 from .history_filters import HistoryFilterError, HistoryFilterService, parse_content_filters, validate_query
 from .http_security import (
     SQLITE_MAX_INTEGER,
@@ -382,8 +383,43 @@ def create_app(
 ) -> web.Application:
     root = Path(app_dir)
     storage = Path(data_dir) if data_dir is not None else _default_data_dir(root)
+    writer = ExitStack()
+    try:
+        storage = writer.enter_context(directory_writer(storage, Path(history_path) if history_path else None))
+        return _build_workbench(
+            root, storage, writer=writer, comfy=comfy, history_path=history_path, custom_prompts_path=custom_prompts_path,
+            style_presets_path=style_presets_path, lora_trigger_overrides_path=lora_trigger_overrides_path,
+            prompt_replacements_path=prompt_replacements_path, anima_tools_dir=anima_tools_dir,
+            builtin_pools=builtin_pools, trusted_hostnames=trusted_hostnames, resource_paths=resource_paths,
+            shutdown_token=shutdown_token,
+        )
+    except BaseException:
+        writer.close()
+        raise
+
+
+def _build_workbench(
+    root: Path, storage: Path, *, history_path: str | Path | None = None, **options: Any,
+) -> web.Application:
+    history = HistoryStore(history_path or storage / "history.sqlite3", recover=False)
+    try:
+        return _configure_workbench(root, storage, history, **options)
+    except BaseException:
+        history.close_unstarted()
+        raise
+
+
+def _configure_workbench(
+    root: Path, storage: Path, history: HistoryStore, *, writer: ExitStack | None = None, comfy: Any | None = None,
+    custom_prompts_path: str | Path | None = None,
+    style_presets_path: str | Path | None = None, lora_trigger_overrides_path: str | Path | None = None,
+    prompt_replacements_path: str | Path | None = None, anima_tools_dir: str | Path | None = None,
+    builtin_pools: bool = True, trusted_hostnames: set[str] | frozenset[str] | None = None,
+    resource_paths: dict[str, str] | None = None, shutdown_token: str | None = None,
+) -> web.Application:
+    templates = WorkflowTemplates.load(root / "templates")
+    startup_defaults = configure_resources(templates, resource_paths)
     client = comfy or ComfyClient()
-    history = HistoryStore(history_path or storage / "history.sqlite3")
     thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history)
     catalog = PromptCatalog(root, anima_tools_dir, builtin_pools=builtin_pools)
     natural_texts = CatalogNaturalTextStore(storage / "catalog_natural_text.json", catalog)
@@ -415,8 +451,6 @@ def create_app(
     history_filters = HistoryFilterService(history, catalog, pool_lifecycle)
     # Deprecated argument retained for embedded callers. The legacy ownership
     # file is intentionally never opened, migrated, repaired, or overwritten.
-    templates = WorkflowTemplates.load(root / "templates")
-    startup_defaults = configure_resources(templates, resource_paths)
     manager = BatchManager(
         templates, history, client, catalog, prompt_rules, input_images, prompt_images,
         ai_config_path=storage / "ai" / "config.json",
@@ -444,7 +478,23 @@ def create_app(
         *favorite_extensions.load_warnings,
     ]
 
-    app = web.Application(middlewares=[error_middleware, local_only_middleware], client_max_size=MAX_IMAGE_BYTES + 1024 * 1024)
+    in_flight = 0
+
+    @web.middleware
+    async def workbench_requests(request: web.Request, handler: Any) -> web.StreamResponse:
+        nonlocal in_flight
+        if not request.path.startswith("/api/") or request.path in {"/api/launcher-health", "/api/launcher-shutdown"}:
+            return await handler(request)
+        if manager.shutting_down:
+            return web.json_response({"error": "工作台正在关闭，请稍后重试", "code": "shutting_down"}, status=503)
+        in_flight += 1
+        try:
+            return await handler(request)
+        finally:
+            in_flight -= 1
+
+    app = web.Application(middlewares=[error_middleware, local_only_middleware, workbench_requests],
+                          client_max_size=MAX_IMAGE_BYTES + 1024 * 1024)
     register_krea_motif_routes(app, krea_motifs, _json_body)
     register_prompt_editor_routes(app, storage, _json_body, _query_bool)
     register_export_routes(app, exports, _json_body)
@@ -2112,7 +2162,14 @@ def create_app(
             raise web.HTTPForbidden()
         # Check idleness under the same lock as start; a launcher-side probe
         # alone races with requests that are still validating resources.
-        await manager.begin_idle_shutdown(exports.busy)
+        def busy() -> bool:
+            if exports.busy():
+                return True
+            if in_flight:
+                raise BatchConflict("工作台还有请求处理中，请稍后重试")
+            return False
+
+        await manager.begin_idle_shutdown(busy)
         try:
             await cleanup(app)
         except Exception:
@@ -2238,7 +2295,7 @@ def create_app(
     app.router.add_get("/favicon.ico", favicon)
     app.router.add_static("/static/", root / "static", show_index=False)
 
-    async def start_resources(_: web.Application) -> None:
+    async def start_resources() -> None:
         await thumbnails.start()
         recovery_failures = await pool_lifecycle.recover_pending()
         for profile, failure in recovery_failures.items():
@@ -2246,6 +2303,8 @@ def create_app(
         await imported_images.start(manager)
         style_preset_covers.start()
         await exports.start()
+        if history.available:
+            await history.recover_interrupted()
 
     async def close_client() -> None:
         close = getattr(client, "close", None)
@@ -2270,8 +2329,24 @@ def create_app(
         # A disconnected shutdown caller must not cancel resource cleanup.
         await asyncio.shield(cleanup_task)
 
-    app.on_startup.append(start_resources)
-    app.on_cleanup.append(cleanup)
+    @asynccontextmanager
+    async def lifetime(application: web.Application):
+        try:
+            await start_resources()
+            yield
+        finally:
+            # A shutdown reply can precede listener disposal. Keep ownership
+            # through final cleanup, including aiohttp's partial-startup path.
+            try:
+                await cleanup(application)
+            finally:
+                if writer is not None:
+                    if cleanup_task and not cleanup_task.done():
+                        cleanup_task.add_done_callback(lambda _: writer.close())
+                    else:
+                        writer.close()
+
+    app.cleanup_ctx.append(lifetime)
     return app
 
 
@@ -2310,15 +2385,30 @@ def main() -> None:
     args = parser.parse_args()
     if args.host not in {"127.0.0.1", "localhost", "::1"}:
         raise SystemExit("WebUI 只允许监听本机地址")
-    _setup_logging(APP_DIR, Path(args.data_dir) if args.data_dir else None)
-    app = create_app(
-        comfy=ComfyClient(args.comfy_url),
-        anima_tools_dir=args.anima_tools_dir,
-        trusted_hostnames=set(args.trusted_host),
-        data_dir=args.data_dir,
-        resource_paths=json.loads(Path(args.resource_paths).read_text(encoding="utf-8")) if args.resource_paths else None,
-        shutdown_token=args.shutdown_token,
-    )
-    if not args.no_browser:
-        threading.Timer(0.8, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")).start()
-    web.run_app(app, host=args.host, port=args.port, print=lambda message: print(message, flush=True))
+    storage = Path(args.data_dir) if args.data_dir else _default_data_dir(APP_DIR)
+    host = "::1" if args.host == "::1" else "127.0.0.1"
+    family = socket.AF_INET6 if host == "::1" else socket.AF_INET
+    with ExitStack() as stack:
+        try:
+            storage = stack.enter_context(directory_writer(storage))
+            listener = stack.enter_context(socket.socket(family, socket.SOCK_STREAM))
+            if os.name == "nt":
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            listener.bind((host, args.port))
+        except (OSError, WorkbenchBusy) as exc:
+            raise SystemExit(f"无法启动工作台：{exc}") from exc
+        _setup_logging(APP_DIR, storage)
+        app = _build_workbench(
+            APP_DIR, storage, comfy=ComfyClient(args.comfy_url),
+            anima_tools_dir=args.anima_tools_dir, trusted_hostnames=set(args.trusted_host),
+            resource_paths=json.loads(Path(args.resource_paths).read_text(encoding="utf-8")) if args.resource_paths else None,
+            shutdown_token=args.shutdown_token,
+        )
+        address = f"http://{'[::1]' if host == '::1' else host}:{listener.getsockname()[1]}"
+
+        def ready(message: str) -> None:
+            print(message, flush=True)
+            if not args.no_browser:
+                webbrowser.open(address)
+
+        web.run_app(app, sock=listener, print=ready)

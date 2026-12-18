@@ -10,12 +10,13 @@ import unicodedata
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from . import history_search
-from .persistence import StorageProtection, backup_corrupt_file
+from .persistence import StorageProtection, atomic_write_bytes
 from .model_profiles import get_model_profile
 from .workflow import WorkflowError, migrate_settings, normalize_lora_path, validate_settings
 
@@ -25,6 +26,50 @@ logger = logging.getLogger(__name__)
 
 class HistoryMigrationError(RuntimeError):
     """Raised when legacy history cannot be migrated without risking data."""
+
+
+def _inspect_history(path: Path, marker: Path) -> str | None:
+    """Probe before SQLite can create a file, roll back a journal or run DDL."""
+    if any(p.is_symlink() or p.exists() and p.stat().st_nlink != 1 for p in (path, marker)):
+        raise HistoryMigrationError("历史库或资料标记存在其他链接，请核对原目录")
+    identity = None
+    if marker.exists():
+        value = marker.read_bytes()
+        if len(value) != 35 or not value.startswith(b"v1:") or any(c not in b"0123456789abcdef" for c in value[3:]):
+            raise HistoryMigrationError("资料标记损坏或版本不支持")
+        identity = value[3:].decode("ascii")
+    sidecars = [path.with_name(path.name + suffix) for suffix in ("-journal", "-wal", "-shm")]
+    if any(item.exists() or item.is_symlink() for item in sidecars):
+        raise HistoryMigrationError("发现未核对的数据库旁文件，请连同历史库一起保留并在副本中恢复")
+    if not path.exists():
+        previous = ("history-thumbnails", "pool_draw_state.json", "artwork-previews", "creative.sqlite3",
+                    "input-images", "prompt-images", "custom_prompts.json", "favorite_extensions.json",
+                    "krea_motifs.json", "resource_usages.json", "style_presets.json", "style-preset-covers",
+                    "catalog_natural_text.json", "lora_library.json", "prompt_replacements.json",
+                    "lora_trigger_overrides.json", "favorites-lifecycle-anima.json", "favorites-lifecycle-krea2.json")
+        if (identity or any(path.parent.glob(path.name + ".*.bak"))
+                or path.name == "history.sqlite3" and any((path.parent / name).exists() for name in previous)):
+            raise HistoryMigrationError("已有资料中的历史库缺失，请恢复匹配的历史库")
+        return None
+    if not path.is_file() or not path.stat().st_size:
+        raise HistoryMigrationError("历史库为空或不是普通文件")
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] != 0:
+            raise HistoryMigrationError("历史库版本不支持，请使用与资料匹配的程序")
+        paired = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='atelier_library'").fetchone()
+        if paired or identity:
+            if not paired or not identity or db.execute("SELECT id, version FROM atelier_library LIMIT 2").fetchall() != [(identity, 1)]:
+                raise HistoryMigrationError("历史库与当前资料标记不匹配，请一起恢复同一份备份")
+        for table, required in (
+            ("batches", {"id", "settings_json", "status", "total", "completed", "created_at", "updated_at", "error"}),
+            ("images", {"id", "settings_json", "batch_id", "sequence", "prompt_id", "filename", "sample_seed",
+                        "prompt_seed", "positive_prompt", "negative_prompt", "created_at", "subfolder", "file_type"}),
+        ):
+            if not required.issubset(row[1] for row in db.execute(f"PRAGMA table_info({table})")):
+                raise HistoryMigrationError("无法认回完整历史库，请核对资料来源")
+        if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+            raise HistoryMigrationError("历史库完整性检查未通过")
+    return identity
 
 
 class ArtworkCollectionConflict(WorkflowError):
@@ -55,42 +100,37 @@ class HistoryStore(StorageProtection):
 
     store_name = "history"
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, recover: bool = True):
         destination = Path(path)
         self.path = destination
         self.read_only_reason = None
         self.available = True
         self.load_warnings: list[str] = []
+        self.library_id: str | None = None
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
+            marker = destination.with_name(f".{destination.name}.atelier")
+            memory = str(path) == ":memory:"
+            identity = None if memory else _inspect_history(destination, marker)
             self.connection = self._open(destination)
+            try:
+                if not identity:
+                    identity = uuid.uuid4().hex
+                    with self.connection as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        db.execute("CREATE TABLE atelier_library(id TEXT PRIMARY KEY, version INTEGER NOT NULL)")
+                        db.execute("INSERT INTO atelier_library VALUES (?, 1)", (identity,))
+                        if not memory:
+                            atomic_write_bytes(marker, f"v1:{identity}".encode("ascii"))
+                if recover:
+                    self._recover_interrupted()
+                self.library_id = identity
+            except BaseException:
+                self.connection.close()
+                raise
         except HistoryMigrationError as error:
             self._use_unavailable_view(f"历史数据库迁移失败({error})，未替换原数据库")
-        except sqlite3.DatabaseError as error:
-            # Busy/readonly/unavailable databases are not corrupt. Only
-            # quarantine confirmed corruption; never move a locked database.
-            code = getattr(error, "sqlite_errorcode", None)
-            corrupt = isinstance(code, int) and (code & 0xFF) in {
-                sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB
-            }
-            if not corrupt:
-                self._use_unavailable_view(f"历史数据库无法打开({error})，未替换原数据库")
-            else:
-                try:
-                    backup = backup_corrupt_file(destination)
-                except OSError as backup_error:
-                    self._use_unavailable_view(
-                        f"历史数据库无法读取({error})，备份失败({backup_error})，原文件未改动"
-                    )
-                else:
-                    self.load_warnings.append(f"历史数据库无法读取,已备份为 {backup.name} 并重建")
-                    try:
-                        self.connection = self._open(destination)
-                    except (OSError, sqlite3.Error, HistoryMigrationError) as rebuild_error:
-                        self._use_unavailable_view(
-                            f"历史数据库已备份为 {backup.name}，重建失败({rebuild_error})"
-                        )
-        except OSError as error:
+        except (OSError, sqlite3.Error) as error:
             self._use_unavailable_view(f"历史数据库无法打开({error})，未替换原数据库")
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="anima-history")
 
@@ -331,6 +371,15 @@ class HistoryStore(StorageProtection):
             "(COALESCE(json_extract(settings_json, '$.workbench'), 'random'), id DESC)"
         )
         history_search.initialize(connection)
+        connection.commit()
+
+    async def recover_interrupted(self) -> None:
+        await self._call(self._recover_interrupted)
+
+    def _recover_interrupted(self) -> None:
+        """Called once before serving, after the application is safe to start."""
+        self.ensure_writable()
+        connection = self.connection
         connection.execute(
             "UPDATE batches SET status = 'interrupted', error = 'WebUI 重启，未完成批次未自动恢复', updated_at = ? WHERE status IN ('running', 'stopping')",
             (_now(),),
@@ -1039,6 +1088,11 @@ class HistoryStore(StorageProtection):
         cursor = self.connection.execute("DELETE FROM images WHERE id = ?", (image_id,))
         self.connection.commit()
         return cursor.rowcount > 0
+
+    def close_unstarted(self) -> None:
+        """Synchronous construction failed before an event loop owned this store."""
+        self._executor.shutdown(wait=True)
+        self.connection.close()
 
     async def close(self) -> None:
         await self._call(self.connection.close)

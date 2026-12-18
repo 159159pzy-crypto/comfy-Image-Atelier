@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+import uuid
 from unittest import mock
 from pathlib import Path
 import sys
@@ -64,6 +65,7 @@ class FakeComfy:
     base_url = "http://127.0.0.1:8188"
 
     def __init__(self):
+        self.environment_id = uuid.uuid4().hex
         self.preview_items = []
         self.submissions = []
         self.base_models = {

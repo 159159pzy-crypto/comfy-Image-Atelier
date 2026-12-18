@@ -449,13 +449,15 @@ class ServerSecurityTests(unittest.IsolatedAsyncioTestCase):
         manager, comfy, history = (
             app[MANAGER_KEY], app[COMFY_KEY], app[HISTORY_KEY]
         )
+        runner = web.AppRunner(app)
+        await runner.setup()
         with (
             mock.patch.object(manager, "shutdown", side_effect=RuntimeError("worker cleanup")) as shutdown,
             mock.patch.object(comfy, "close", side_effect=RuntimeError("client cleanup")) as close_client,
             mock.patch.object(history, "close", wraps=history.close) as close_history,
         ):
             with self.assertRaisesRegex(RuntimeError, "client cleanup"):
-                await app.on_cleanup[-1](app)
+                await runner.cleanup()
         shutdown.assert_awaited_once()
         close_client.assert_awaited_once()
         close_history.assert_awaited_once()

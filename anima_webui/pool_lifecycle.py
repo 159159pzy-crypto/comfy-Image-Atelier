@@ -60,6 +60,17 @@ class PoolLifecycleService:
         self.custom, self.favorites = custom, favorites
         self.extension = favorites["anima"].expression_store
         self._lock = asyncio.Lock()
+        # Without a durable environment identity, only this live transaction
+        # coordinator may compensate a failed write. A URL can be reassigned.
+        self._session = uuid.uuid4().hex
+
+    def _source_identity(self, profile: str) -> str:
+        identity = getattr(self.favorites[profile].comfy, "environment_id", None)
+        return identity if isinstance(identity, str) and identity.strip() else f"session:{self._session}"
+
+    def _check_environment(self, profile: str, journal: dict[str, Any]) -> None:
+        if journal.get("environment_id") != self._source_identity(profile):
+            raise ValueError("原生成环境不明或已改变，已隔离恢复记录，请在原环境核对")
 
     def _journal(self, profile: str) -> Path:
         return self.directory / f"favorites-lifecycle-{profile}.json"
@@ -202,6 +213,7 @@ class PoolLifecycleService:
             journal = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(journal, dict) or journal.get("version") != 1 or journal.get("profile") != profile:
                 raise ValueError("恢复记录格式无效")
+            self._check_environment(profile, journal)
             current_hash = _digest(_read(source.path))
             if current_hash == journal["before_hash"]:
                 committed = current_hash == journal["after_hash"] and journal.get("commit_decided", False)
@@ -210,7 +222,9 @@ class PoolLifecycleService:
             else:
                 raise ValueError("源文件存在外部变更")
             for section, patches in journal["favorites"].items():
+                self._check_environment(profile, journal)
                 current = (await self._read_favorites(profile, [section]))[section]
+                self._check_environment(profile, journal)
                 by_key = {favorite_key(section, item): item for item in current["items"]}
                 for patch in patches:
                     actual = by_key.get(patch["key"])
@@ -228,6 +242,7 @@ class PoolLifecycleService:
                 desired = {**current, "items": list(by_key.values())}
                 if desired != current:
                     await self._write_favorites(profile, section, desired)
+                    self._check_environment(profile, journal)
                     checked = (await self._read_favorites(profile, [section]))[section]
                     if checked != desired:
                         raise ValueError("收藏恢复写入未确认")
@@ -240,6 +255,7 @@ class PoolLifecycleService:
                     source.ensure_writable(allow_pending_migration=True)
                 else:
                     self._trusted(source)
+            self._check_environment(profile, journal)
             await asyncio.to_thread(path.unlink)
             if source.migration_pending:
                 source.complete_pending_migration()
@@ -268,6 +284,7 @@ class PoolLifecycleService:
             if _digest(disk_before) != getattr(source, "disk_digest", _digest(disk_before)):
                 raise PoolLifecycleError("源词库已被外部修改，请重新加载后重试", code="favorite_source_changed")
             journal = {"version": 1, "id": uuid.uuid4().hex, "profile": profile,
+                       "environment_id": self._source_identity(profile),
                        "before_hash": _digest(disk_before),
                        "after_hash": _digest(text.encode("utf-8")) if changed_source else _digest(disk_before),
                        "favorites": changes, "commit_decided": False}
@@ -281,8 +298,10 @@ class PoolLifecycleService:
                                      code="favorite_sync_prepare_failed") from error
         try:
             for section in changes:
+                self._check_environment(profile, journal)
                 if (await self._read_favorites(profile, [section]))[section] != before[section]:
                     raise ValueError("收藏在准备期间发生外部变更")
+                self._check_environment(profile, journal)
                 try:
                     await self._write_favorites(profile, section, after[section])
                 except (ComfyError, OSError, TimeoutError):
@@ -291,6 +310,7 @@ class PoolLifecycleService:
                         raise
                 if (await self._read_favorites(profile, [section]))[section] != after[section]:
                     raise ValueError("收藏写入未确认")
+            self._check_environment(profile, journal)
             if _read(source.path) != disk_before:
                 raise ValueError("源文件在提交期间发生外部变更")
             journal["commit_decided"] = True
