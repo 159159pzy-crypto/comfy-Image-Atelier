@@ -494,6 +494,7 @@ let poolPage = 1;
 let poolPages = 1;
 let poolItems = [];
 let poolFacets = {};
+let poolOpening = null;
 let poolRequest = 0;
 let poolContextRevision = 0;
 let poolSelectionOperation = null;
@@ -4712,7 +4713,7 @@ function updatePoolSelectionControls() {
   const matched = poolQueryStats?.total ?? "—";
   const stats = picker ? `${matched} 项匹配 · ${selected} 项已选`
     : `匹配 ${matched} 项 · 匹配中已选 ${poolQueryStats?.matched_selected_total ?? "—"} 项 · 全池已选 ${selected} 项`;
-  ui.poolMeta.textContent = stats + (favoritesAvailable ? "" : " · 收藏离线");
+  ui.poolMeta.textContent = stats + (favoritesAvailable || (poolOpening && !current) ? "" : " · 收藏离线");
   if (picker) {
     ui.poolModeNote.hidden = false;
     ui.poolModeNote.textContent = "仅追加到所选人物，保留原有绑定；这里不会更改生成随机池。";
@@ -4971,6 +4972,7 @@ function openCharacterPicker(options = {}) {
   const hostProfile = currentProfile();
   clearTimeout(ui.poolSearch._timer);
   invalidatePoolContext(); ++favoritesRequest; ++customGroupsRequest;
+  poolOpening = null;
   PoolBrowser.activate(session);
   activeSection = "character"; poolPage = 1; poolPages = 1; poolItems = []; poolFacets = {};
   poolQueryStats = null; poolResultContext = "";
@@ -5048,6 +5050,20 @@ function confirmPoolSelection() {
   if (!session) { closePool(); return; }
   if (!session.closed && !ui.confirmPool.disabled) session.finish(session.result());
 }
+async function preparePoolSidebar(section, opening) {
+  // A repair invalidates outstanding requests. Start the page and sidebar
+  // reads only after it finishes, sharing this step with any early search.
+  if (typeof ensurePoolReconciled === "function") {
+    try { await ensurePoolReconciled(poolBrowserProfile(), section); }
+    catch (error) {
+      if (poolOpening === opening) toast(poolMutationError(error, { model_profile: currentProfile(section), section }));
+      return false;
+    }
+  }
+  if (poolOpening !== opening) return false;
+  opening.sidebar = Promise.all([loadFavorites(section), loadCustomGroups(section)]);
+  return true;
+}
 async function openPool(section, { immediate = false, focusTarget = ui.poolSearch } = {}) {
   if (typeof invalidateCustomImport === "function") invalidateCustomImport();
   if (characterPickerSession()) return;
@@ -5056,19 +5072,20 @@ async function openPool(section, { immediate = false, focusTarget = ui.poolSearc
     suspendedCatalog = { activeSection, poolPage, poolPages, poolItems, poolFacets, poolQueryStats, favoritesData, favoritesAvailable, customGroups };
   }
   invalidatePoolContext();
-  const revision = poolContextRevision;
   activeSection = section;
   ui.poolDrawer.dataset.section = section;
-  if (single) {
-    poolItems = []; poolFacets = {}; customGroups = [];
-    favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false;
-    ui.poolGrid.replaceChildren(); ui.poolSidebar.replaceChildren();
-    ui.poseConflict.hidden = true;
-  }
+  // Remove the previous page before focusing the search input forces layout.
+  poolItems = []; poolFacets = {}; customGroups = [];
+  favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false;
+  ui.poolGrid.replaceChildren(); ui.poolSidebar.replaceChildren();
+  ui.poseConflict.hidden = true;
+  ui.poolEmpty.hidden = true;
+  ui.poolPrev.disabled = ui.poolNext.disabled = ui.favoriteSelection.disabled = true;
+  ui.poolPageLabel.textContent = "…";
   poolResultContext = "";
   poolQueryStats = null;
   setPoolMoreSelection(false, { immediate: true });
-  poolPage = 1;
+  poolPage = poolPages = 1;
   const view = currentView();
   drawerTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   // 关闭态的抽屉带 inert(不进 Tab 序列);打开时移除并把焦点移入抽屉。
@@ -5085,20 +5102,24 @@ async function openPool(section, { immediate = false, focusTarget = ui.poolSearc
   ui.poolSort.value = view.sort;
   ui.poolLanguage.value = view.language;
   ui.selectedOnly.checked = view.selectedOnly;
+  ++favoritesRequest; ++customGroupsRequest;
+  const actions = [ui.importCustom, ui.addCustom, reviewCharacters].filter(Boolean);
+  for (const button of actions) button.disabled = true;
+  const opening = {};
+  poolOpening = opening;
+  opening.reconciled = preparePoolSidebar(section, opening);
+  const page = loadPool();
   focusTarget.focus({ preventScroll: true });
-  updatePoolSelectionControls();
-  if (typeof ensurePoolReconciled === "function") {
-    try { await ensurePoolReconciled(poolBrowserProfile(), section); }
-    catch (error) {
-      if (revision === poolContextRevision && section === activeSection) toast(poolMutationError(error, { model_profile: currentProfile(section), section }));
-      return;
+  try {
+    await page;
+    await opening.sidebar;
+    if (!single && poolOpening === opening && opening.sidebar) schedulePersist();
+  } finally {
+    if (poolOpening === opening) {
+      poolOpening = null;
+      for (const button of actions) button.disabled = false;
     }
   }
-  if (revision !== poolContextRevision || section !== activeSection) return;
-  await Promise.all([loadFavorites(section), loadCustomGroups(section)]);
-  if (revision !== poolContextRevision || section !== activeSection) return;
-  await loadPool();
-  if (!single) schedulePersist();
 }
 function animatePoolSurface(drawer, backdrop, open, immediate = false) {
   if (typeof StudioMotion === "undefined") { backdrop.hidden = !open; return; }
@@ -5117,6 +5138,7 @@ function closePool({ switchingSection = false } = {}) {
   if (picker) { picker.finish(null); return; }
   const single = Boolean(suspendedCatalog);
   ++favoritesRequest; ++customGroupsRequest;
+  poolOpening = null;
   invalidatePoolContext();
   setPoolMoreSelection(false, { immediate: true });
   currentView().scrollTop = ui.poolGrid.scrollTop;
@@ -5196,17 +5218,28 @@ async function loadPool({ throwOnError = false, preserveView = false, overviewCu
   invalidatePoolContext();
   poolResultContext = "";
   const requestedSection = activeSection;
-  const requestId = poolRequest;
   const view = currentView();
+  const opening = poolOpening;
+  updatePoolSelectionControls();
+  if (opening) {
+    const revision = poolContextRevision;
+    if (!await opening.reconciled || revision !== poolContextRevision) return;
+  }
+  const requestId = poolRequest;
+  // Filtered queries need to see any fallback for missing groups or offline favorites.
+  if (opening && (requestedSection === "artist" || view.filters.customGroup || view.filters.collection || view.sort === "favorite-first")) {
+    await opening.sidebar;
+    if (requestId !== poolRequest || requestedProfile !== poolBrowserProfile()) return;
+  }
   const context = poolSelectionContext();
   const body = poolSelectionQuery();
   const previousCount = overviewCurrent ? selectedCount(requestedSection) : null;
   const current = () => requestId === poolRequest && requestedProfile === poolBrowserProfile() && context === poolSelectionContext();
-  updatePoolSelectionControls();
   try {
-    const data = requestedSection === "artist" && globalThis.SinglePoolUI?.current("artist") ? queryArtistFavorites(view) : await request(`/api/pools/${requestedSection}/query`, {
+    const page = requestedSection === "artist" && globalThis.SinglePoolUI?.current("artist") ? queryArtistFavorites(view) : request(`/api/pools/${requestedSection}/query`, {
       method: "POST", body: JSON.stringify(body),
     });
+    const [data] = await Promise.all([page, opening?.sidebar]);
     if (!current()) return;
     poolItems = data.items || [];
     const facets = data.facets || {};
@@ -5799,7 +5832,7 @@ function renderPoolItems() {
       const favorite = Boolean(savedFavorite?.groupIds?.length);
       article.className = `pool-item ${selected ? "selected" : ""}${favorite ? " favorite" : ""}`;
       const preview = item.cover_url || item.preview;
-      article.innerHTML = `<label><input type="checkbox" ${selected ? "checked" : ""}><span class="pool-thumb" aria-hidden="true">${preview ? `<img loading="lazy" src="${escapeHtml(preview)}" alt="">` :
+      article.innerHTML = `<label><input type="checkbox" ${selected ? "checked" : ""}><span class="pool-thumb" aria-hidden="true">${preview ? `<img loading="lazy" decoding="async" src="${escapeHtml(preview)}" alt="">` :
         '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 4-4 3 3 5-6 5 6"/></svg>'}</span><span class="pool-item-copy"><strong title="${escapeHtml(displayTitle(item))}">${escapeHtml(displayTitle(item))}</strong><span class="item-badges">${itemBadges(
         item,
       )

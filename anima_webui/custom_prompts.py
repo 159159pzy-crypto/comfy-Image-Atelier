@@ -389,41 +389,37 @@ class CustomPromptStore(StorageProtection):
 
     def list_groups(self, section: str) -> dict[str, Any]:
         self._check_section(section)
-        groups = copy.deepcopy(self.groups[section])
-        section_items = [item for item in self.items if item["section"] == section]
-        leaf_sets = {
-            group["id"]: self._descendant_leaf_ids(section, group["id"])
-            for group in groups
-        }
-        counts = {
-            group["id"]: sum(
-                bool(leaf_sets[group["id"]].intersection(item.get("groupIds", [])))
-                for item in section_items
-            )
-            for group in groups
-        }
-        exclusive_counts = {
-            group["id"]: sum(
-                bool(leaf_sets[group["id"]].intersection(item.get("groupIds", [])))
-                and not (set(item.get("groupIds", [])) - leaf_sets[group["id"]])
-                for item in section_items
-            )
-            for group in groups
-        }
-        return {
-            "groups": [
-                {
-                    **group,
-                    "count": counts[group["id"]],
-                    "directCount": sum(group["id"] in item.get("groupIds", []) for item in section_items)
-                    if group["kind"] == "group"
-                    else 0,
-                    "exclusiveCount": exclusive_counts[group["id"]],
-                    "childCount": sum(item.get("parentId") == group["id"] for item in groups),
-                }
-                for group in groups
-            ]
-        }
+        groups = [
+            {**group, "count": 0, "directCount": 0, "exclusiveCount": 0, "childCount": 0}
+            for group in self.groups[section]
+        ]
+        if not groups:
+            return {"groups": []}
+        by_id = {group["id"]: group for group in groups}
+        for group in groups:
+            if parent_id := group.get("parentId"):
+                by_id[parent_id]["childCount"] += 1
+
+        # 每项只挂在去重的叶子分组下。兄弟分组共用的父项只计一次；
+        # 顶层叶子的 None 也参与独占判断，避免把跨层共享项算作父项独占。
+        for item in self.items:
+            if item["section"] != section or not (ids := item.get("groupIds")):
+                continue
+            parents = set()
+            for group_id in ids:
+                group = by_id[group_id]
+                group["count"] += 1
+                group["directCount"] += 1
+                if len(ids) == 1:
+                    group["exclusiveCount"] += 1
+                parents.add(group.get("parentId"))
+            for parent_id in parents:
+                if parent_id is not None:
+                    parent = by_id[parent_id]
+                    parent["count"] += 1
+                    if len(parents) == 1:
+                        parent["exclusiveCount"] += 1
+        return {"groups": groups}
 
     @_locked
     async def create_group(self, section: str, payload: dict[str, Any]) -> dict[str, Any]:

@@ -1,3 +1,9 @@
+/* Avoid sampling two overlapping full-size backdrops on every frame of the slide. */
+#drawerBackdrop, #poolDrawer { backdrop-filter: none; -webkit-backdrop-filter: none; }
+#poolDrawer { background: var(--chrome-solid); }
+/* Card heights are fixed at each breakpoint, including before thumbnails decode. */
+#poolGrid .pool-item { content-visibility: auto; }
+
 /* The same pool browser content has two hosts: the generation drawer and this dialog. */
 .pool-character-picker {
   width: min(1120px, calc(100vw - 48px)); max-width: none;

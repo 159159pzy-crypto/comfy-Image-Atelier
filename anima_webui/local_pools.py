@@ -128,6 +128,26 @@ class LocalPools(PoolLifecycleService):
         # Reading the local view never triggers repair or a connection.
         return None
 
+    async def _reconcile_locked(self, profile, section):
+        source = self.custom
+        if source.source_completeness != "complete":
+            return await super()._reconcile_locked(profile, section)
+
+        # Opening a pool normally changes nothing. Under the participant locks
+        # we can compare just this section's private copy with the published
+        # favorites, without copying or serializing the entire custom library.
+        self._trusted(source)
+        checked = await self._read_favorites(profile, [section])
+        self._check_missing_source(source, checked)
+        keys = {favorite_key(section, item) for item in checked[section]["items"] if item.get("isCustom")}
+        if keys:
+            sources = {item["id"]: item for item in source.items if item["id"] in keys}
+            self._sync(sources, sources, checked, reconcile=True)
+            if checked[section] != self.extension.profiles[profile][section]:
+                return await super()._reconcile_locked(profile, section)
+        return {"model_profile": profile, "section": section, "updatedItemIds": [], "deletedItemIds": [],
+                "favoritesSync": {"state": "complete", "updatedCount": 0, "deletedCount": 0}}
+
     async def _commit(self, profile, planned, before, after, *, save=None):
         source = self.custom
         old, new = self._source_items(source), self._source_items(planned)

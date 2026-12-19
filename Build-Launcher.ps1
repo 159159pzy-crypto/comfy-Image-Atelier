@@ -38,7 +38,7 @@ Add-Type -AssemblyName System.IO.Compression
 $stream = [System.IO.File]::Create($payload)
 $archive = [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compression.ZipArchiveMode]::Create)
 try {
-    $files = @('run.py', 'LICENSE', 'README.md', 'pyproject.toml', 'launcher/version.txt',
+    $files = @('run.py', 'LICENSE', 'README.md', 'pyproject.toml', 'launcher/version.txt', 'static/atelier-mark.png',
         'anima_webui/_vendor/sd_prompt_reader/LICENSE', 'anima_webui/_vendor/sd_prompt_reader/UPSTREAM.txt')
     $dictionaryDir = 'anima_webui/prompt_editor_assets'
     $dictionary = Get-Content -LiteralPath (Join-Path $repo "$dictionaryDir/manifest.json") -Raw | ConvertFrom-Json

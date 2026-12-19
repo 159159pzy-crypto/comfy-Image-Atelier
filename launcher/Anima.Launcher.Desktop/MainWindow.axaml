@@ -28,7 +28,8 @@
             <Grid ColumnSpacing="14">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
-                    <studio:AtelierMark Width="44" Height="44" />
+                    <Image Source="/Assets/atelier-mark.png" Width="44" Height="44"
+                           Stretch="Uniform" RenderOptions.BitmapInterpolationMode="MediumQuality" />
                     <StackPanel x:Name="BrandCopy" VerticalAlignment="Center" Spacing="2">
                         <TextBlock Text="Comfy Image Atelier" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextBrush}" />
                         <TextBlock Text="Comfy 图像工坊" FontSize="10" Foreground="{DynamicResource StudioSecondaryBrush}" />

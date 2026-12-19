@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,37 @@ class CustomGroupDeleteTests(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    async def test_parent_counts_distinguish_siblings_from_cross_folder_memberships(self):
+        groups = [
+            {"id": "a", "name": "A", "parentId": "pack"},
+            {"id": "b", "name": "B", "parentId": "pack"},
+            {"id": "pack", "name": "Imported", "kind": "import"},
+            {"id": "legacy", "name": "Legacy", "kind": "legacy"},
+            {"id": "c", "name": "C", "parentId": "legacy"},
+            {"id": "root", "name": "Root"},
+            {"id": "empty", "name": "Empty", "kind": "import"},
+        ]
+        memberships = [["a"], ["a", "b"], ["b", "c"], ["a", "b", "root"], []]
+        items = [
+            {"id": f"custom:x{i}", "section": "pose", "title": f"Pose {i}", "prompt": "standing", "groupIds": ids}
+            for i, ids in enumerate(memberships)
+        ]
+        items.append({"id": "custom:y", "section": "background", "title": "Park", "prompt": "park", "groupIds": ["a"]})
+        self.store.path.write_text(json.dumps({
+            "version": CUSTOM_DATA_VERSION, "groups": {"pose": groups, "background": [{"id": "a", "name": "Other"}]},
+            "items": items,
+        }), encoding="utf-8")
+        self.store.reload()
+        fields = ("id", "count", "directCount", "exclusiveCount", "childCount")
+        self.assertEqual([tuple(group[key] for key in fields) for group in self.store.list_groups("pose")["groups"]], [
+            ("a", 3, 3, 1, 0), ("b", 3, 3, 0, 0), ("pack", 4, 0, 2, 2),
+            ("legacy", 1, 0, 0, 1), ("c", 1, 1, 0, 0), ("root", 1, 1, 0, 0), ("empty", 0, 0, 0, 0),
+        ])
+        result = await self.store.delete_group("pose", "pack", delete_mode="exclusive")
+        self.assertEqual(result["deletedItemIds"], ["custom:x0", "custom:x1"])
+        remaining = {group["id"]: group["exclusiveCount"] for group in result["groups"]}
+        self.assertEqual(remaining, {"legacy": 1, "c": 1, "root": 1, "empty": 0})
 
     async def test_delete_group_can_remove_exclusive_items_and_detach_shared_items(self):
         first = (await self.store.create_group("pose", {"name": "First"}))["group"]

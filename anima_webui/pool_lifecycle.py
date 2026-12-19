@@ -340,8 +340,7 @@ class PoolLifecycleService:
             raise PoolLifecycleError(f"操作未提交，词池与收藏已恢复：{error}", code="favorite_sync_failed") from error
         return {"updatedItemIds": updated, "deletedItemIds": deleted, "favoritesSync": stats}
 
-    def _sync(self, source: Any, planned: Any, saved: dict[str, Any], *, reconcile: bool = False) -> None:
-        old, new = self._source_items(source), self._source_items(planned)
+    def _sync(self, old: dict[str, Any], new: dict[str, Any], saved: dict[str, Any], *, reconcile: bool = False) -> None:
         for section, value in saved.items():
             retained = []
             for entry in value["items"]:
@@ -396,7 +395,7 @@ class PoolLifecycleService:
             before = await self._read_favorites(profile, sorted(sections))
             self._check_missing_source(source, before)
             after = copy.deepcopy(before)
-            self._sync(source, planned, after)
+            self._sync(old, new, after)
             if save_with_cover is not None:
                 if not getattr(self, "local", False) or method not in {"create", "update"}:
                     raise CatalogError("仅允许为自定义词条设置封面")
@@ -434,7 +433,8 @@ class PoolLifecycleService:
         self._check_missing_source(source, before)
         planned, after = _copy_store(source), copy.deepcopy(before)
         await self._check_completeness(profile, section, source, planned)
-        self._sync(source, planned, after, reconcile=True)
+        sources = self._source_items(source)
+        self._sync(sources, sources, after, reconcile=True)
         meta = await self._commit(profile, planned, before, after)
         return {"model_profile": profile, "section": section, **meta}
 

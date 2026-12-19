@@ -26,6 +26,7 @@
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <AvaloniaResource Include="../../static/atelier-mark.png" Link="Assets/atelier-mark.png" />
     <EmbeddedResource Include="../manifests/*.json" Exclude="../manifests/model-profiles.json" />
     <EmbeddedResource Include="../../anima_webui/tagger-models.json" LogicalName="Anima.Launcher.tagger-models.json" />
     <EmbeddedResource Include="../manifests/model-profiles.json" Condition="'$(ModelProfilesPath)' == ''" />

@@ -88,6 +88,62 @@ class PoolDeselectionTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_stats(drawer.locator("#poolMeta"), 49, 49, 50)
         return drawer
 
+    async def test_opening_another_pool_fetches_its_page_while_groups_are_in_flight(self):
+        page = self.page
+        await page.locator('[data-manage="background"]').click()
+        grid = page.locator("#poolGrid")
+        await self.expect(grid.locator("article")).to_have_count(1)
+        await page.locator("#closePool").click()
+
+        groups = self.hold("GET", "/api/custom-groups/clothing")
+        query = self.hold("POST", "/api/pools/clothing/query")
+        await page.locator('[data-manage="clothing"]').click()
+        await self.entered(groups)
+        await self.entered(query)
+        await self.release(query)
+        # Never expose the previous pool's cards or allow edits with stale metadata.
+        await self.expect(grid.locator("article")).to_have_count(0)
+        await self.expect(page.locator("#poolSearch")).to_be_focused()
+        await self.expect(page.locator("#poolMeta")).not_to_contain_text("收藏离线")
+        await self.expect(page.locator("#addCustom")).to_be_disabled()
+        await self.expect(page.locator("#importCustom")).to_be_disabled()
+        await self.release(groups)
+        await self.expect(grid.locator('[data-item-id="clothing:coat"]')).to_be_visible()
+        await self.expect(page.locator("#addCustom")).to_be_enabled()
+        await self.expect(page.locator("#importCustom")).to_be_enabled()
+        await self.expect(page.locator("#poolPageLabel")).to_have_text("1 / 1")
+
+    async def test_reopening_after_the_active_custom_group_was_removed_uses_the_full_pool(self):
+        page = self.page
+        url = self.origin + "/api/custom-groups/background"
+        created = await page.request.post(url, data={"name": "Temporary"})
+        self.assertTrue(created.ok)
+        group_id = (await created.json())["group"]["id"]
+        opener = page.locator('[data-manage="background"]')
+        await opener.click()
+        await page.locator("#poolSidebar .custom-group-tree button").filter(has_text="Temporary").click()
+        await self.expect(page.locator("#poolEmpty")).to_be_visible()
+        await page.locator("#closePool").click()
+        removed = await page.request.delete(f"{url}/{group_id}")
+        self.assertTrue(removed.ok)
+        await opener.click()
+        await self.expect(page.locator('#poolGrid [data-item-id="background:room"]')).to_be_visible()
+        await self.expect(page.locator("#poolSidebar .custom-group-tree .active")).to_contain_text("不限分组")
+
+    async def test_first_page_survives_favorites_repaired_during_open(self):
+        async def repaired(route):
+            response = await route.fetch()
+            data = await response.json()
+            data["favoritesSync"]["updatedCount"] = 1
+            await route.fulfill(response=response, json=data)
+
+        await self.page.route("**/api/favorites/background/reconcile*", repaired, times=1)
+        await self.page.locator('[data-manage="background"]').click()
+        card = self.page.locator('#poolGrid article[data-item-id="background:room"]')
+        await self.expect(card).to_be_visible()
+        await card.locator("label").click()
+        await self.expect(card.locator("input")).to_be_checked()
+
     async def test_pose_scoped_deselection_preserves_view_and_draft(self):
         page = self.page
         drawer = await self.open_all_pose_matches()

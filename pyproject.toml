@@ -36,7 +36,7 @@ include = ["anima_webui*"]
 "anima_webui._vendor.sd_prompt_reader" = ["LICENSE", "UPSTREAM.txt"]
 
 [tool.setuptools.data-files]
-"share/comfy-image-atelier/static" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]
+"share/comfy-image-atelier/static" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/atelier-mark.png"]
 "share/comfy-image-atelier/static/modules" = ["static/modules/*.mjs"]
 "share/comfy-image-atelier/templates" = ["templates/*.json"]
 

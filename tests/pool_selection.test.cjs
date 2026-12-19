@@ -15,7 +15,7 @@ function setup({ items = ['a', 'b', 'c'], request } = {}) {
     console, ui, profile: 'anima', currentProfile: () => ctx.profile, currentView: () => view, clone: plain,
     draft: { pools: { pose: { mode: 'include', ids: [], excluded_ids: [] } } },
     activeSection: 'pose', poolPage: 1, poolPages: 1, poolItems: [], poolFacets: {}, poolRequest: 0,
-    suspendedCatalog: null, favoritesRequest: 0, customGroupsRequest: 0,
+    suspendedCatalog: null, favoritesRequest: 0, customGroupsRequest: 0, poolOpening: null,
     poolContextRevision: 0, poolSelectionOperation: null, poolResultContext: '', poolQueryStats: null,
     poolSelectionStats: new Map(), config: { catalog: { counts: { pose: items.length } } },
     poseItemCache: new Map(), favoritesAvailable: true, clearTimeout() {}, requestAnimationFrame: fn => fn(),

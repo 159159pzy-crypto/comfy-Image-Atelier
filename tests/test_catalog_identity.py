@@ -51,6 +51,33 @@ class CatalogCase(unittest.IsolatedAsyncioTestCase):
 
 
 class CatalogIdentityTests(CatalogCase):
+    async def test_opening_pools_reconciles_only_stale_custom_favorites_and_keeps_aliases(self):
+        self.data.mkdir()
+        HistoryStore(self.data / "history.sqlite3", recover=False).close_unstarted()
+        (self.data / "custom_prompts.json").write_text(json.dumps({
+            "version": 5, "groups": {}, "items": [
+                {"section": "expression", "id": "custom:mood", "title": "Calm", "prompt": "quiet smile"},
+                {"section": "background", "id": "custom:room", "title": "Room", "prompt": "study"},
+            ]}), encoding="utf-8")
+        (self.data / "favorite_extensions.json").write_text(json.dumps({
+            "version": 1, "expression": {"groups": [], "items": [
+                {"id": "custom:mood", "isCustom": True, "nickname": "My alias",
+                 "customContent": "old", "groupIds": ["default"]},
+                {"id": "custom:absent", "isCustom": True, "nickname": "Missing",
+                 "customContent": "keep", "groupIds": ["default"]},
+            ]}}), encoding="utf-8")
+        await self.start()
+        url = "/api/favorites/expression"
+        for section, updated in [("background", 0), ("expression", 1), ("expression", 0)]:
+            result = await self.request("POST", f"/api/favorites/{section}/reconcile", json={})
+            self.assertEqual(result["favoritesSync"], {"state": "complete", "updatedCount": updated, "deletedCount": 0})
+            self.assertEqual((result["updatedItemIds"], result["deletedItemIds"]), ([], []))
+        await self.stop()
+        await self.start()
+        saved = (await self.request("GET", url))["items"]
+        self.assertEqual([(x["nickname"], x["customContent"], x["groupIds"]) for x in saved], [
+            ("My alias", "quiet smile", ["default"]), ("Missing", "keep", ["default"])])
+
     async def test_same_title_has_independent_sources_and_survives_reopen(self):
         await self.start()
         one = await self.create()

@@ -243,7 +243,6 @@ body[data-workbench="single"] [data-random-only], body[data-workbench="single"] 
 }
 .brand-mark {
   margin-inline: -1px;
-  image-rendering: pixelated;
   filter: drop-shadow(0 2px 0 rgba(47, 40, 120, .14));
   transition: transform 120ms steps(2);
 }

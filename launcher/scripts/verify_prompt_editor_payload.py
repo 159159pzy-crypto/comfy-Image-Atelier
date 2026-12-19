@@ -20,7 +20,7 @@ def verify(payload: Path, directory: Path) -> dict:
     manifest = json.loads((assets / "manifest.json").read_bytes())
     page = (app / "static/index.html").read_text(encoding="utf-8")
     frontend_hashes = {}
-    for name in ("prompt-editor.js", "prompt-editor.css"):
+    for name in ("prompt-editor.js", "prompt-editor.css", "atelier-mark.png"):
         if f'"/static/{name}' not in page:
             raise ValueError(f"Embedded WebUI does not load {name}")
         frontend_hashes[name] = hashlib.sha256((app / "static" / name).read_bytes()).hexdigest()
