@@ -92,13 +92,17 @@ LAYOUT_TEMPLATE = {
 }
 TEXT_LAYOUT_TEMPLATE = {
     "id": "builtin:rewrite:moss_image:layout", "name": "MOSS · 文字生成布局", "profile": "moss_image",
-    "content": 'Expand the user’s brief scene into a coherent MOSS-Image composition. Return only a JSON '
-               'object {"caption":"overall scene","items":[{"label":"object","caption":"appearance",'
-               '"bbox":[0.1,0.2,0.5,0.8]}]}. Include 1 to 128 regions ordered back to front. '
-               'Use only character, object or text labels. Give every region a nonempty visual description. '
-               'For text regions also include a nonempty "text" field with requested lettering verbatim, '
-               'including original language, spaces, punctuation and line breaks. No other fields. '
-               'Use normalized [Ymin,Xmin,Ymax,Xmax] boxes with 0 <= Ymin < Ymax <= 1 and 0 <= Xmin < Xmax <= 1.'
+    "content": 'Return only a JSON object for MOSS-Image. Compose the scene with the requested positions. Give a '
+               'concise overall "caption" and 1 to 128 "items" in back-to-front order. Add each subject once. '
+               'Labels: character for people, object for things, text for visible writing. Only if lettering is '
+               'requested, add a text item. Its "text" must reproduce that lettering verbatim in the original '
+               'language, including spaces, punctuation and line breaks. Each item needs a visual "caption" and a '
+               'normalized "bbox" [top,left,bottom,right], with 0 <= top < bottom <= 1 and 0 <= left < right <= 1. '
+               'Top left is [0,0], bottom right is [1,1]. Example of a tree at bottom left and the title FALL on '
+               'the right: {"caption":"A red maple under a clear sky","items":[{"label":"object","caption":"red '
+               'maple","bbox":[0.54,0.06,0.95,0.42]},{"label":"text","caption":"gilded '
+               'title","text":"FALL","bbox":[0.26,0.55,0.5,0.94]}]}. Use only the user\'s subjects. No other fields '
+               'or Markdown.',
 }
 REVERSE_TEMPLATES = [
     {"id": REVERSE_DEFAULTS["moss_image"], "name": "MOSS · 场景与画面文字", "category": "内置反推",

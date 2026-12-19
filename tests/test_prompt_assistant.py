@@ -448,7 +448,7 @@ class PromptAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["model"], "test/model")
         system, user = body["messages"]
         self.assertEqual(user, {"role": "user", "content": self.layout_request()["source_text"]})
-        for part in ("640", "480", "bbox", "verbatim"):
+        for part in ("640", "480", "bbox", "verbatim", '"label":"text"', '"text":', "Only if lettering is requested"):
             self.assertIn(part, system["content"])
         self.assertEqual(self.comfy.submissions, [])
 
