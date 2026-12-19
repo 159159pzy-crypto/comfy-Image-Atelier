@@ -2667,6 +2667,9 @@ def render_workflows(
         }
         from .pipeline_v3 import export_ui_workflow
         ui = export_ui_workflow(api, ui, pipeline_version=2)
+    else:
+        from .pipeline_v3 import sync_attached_resources
+        sync_attached_resources(api, ui)
     return api, ui
 
 

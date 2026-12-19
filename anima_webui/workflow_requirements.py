@@ -10,7 +10,7 @@ from typing import Any
 
 from .comfy_extension.atelier_resources.model_protocol import CHECK, LOADER
 from .model_profiles import base_resource_roles, get_model_profile
-from .pipeline_v3 import _link, attached_loaders, workflow_widgets
+from .pipeline_v3 import _link, attached_nodes, editable_graph, selected_properties, workflow_widgets
 from .resource_resolution import capability_issue
 from .sampling import node_input_issues
 from .single_workbench import active_lora_pipelines
@@ -288,20 +288,38 @@ def _matches_workflow(graph: Graph, workflow: dict, version: int) -> bool:
         return False
     mapping = extra.get("pipeline_api_ids")
     if mapping is None:
+        # A legacy attachment cannot express the executable proof edge.
+        if any(node["class_type"] in (LOADER, CHECK) for node in graph.values()):
+            return False
         # The v2 attachment also contains interactive, non-submitted branches.
         if owners is None:
             if version != 2:
                 return False
-            owners = attached_loaders(workflow)
-        return all(
-            key in owners and owners[key]["type"] == node["class_type"]
-            and owners[key].get("widgets_values") == workflow_widgets(node["class_type"], node["inputs"])
-            for key, node in graph.items() if node["class_type"] in {"UNETLoader", "CLIPLoader", "VAELoader"}
-        )
-    if set(mapping.values()) != graph.keys() or len(mapping) != len(graph):
+            owners = attached_nodes(workflow)
+        for key, node in graph.items():
+            kind, inputs = node["class_type"], node["inputs"]
+            if kind not in {"ResolutionPreset", "UNETLoader", "CLIPLoader", "VAELoader"}:
+                continue
+            owner = owners[key]
+            props = owner.get("properties", {})
+            if owner["type"] != kind or props != selected_properties(kind, inputs, props):
+                return False
+            if kind != "ResolutionPreset" and owner.get("widgets_values") != workflow_widgets(kind, inputs):
+                return False
+        return True
+    if not isinstance(mapping, dict) or set(mapping.values()) != graph.keys() or len(mapping) != len(graph):
         return False
+    # The editable prompt-seed control represents a submitted integer. Derive
+    # its value and sole intended edge from the API, never from the attachment.
+    projected = editable_graph(graph)
+    widgets = extra.get("pipeline_widget_ids", {})
+    if (not isinstance(widgets, dict) or mapping.keys() & widgets.keys()
+            or len(widgets) != len(projected) - len(graph) or set(widgets.values()) != projected.keys() - graph.keys()):
+        return False
+    mapping = {**mapping, **widgets}
+    graph = projected
     nodes = {node["id"]: node for node in workflow["nodes"]}
-    if len(nodes) != len(graph):
+    if len(nodes) != len(graph) or len(nodes) != len(workflow["nodes"]):
         return False
     expected = {}
     for number, node in nodes.items():
@@ -309,15 +327,24 @@ def _matches_workflow(graph: Graph, workflow: dict, version: int) -> bool:
         if key not in graph or node["properties"].get("pipeline_api_id") != key or node["mode"] != 0:
             return False
         kind, inputs = graph[key]["class_type"], graph[key]["inputs"]
-        if node["type"] != kind or node.get("widgets_values") != workflow_widgets(kind, inputs):
+        if node["type"] != kind or node.get("widgets_values") != workflow_widgets(kind, inputs, graph):
             return False
+        if selected_properties(kind, inputs, node["properties"]) != node["properties"]:
+            return False
+        if kind == "ComfySwitchNode":
+            output_type = node["outputs"][0]["type"]
+            if any(pin["type"] != output_type for pin in node["inputs"]
+                   if pin["name"] in ("on_false", "on_true") and pin["link"] is not None):
+                return False
         for name, value in inputs.items():
             if _link(value):
                 expected[key, name] = value
     actual = {}
-    for link, origin, slot, target, index, _ in workflow["links"]:
+    for link, origin, slot, target, index, wire_type in workflow["links"]:
         pin = nodes[target]["inputs"][index]
-        if pin["link"] != link or link not in nodes[origin]["outputs"][slot]["links"]:
+        output = nodes[origin]["outputs"][slot]
+        if (pin["link"] != link or link not in output["links"] or pin["type"] != wire_type
+                or output["type"] not in ("*", wire_type)):
             return False
         actual[mapping[str(target)], pin["name"]] = [mapping[str(origin)], slot]
     return expected == actual and len(actual) == len(workflow["links"])

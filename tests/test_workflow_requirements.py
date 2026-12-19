@@ -248,6 +248,10 @@ class WorkflowRequirementsTests(unittest.IsolatedAsyncioTestCase):
             {"enabled": True, "filename": "style.safetensors", "strength": 0.5},
         ]})
         payload = templates.submission(settings, 1, 2, "test", "client", 1, resolved_prompt_full="hello")
+        ui = payload["extra_data"]["extra_pnginfo"]["workflow"]
+        loader = next(n for n in ui["nodes"] if str(n["id"]) == "1")
+        self.assertEqual(loader["widgets_values"][0], payload["prompt"]["1"]["inputs"]["unet_name"])
+        self.assertNotIn("models", loader["properties"])  # Original template suggests a different preview model.
         inventory = {"node_types": sorted(classes(payload["prompt"]))}
         self.assertEqual(submission_issues(payload, settings, inventory), [])
         inventory["node_types"].remove("EmptyLatentImage")

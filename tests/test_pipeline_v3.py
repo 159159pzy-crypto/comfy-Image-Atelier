@@ -1,12 +1,18 @@
 import copy
 import itertools
+import json
 from pathlib import Path
 
 import pytest
 
-from anima_webui.pipeline_v3 import MAX_EXECUTION_NONCE, STAGE_ORDER, required_node_classes
+from anima_webui.comfy_extension.atelier_resources.model_protocol import ModelTarget
+from anima_webui.pipeline_v3 import MAX_EXECUTION_NONCE, STAGE_ORDER, attached_nodes, required_node_classes
 from anima_webui.single_workbench import active_lora_pipelines, single_resource_issues
-from anima_webui.workflow import DEFAULT_SETTINGS, MAX_SAMPLE_SEED, WorkflowError, WorkflowTemplates, upgrade_pipeline_settings, validate_settings
+from anima_webui.workflow import (
+    DEFAULT_SETTINGS, MAX_SAMPLE_SEED, WorkflowError, WorkflowTemplates, default_settings_for_profile,
+    upgrade_pipeline_settings, validate_settings,
+)
+from anima_webui.workflow_requirements import submission_issues
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -271,3 +277,128 @@ def test_editable_ui_contains_exact_executable_graph_and_sampling_values(templat
     assert nodes["v3:post"]["widgets_values"] == [12345, "fixed", 16, 4.0, "er_sde", "simple", .2]
     assert nodes["v3:face"]["widgets_values"][5:8] == [12345, "fixed", 0]
     assert {node["type"] for node in ui["nodes"]} == {node["class_type"] for node in api.values()}
+
+
+@pytest.mark.parametrize("workbench", ["single", "random"])
+@pytest.mark.parametrize("version,verified", [(2, False), (2, True), (5, True)])
+def test_selected_resources_own_editable_size_and_model_hints(templates, workbench, version, verified):
+    settings = default_settings_for_profile("anima", workbench)
+    settings.update(pipeline_version=version, width=832, height=1216, base_mode="normal")
+    settings["single"]["positive_prompt"] = "mountain"
+    settings = validate_settings(settings)
+    source = ModelTarget(settings["model_name"], "v2:" + "a" * 64, "b" * 64)
+    payload = templates.submission(settings, 42, 23, "test", "client", 1, resolved_resources=True,
+                                   resolved_prompt_full="mountain",
+                                   model_load=source.for_attempt("test-size") if verified else None)
+    ui = payload["extra_data"]["extra_pnginfo"]["workflow"]
+    assert submission_issues(payload, settings, {}) == []
+    graph = payload["prompt"]
+    if "pipeline_api_ids" in ui["extra"]:
+        active = {ui["extra"]["pipeline_api_ids"][str(n["id"])]: n for n in ui["nodes"]
+                  if str(n["id"]) in ui["extra"]["pipeline_api_ids"]}
+    else:
+        active = attached_nodes(ui)
+    if version == 2:
+        assert json.loads(graph["76"]["inputs"]["resolution_json"]) == {"version": 1, "width": 832, "height": 1216}
+        state = active["76"]["properties"]["resolutionPresetState"]
+        assert (state["version"], state["width"], state["height"]) == (1, 832, 1216)
+        assert state.get("presetId") is None
+        state.update(height=1536)
+        assert "workflow_mismatch" in {i["code"] for i in submission_issues(payload, settings, {})}
+        state.update(height=1216)
+    for key, row in graph.items():
+        if row["class_type"] in {"CLIPLoader", "VAELoader", "UNETLoader"}:
+            hints = active[key]["properties"].get("models", [])
+            assert all(hint["name"] in row["inputs"].values() for hint in hints)
+
+
+def protected_v2(templates, workbench="random", mode="dual_sampler"):
+    raw = default_settings_for_profile("krea2", workbench)
+    raw.update(pipeline_version=2, base_mode=mode, extra_prompt="mountain")
+    raw["single"]["positive_prompt"] = "mountain"
+    raw["krea_variance"]["enabled"] = True
+    for stage in raw["upscalers"].values():
+        stage["enabled"] = True
+    settings = validate_settings(raw)
+    target = ModelTarget(settings["model_name"], "v2:" + "a" * 64, "b" * 64)
+    payload = templates.submission(settings, 42, 23, "test", "client", 1, resolved_prompt_full="mountain",
+                                   resolved_resources=True, model_load=target.for_attempt("attempt"))
+    ui = payload["extra_data"]["extra_pnginfo"]["workflow"]
+    assert ui["extra"]["pipeline"]["api_prompt"] == payload["prompt"]
+    assert submission_issues(payload, settings, {}) == []
+    return settings, payload, ui
+
+
+@pytest.mark.parametrize("workbench", ["random", "single"])
+def test_editable_v2_switches_follow_their_own_model_clip_conditioning_and_image_pins(templates, workbench):
+    _, _, ui = protected_v2(templates, workbench)
+    rows = {node["id"]: node for node in ui["nodes"]}
+    seen = set()
+    for _, source, slot, target, pin, wire in ui["links"]:
+        switch = rows[source]
+        if switch["type"] != "ComfySwitchNode":
+            continue
+        branch_types = {item["type"] for item in switch["inputs"] if item["name"] in {"on_false", "on_true"}}
+        assert branch_types == {wire}
+        assert rows[target]["inputs"][pin]["type"] == wire == switch["outputs"][slot]["type"]
+        seen.add(wire)
+    assert "IMAGE" in seen
+    if workbench == "random":
+        assert seen >= {"MODEL", "CLIP", "CONDITIONING"}
+
+
+def test_submission_rejects_a_consistently_mistyped_switch_output(templates):
+    settings, payload, ui = protected_v2(templates)
+    by_id = {n["id"]: n for n in ui["nodes"]}
+    switch = next(n for n in by_id.values() if n["properties"]["pipeline_api_id"] == "1010:1009")
+    switch["outputs"][0]["type"] = "CONDITIONING"
+    for link in ui["links"]:
+        if link[1] == switch["id"]:
+            link[5] = "CONDITIONING"
+            by_id[link[3]]["inputs"][link[4]]["type"] = "CONDITIONING"
+    assert "workflow_mismatch" in {issue["code"] for issue in submission_issues(payload, settings, {})}
+
+
+def test_v2_api_copy_cannot_stand_in_for_missing_editable_proof_nodes(templates):
+    settings, payload, _ = protected_v2(templates)
+    native = templates.submission(settings, 42, 23, "test", "client", 1, resolved_prompt_full="mountain",
+                                  resolved_resources=True)
+    stale = native["extra_data"]["extra_pnginfo"]["workflow"]
+    assert "pipeline_api_ids" not in stale["extra"]
+    stale["extra"]["pipeline"]["api_prompt"] = payload["prompt"]
+    payload["extra_data"]["extra_pnginfo"]["workflow"] = stale
+    assert "workflow_mismatch" in {issue["code"] for issue in submission_issues(payload, settings, {})}
+
+
+def test_editable_v2_seedvr2_preserves_the_linked_multiplier_and_following_combo(templates):
+    _, payload, ui = protected_v2(templates)
+    by_id = {row["properties"]["pipeline_api_id"]: row for row in ui["nodes"]}
+    scale = by_id["712:719"]
+    assert [pin["name"] for pin in scale["inputs"]] == ["input", "resize_type.multiplier"]
+    assert scale["inputs"][1]["widget"]["name"] == "resize_type.multiplier"
+    assert scale["widgets_values"] == ["scale by multiplier", 2.0, "lanczos"]
+    assert payload["prompt"]["712:719"]["inputs"]["resize_type.multiplier"] == ["712:907", 0]
+    assert by_id["712:1373"]["widgets_values"] == ["scale to multiple", 16, "lanczos"]
+    assert by_id["712:394"]["widgets_values"] == [512, 512, 1, 0]
+    assert by_id["1010:1008"]["widgets_values"] == [False]
+    assert by_id["1010:1008"]["inputs"][2]["widget"]["name"] == "switch"
+
+
+@pytest.mark.parametrize("mode", ["normal", "dual_sampler"])
+def test_editable_v2_prompt_seed_stays_editable_without_changing_the_api(templates, mode):
+    settings, payload, ui = protected_v2(templates, mode=mode)
+    api = payload["prompt"]
+    assert set(ui["extra"]["pipeline_api_ids"].values()) == set(api)
+    variance = next(n for n in api.values() if n["class_type"] == "KreaSeedVarianceEnhancer")
+    math_id, port = variance["inputs"]["seed"]
+    assert port == 1 and api[math_id]["inputs"] == {"expression": "a // 2", "values.a": 23}
+    math = next(n for n in ui["nodes"] if n["properties"]["pipeline_api_id"] == math_id)
+    assert math["widgets_values"] == ["a // 2"]
+    seed_pin = next(p for p in math["inputs"] if p["name"] == "values.a")
+    assert seed_pin["link"] is not None
+    link = next(link for link in ui["links"] if link[0] == seed_pin["link"])
+    assert link[2:] == [0, math["id"], 0, "INT"]
+    seed = next(row for row in ui["nodes"] if row["id"] == link[1])
+    assert seed["type"] == "PrimitiveInt" and seed["widgets_values"] == [23, "fixed"]
+    seed["widgets_values"][0] = 24
+    assert "workflow_mismatch" in {issue["code"] for issue in submission_issues(payload, settings, {})}

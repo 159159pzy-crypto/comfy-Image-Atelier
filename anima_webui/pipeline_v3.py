@@ -7,6 +7,7 @@ next enabled operation actually requires the other representation.
 from __future__ import annotations
 
 import copy
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -302,6 +303,7 @@ _WIDGETS = {
     CHECK: ["unet_name", "weight_dtype", "fingerprint", "sha256", "attempt_id"],
     "VRAM_Debug": ["empty_cache", "gc_collect", "unload_all_models"],
     "PrimitiveInt": ["value", "@fixed"], "ComfyMathExpression": ["expression"],
+    "ComfySwitchNode": ["switch"], "EmptyImage": ["width", "height", "batch_size", "color"],
     "PrimitiveStringMultiline": ["value"],
     "UNETLoader": ["unet_name", "weight_dtype"], "CLIPLoader": ["clip_name", "type", "device"],
     "VAELoader": ["vae_name"], "CLIPTextEncode": ["text"], "LoadImage": ["image", "upload"],
@@ -361,9 +363,14 @@ _OUTPUT_NAMES = {
 }
 
 
-def workflow_widgets(kind: str, inputs: dict[str, Any]) -> list[Any]:
+def workflow_widgets(kind: str, inputs: dict[str, Any], graph: dict | None = None) -> list[Any]:
     """Project API values in ComfyUI widget order, including linked seed placeholders."""
     widget_names = _WIDGETS.get(kind)
+    if kind == "ResizeImageMaskNode":
+        # The active resize mode owns a widget slot even when it is wired
+        # to a FloatConstant. The interpolation combo must come after it.
+        widget_names = ["resize_type", *(name for name in inputs if name.startswith("resize_type.")),
+                        "scale_method"]
     if widget_names is None:
         # Spectrum's scalar input order comes from this peer's object_info;
         # plugin releases have changed widget positions and added switches.
@@ -375,28 +382,64 @@ def workflow_widgets(kind: str, inputs: dict[str, Any]) -> list[Any]:
             continue
         value = inputs.get(name, "default" if name == "device" else "image" if name == "upload" else None)
         if _link(value):
-            value = 0
+            producer = (graph or {}).get(value[0], {})
+            if value[1] == 0 and producer.get("class_type") in {"FloatConstant", "PrimitiveBoolean"}:
+                value = producer["inputs"]["value"]
+            elif kind == "EmptyImage":
+                value = {"width": 512, "height": 512, "batch_size": 1, "color": 0}[name]
+            else:
+                value = 0
         if isinstance(value, dict) and "__value__" in value:
             value = value["__value__"]
         values.append(copy.deepcopy(value))
     return values
 
 
-def attached_loaders(workflow: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Map v2 subgraph widget owners to graphToPrompt's group:node ids."""
-    groups = {group["id"]: group for group in workflow["definitions"]["subgraphs"]}
-    return {f"{outer['id']}:{inner['id']}": inner for outer in workflow["nodes"]
-            for inner in groups.get(outer["type"], {}).get("nodes", [])}
+def attached_nodes(workflow: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Index template instances as graphToPrompt does, including group:node ids."""
+    groups = {g["id"]: g for g in workflow.get("definitions", {}).get("subgraphs", [])}
+    nodes = {str(n["id"]): n for n in workflow.get("nodes", []) if "id" in n}
+    nodes.update({f"{key}:{inner['id']}": inner for key, outer in nodes.items()
+                  for inner in groups.get(outer["type"], {}).get("nodes", [])})
+    return nodes
+
+
+def selected_properties(kind: str, inputs: dict, properties: dict) -> dict:
+    """Sync fields that extensions read separately from ComfyUI widget values."""
+    result = properties.copy()
+    if kind == "ResolutionPreset":
+        # The plugin rebuilds resolution_json from this property on graphToPrompt.
+        # A template preset id or alignment can silently change the requested size.
+        size = json.loads(inputs["resolution_json"])
+        result["resolutionPresetState"] = {"version": size["version"], "width": size["width"],
+                                           "height": size["height"], "alignment": 8}
+    if kind in {"UNETLoader", "CLIPLoader", "VAELoader"} and "models" in result:
+        # The template's download suggestion belongs only to its original file.
+        selected = inputs[_WIDGETS[kind][0]]
+        hints = result["models"]
+        if not isinstance(hints, list) or not all(isinstance(h, dict) and h.get("name") == selected for h in hints):
+            result.pop("models")
+    return result
+
+
+def sync_attached_resources(api: dict[str, Any], workflow: dict[str, Any]) -> None:
+    """Update the active nodes in a legacy workflow without flattening the editor."""
+    owners = attached_nodes(workflow)
+    for key, node in api.items():
+        kind, inputs = node["class_type"], node["inputs"]
+        if key not in owners or kind not in {"UNETLoader", "CLIPLoader", "VAELoader", "ResolutionPreset"}:
+            continue
+        owner = owners[key]
+        if kind != "ResolutionPreset":
+            owner["widgets_values"] = workflow_widgets(kind, inputs)
+        owner["properties"] = selected_properties(kind, inputs, owner.get("properties", {}))
 
 
 def record_v2_workflow(api: dict[str, Any], workflow: dict[str, Any]) -> None:
     """Keep the original v2 attachment but never ship a different model choice in it."""
     extra = workflow.setdefault("extra", {})
     if "pipeline_api_ids" not in extra:
-        owners = attached_loaders(workflow)
-        for key, node in api.items():
-            if node["class_type"] in {"UNETLoader", "CLIPLoader", "VAELoader"} and key in owners:
-                owners[key]["widgets_values"] = workflow_widgets(node["class_type"], node["inputs"])
+        sync_attached_resources(api, workflow)
     extra["pipeline"] = {"version": 2, "api_prompt": copy.deepcopy(api)}
 
 
@@ -414,27 +457,55 @@ def refresh_submission_workflow(payload: dict, template: dict) -> None:
     png["workflow"] = workflow
 
 
+def editable_graph(api: dict[str, Any]) -> dict[str, Any]:
+    """Expose literal v2 prompt seeds on a socket-only math input in the UI."""
+    edited = api.copy()
+    for key, node in api.items():
+        if node["class_type"] != "ComfyMathExpression":
+            continue
+        inputs = node["inputs"]
+        seed = inputs.get("values.a")
+        if type(seed) is not int:
+            continue
+        control = f"atelier:widget:{key}:values.a"
+        if control in api:
+            raise ValueError("可编辑提示词种子与工作流节点冲突")
+        edited[control] = {"class_type": "PrimitiveInt", "inputs": {"value": seed},
+                           "_meta": {"title": "提示词种子"}}
+        edited[key] = {**node, "inputs": {**inputs, "values.a": [control, 0]}}
+    return edited
+
+
 def export_ui_workflow(api: dict[str, Any], template: dict[str, Any], *, pipeline_version: int = 3) -> dict[str, Any]:
     """Flatten the executable graph into an editable ComfyUI 0.4 workflow.
 
     Preserve custom node socket/widget metadata from the attached templates,
     while rebuilding every id/link and widget value from the submitted graph.
     """
-    examples: dict[str, dict[str, Any]] = {}
+    # Different instances of the same node can have different socket types
+    # (MatchType) or different widget inputs (DynamicCombo).
+    owners = attached_nodes(template)
+    defaults = {}
     for graph in [template, *template.get("definitions", {}).get("subgraphs", [])]:
         for node in graph.get("nodes", []):
-            examples.setdefault(node["type"], node)
+            defaults.setdefault(node["type"], node)
+    examples = {}
+    submitted = api
+    api = editable_graph(submitted)
     ids = {key: index + 1 for index, key in enumerate(api)}
     nodes: dict[str, dict[str, Any]] = {}
     for index, (key, source) in enumerate(api.items()):
         kind = source["class_type"]
-        example = examples.get(kind, {})
-        properties = copy.deepcopy(example.get("properties", {}))
+        example = owners.get(key, {})
+        if example.get("type") != kind:
+            example = defaults.get(kind, {})
+        examples[key] = example
+        properties = selected_properties(kind, source["inputs"], copy.deepcopy(example.get("properties", {})))
         properties.pop("aaaliceControlHostId", None)
         properties.update({"Node name for S&R": kind, "pipeline_api_id": key,
                            "pipeline_stage": source.get("_meta", {}).get("pipeline_stage", "base")})
         inputs = source["inputs"]
-        values = workflow_widgets(kind, inputs)
+        values = workflow_widgets(kind, inputs, api)
         output_types = _OUTPUTS.get(kind)
         if output_types is None:
             output_types = [out.get("type", "*") for out in example.get("outputs", [])]
@@ -460,7 +531,7 @@ def export_ui_workflow(api: dict[str, Any], template: dict[str, Any], *, pipelin
     links = []
     for key, source in api.items():
         kind = source["class_type"]
-        example_inputs = {item["name"]: item for item in examples.get(kind, {}).get("inputs", [])}
+        example_inputs = {item["name"]: item for item in examples[key].get("inputs", [])}
         if kind in _INPUT_SOCKETS:
             example_inputs = {name: {"name": name, "type": socket_type}
                               for name, socket_type in _INPUT_SOCKETS[kind]}
@@ -484,6 +555,9 @@ def export_ui_workflow(api: dict[str, Any], template: dict[str, Any], *, pipelin
                 links.append([link_id, ids[origin], slot, ids[key], len(nodes[key]["inputs"]), wire_type])
                 output["links"].append(link_id)
             nodes[key]["inputs"].append(spec)
+    extra = {"pipeline_api_ids": {str(ids[key]): key for key in submitted}}
+    if len(api) != len(submitted):
+        extra["pipeline_widget_ids"] = {str(ids[key]): key for key in api if key not in submitted}
     return {"version": 0.4, "last_node_id": len(nodes), "last_link_id": len(links),
             "nodes": list(nodes.values()), "links": links, "groups": [], "config": {},
-            "extra": {"pipeline_api_ids": {str(value): key for key, value in ids.items()}}}
+            "extra": extra}
