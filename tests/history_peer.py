@@ -10,6 +10,7 @@ from anima_webui.batch_attempts import Attempt
 from anima_webui.batch_requests import BatchRequest
 from anima_webui.comfy import ComfyError
 from anima_webui.comfy_extension.atelier_resources.model_protocol import CHECK, FORMATS, VERSION, ModelTarget
+from anima_webui.model_profiles import MODEL_PROFILES
 from anima_webui.server import COMFY_KEY, MANAGER_KEY
 from anima_webui.workflow import validate_settings
 
@@ -35,6 +36,11 @@ def verified_peer(peer):
     previous = getattr(peer, "resource_inspection", None)
     original_wait = peer.wait_for_history
     files = {}
+    # The synthetic index holds the initial contents of the three standard
+    # fixtures. A file swap or a stale index must still fail the real check.
+    for profile in MODEL_PROFILES.values():
+        name = profile["model_name"]
+        peer.indexed_model_hashes.setdefault(name, _digest(name))
 
     async def inspect(**kwargs):
         inventory = await peer.resource_inventory()
@@ -55,6 +61,12 @@ def verified_peer(peer):
             row["fingerprint"] = fp
             files[name] = ModelTarget(name, fp, row.get("sha256") or _digest(identity))
         return data
+
+    async def file_digest(kind, name, fingerprint):
+        target = files.get(name)
+        if kind != "models" or not target or target.fingerprint != fingerprint:
+            raise ComfyError("无法确认当前测试文件")
+        return target.sha256
 
     async def capability():
         return {"supported": True}
@@ -77,6 +89,8 @@ def verified_peer(peer):
         return result
 
     peer.resource_inspection = inspect
+    if not hasattr(peer, "resource_file_sha256"):
+        peer.resource_file_sha256 = file_digest
     peer.model_load_capability = capability
     peer.prepare_model_load = prepare
     peer.wait_for_history = wait

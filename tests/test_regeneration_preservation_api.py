@@ -248,6 +248,27 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["positive_prompt"], "1girl, alpha, series, sitting")
         self.assertTrue(options["modes"]["replay"]["available"])
 
+    async def test_checked_history_still_requires_the_index_role_to_match_file_bytes(self):
+        old = await self.create_legacy_image()
+        self.assertTrue((await self.options(old))["modes"]["replay"]["available"])
+        name = old["settings"]["model_name"]
+        index = self.comfy.indexed_model_hashes
+        current = index.pop(name)
+        for indexed, reason in ((None, "缺少有效"), ("0" * 64, "不符")):
+            with self.subTest(indexed=indexed):
+                if indexed is not None:
+                    index[name] = indexed
+                options = await self.options(old)
+                for action in options["modes"].values():
+                    self.assertFalse(action["available"])
+                    self.assertIn("unverified_index", {item["type"] for item in action["resourceIssues"]})
+                reply = await self.client.post(f"/api/history/{old['id']}/regenerate", json={"mode": "replay"})
+                self.assertEqual(reply.status, 400, await reply.text())
+                self.assertIn(reason, (await reply.json())["error"])
+                self.assertEqual(self.comfy.submissions, [])
+        index[name] = current
+        self.assertTrue((await self.options(old))["modes"]["replay"]["available"])
+
     async def test_legacy_final_negative_retains_empty_and_whitespace_without_assembly(self):
         original = await self.create_legacy_image()
         for n, saved in enumerate(("", "  ", "  old,  ")):

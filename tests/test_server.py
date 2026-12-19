@@ -70,6 +70,7 @@ class FakeComfy:
     def __init__(self):
         self.environment_id = uuid.uuid4().hex
         self.preview_items = []
+        self.indexed_model_hashes = {}
         self.submissions = []
         self.base_models = {
             "krea2_turbo_int8_convrot.safetensors": "Krea 2 Turbo",
@@ -124,6 +125,8 @@ class FakeComfy:
             items = [{"filename": name} for name in (await self.resource_inventory())["models"]]
         for item in items:
             name = item["filename"].replace("\\", "/")
+            if kind == "models" and name in self.indexed_model_hashes:
+                item["sha256"] = self.indexed_model_hashes[name]
             # Synthetic fixtures have explicit Anima metadata by default;
             # tests override metadata independently of the resource filename.
             base = self.base_models.get(name, item.get("base_model", "Anima"))
