@@ -165,7 +165,7 @@ def _composition_fields(raw: dict, text: str, *, old_store: bool) -> dict[str, A
 
 
 def _item_fields(raw: Any, valid_groups: set[str], *, valid_folders: set[str] | None = None,
-                 old_store: bool = False) -> dict[str, Any]:
+                 old_store: bool = False, packaged_text: str | None = None) -> dict[str, Any]:
     from .krea_cast import validate_template
 
     _check_fields(raw, ITEM_FIELDS)
@@ -177,7 +177,9 @@ def _item_fields(raw: Any, valid_groups: set[str], *, valid_folders: set[str] | 
         entry["prompt"] = raw["text"]
         entry["title"].encode("utf-8")
         entry["prompt"].encode("utf-8")
-        validate_template(entry["prompt"])
+        # Only an exact match to the already validated package can reuse its text check.
+        if entry["prompt"] != packaged_text:
+            validate_template(entry["prompt"])
     except ValueError as error:
         raise WorkflowError(str(error)) from error
     weight = raw.get("weight", 1)
@@ -489,14 +491,20 @@ class KreaMotifStore(StorageProtection):
         self._defaults: dict[str, dict[str, Any]] = {}
         try:
             stored = documents.read(self.store_name) if documents else None
-            self._load(stored)
+            try:
+                defaults = _read_defaults(DEFAULTS_DIR)
+            except (OSError, ValueError) as error:
+                defaults = None
+                self.load_warnings.append(f"内置母题未加入：{error}")
+            self._load(stored, defaults or {})
             if self.read_only_reason:
                 return
-            try:
-                self._defaults = _read_defaults(DEFAULTS_DIR)
-                self._apply_defaults()
-            except (OSError, ValueError) as error:
-                self.load_warnings.append(f"内置母题未加入：{error}")
+            if defaults is not None:
+                self._defaults = defaults
+                try:
+                    self._apply_defaults()
+                except (OSError, ValueError) as error:
+                    self.load_warnings.append(f"内置母题未加入：{error}")
             if documents:
                 encoded = self._encode(self._state)
                 if encoded != stored:
@@ -509,7 +517,7 @@ class KreaMotifStore(StorageProtection):
         return json.dumps({"schema": 1, "library": state}, ensure_ascii=False, allow_nan=False,
                           sort_keys=True, separators=(",", ":"))
 
-    def _load(self, stored: str | None) -> None:
+    def _load(self, stored: str | None, defaults: dict[str, dict[str, Any]]) -> None:
         try:
             if stored is None:
                 raw = strict_json_loads(self.path.read_text(encoding="utf-8"))
@@ -544,8 +552,10 @@ class KreaMotifStore(StorageProtection):
             folder_ids = {g["id"] for g in folders}
             if ids & folder_ids:
                 raise WorkflowError("母题分组与收藏夹标识冲突")
-            items = [{"id": r["id"], **_item_fields({k: v for k, v in r.items() if k != "id"}, ids,
-                                                    valid_folders=folder_ids, old_store=raw["version"] < 4)} for r in items]
+            items = [{"id": r["id"], **_item_fields(
+                {k: v for k, v in r.items() if k != "id"}, ids, valid_folders=folder_ids, old_store=raw["version"] < 4,
+                packaged_text=defaults.get(r["id"], {}).get("text"),
+            )} for r in items]
             if len({r["text"].strip().casefold() for r in items}) != len(items):
                 raise WorkflowError("母题库正文重复")
             revisions, deleted = raw.get("revisions", {}), raw.get("deleted", {})

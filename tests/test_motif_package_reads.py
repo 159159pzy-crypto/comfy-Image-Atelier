@@ -97,6 +97,43 @@ def test_unchanged_manifest_does_not_hide_missing_or_replaced_covers(tmp_path, m
     assert repaired.cover_path(cover.name).read_bytes() == cover.read_bytes() != old_bytes
 
 
+def test_personal_library_rechecks_edits_but_does_not_reparse_matching_packaged_text(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from anima_webui import krea_cast
+
+    root = tmp_path / "pack"
+    bundle(root)
+    monkeypatch.setattr(krea_motifs, "DEFAULTS_DIR", root)
+    path = tmp_path / "library.json"
+    first = krea_motifs.KreaMotifStore(path)
+    state = first._state
+    row, = state["items"]
+    original = row["text"]
+    row.update(favorite=True, weight=8)
+    documents = Mock()
+
+    def reopen():
+        documents.read.return_value = first._encode(state)
+        return krea_motifs.KreaMotifStore(path, documents=documents)
+
+    krea_motifs._cached_default_manifest.cache_clear()
+    with patch.object(krea_cast, "validate_template", wraps=krea_cast.validate_template) as check:
+        second = reopen()
+        assert not second.read_only_reason
+        assert second._state["items"] == state["items"]
+        assert sum(call.args[0] == original for call in check.call_args_list) == 1
+        row["text"] = original[:-1] + "!"
+        assert reopen()._state["items"][0]["text"] == row["text"]
+        check.assert_any_call(row["text"])
+        for field in ("text", "composition_text"):
+            previous = row[field]
+            row[field] = "{{invalid_slot}}"
+            assert reopen().read_only_reason
+            row[field] = previous
+        row["weight"] = -1
+        assert reopen().read_only_reason
+
+
 def test_reuse_respects_capacity_and_retirement_rules(tmp_path, monkeypatch):
     root = tmp_path / "pack"
     bundle(root)
