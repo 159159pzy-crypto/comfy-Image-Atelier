@@ -191,13 +191,15 @@ class PromptImageStore:
         self._write(self._path(asset_id, ".json"), record)
         return asset
 
-    def get(self, asset_id: str) -> dict[str, Any]:
+    def get(self, asset_id: str, *, expected_metadata: str | None = None) -> dict[str, Any]:
         record_path, image_path = self._path(asset_id, ".json"), self._path(asset_id, ".png")
         if not record_path.is_file() or not image_path.is_file():
             raise KeyError(asset_id)
         try:
             with record_path.open("rb") as stream:
                 body = stream.read(MAX_RECORD_BYTES + 1)
+            if expected_metadata is not None and hashlib.sha256(body).hexdigest() != expected_metadata:
+                raise WorkflowError("导入图片记录在读取时发生变化，内容校验失败")
             if len(body) > MAX_RECORD_BYTES:
                 raise ValueError("record too large")
             asset = json.loads(body)

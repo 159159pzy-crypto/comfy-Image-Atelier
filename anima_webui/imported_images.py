@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .workflow import WorkflowError
+from .asset_files import validate_directory
 from .creative import CreativeStore
 from .creative_assets import publish_asset, verify_asset
 from .prompt_image_cache import PromptImageCache
@@ -32,6 +33,24 @@ class ImportedImageService:
         self._workers: set[asyncio.Task] = set()
         self._closed = False
         self.prompt_cache = PromptImageCache(self)
+        if self.creative is not None:
+            self._check_interrupted_removals()
+
+    def _check_interrupted_removals(self) -> None:
+        # A crash between renaming and commit may leave the only copy here.
+        # Never re-adopt or erase an unverified pair on startup.
+        for kind, store in self.stores.items():
+            try:
+                validate_directory(store.path)
+                leftover = next(store.path.glob(".removing-*"), None)
+                if leftover is None:
+                    continue
+                reason = f"图片清理或撤回未完成，已保留暂存文件，请核对 {leftover}"
+            except (OSError, WorkflowError) as error:
+                reason = f"无法核对图片暂存目录，请保留原件 ({error})"
+            self.creative.load_warnings.append(reason)
+            if kind == "prompt":
+                self.prompt_cache.suspend(reason)
 
     async def start(self, manager: Any) -> None:
         self.prompt_cache.manager = manager
@@ -127,7 +146,7 @@ class ImportedImageService:
 
                 def transfer(target: Any) -> dict[str, Any]:
                     path = self._checked_path(source, asset_id)
-                    record = source.get(asset_id)
+                    record = source.get(asset_id, expected_metadata=proof.metadata if proof else None)
                     result = target.adopt_normalized_png(path, record)
                     if proof is not None and result["id"] != proof.digest:
                         raise WorkflowError("反推图片在转为参考图时发生变化，请重新核对")
@@ -144,13 +163,13 @@ class ImportedImageService:
         async with self._lock:
             store = self._store(kind, asset_id)
 
-            def read() -> dict[str, Any]:
+            def read(expected_metadata: str | None) -> dict[str, Any]:
                 self._checked_path(store, asset_id)
-                return store.get(asset_id)
+                return store.get(asset_id, expected_metadata=expected_metadata)
 
             async def operation() -> dict[str, Any]:
-                await verify_asset(self, kind, asset_id)
-                result = await self._thread(read)
+                proof = await verify_asset(self, kind, asset_id)
+                result = await self._thread(read, proof.metadata if proof else None)
                 if kind == "prompt":
                     await self._register_prompt(asset_id)
                 return result
@@ -161,9 +180,9 @@ class ImportedImageService:
         async with self._lock:
             store = self._store(kind, asset_id)
 
-            def read(expected: str | None) -> bytes:
+            def read(expected: str | None, expected_metadata: str | None) -> bytes:
                 path = self._checked_path(store, asset_id)
-                store.get(asset_id)
+                store.get(asset_id, expected_metadata=expected_metadata)
                 body = path.read_bytes()
                 if expected and hashlib.sha256(body).hexdigest() != expected:
                     raise WorkflowError("导入图片在读取期间发生变化，内容校验失败")
@@ -171,7 +190,7 @@ class ImportedImageService:
 
             async def operation() -> bytes:
                 proof = await verify_asset(self, kind, asset_id)
-                result = await self._thread(read, proof.digest if proof else None)
+                result = await self._thread(read, proof.digest if proof else None, proof.metadata if proof else None)
                 if kind == "prompt":
                     await self._register_prompt(asset_id)
                 return result

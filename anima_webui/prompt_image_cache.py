@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 import re
-import stat
 import time
 from typing import Any
 import uuid
 
 from . import image_location
+from .asset_files import AssetRemoval, file_stamp
+from .prompt_assistant import LAYOUT_FORMAT
 from .workflow import WorkflowError
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,7 @@ class PromptImageCache:
         self.interval, self.startup_delay = interval, startup_delay
         self.owner = ""
         self._local_root: Path | None = None
+        self._history_identity = None
         self._initialized = False
         self._closed = False
         self._suspended = ""
@@ -49,6 +52,9 @@ class PromptImageCache:
     def _schema(self) -> tuple[str, str]:
         self.history.ensure_writable()
         connection = self.history.connection
+        if self.service.creative is not None:
+            self._history_identity = self.history.path.lstat()
+            self._check_history()
         with connection:
             connection.execute("""CREATE TABLE IF NOT EXISTS prompt_image_cache_state (
                 id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, local_root TEXT NOT NULL)""")
@@ -321,12 +327,28 @@ class PromptImageCache:
         self.service._checked_path(store, asset_id)
         store.get(asset_id)
 
+    def _check_history(self) -> None:
+        path = self.history.path
+        marker = path.with_name(f".{path.name}.atelier")
+        expected = self.history.library_id
+        if (not expected or self.service.creative.library_id != expected or
+                not os.path.samestat(self._history_identity, path.lstat()) or
+                path.is_symlink() or path.stat().st_nlink != 1 or
+                marker.is_symlink() or marker.stat().st_nlink != 1 or marker.stat().st_size != 35 or
+                marker.read_bytes() != f"v1:{expected}".encode("ascii") or
+                [tuple(row) for row in self.history.connection.execute("SELECT id,version FROM atelier_library LIMIT 2")]
+                != [(expected, 1)]):
+            raise WorkflowError("历史库身份或版本发生变化，已保留反推缓存")
+
     def _references(self) -> set[str]:
         now = self.clock()
         connection = self.history.connection
         references = set()
         for row in connection.execute("SELECT image_ids FROM prompt_image_cache_leases WHERE expires_at>?", (now,)):
-            references.update(json.loads(row[0]))
+            leased = json.loads(row[0])
+            if not isinstance(leased, list) or any(not isinstance(i, str) or not ASSET_ID.fullmatch(i) for i in leased):
+                raise WorkflowError("反推缓存租约无法核对，已保留文件")
+            references.update(leased)
         for row in connection.execute("SELECT asset_id FROM prompt_image_cache_files WHERE protect_until>?", (now,)):
             references.add(row[0])
         # Only terminal states from this protocol release their inputs.
@@ -336,10 +358,16 @@ class PromptImageCache:
             if row[1] not in {"queued", "running", "stopping", "interrupted"}:
                 raise WorkflowError("提示词任务状态不明，已保留反推缓存")
             settings = json.loads(row[0])
-            if settings.get("kind") == "reverse":
-                image_id = settings.get("image_id")
-                if not isinstance(image_id, str) or not ASSET_ID.fullmatch(image_id):
-                    raise WorkflowError("反推任务的图片引用无法核对，已保留缓存")
+            if not isinstance(settings, dict) or settings.get("kind") not in ("rewrite", "reverse"):
+                raise WorkflowError("提示词任务格式不明，已保留反推缓存")
+            if settings["kind"] == "rewrite" and "image_id" not in settings:
+                continue
+            layout = settings.get("output_format") == LAYOUT_FORMAT
+            image_id = settings.get("input_image_id" if layout else "image_id")
+            if (not isinstance(image_id, str) or not ASSET_ID.fullmatch(image_id)
+                    or (layout and "image_id" in settings)):
+                raise WorkflowError("反推任务的图片引用无法核对，已保留缓存")
+            if not layout:
                 references.add(image_id)
         return references
 
@@ -426,13 +454,9 @@ class PromptImageCache:
     @staticmethod
     def _file_stamp(path: Path):
         try:
-            info = path.lstat()
+            return file_stamp(path)
         except FileNotFoundError:
             return None
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise WorkflowError("反推缓存文件不是受管普通文件，保留原件")
-        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
     def _verify_removal(self, row: dict[str, Any], remote_root: Path | None) -> dict:
         stamps = {}
@@ -442,36 +466,90 @@ class PromptImageCache:
                 raise WorkflowError("反推缓存文件内容已变化，保留文件")
         return stamps
 
+    @contextmanager
+    def _reserved_entry(self, row):
+        """History worker only. No callbacks into the creative writer thread."""
+        self.history.ensure_writable()
+        with self.history.connection as history:
+            history.execute("BEGIN IMMEDIATE")
+            self._check_history()
+            current = history.execute("""SELECT * FROM prompt_image_cache_files
+                WHERE kind=? AND root=? AND relative_path=?""",
+                                      (row["kind"], row["root"], row["relative_path"])).fetchone()
+            if (not current or dict(current) != {**row, "pending_delete": 1}
+                    or row["asset_id"] in self._references()):
+                yield False
+                return
+            with self.service.creative.reserve_references() as db:
+                ref = db.execute("SELECT 1 FROM asset_references WHERE kind='prompt' AND asset_id=? LIMIT 1",
+                                 (row["asset_id"],)).fetchone()
+                if row["kind"] == "local":
+                    owned = db.execute("""SELECT 1 FROM assets WHERE kind='prompt' AND asset_id=?
+                        AND sha256=? AND metadata_sha256=?""",
+                                       (row["asset_id"], row["sha256"], row["metadata_sha256"])).fetchone()
+                else:
+                    owned = (row["kind"] == "comfy" and
+                             Path(row["relative_path"]).name.startswith(f"reverse-{self.owner}-"))
+                yield bool(owned and not ref)
+                self._check_history()
+                # Do not release the creative reservation in the gap between
+                # the final reference check and the history commit.
+                history.commit()
+
+    def _stage(self, row, remote_root, stamps, pending: AssetRemoval) -> bool:
+        with self._reserved_entry(row) as allowed:
+            if not allowed:
+                return False
+            paths = self._row_paths(row, remote_root)
+            if paths != pending.paths or stamps != {p: self._file_stamp(p) for p, _ in paths}:
+                raise WorkflowError("反推缓存文件在清理前发生变化，保留文件")
+            pending.stage(stamps)
+            return True
+
+    def _delete(self, row, remote_root, pending: AssetRemoval):
+        # Recheck both durable queues after the unlocked content read. Retire
+        # registration first, so even a failed SQLite commit can restore files.
+        with self._reserved_entry(row) as allowed:
+            if not allowed or self._row_paths(row, remote_root) != pending.paths:
+                return None
+            pending.check()
+            self.history.connection.execute("""DELETE FROM prompt_image_cache_files
+                WHERE kind=? AND root=? AND relative_path=?""",
+                                            (row["kind"], row["root"], row["relative_path"]))
+        return pending.discard()
+
     async def _remove_if_unused(self, row, remote_root):
-        # Large file reads must not hold either database transaction. The image
-        # service and admission guard have already reserved the in-use objects.
         stamps = await self.service._thread(self._verify_removal, row, remote_root)
         creative = self.service.creative
         if creative is None:
-            return await self.history._call(self._delete, row, remote_root, stamps)
+            return await self.history._call(self._delete_legacy, row, remote_root, stamps)
 
-        def can_remove(db):
-            if db.execute("SELECT 1 FROM asset_references WHERE kind='prompt' AND asset_id=? LIMIT 1",
-                          (row["asset_id"],)).fetchone():
-                return False
-            if row["kind"] == "local":
-                # Never take ownership of unindexed, partial, or changed files
-                # just because they happened to be under the cache directory.
-                return db.execute("""SELECT 1 FROM assets WHERE kind='prompt' AND asset_id=?
-                    AND sha256=? AND metadata_sha256=?""", (row["asset_id"], row["sha256"],
-                                                           row["metadata_sha256"])).fetchone() is not None
-            return row["kind"] == "comfy" and Path(row["relative_path"]).name.startswith(f"reverse-{self.owner}-")
-
+        pending = AssetRemoval(await self.service._thread(self._row_paths, row, remote_root))
         async with creative.exclusive_writer() as write:
-            if not await write(can_remove):
+            try:
+                if not await self.history._call(self._stage, row, remote_root, stamps, pending):
+                    return None
+                await self.service._thread(pending.verify, self._digest)
+                result = await self.history._call(self._delete, row, remote_root, pending)
+            finally:
+                await self.service._thread(pending.restore)
+            if not result:
                 return None
-            result = await self.history._call(self._delete, row, remote_root, stamps)
-            if result and not result[2] and row["kind"] == "local":
-                await write(lambda db: db.execute(
-                    "DELETE FROM assets WHERE kind='prompt' AND asset_id=?", (row["asset_id"],)))
-            return result
+            count, freed, error = result
+            try:
+                if error:
+                    await self.history._call(self._upsert, {**row, "size": row["size"] - freed})
+                    await self.history._call(self._mark_pending, row["asset_id"])
+                elif row["kind"] == "local":
+                    await write(lambda db: db.execute("""DELETE FROM assets
+                        WHERE kind='prompt' AND asset_id=? AND sha256=? AND metadata_sha256=?
+                        AND NOT EXISTS (SELECT 1 FROM asset_references WHERE kind='prompt' AND asset_id=?)""",
+                        (row["asset_id"], row["sha256"], row["metadata_sha256"], row["asset_id"])))
+            except Exception as failure:
+                error = f"{error} 反推缓存登记未能更新 ({failure})".strip()
+            return count, freed, error
 
-    def _delete(self, row: dict[str, Any], remote_root: Path | None, stamps: dict) -> tuple[int, int, str] | None:
+    def _delete_legacy(self, row: dict[str, Any], remote_root: Path | None, stamps: dict) -> tuple[int, int, str] | None:
         """Final persistent reference check and unlink share the DB transaction."""
         self.history.ensure_writable()
         connection = self.history.connection
@@ -517,6 +595,8 @@ class PromptImageCache:
                 return result
             try:
                 await self.initialize()
+                if self.service.creative is not None:
+                    await self.history._call(self._check_history)
                 await self.service._thread(self._check_local_root)
                 await self._claim_legacy()
                 if not self._writable():

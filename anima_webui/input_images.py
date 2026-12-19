@@ -134,7 +134,7 @@ class InputImageStore:
         self._write(record_path, json.dumps(metadata, ensure_ascii=False).encode("utf-8"))
         return metadata
 
-    def get(self, asset_id: str) -> dict[str, Any]:
+    def get(self, asset_id: str, *, expected_metadata: str | None = None) -> dict[str, Any]:
         path = self._path(asset_id, ".json")
         image_path = self._path(asset_id, ".png")
         if not path.is_file() or not image_path.is_file():
@@ -142,6 +142,8 @@ class InputImageStore:
         try:
             with path.open("rb") as stream:
                 body = stream.read(MAX_METADATA_BYTES + 1)
+            if expected_metadata is not None and hashlib.sha256(body).hexdigest() != expected_metadata:
+                raise WorkflowError("导入图片记录在读取时发生变化，内容校验失败")
             if len(body) > MAX_METADATA_BYTES:
                 raise ValueError("metadata is too large")
             metadata = json.loads(body.decode("utf-8"))

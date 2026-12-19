@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, contextmanager
 from pathlib import Path
 from typing import Callable, TypeVar
 
@@ -149,6 +149,37 @@ class CreativeStore(StorageProtection):
             self._protect_storage(f"创作库身份核对失败 ({error})")
             raise StorageReadOnlyError(self.path, self.store_name, self.read_only_reason) from error
 
+    def _validate_library(self, db: sqlite3.Connection) -> None:
+        # The inode and sidecar alone cannot detect an upgrade or an in-place
+        # replacement of the database contents while the service is running.
+        if (db.execute("PRAGMA user_version").fetchone()[0] != VERSION or
+                [tuple(row) for row in db.execute("SELECT library_id,database_id FROM library LIMIT 2")]
+                != [(self.library_id, self.database_id)]):
+            self.available = False
+            self._protect_storage("创作库版本或身份在使用期间发生变化，请保留原件")
+            raise StorageReadOnlyError(self.path, self.store_name, self.read_only_reason)
+
+    @contextmanager
+    def reserve_references(self):
+        """For the history worker under exclusive_writer, never across an await.
+
+        A dedicated reservation keeps other SQLite clients from adding references
+        through the final check and file move. Only the history connection writes.
+        """
+        self.ensure_writable()
+        if not self.available or not self.write_guard.locked():
+            raise StorageReadOnlyError(self.path, self.store_name, "不能核对创作库引用")
+        self._validate_identity()
+        uri = self.path.resolve().as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.25, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("PRAGMA query_only=ON")
+            self._validate_identity()
+            self._validate_library(db)
+            yield db
+            self._validate_identity()
+            # Closing rolls back this read-only reservation, including on failure.
+
     def _execute(self, operation: Callable[[sqlite3.Connection], T], write: bool) -> T:
         db = self._connection
         if db is None or not self.available:
@@ -163,9 +194,11 @@ class CreativeStore(StorageProtection):
                 db.execute("PRAGMA query_only=ON")
                 db.execute("BEGIN")
             try:
+                self._validate_library(db)
                 result = operation(db)
                 if write:
                     self._validate_identity()
+                    self._validate_library(db)
                 db.commit()
                 return result
             except BaseException:
@@ -188,7 +221,7 @@ class CreativeStore(StorageProtection):
 
     @asynccontextmanager
     async def exclusive_writer(self):
-        """Keep new references out of a file removal without holding an SQL transaction over IO."""
+        """Serialize local writers, including cleanup that also reserves external references."""
         async def transaction(operation: Callable[[sqlite3.Connection], T]) -> T:
             return await asyncio.get_running_loop().run_in_executor(self._executor, self._execute, operation, True)
 
