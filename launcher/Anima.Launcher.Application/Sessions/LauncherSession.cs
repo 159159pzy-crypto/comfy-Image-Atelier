@@ -837,6 +837,9 @@ internal partial class LauncherSession : IDisposable
         using var cacheUse = await LauncherCache.AcquireUseAsync(hostRuntime.StateDir, ct);
         if (!File.Exists(Path.Combine(target, "run.py"))) throw new IOException("目标工作台版本资源不存在。");
         ResolvePaths();
+        var proposed = Config.Clone();
+        proposed.AppRoot = target;
+        ServiceManager.ValidateWorkbenchHandover(proposed);
         // A pending Comfy argument change must fail before stopping the current workbench.
         await ServiceManager.CheckComfyReuseAsync(Config, ct);
         var selected = Config;
@@ -1076,6 +1079,7 @@ internal partial class LauncherSession : IDisposable
     public async Task RecoverSoftwareUpdateAsync(LauncherConfig previous, bool workbenchWasRunning, CancellationToken ct)
     {
         var restored = previous.Clone();
+        ServiceManager.ValidateWorkbenchHandover(restored);
         var live = restored.Clone();
         if (await ServiceManager.PortOpen(restored.WebPort, ct))
         {

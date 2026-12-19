@@ -108,8 +108,17 @@ public sealed class LauncherUpdateCoordinator(LauncherUpdates updates, Action<st
                     }
                 }
             }
+            // A previous launcher might predate the handover checks. Its
+            // recovery command receives the snapshot, while its next launch
+            // can instead read the exact (possibly different) saved config.
+            if (transaction.WorkbenchWasRunning || transaction.PreviousConfigText is not null)
+                ServiceManager.ValidateWorkbenchHandover(transaction.PreviousConfig);
             if (transaction.PreviousConfigText is not null)
             {
+                var saved = JsonSerializer.Deserialize<LauncherConfig>(transaction.PreviousConfigText, JsonFile.Options)
+                    ?? throw new InvalidDataException("无法核对更新前保存的工作台资料目录。");
+                RuntimePolicies.EnsureWorkbenchDefaults(saved, transaction.PreviousConfig.AppRoot, transaction.PreviousConfig.DataDir);
+                ServiceManager.ValidateWorkbenchHandover(saved);
                 var temp = configPath + ".update-restore.tmp"; File.WriteAllText(temp, transaction.PreviousConfigText); File.Move(temp, configPath, true);
             }
             else if (File.Exists(configPath)) File.Delete(configPath);

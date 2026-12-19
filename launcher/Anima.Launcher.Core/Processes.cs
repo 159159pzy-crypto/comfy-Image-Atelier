@@ -370,6 +370,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     {
         config.Validate();
         ExternalWorkbench.ValidateDataDirectory(config);
+        WorkbenchDataPair.ValidateLaunch(config);
         RuntimePolicies.ValidateWorkbenchDirectory(config.AppRoot);
         var supportsLocal = SupportsLocalWorkbench(config);
         var writer = await PreviousWriterAsync(change, config, manifest, ct);
@@ -416,6 +417,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             {
                 var current = await Json(config.WebUrl + "/api/launcher-health", ct);
                 if (!IsOurWebUi(current, config)) throw new PortConflictException(config.WebPort);
+                WorkbenchDataPair.ValidateLaunch(config);
                 log("复用已有 Anima WebUI。");
             }
             else
@@ -482,6 +484,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     {
         config.Validate();
         ExternalWorkbench.ValidateDataDirectory(config);
+        WorkbenchDataPair.ValidateLaunch(config);
         RuntimePolicies.ValidateWorkbenchDirectory(config.AppRoot);
         ct.ThrowIfCancellationRequested();
         if (!await PortOpen(config.WebPort, ct))
@@ -503,6 +506,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         }
         var health = await Json(config.WebUrl + "/api/launcher-health", ct);
         if (!IsWorkbenchHealth(health) || !IsOurWebUi(health, config)) throw new PortConflictException(config.WebPort);
+        WorkbenchDataPair.ValidateLaunch(config);
         await VerifyWorkbenchBindingAsync(config, manifest, ct);
         var status = await Json(config.WebUrl + "/api/status", ct);
         if (status is not { ValueKind: JsonValueKind.Object } value || !value.TryGetProperty("online", out var online)
@@ -920,6 +924,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     {
         ct.ThrowIfCancellationRequested();
         if (!File.Exists(Path.Combine(target.AppRoot, "run.py"))) throw new IOException("目标工作台版本资源不存在。");
+        ValidateWorkbenchHandover(target);
         var running = await PortOpen(previous.WebPort, ct);
         if (!workbenchWasRunning)
         {

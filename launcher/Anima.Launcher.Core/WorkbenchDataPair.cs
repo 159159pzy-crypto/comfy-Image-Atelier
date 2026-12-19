@@ -216,6 +216,7 @@ internal static class WorkbenchDataPair
     internal static void ValidateLaunch(LauncherConfig config)
     {
         ValidateRoot(config.DataDir);
+        LegacyFavoriteJournal.Validate(config);
         // A new executable finishes or retries its own conversion under the root lock.
         if (!Supported(config) && !string.IsNullOrWhiteSpace(config.DataDir)) ActiveDirectory(config);
     }
@@ -224,7 +225,9 @@ internal static class WorkbenchDataPair
     {
         if (!Supported(config))
         {
-            ValidateLaunch(config);
+            // Identity is also used for authenticated shutdown. A journal
+            // prevents new work or reuse, never the safe stop of its owner.
+            ActiveDirectory(config);
             return true;
         }
         var actual = response.GetProperty("active_data_dir").GetString();
@@ -236,11 +239,18 @@ internal static class WorkbenchDataPair
 
 public sealed partial class ServiceManager
 {
+    /// <summary>Reject unsafe legacy targets before disrupting the currently active version.</summary>
+    public static void ValidateWorkbenchHandover(LauncherConfig target)
+    {
+        ExternalWorkbench.ValidateDataDirectory(target);
+        LegacyFavoriteJournal.Validate(target);
+    }
+
     /// <summary>Before publishing an update, including when the workbench was stopped.</summary>
     public async Task SelectWorkbenchDataAsync(LauncherConfig previous, LauncherConfig target, RuntimeManifest manifest,
         CancellationToken ct)
     {
-        ExternalWorkbench.ValidateDataDirectory(target);
+        ValidateWorkbenchHandover(target);
         var current = WorkbenchDataPair.Supported(target);
         if (!current && !File.Exists(WorkbenchDataPair.Pointer(target)))
         {
@@ -275,6 +285,7 @@ public sealed partial class ServiceManager
         {
             throw new IOException("工作台资料核对失败，已保留两个版本的资料。" + ex.Message, ex);
         }
+        WorkbenchDataPair.ValidateLaunch(target);
         log(current ? "新版资料副本已核对，升级前资料保留。" : "已选择升级前资料，新版增量保留在独立副本。");
     }
 }

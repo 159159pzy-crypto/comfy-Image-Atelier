@@ -389,6 +389,30 @@ def _inspect_legacy(root: Path) -> None:
         inspect_creative(root / CREATIVE, identity)
 
 
+def _check_legacy_journals(root: Path, guard: ExitStack) -> None:
+    # Old startup can replay an interrupted favorite write to whichever plugin
+    # is connected, even if an environment_id is present. Only a bare v1
+    # marker has no transaction. Empty patches can represent a deletion.
+    for profile in ("anima", "krea2"):
+        path = root / f"favorites-lifecycle-{profile}.json"
+        message = (f"旧收藏恢复记录尚未核对，不能交给旧版：{path.name}。"
+                   "请保留完整资料，在新版中核对原环境和收藏，或恢复已确认没有待处理记录的整套备份。")
+        try:
+            try:
+                info = _ordinary(path)
+            except FileNotFoundError:
+                continue
+            if os.name == "nt":
+                guard.enter_context(_deny_legacy_write(path))
+            if info.st_size <= 16384:
+                marker = _metadata(path)
+                if type(marker.get("version")) is int and marker == {"version": 1}:
+                    continue
+        except (OSError, PairError, ValueError) as error:
+            raise PairError(message) from error
+        raise PairError(message)
+
+
 def _verify_legacy(root: Path, slot: Path, record: dict) -> None:
     prior = record["legacy"]
     if record["active"] == "current" and _legacy_stamp(root) != prior:
@@ -516,6 +540,7 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
             if create:
                 _validate_pending(managed, pending)
                 if target == "legacy":
+                    _check_legacy_journals(root, guard)
                     _inspect_legacy(root)
                     guard.close()
                     yield DataPair(root, root, target, None)
@@ -573,6 +598,8 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
                         reconcile(current, record["library_id"], _stopped_files(current, guard, legacy=False))
             if create and _fingerprints(root, _inventory(root, root=True)) != original:
                 raise PairError("无法确认旧资料已停写，升级期间源目录发生变化")
+            if target == "legacy":
+                _check_legacy_journals(root, guard)
             if switching and not create:
                 _handover(root, slot, record, target, guard, original)
             if os.name == "nt":

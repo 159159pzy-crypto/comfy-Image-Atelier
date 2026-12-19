@@ -121,6 +121,7 @@ public sealed partial class ServiceManager
         config.Validate(validateArguments: false);
         RuntimePolicies.ValidateWorkbenchDirectory(config.AppRoot);
         ExternalWorkbench.ValidateDataDirectory(config);
+        WorkbenchDataPair.ValidateLaunch(config);
         if (string.IsNullOrWhiteSpace(config.DataDir)) throw new InvalidDataException("尚未选择工作台资料目录。");
         if (!SupportsLocalWorkbench(config)) throw new IOException("当前版本不支持独立打开本机资料，请保留现有工作台并核对版本。");
         if (!await PortOpen(config.WebPort, ct))
