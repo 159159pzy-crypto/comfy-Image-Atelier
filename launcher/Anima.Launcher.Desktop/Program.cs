@@ -26,6 +26,14 @@ internal static class Program
         ?? Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "unknown";
     private static readonly object LogLock = new();
 
+    internal static Win32PlatformOptions WindowOptions(string? softwareRendering) => new()
+    {
+        RenderingMode = softwareRendering == "1"
+            ? [Win32RenderingMode.Software]
+            : [Win32RenderingMode.AngleEgl, Win32RenderingMode.Software],
+        UseCompositionSwapChain = softwareRendering != "1"
+    };
+
     /// <summary>Named auto-reset event: a second instance signals it to surface the hidden window.</summary>
     private static string InstanceSuffix => StateDir.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(DefaultStateDir)), StringComparison.OrdinalIgnoreCase) ? "" : "-" + Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(StateDir.ToUpperInvariant())))[..12];
     internal static string ShowEventName => "Local\\AnimaRandomStudioShow" + InstanceSuffix;
@@ -455,7 +463,7 @@ internal static class Program
                 App.Services = host.Services;
                 App.ForceShow = forceShow;
                 return AppBuilder.Configure<App>().UsePlatformDetect()
-                    .With(new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] })
+                    .With(WindowOptions(Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_SOFTWARE_RENDERING")))
                     .AfterSetup(_ => startup.GetAwaiter().GetResult())
                     .StartWithClassicDesktopLifetime(args, ShutdownMode.OnMainWindowClose);
             }

@@ -9,7 +9,7 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
-    <ScrollViewer x:Name="SettingsPanel" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
+    <local:PageScrollViewer x:Name="SettingsPanel" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Spacing="14" Margin="4,4,4,16" HorizontalAlignment="Stretch">
             <StackPanel Spacing="5" Margin="8,0,8,8">
                 <TextBlock Text="MAKE IT YOURS" Classes="StudioKickerStyle" />
@@ -171,5 +171,5 @@
             </StackPanel>
             </ContentControl>
         </StackPanel>
-    </ScrollViewer>
+    </local:PageScrollViewer>
 </local:LauncherPage>

@@ -5,7 +5,7 @@
     xmlns:local="using:Anima.Launcher.Pages"
     xmlns:launch="using:Anima.Launcher"
     HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-    <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
+    <local:PageScrollViewer HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Spacing="12" Margin="4,0,4,12" HorizontalAlignment="Stretch">
             <Border Classes="StudioPanelStyle" Padding="24" MinHeight="172">
                 <Grid x:Name="WelcomeGrid" ColumnSpacing="28" RowSpacing="16" SizeChanged="Welcome_SizeChanged">
@@ -69,5 +69,5 @@
             </Grid>
             <TextBlock Text="停止操作只影响由本启动器创建的服务。关闭窗口后，运行中的任务会继续留在托盘。" Classes="StudioBodyStyle" FontSize="11" Margin="8,0" />
         </StackPanel>
-    </ScrollViewer>
+    </local:PageScrollViewer>
 </local:LauncherPage>

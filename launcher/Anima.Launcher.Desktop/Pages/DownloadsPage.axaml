@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:launch="using:Anima.Launcher"
     xmlns:local="using:Anima.Launcher.Pages">
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+    <local:PageScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   HorizontalContentAlignment="Stretch">
     <Grid RowSpacing="12" Margin="4,0,4,16">
         <Grid.RowDefinitions>
@@ -84,5 +84,5 @@
             <SelectableTextBlock x:Name="Notice" Classes="StudioBodyStyle" FontSize="14" />
         </StackPanel>
     </Grid>
-    </ScrollViewer>
+    </local:PageScrollViewer>
 </local:LauncherPage>

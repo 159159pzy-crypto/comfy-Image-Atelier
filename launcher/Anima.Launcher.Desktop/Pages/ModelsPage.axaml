@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Anima.Launcher.Pages"
     xmlns:launch="using:Anima.Launcher">
-    <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
+    <local:PageScrollViewer HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Spacing="16" Margin="4,4,4,16" HorizontalAlignment="Stretch">
             <StackPanel Spacing="5" Margin="8,0">
                 <TextBlock Text="YOUR MODEL LIBRARY" Classes="StudioKickerStyle" />
@@ -162,5 +162,5 @@
                 </StackPanel>
             </Expander>
         </StackPanel>
-    </ScrollViewer>
+    </local:PageScrollViewer>
 </local:LauncherPage>

@@ -27,7 +27,7 @@
             </Grid>
         </Border>
 
-        <ScrollViewer x:Name="BodyScroll" Grid.Row="1" HorizontalContentAlignment="Stretch" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <local:PageScrollViewer x:Name="BodyScroll" Grid.Row="1" HorizontalContentAlignment="Stretch" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="StepBody" Spacing="16" Margin="8,0,8,12" HorizontalAlignment="Stretch">
                 <studio:InfoBar x:Name="ErrorBar" IsOpen="False" Severity="Error"
                     Title="需要处理" AutomationProperties.AutomationId="SetupError" />
@@ -322,7 +322,7 @@
                     </Border>
                 </StackPanel>
             </StackPanel>
-        </ScrollViewer>
+        </local:PageScrollViewer>
 
         <Border Grid.Row="2" Classes="GlassChrome" CornerRadius="18" BorderThickness="0,1,0,0" Padding="8,12,8,12">
             <Grid RowSpacing="10">
