@@ -308,6 +308,38 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
               quality_prompt:'', manual_artist:'', extra_prompt:'blue cube on gray stone'});
         }""")
 
+    async def test_multiple_outputs_complete_one_sequence_in_the_workbench(self):
+        await self.configure_geometry()
+        entered, release = asyncio.Event(), asyncio.Event()
+        wait = self.comfy.wait_for_history
+
+        async def grouped(prompt_id, **kwargs):
+            entered.set()
+            await release.wait()
+            entry = await wait(prompt_id, **kwargs)
+            entry["outputs"]["more"] = {"images": [{"type": "temp", "filename": "preview.png"},
+                                                     {"filename": "second.png"}, {"filename": "third.png"}]}
+            return entry
+
+        self.comfy.wait_for_history = grouped
+        try:
+            async with self.page.expect_response(lambda r: r.url.endswith("/api/batches")) as sent:
+                await self.page.locator("#startButton").click()
+            self.assertEqual((await sent.value).status, 201)
+            self.expected_fake_submissions = 1
+            await asyncio.wait_for(entered.wait(), 8)
+            count = self.page.locator("#batchOutputs")
+            await self.expect(count).to_have_text("序号 1 · 输出 0 张")
+            await self.expect(self.page.locator("#progressCount")).to_have_text("0 / 1")
+            await self.expect(count).to_be_visible()
+            release.set()
+            await self.expect(count).to_have_text("输出 3 张")
+            await self.expect(self.page.locator("#progressCount")).to_have_text("1 / 1")
+            await self.expect(self.page.locator("#batchState")).to_have_text("批次完成")
+            self.assertEqual(await self.page.evaluate("document.documentElement.scrollWidth"), self.page.viewport_size["width"])
+        finally:
+            release.set()
+
     async def test_keep_waiting_queue_from_keyboard_cancels_only_the_granted_attempt(self):
         await self.configure_geometry()
         running, cancelled = asyncio.Event(), asyncio.Event()

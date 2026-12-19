@@ -379,7 +379,7 @@
   <div class="command-deck glass" role="group" aria-label="生成控制">
     <label class="quantity-field"><span>批次数量</span><input id="count" form="settingsForm" type="number" min="1" max="1000" step="1" required inert></label>
     <div class="batch-summary" aria-live="polite">
-      <div class="batch-summary-copy"><span id="batchState">等待任务</span><small id="sampleProgress" hidden></small><button id="queueBadge" class="queue-badge" type="button" hidden aria-haspopup="true" aria-expanded="false">队列 0</button><strong id="progressCount">0 / 0</strong></div>
+      <div class="batch-summary-copy"><span id="batchState">等待任务</span><small id="sampleProgress" hidden></small><button id="queueBadge" class="queue-badge" type="button" hidden aria-haspopup="true" aria-expanded="false">队列 0</button><small id="batchOutputs" hidden></small><strong id="progressCount">0 / 0</strong></div>
       <div class="progress-track"><div id="progressFill"></div></div>
       <div class="progress-track sample" hidden><div id="sampleFill"></div></div>
       <p id="batchError" hidden></p>

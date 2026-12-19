@@ -13,18 +13,18 @@ from pathlib import Path
 from typing import Any
 
 from .comfy import (ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyExecutionError, ComfyHTTPError,
-                    ComfyResultUnavailable, extract_images, extract_positive_prompt)
+                    ComfyResultUnavailable)
 from .five_pool_tags import MOSS_PERSON_TAGS
 from .catalog import PromptCatalog, normalize_text, resolve_history_selection, split_prompt
 from .async_utils import finish_mutation
-from .batch_attempts import Attempt, BatchAttempts, check_reply, valid_prompt_id
+from .batch_attempts import Attempt, BatchAttempts, valid_prompt_id
+from .batch_outputs import BatchOutputs
 from .batch_inputs import BatchCatalog, freeze_candidates, relevant_recent
 from .batch_requests import BatchConflict, BatchRequest, BatchRequests, MAX_QUEUE
 from .draw import DrawSession
 from .draw_state import DrawStateStore
 from . import krea_cast
 from .history import HistoryStore
-from .artwork_originals import capture_original
 from .five_pool import append_loras, compile_selection, has_empty_snapshot
 from .prompt_rules import PromptRuleStore
 from .model_profiles import get_model_profile, uses_moss_tag_pool
@@ -130,6 +130,7 @@ class BatchManager:
         self.prompt_tagger = PromptTagger(comfy)
         self.requests = BatchRequests(history)
         self.attempts = BatchAttempts(self.requests)
+        self.outputs = BatchOutputs(self.attempts)
         # Only entries accepted by this process are eligible for automatic dispatch.
         self.recovery: list[dict[str, Any]] = []
         self.queue: list[dict[str, Any]] = []
@@ -144,6 +145,7 @@ class BatchManager:
         self._preview_seq = 0
         self._preview_epoch = 0
         self._submitted_node_stages: dict[str, tuple[str, str]] = {}
+        self._submitted_node_phases: dict[str, str] = {}
         self._cancel_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         # Keep text-job cancellation evidence after the next queued job starts.
         # This is process-local state; no cancellation outcome is inferred from
@@ -1160,9 +1162,12 @@ class BatchManager:
             "environment_id": entry["environment_id"],
             "kind": "generation",
             "stage": "generating",
+            "generation_phase": "preparing",
             "status": "running",
             "total": settings["count"],
             "completed": 0,
+            "unknown_count": 0,
+            "output_count": 0,
             "current": 0,
             "prompt_id": "",
             "error": "",
@@ -1376,16 +1381,12 @@ class BatchManager:
                     raise ComfyAborted("收到停止请求")
                 await self.requests.start_draw(batch_id, start)
             previous_draw = start
-            # V2 pipelines and the original embedded template can cache SaveImage
-            # without executing it again when an identical prefix is submitted.
-            reserve_single_prefix = random_folder is None and (
-                settings["pipeline_version"] < 3 or not self._uses_v2_workflow()
-            )
             last_filename_time: datetime | None = None
             for sequence in range(1, settings["count"] + 1):
                 if self.stop_requested:
                     break
-                self.state["prompt_id"] = ""
+                self.state.update(current=sequence, prompt_id="", generation_phase="preparing")
+                self._clear_preview()
                 spectrum_inputs = (resource_resolution or {}).get("spectrum_inputs")
                 frozen = (regeneration or {}).get("frozen_spectrum")
                 if settings.get("spectrum_enabled") and spectrum_inputs is None:
@@ -1489,10 +1490,8 @@ class BatchManager:
                     filename_time = last_filename_time + timedelta(seconds=1)
                 last_filename_time = filename_time
                 folder = random_folder or f"{OUTPUT_FOLDER}/Single/{submitted_at:%Y-%m-%d}"
-                if reserve_single_prefix:
-                    prefix = await self.history.reserve_single_prefix(batch_id, folder, filename_time, sample_seed)
-                else:
-                    prefix = f"{folder}/{filename_time:%H%M%S}-s{sample_seed}"
+                # A resume can re-enter an existing random folder, even with the same clock and seed.
+                prefix = await self.history.reserve_single_prefix(batch_id, folder, filename_time, sample_seed)
                 submission_args = (
                     effective_settings, sample_seed, prompt_seed, prefix, self.client_id, sequence
                 )
@@ -1548,14 +1547,7 @@ class BatchManager:
                     metadata["lora_runtime"] = copy.deepcopy(lora_runtime)
                 if resource_resolution:
                     metadata["resource_resolution"] = copy.deepcopy(resource_resolution)
-                self.state["current"] = sequence
-                self._clear_preview()
-                self._submitted_node_stages = {
-                    str(node_id): (str(meta["pipeline_stage"]), STAGE_LABELS.get(meta["pipeline_stage"], str(meta.get("title") or meta["pipeline_stage"])))
-                    for node_id, node in (payload.get("prompt") or {}).items()
-                    if isinstance(node, dict) and isinstance(meta := node.get("_meta"), dict)
-                    and meta.get("pipeline_stage")
-                }
+                self._track_output_stages(payload.get("prompt") or {})
                 for key in ("progress_stage", "progress_stage_label", "failed_stage", "failed_stage_label"):
                     self.state.pop(key, None)
                 self.state["preview_status"] = "waiting"
@@ -1629,13 +1621,19 @@ class BatchManager:
                         await self.attempts.grant(proposal, record, previous_draw)
                         attempt, draw_session, previous_draw = proposal, trial, record
                         stage = "sending"
-                        self.state.update(attempt_id=attempt.attempt_id, attempt_status=stage)
+                        self.state.update(attempt_id=attempt.attempt_id, attempt_status=stage, generation_phase="submitting")
                         return True
 
                 if not await finish_mutation(grant()):
                     break
                 if isinstance(payload.get("extra_data"), dict):
                     payload["extra_data"]["atelier_attempt_id"] = attempt.attempt_id
+                    png = payload["extra_data"].get("extra_pnginfo", {}).get("anima_random_webui")
+                    if isinstance(png, dict):
+                        png.update(batch_id=batch_id, attempt_id=attempt.attempt_id, sequence=sequence,
+                                   sample_seed=sample_seed, prompt_seed=prompt_seed, positive_prompt=positive,
+                                   negative_prompt=negative, resolved_selection=resolved["selected"],
+                                   bound_resources=bound_resources)
                 self._ensure_monitor()
                 prompt_id = await self.comfy.submit(payload)
                 if not valid_prompt_id(prompt_id):
@@ -1643,27 +1641,22 @@ class BatchManager:
                 self.state["prompt_id"] = prompt_id
                 await finish_mutation(self.attempts.acknowledge(attempt.attempt_id, prompt_id))
                 stage = self.state["attempt_status"] = "submitted"
+                self.state["generation_phase"] = "waiting"
                 if self.stop_requested:
                     await self._interrupt_current()
                 entry = await self.comfy.wait_for_history(prompt_id, should_abort=lambda: self.stop_requested)
-                check_reply(entry, prompt_id, attempt.attempt_id)
-                images = extract_images(entry)
-                if not images:
-                    raise ComfyError("任务完成但未返回保存图片")
-                stage = "saving"
-                if history_positive:
-                    actual = extract_positive_prompt(entry)
-                    details.update(positive_prompt=actual, resolved_prompt=actual or resolved["full_prompt"])
-                for image in images:
-                    original = await capture_original(self.comfy, image, attempt.environment_id)
-                    await self.history.add_image(batch_id=batch_id, sequence=sequence, prompt_id=prompt_id, image=image,
-                                                 original=original,
-                                                 sample_seed=sample_seed, prompt_seed=prompt_seed, **details)
-                await self.attempts.settle(attempt.attempt_id, "completed")
-                attempt = None
-                stage = "preparing"
-                self.state.update(completed=sequence, attempt_status="completed")
-                await self.history.update_batch(batch_id, completed=sequence)
+                stage = self.state["generation_phase"] = "saving"
+
+                async def record_outputs():
+                    nonlocal attempt, stage
+                    progress = await self.outputs.receive(
+                        attempt.attempt_id, prompt_id, entry, current_client=self.comfy,
+                    )
+                    attempt = None
+                    stage = "preparing"
+                    self.state.update(**progress, attempt_status="completed")
+
+                await finish_mutation(record_outputs())
                 if self.stop_requested:
                     break
 
@@ -1679,7 +1672,7 @@ class BatchManager:
             else:
                 await self._finish_batch(batch_id, "stopped")
         except Exception as error:
-            logger.warning("批次 %s 出错: %s", batch_id, error)
+            logger.warning("批次 %s 在 %s 阶段出错 (%s)", batch_id, stage, type(error).__name__)
             error_text = str(error)
             failed_stage = self._submitted_node_stages.get(str(getattr(error, "node_id", "")))
             if failed_stage:
@@ -1709,7 +1702,9 @@ class BatchManager:
                 result = {"unknown": "unknown", "stopped": "cancelled", "error": "failed"}[status]
                 await self.attempts.settle(attempt.attempt_id, result, error, prompt_id=self.state.get("prompt_id") or None)
                 self.state["attempt_status"] = result
-            self.state.update(status=status, error=error)
+                if result == "unknown":
+                    self.state["unknown_count"] += 1
+            self.state.update(status=status, generation_phase=status, error=error)
             await self.history.update_batch(batch_id, completed=self.state["completed"], status=status, error=error)
             if status == "unknown":
                 self.recovery = await self.requests.recovery()
@@ -1851,6 +1846,23 @@ class BatchManager:
             self._monitor_task.cancel()
         self._monitor_task = None
 
+    def _track_output_stages(self, graph: dict) -> None:
+        self._submitted_node_stages = {}
+        self._submitted_node_phases = {}
+        for node_id, node in graph.items():
+            if not isinstance(node, dict):
+                continue
+            key = str(node_id)
+            meta = node.get("_meta")
+            if isinstance(meta, dict) and meta.get("pipeline_stage"):
+                stage = str(meta["pipeline_stage"])
+                self._submitted_node_stages[key] = (stage, STAGE_LABELS.get(stage, str(meta.get("title") or stage)))
+            kind = node.get("class_type")
+            if kind in ("VAEDecode", "VAEDecodeTiled"):
+                self._submitted_node_phases[key] = "decoding"
+            elif kind in ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced"):
+                self._submitted_node_phases[key] = "sampling"
+
     def _clear_preview(self) -> None:
         """Drop all ownership when a prompt, batch or processing stage changes."""
         self._advance_preview_epoch()
@@ -1930,6 +1942,8 @@ class BatchManager:
                 state.setdefault("preview_epoch", self._preview_epoch)
                 state["progress_node"] = node
                 state["progress"] = {"value": min(value, maximum), "max": maximum}
+            if state.get("generation_phase") != "saving":
+                state["generation_phase"] = self._submitted_node_phases.get(node, "waiting")
             progress_stage = self._submitted_node_stages.get(node)
             if progress_stage:
                 state["progress_stage"], state["progress_stage_label"] = progress_stage

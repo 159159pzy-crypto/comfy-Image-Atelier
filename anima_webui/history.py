@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import batch_requests, history_search
+from . import batch_outputs, batch_requests, history_search
 from .artwork_originals import attach_artwork_identity, recorded_original
 from .persistence import StorageProtection, atomic_write_bytes
 from .model_profiles import get_model_profile
@@ -413,6 +413,10 @@ class HistoryStore(StorageProtection):
             "(COALESCE(json_extract(settings_json, '$.workbench'), 'random'), id DESC)"
         )
         history_search.initialize(connection)
+        connection.execute("""CREATE TABLE IF NOT EXISTS artwork_previews (
+            image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+            status TEXT NOT NULL DEFAULT 'pending'
+        )""")
         batch_requests.initialize(connection)
         connection.commit()
 
@@ -424,6 +428,16 @@ class HistoryStore(StorageProtection):
         self.ensure_writable()
         connection = self.connection
         if batch_requests.supported(connection):
+            # A crash after the last output transaction can precede the runner's final status update.
+            connection.execute("""UPDATE batches AS b SET status='completed',error='',updated_at=?
+                WHERE status='running' AND completed=total AND total>0 AND total=(
+                    SELECT COUNT(DISTINCT a.sequence) FROM batch_attempts a
+                    JOIN batch_requests r ON r.batch_id=a.batch_id AND r.environment_id=a.environment_id
+                        AND r.input_digest=a.input_digest AND r.request_id=b.request_key
+                    JOIN attempt_outputs o ON o.attempt_id=a.attempt_id
+                    WHERE a.batch_id=b.id AND a.sequence BETWEEN 1 AND b.total AND a.status='completed')
+                AND NOT EXISTS(SELECT 1 FROM batch_attempts a WHERE a.batch_id=b.id
+                    AND a.status IN ('sending','submitted','unknown'))""", (_now(),))
             connection.execute("""UPDATE batch_attempts SET status='unknown',updated_at=CURRENT_TIMESTAMP,
                 error='工作台重启，远端结果尚未核对' WHERE status IN ('sending','submitted')""")
             connection.execute("""UPDATE batches SET status='unknown',error='工作台重启，远端结果尚未核对',updated_at=?
@@ -715,7 +729,7 @@ class HistoryStore(StorageProtection):
 
     def _reserve_single_prefix(self, batch_id: str, directory: str, filename_time: datetime, sample_seed: int) -> str:
         self.ensure_writable()
-        # Legacy workflows need a fresh SaveImage prefix even for repeated runs with identical seeds.
+        # Even a repeated seed or resumed folder must have a unique SaveImage prefix.
         # A day's worth of HHMMSS values covers every possible prefix in the supplied directory.
         for offset in range(24 * 60 * 60):
             candidate_time = filename_time + timedelta(seconds=offset)
@@ -832,6 +846,7 @@ class HistoryStore(StorageProtection):
         history_search.write_document(
             self.connection, cursor.lastrowid, positive_prompt, str(resolved_prompt or ""), resolved_selection,
         )
+        self.connection.execute("INSERT INTO artwork_previews(image_id) VALUES (?)", (cursor.lastrowid,))
         return cursor.lastrowid
 
     async def get_batch(self, batch_id: str) -> dict[str, Any]:
@@ -856,7 +871,9 @@ class HistoryStore(StorageProtection):
         if row is None:
             raise KeyError(batch_id)
         result = dict(row)
-        result.pop("request_key", None)
+        if result.pop("request_key", None) and batch_requests.supported(self.connection):
+            counts = batch_outputs.counts(self.connection, batch_id)
+            result.update(output_count=counts["output_count"], unknown_count=counts["unknown_count"])
         result["settings"] = json.loads(result.pop("settings_json"))
         return result
 
@@ -886,7 +903,20 @@ class HistoryStore(StorageProtection):
         ).fetchone()
         if row is None:
             raise KeyError(image_id)
-        return self._image_row(row)
+        record = self._image_row(row)
+        self._attach_outputs([record])
+        return record
+
+    def _attach_outputs(self, records: list[dict]) -> None:
+        if not records or not batch_requests.supported(self.connection):
+            return
+        items = {row["id"]: row for row in records}
+        placeholders = ",".join("?" for _ in items)
+        for row in self.connection.execute(f"""SELECT image_id,work_id,attempt_id,node_id,position
+                FROM attempt_outputs WHERE image_id IN ({placeholders})""", tuple(items)):
+            record = items[row["image_id"]]
+            if record["work_id"] == row["work_id"]:
+                record["output"] = {key: row[key] for key in ("attempt_id", "node_id", "position")}
 
     def _image_row(self, row: sqlite3.Row, folder_ids: list[str] | None = None) -> dict[str, Any]:
         result = attach_artwork_identity(dict(row), self.library_id)
@@ -956,8 +986,10 @@ class HistoryStore(StorageProtection):
         has_more = len(rows) > limit
         rows = rows[:limit]
         memberships = self._artwork_memberships([row["id"] for row in rows])
+        items = [self._image_row(row, memberships[row["id"]]) for row in rows]
+        self._attach_outputs(items)
         return {
-            "items": [self._image_row(row, memberships[row["id"]]) for row in rows],
+            "items": items,
             "page": page,
             "limit": limit,
             "total": total,

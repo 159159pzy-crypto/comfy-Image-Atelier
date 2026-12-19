@@ -41,6 +41,7 @@ const ui = Object.fromEntries(
     "stopCurrentOnly",
     "batchState",
     "progressCount",
+    "batchOutputs",
     "progressFill",
     "batchError",
     "sampleProgress",
@@ -2572,7 +2573,14 @@ function renderQueue(queue) {
 }
 function batchProgressLabel(batch) {
   if (batch.stage === "prompt_processing") return batch.settings?.kind === "reverse" ? "正在反推图像提示词" : "正在处理提示词";
+  if (batch.generation_phase === "preparing") return "正在准备生成任务";
+  if (batch.generation_phase === "saving") return "正在归档作品";
   if (batch.preview_status === "disconnected") return "进度连接已断开，正在重连";
+  if (batch.generation_phase === "decoding") return "正在解码图像";
+  if (batch.generation_phase === "sampling" && !batch.progress_stage_label?.endsWith("采样")) {
+    const label = (batch.progress_stage_label || "") + "采样";
+    return batch.progress?.max > 0 ? label + " " + batch.progress.value + "/" + batch.progress.max : label + " · 等待首步";
+  }
   if (batch.progress_stage_label) return batch.progress?.max > 0 ? `${batch.progress_stage_label} ${batch.progress.value}/${batch.progress.max}` : `正在处理${batch.progress_stage_label}`;
   const node = String(batch.progress_node || "");
   const sampler = { "5": "底图采样", "691:1240": "底图采样", "701:1245": "第一段采样", "701:1246": "第二段采样", "704:1248": "潜空间二次采样", "712:1208": "SeedVR2 采样" }[node];
@@ -2652,10 +2660,20 @@ function renderBatch(batch, queue = currentQueue) {
   if (batch?.status === "stopped" && cancelUnconfirmed) ui.batchState.textContent = "本地已停止，ComfyUI 尚未确认";
   else if (batch?.status === "stopped" && releasePending) ui.batchState.textContent = "任务已停止，正在清缓存与垃圾回收…";
   ui.progressCount.textContent = `${completed} / ${total}`;
+  if (ui.batchOutputs) {
+    const counts = [];
+    if (!promptOnly && Number.isInteger(batch?.output_count)) {
+      if (active && batch.current > 0) counts.push("序号 " + batch.current);
+      counts.push("输出 " + batch.output_count + " 张");
+      if (batch.unknown_count > 0) counts.push("待核对 " + batch.unknown_count);
+    }
+    ui.batchOutputs.hidden = !counts.length;
+    ui.batchOutputs.textContent = counts.join(" · ");
+  }
   setProgressValue(ui.progressFill, total ? completed / total : 0, active, batch?.id || "");
   // 单张采样进度(来自 ComfyUI websocket,尽力而为;旧版页面缺控件时跳过)
   if (ui.sampleFill && ui.sampleProgress) {
-    const progress = active && !stopping ? batch.progress : null;
+    const progress = active && !stopping && !["preparing", "saving"].includes(batch.generation_phase) ? batch.progress : null;
     const sampleTrack = ui.sampleFill.parentElement;
     ui.sampleProgress.hidden = !active && !releasePending && !releaseMessage;
     ui.sampleProgress.textContent = stopping ? "正在取消当前任务，确认 ComfyUI 状态…" : active ? batchProgressLabel(batch) : releasePending ? "正在确认队列空闲并执行清缓存与垃圾回收…" : releaseMessage;

@@ -187,6 +187,7 @@ class BatchSnapshotTests(BatchFixture):
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("UPDATE batches SET status='interrupted' WHERE id=?", (first["id"],))
             db.execute("UPDATE batch_requests SET input_version=1")
+            db.execute("DROP TABLE attempt_outputs")
             db.execute("DROP TABLE batch_attempts")
             db.execute("DROP TABLE batch_progress")
             db.execute("UPDATE batch_protocol SET version=1")

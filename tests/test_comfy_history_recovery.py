@@ -24,6 +24,8 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         async def endpoint(request):
             self.calls.append((request.method, request.path))
+            if request.method == 'GET' and request.path == '/view':
+                return web.Response(body=b'fixture-output', content_type='image/png')
             item = self.replies.pop(0)
             if isinstance(item, int):
                 return web.Response(status=item, text='temporary failure')
@@ -294,6 +296,8 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIn('结果未确认', first_batch['error'])
                     images = (await history.list_images())['items']
                     self.assertEqual(len(images), 1 if exhaust else 2)
+                    self.assertEqual(self.calls.count(('GET', '/view')), len(images))
+                    self.assertTrue(all(item['original']['status'] == 'verified' for item in images))
                     self.assertEqual(len(fake.submissions), 2)
                     self.assertTrue(all(method == 'GET' for method, _ in self.calls))
                     self.assertEqual(manager.snapshot()['status'], 'completed')
@@ -352,6 +356,7 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('prompt-2', failed['error'])
                 images = (await history.list_images())['items']
                 self.assertEqual({item['prompt_id'] for item in images}, {'prompt-1', 'prompt-3'})
+                self.assertEqual(self.calls.count(('GET', '/view')), 2)
                 self.assertEqual(sum(item['batch_id'] == first['id'] for item in images), 1)
                 self.assertEqual(len(fake.submissions), 3)
                 self.assertEqual(manager.snapshot()['status'], 'completed')

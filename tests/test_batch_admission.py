@@ -288,7 +288,8 @@ class BatchAdmissionTests(BatchFixture):
         await self._check_damaged_receipt(["DELETE FROM batch_requests"])
 
     async def test_loss_of_all_receipt_tables_is_not_a_legacy_installation(self):
-        await self._check_damaged_receipt(["DROP TABLE batch_attempts", "DROP TABLE batch_progress", "DROP TABLE batch_requests",
+        await self._check_damaged_receipt(["DROP TABLE attempt_outputs", "DROP TABLE batch_attempts",
+                                           "DROP TABLE batch_progress", "DROP TABLE batch_requests",
                                            "DROP TABLE batch_protocol"])
 
     async def test_changed_receipt_id_cannot_be_recalled_under_another_key(self):

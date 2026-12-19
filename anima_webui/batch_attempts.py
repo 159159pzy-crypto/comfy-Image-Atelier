@@ -27,8 +27,11 @@ def check_reply(entry: dict, prompt_id: str, attempt_id: str) -> None:
     if not isinstance(prompt, (tuple, list)) or len(prompt) < 2 or str(prompt[1]) != prompt_id:
         raise BatchConflict("远端记录与任务编号不符，结果待核对")
     if len(prompt) > 3 and isinstance(prompt[3], dict):
-        key = prompt[3].get("atelier_attempt_id", attempt_id)
-        if key != attempt_id:
+        extra = prompt[3]
+        png = extra.get("extra_pnginfo")
+        metadata = png.get("anima_random_webui") if isinstance(png, dict) else None
+        if (extra.get("atelier_attempt_id", attempt_id) != attempt_id
+                or (isinstance(metadata, dict) and metadata.get("attempt_id", attempt_id) != attempt_id)):
             raise BatchConflict("远端记录与本次派发不符，结果待核对")
 
 

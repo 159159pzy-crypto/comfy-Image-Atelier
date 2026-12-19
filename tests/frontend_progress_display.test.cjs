@@ -390,3 +390,26 @@ test('keep-queue stop posts an explicit false and unknown never claims successfu
   assert.doesNotMatch(ui.batchState.textContent, /已停止/);
   assert.equal(ui.stopCurrentOnly.disabled, true);
 });
+
+test('preparation and archival describe sequence position separately from the output total', () => {
+  const { ctx, ui } = setup();
+  ui.batchOutputs = { hidden: true, textContent: '' };
+  ctx.renderBatch(batch({ generation_phase: 'preparing', current: 7, completed: 5, total: 20,
+    output_count: 8, unknown_count: 1, prompt_id: '' }));
+  assert.equal(ui.sampleProgress.textContent, '正在准备生成任务');
+  assert.equal(ctx.batchProgressLabel(batch({ generation_phase: 'decoding', progress_stage_label: '底图' })), '正在解码图像');
+  assert.equal(ctx.batchProgressLabel(batch({ generation_phase: 'sampling', progress_stage_label: '底图',
+    progress: { value: 2, max: 10 } })), '底图采样 2/10');
+  assert.equal(ui.progressCount.textContent, '5 / 20');
+  assert.equal(ui.batchOutputs.hidden, false);
+  assert.equal(ui.batchOutputs.textContent, '序号 7 · 输出 8 张 · 待核对 1');
+  ctx.renderBatch(batch({ generation_phase: 'saving', current: 7, output_count: 8, unknown_count: 1,
+    progress_stage_label: '整图后采样', progress: { value: 15, max: 16 } }));
+  assert.equal(ui.sampleProgress.textContent, '正在归档作品');
+  assert.equal(ui.sampleFill.parentElement.hidden, true);
+  ctx.renderBatch(batch({ status: 'completed', current: 7, output_count: 10, unknown_count: 0 }));
+  assert.equal(ui.batchOutputs.textContent, '输出 10 张');
+  ctx.renderBatch(null);
+  assert.equal(ui.batchOutputs.hidden, true);
+  assert.equal(ui.batchOutputs.textContent, '');
+});

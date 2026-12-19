@@ -82,7 +82,7 @@ def _has_columns(db: sqlite3.Connection, table: str, names: str) -> bool:
 
 def _protocol(db: sqlite3.Connection) -> int | None:
     tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
-                        AND name IN ('batch_protocol','batch_requests','batch_progress','batch_attempts')""")}
+                        AND name IN ('batch_protocol','batch_requests','batch_progress','batch_attempts','attempt_outputs')""")}
     if not tables:
         return None if _has_keys(db) else 0
     if (not {"batch_protocol", "batch_requests"} <= tables
@@ -98,19 +98,24 @@ def _protocol(db: sqlite3.Connection) -> int | None:
             or not _has_columns(db, "batch_progress", "batch_id sequence state_json state_digest")
             or not any(row[1] == "batch_request_keys" and row[2] for row in db.execute("PRAGMA index_list(batches)"))):
         return None
-    if versions == [2] and "batch_attempts" not in tables:
+    if versions == [2] and len(tables) == 3:
         return 2
-    if (versions == [3] and "batch_attempts" in tables and _has_columns(db, "batch_attempts",
+    if "batch_attempts" not in tables or not _has_columns(db, "batch_attempts",
             "attempt_id batch_id sequence environment_id input_digest sample_seed prompt_seed evidence_json "
-            "evidence_digest status prompt_id cancel_requested error created_at updated_at")):
+            "evidence_digest status prompt_id cancel_requested error created_at updated_at"):
+        return None
+    if versions == [3] and "attempt_outputs" not in tables:
         return 3
+    if (versions == [4] and "attempt_outputs" in tables and _has_columns(db, "attempt_outputs",
+            "attempt_id node_id position receipt_digest image_id work_id")):
+        return 4
     return None
 
 
 def initialize(db: sqlite3.Connection) -> None:
     # Partial restores and future protocol versions stay readable and never dispatch.
     current = _protocol(db)
-    if current not in (0, 1, 2):
+    if current not in (0, 1, 2, 3):
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -136,21 +141,30 @@ def initialize(db: sqlite3.Connection) -> None:
                 sequence INTEGER NOT NULL DEFAULT 0,
                 state_json TEXT, state_digest TEXT
             )""")
-        db.execute("""CREATE TABLE batch_attempts (
-            attempt_id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES batch_requests(batch_id),
-            sequence INTEGER NOT NULL CHECK(sequence>0), environment_id TEXT NOT NULL,
-            input_digest TEXT NOT NULL, sample_seed INTEGER NOT NULL, prompt_seed INTEGER NOT NULL,
-            evidence_json TEXT NOT NULL, evidence_digest TEXT NOT NULL,
-            status TEXT NOT NULL CHECK(status IN ('sending','submitted','completed','failed','cancelled','unknown')),
-            prompt_id TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        if current < 3:
+            db.execute("""CREATE TABLE batch_attempts (
+                attempt_id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES batch_requests(batch_id),
+                sequence INTEGER NOT NULL CHECK(sequence>0), environment_id TEXT NOT NULL,
+                input_digest TEXT NOT NULL, sample_seed INTEGER NOT NULL, prompt_seed INTEGER NOT NULL,
+                evidence_json TEXT NOT NULL, evidence_digest TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('sending','submitted','completed','failed','cancelled','unknown')),
+                prompt_id TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )""")
+            db.execute("CREATE INDEX attempt_history ON batch_attempts(batch_id,sequence)")
+        # Deleting a work removes the mutable link while retaining the slot
+        # and work identity. A delayed duplicate can never recreate it.
+        db.execute("""CREATE TABLE attempt_outputs (
+            attempt_id TEXT NOT NULL REFERENCES batch_attempts(attempt_id), node_id TEXT NOT NULL,
+            position INTEGER NOT NULL CHECK(position>=0), receipt_digest TEXT NOT NULL,
+            image_id INTEGER UNIQUE REFERENCES images(id) ON DELETE SET NULL,
+            work_id TEXT UNIQUE NOT NULL, PRIMARY KEY(attempt_id,node_id,position)
         )""")
-        db.execute("CREATE INDEX attempt_history ON batch_attempts(batch_id,sequence)")
-        db.execute("UPDATE batch_protocol SET version=3")
+        db.execute("UPDATE batch_protocol SET version=4")
 
 
 def supported(db: sqlite3.Connection) -> bool:
-    return _protocol(db) == 3
+    return _protocol(db) == 4
 
 
 def active_asset_ids(db: sqlite3.Connection) -> set[str]:
@@ -422,6 +436,8 @@ class BatchRequests:
                  **({"error": "旧批次缺少抽取进度，无法可靠续抽"} if row["input_version"] != INPUT_VERSION else {})}
                 for row in self.history.connection.execute("""SELECT b.id,b.status,b.total,b.completed,b.error,
                     r.request_id,r.queue_id,r.admission_order,r.environment_id,r.input_version,
+                    (SELECT COUNT(*) FROM attempt_outputs o JOIN batch_attempts a ON a.attempt_id=o.attempt_id
+                        WHERE a.batch_id=b.id) AS output_count,
                     (SELECT COUNT(DISTINCT a.sequence) FROM batch_attempts a
                         WHERE a.batch_id=b.id AND a.status IN ('sending','submitted','unknown')) AS unknown_count
                     FROM batches b JOIN batch_requests r ON b.id=r.batch_id AND b.request_key=r.request_id
