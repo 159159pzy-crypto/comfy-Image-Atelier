@@ -20,7 +20,7 @@ internal static class WorkbenchDependencyTests
         var python = Path.Combine(venv, "Scripts", "python.exe");
         var site = JsonSerializer.Deserialize<string>(await Commands.Run(python,
             ["-B", "-c", "import json,sysconfig; print(json.dumps(sysconfig.get_path('purelib')))"], root, null, default))!;
-        var config = new LauncherConfig { ComfyRoot = comfy, Python = python, AppRoot = app, RuntimeRoot = Path.Combine(root, "runtime") };
+        var config = new LauncherConfig { ComfyRoot = comfy, Python = python, AppRoot = app, RuntimeRoot = Path.Combine(root, "runtime"), DataDir = Path.Combine(root, "data") };
         File.WriteAllText(Path.Combine(comfy, "main.py"), "# fixture\n");
         File.WriteAllText(Path.Combine(app, "pyproject.toml"), "[project]\ndependencies=['aiohttp>=3.14.5,<4', 'multidict>=6.9.1,<7', 'Pillow>=13,<14']\n");
         File.WriteAllText(Path.Combine(app, "run.py"), "raise AssertionError('An unready workbench must never be started')\n");

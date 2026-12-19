@@ -123,9 +123,33 @@ public static class DownloadDiskSpace
         return GetVolumeNameForVolumeMountPointW(mount, name, (uint)name.Capacity) ? name.ToString().ToUpperInvariant() : mount.ToUpperInvariant();
     }
 
+    // Acceptance hosts must exercise the real reservation and planning paths
+    // without sharing the signed-in user's outstanding downloads. No environment
+    // or settings override is accepted by the desktop application.
+    private static readonly AsyncLocal<string?> TestLedger = new();
+
+    internal static IDisposable UseLedgerDirectory(string root)
+    {
+        if (!Path.IsPathFullyQualified(root)) throw new ArgumentException("A full test ledger path is required.", nameof(root));
+        var previous = TestLedger.Value;
+        TestLedger.Value = Path.GetFullPath(root);
+        return new LedgerScope(previous);
+    }
+
+    private sealed class LedgerScope(string? previous) : IDisposable
+    {
+        private bool disposed;
+        public void Dispose()
+        {
+            if (disposed) return;
+            TestLedger.Value = previous;
+            disposed = true;
+        }
+    }
+
     private static string LedgerPath(string volume, DownloadDiskSpaceOptions options)
     {
-        var root = options.LedgerRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AnimaRandomStudio", "download-space");
+        var root = options.LedgerRoot ?? TestLedger.Value ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AnimaRandomStudio", "download-space");
         return Path.Combine(Path.GetFullPath(root), Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(VolumeIdentity(volume)))).ToLowerInvariant() + ".json");
     }
 

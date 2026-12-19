@@ -7,6 +7,10 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Anima.Launcher.Core;
 
+var testArtifacts = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_TEST_ROOT");
+using var isolatedLedger = DownloadDiskSpace.UseLedgerDirectory(Path.Combine(
+    string.IsNullOrWhiteSpace(testArtifacts) ? Path.GetTempPath() : Path.GetFullPath(testArtifacts), "atelier-launcher-test-ledger"));
+
 if (args.FirstOrDefault() == "--pac-startup-child")
 {
     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -148,7 +152,6 @@ if (args.Contains("--install-new"))
     catch (Exception ex) { Console.WriteLine(ex); Environment.ExitCode = 1; }
     return;
 }
-var testArtifacts = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_TEST_ROOT");
 var work = Path.Combine(string.IsNullOrWhiteSpace(testArtifacts) ? Path.Combine(root, "output", "launcher-tests") : Path.GetFullPath(testArtifacts), Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(work);
 var count = 0;

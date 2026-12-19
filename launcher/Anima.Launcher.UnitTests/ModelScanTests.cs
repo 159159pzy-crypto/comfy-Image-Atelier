@@ -68,6 +68,7 @@ public sealed class ModelScanTests(ITestOutputHelper output) : IDisposable
         var manifest = new ModelManifest(1, list);
         var probe = new ProbeResult(state.FullName, "", new() { ["clip"] = [root.FullName] });
         using var source = new ModelSource(data);
+        using var ledger = DownloadDiskSpace.UseLedgerDirectory(Path.Combine(state.FullName, "ledger"));
         using var downloads = new Downloads(handler: source);
         for (var i = 0; i < count; i++)
         {

@@ -58,7 +58,7 @@ internal static class ServiceStartupTests
                 {
                     try
                     {
-                        var config = new LauncherConfig { AppRoot = invalid };
+                        var config = new LauncherConfig { AppRoot = invalid, DataDir = data };
                         if (update) await services.StartWebUIForSoftwareUpdateAsync(config, null!, default);
                         else await services.StartWebUI(config, null!, default);
                         throw new Exception("Expected invalid workbench directory rejection.");

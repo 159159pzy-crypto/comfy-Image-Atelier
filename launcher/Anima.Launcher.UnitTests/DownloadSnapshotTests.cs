@@ -12,6 +12,34 @@ public sealed class DownloadSnapshotTests : IDisposable
     public void Dispose() => state.Delete(true);
 
     [Fact]
+    public async Task IsolatedLedgerTracksReservationsAndRestoresTheParentAfterAwait()
+    {
+        var destination = Path.Combine(state.FullName, "target.bin");
+        var parent = Path.Combine(state.FullName, "parent");
+        var child = Path.Combine(state.FullName, "child");
+        const long capacity = DownloadDiskSpace.SafetyMargin + 10_000;
+        var options = new DownloadDiskSpaceOptions { AvailableBytes = _ => capacity };
+        Task<long> Free() => DownloadDiskSpace.AvailableForPlanningAsync(destination, Token, options);
+        using var outer = DownloadDiskSpace.UseLedgerDirectory(parent);
+        await using (var hold = await DownloadDiskSpace.AcquireAsync(destination, 200, ct: Token, options: options))
+        {
+            Assert.Equal(capacity - 200, await Task.Run(Free, Token));
+            using (DownloadDiskSpace.UseLedgerDirectory(child))
+            {
+                Assert.Equal(capacity, await Free());
+                await using var second = await DownloadDiskSpace.AcquireAsync(destination, 500, ct: Token, options: options);
+                Assert.Equal(capacity - 500, await Free());
+                Assert.Equal(capacity - 200, await DownloadDiskSpace.AvailableForPlanningAsync(
+                    destination, Token, options with { LedgerRoot = parent }));
+            }
+            Assert.Equal(capacity - 200, await Free());
+        }
+        Assert.Equal(capacity, await Free());
+        foreach (var directory in new[] { parent, child })
+            Assert.Equal("[]", File.ReadAllText(Assert.Single(Directory.GetFiles(directory, "*.json"))).Trim());
+    }
+
+    [Fact]
     public async Task SnapshotIsolatedDownToMutableArgumentsAndNestedFiles()
     {
         var model = new ModelItem("fixture", "test", "package", "clip", "fixture.bin", ["alias"], 100,
@@ -22,6 +50,7 @@ public sealed class DownloadSnapshotTests : IDisposable
         };
         var config = new LauncherConfig { ComfyRoot = state.FullName, ComfyArguments = ["--lowvram"] };
         Assert.Equal(JsonSerializer.Serialize(config, JsonFile.Options), JsonSerializer.Serialize(config.Clone(), JsonFile.Options));
+        using var ledger = DownloadDiskSpace.UseLedgerDirectory(Path.Combine(state.FullName, "ledger"));
         using var downloads = new Downloads();
         await using var service = new DownloadTaskService(downloads, state.FullName);
         var registered = service.RegisterOwner("models", "fixture", config, [new(model, Path.Combine(state.FullName, "package"))]);
@@ -44,6 +73,7 @@ public sealed class DownloadSnapshotTests : IDisposable
         var digest = Convert.ToHexString(SHA256.HashData(bytes));
         await File.WriteAllBytesAsync(file, bytes, Token);
         var store = new DownloadTaskStore(state.FullName);
+        using var ledger = DownloadDiskSpace.UseLedgerDirectory(Path.Combine(state.FullName, "ledger"));
         using var downloads = new Downloads();
         await using (var tasks = new DownloadTaskService(downloads, state.FullName))
         {
@@ -85,6 +115,7 @@ public sealed class DownloadSnapshotTests : IDisposable
     [Fact]
     public async Task StablePausedIntentsNeedNoWriteWhenOpeningReadOnlyBackup()
     {
+        using var ledger = DownloadDiskSpace.UseLedgerDirectory(Path.Combine(state.FullName, "ledger"));
         using var downloads = new Downloads();
         await using (var service = new DownloadTaskService(downloads, state.FullName))
             service.RegisterOwner("models", "fixture", new LauncherConfig { ComfyRoot = state.FullName });
