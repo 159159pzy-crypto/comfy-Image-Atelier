@@ -54,6 +54,32 @@ class VersionedGraphTests(unittest.TestCase):
             issues = graph_issues(graph, settings, {})
             self.assertTrue(any(i["field"] == "upscalers.face_refine.upscaler_model" for i in issues), issues)
 
+    def test_flattened_workflows_skip_unrelated_attachment_data_and_isolate_outputs(self):
+        class UnusedAttachment(dict):
+            def __deepcopy__(self, memo):
+                raise AssertionError("per-request copy of an unused editor attachment")
+
+        templates = WorkflowTemplates.load(APP_DIR / "templates")
+        original = copy.deepcopy(templates.ui)
+        templates.ui["unrelated"] = UnusedAttachment()
+        for bench in ("random", "single"):
+            for version in (3, 4, 5):
+                with self.subTest(workbench=bench, version=version):
+                    settings = settings_for("anima", bench)
+                    settings["pipeline_version"] = version
+                    preview = templates.preview_graph(settings)
+                    payload = templates.submission(settings, 1, 1, "preview", "test", 1,
+                                                   resolved_prompt_full="preview", execution_nonce=1,
+                                                   resolved_resources=True)
+                    self.assertEqual(preview, payload["prompt"])
+                    ui = payload["extra_data"]["extra_pnginfo"]["workflow"]
+                    self.assertNotIn("unrelated", ui)
+                    self.assertTrue(ui["nodes"])
+                    ui["nodes"][0]["properties"].clear()
+                    ui["nodes"].clear()
+        del templates.ui["unrelated"]
+        self.assertEqual(templates.ui, original)
+
     def test_all_supported_renderers_agree_with_their_attachments_and_main_model(self):
         from anima_webui.workflow_requirements import main_model_loader, submission_issues
         templates = WorkflowTemplates.load(APP_DIR / "templates")

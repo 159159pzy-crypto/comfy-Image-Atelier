@@ -2048,7 +2048,9 @@ def _render_v2_workflows(
         # stages, so the old latent sampler must not request a dormant stack.
         settings["upscalers"]["latent"]["second_sampler"]["enabled"] = False
     api = copy.deepcopy(api_template)
-    ui = copy.deepcopy(ui_template)
+    # Only v2 edits the attached groups. The shared pipeline exports a fresh
+    # workflow from the final graph and reads its socket metadata from the original.
+    ui = {} if settings.get("pipeline_version", 2) >= 3 else copy.deepcopy(ui_template)
 
     # The resolver freezes compatible loader choices before rendering.
     _v2_set_input(
