@@ -119,13 +119,13 @@ internal partial class LauncherSession
                 (target, dependencies, token) => installer.RepairDependencies(target, dependencies, token, repairNodes),
                 async (target, token) =>
                 {
-                    var session = await Services.StartComfy(target, runtime, token)
+                    var session = await Services.StartComfySessionAsync(target, runtime, token)
                         ?? throw new InvalidOperationException("验证节点更新需要重新启动 ComfyUI。请关闭正在运行的实例后重试。");
                     try
                     {
-                        await NodeUpdateCoordinator.VerifyStartupLogAsync(session, plan.Entries, token);
+                        await NodeUpdateCoordinator.VerifyStartupLogAsync(session.Log, plan.Entries, token);
                     }
-                    finally { await Services.StopOwnedAsync("ComfyUI", CancellationToken.None); }
+                    finally { await Services.StopStartedServicesAsync(target, [session.Owner]); }
                 }, ct);
             checkedNodePlan = null;
             NodeUpdateRows = NodeUpdateRows.Select(row => row.Status == "可更新" ? row with { Status = "已更新" } : row).ToArray();

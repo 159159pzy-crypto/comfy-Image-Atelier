@@ -76,6 +76,30 @@ public sealed partial class DesktopTests
         });
 
     [Fact]
+    public Task StopButtonFollowsOnlyTheCurrentVerifiedBackend() =>
+        desktop.RunAsync(async shell =>
+        {
+            shell.CancelSetup();
+            await RenderPage<ServicesPage>(shell, capture: false);
+            shell.State.SetPresentationVisible(false);
+            var card = Find<ServiceCard>(Page<ServicesPage>(shell), "ComfyCard");
+            var stop = Find<Button>(card, "StopButton");
+            var selected = new ServiceInfo { Configured = true, Status = "needs_restart",
+                Running = true, Ours = true, Managed = true };
+            card.Update(selected, busy: false, animate: false);
+            Assert.True(stop.IsEnabled);
+            card.Update(new ServiceInfo { Configured = true, Status = "external", Running = true, Ours = true },
+                busy: false, animate: false);
+            Assert.False(stop.IsEnabled);
+            foreach (var status in new[] { "conflict", "stopped", "error" })
+            {
+                card.Update(new ServiceInfo { Configured = true, Status = status, Managed = true },
+                    busy: false, animate: false);
+                Assert.False(stop.IsEnabled);
+            }
+        });
+
+    [Fact]
     public Task BusyWorkbenchRemainsOpenableWithoutOfferingStop() =>
         desktop.RunAsync(async shell =>
         {

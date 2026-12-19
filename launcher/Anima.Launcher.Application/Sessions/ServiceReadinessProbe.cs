@@ -11,7 +11,6 @@ internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManage
         var info = new ServiceInfo { Url = config.ComfyUrl };
         if (string.IsNullOrWhiteSpace(config.ComfyRoot)) return info;
         info.Configured = true;
-        info.Managed = services.IsOwnedRunning("ComfyUI");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(4));
         try
@@ -19,6 +18,8 @@ internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManage
             var comparison = await ServiceManager.InspectComfyReuseAsync(config, timeout.Token);
             if (comparison is not null)
             {
+                info.Comfy = comparison;
+                info.Managed = services.OwnsComfy(comparison);
                 info.Ours = comparison.RootMatches;
                 info.Running = info.Ours;
                 info.Status = info.Ours ? info.Managed ? "ready" : "external" : "conflict";
@@ -28,7 +29,7 @@ internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManage
                     if (!comparison.Matches) { info.Status = "needs_restart"; info.Detail = comparison.Detail; }
                 }
             }
-            else info.Status = startingRole is "ComfyUI" or "WebUI" ? "starting" : info.Managed ? "error" : "stopped";
+            else info.Status = startingRole is "ComfyUI" or "WebUI" ? "starting" : "stopped";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { info.Status = startingRole is not null ? "starting" : "error"; info.Detail = ex.Message; }
@@ -85,6 +86,7 @@ internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManage
 /// <summary>Reachability/ownership snapshot for one managed service.</summary>
 public sealed class ServiceInfo
 {
+    internal ComfyArgumentComparison? Comfy { get; set; }
     public WorkbenchAccess? Access { get; set; }
     public bool Configured { get; set; }
     public bool Running { get; set; }

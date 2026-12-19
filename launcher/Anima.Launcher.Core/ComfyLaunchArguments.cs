@@ -7,9 +7,12 @@ namespace Anima.Launcher.Core;
 
 public sealed record ComfyLaunchOptions(string VramMode = "", double? ReserveVram = null,
     bool DisableSmartMemory = false, string Precision = "", string Attention = "", string Manager = "");
+internal sealed record ComfyProcess(string Root, int Port, OwnedProcess Listener, OwnedProcess? Launcher);
 public sealed record ComfyArgumentComparison(bool RootMatches, bool Matches, string Detail)
 {
-    internal OwnedProcess? Listener { get; init; }
+    // A change in launch arguments can require stopping our own process, but never permits reuse.
+    internal ComfyProcess? Process { get; init; }
+    internal OwnedProcess? Listener => Matches ? Process?.Listener : null;
 }
 public sealed class ComfyArgumentsMismatchException(string detail) : InvalidOperationException(detail);
 

@@ -162,12 +162,12 @@ public sealed partial class ServicesPage : LauncherPage
 
     private async void ComfyStop_Click(object? sender, RoutedEventArgs e)
     {
-        await State.StopServiceAsync("ComfyUI", studio.Running);
+        await State.StopServiceAsync("ComfyUI", comfy, studio.Running);
         await Refresh();
     }
     private async void StudioStop_Click(object? sender, RoutedEventArgs e)
     {
-        await State.StopServiceAsync("WebUI", studio.Running);
+        await State.StopServiceAsync("WebUI", studio, studio.Running);
         await Refresh();
     }
     private void ComfyOpen_Click(object? sender, RoutedEventArgs e) => Program.Open(comfy.Url);

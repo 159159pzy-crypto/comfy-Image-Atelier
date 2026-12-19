@@ -123,7 +123,7 @@ public sealed partial class ServiceCard : UserControl
         }
         StartButton.IsEnabled = canStart && !busy && info.Configured && !info.Running && info.Status != "starting";
         var waitingForIdle = info.Managed && info.Access is { CanShutdown: false };
-        StopButton.IsEnabled = !busy && info.Managed && !waitingForIdle;
+        StopButton.IsEnabled = !busy && info.Running && info.Ours && info.Managed && !waitingForIdle;
         OpenButton.IsEnabled = info.Running && (info.Ours || info.Managed);
         HintText.Text = !info.Configured ? "先在「安装环境」页选择 ComfyUI 目录并完成首次配置。"
             : info.Status switch

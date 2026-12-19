@@ -974,22 +974,31 @@ internal partial class LauncherSession : IDisposable
     }
 
     /// <summary>Stop one managed service by role ("ComfyUI" or "WebUI"). Confirms when stopping ComfyUI while the workbench runs.</summary>
-    public async Task StopServiceAsync(string role, bool webUiRunning)
+    public async Task StopServiceAsync(string role, ServiceInfo displayed, bool webUiRunning)
     {
+        if (!displayed.Managed || role is not ("ComfyUI" or "WebUI")) return;
+        var backend = displayed.Comfy;
+        var instance = displayed.Access?.InstanceId;
+        if (role == "ComfyUI" && backend is null) return;
         showWindow();
         var x = interaction;
         if (x is null) return;
         var label = role == "ComfyUI" ? "ComfyUI" : "工作台";
         var message = role == "ComfyUI" && webUiRunning
-            ? "停止本程序拥有的 ComfyUI？本机工作台仍可浏览和编辑，正在执行的生成会中断。"
+            ? "停止所选 ComfyUI？本机工作台仍可浏览和编辑，正在执行的生成会中断。"
             : role == "WebUI" ? "确认工作台空闲后停止？正在处理的任务或导出会阻止停机。"
-            : $"停止本程序拥有的{label}？正在执行的任务会中断。";
+            : $"停止所选{label}？正在执行的任务会中断。";
         if (!await x.ConfirmChangeAsync("停止" + label, message, "停止", DialogKind.Destructive)) return;
         await Run(async ct =>
         {
-            if (role == "WebUI") await StopWorkbenchAsync(ct);
-            else await Services.StopOwnedAsync(role, ct);
-            SetStatus($"已停止启动器拥有的{label}；外部服务保持运行。");
+            if (role == "WebUI")
+            {
+                if (Config.WebUrl != displayed.Url) throw new IdleShutdownException(IdleShutdownResult.IdentityMismatch);
+                var result = await Services.StopWorkbenchWhenIdleAsync(Config.Clone(), ct, instance);
+                if (result != IdleShutdownResult.Stopped) throw new IdleShutdownException(result);
+            }
+            else await Services.StopComfyAsync(Config, backend!, ct);
+            SetStatus($"已停止所选{label}，其他服务保持运行。");
         }, applyDrafts: false);
     }
 
@@ -999,12 +1008,6 @@ internal partial class LauncherSession : IDisposable
 
     public Task<ServiceInfo> ProbeWebUIAsync(CancellationToken ct = default) =>
         new ServiceReadinessProbe(Config.Clone(), Services, hostRuntime.Runtime, startingRole).ProbeWebUIAsync(ct);
-
-    private async Task StopWorkbenchAsync(CancellationToken ct)
-    {
-        var result = await Services.StopWorkbenchWhenIdleAsync(Config, ct);
-        if (result != IdleShutdownResult.Stopped) throw new IdleShutdownException(result);
-    }
 
     public async Task StopServicesAsync()
     {
