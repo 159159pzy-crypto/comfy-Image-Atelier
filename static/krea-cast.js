@@ -477,7 +477,7 @@ function setKreaMotifGroupsOpen(open, immediate = false) {
   if (open) kreaMotifTreeFocus(castElement("kreaMotifGroupFilter"), kreaCastView.group);
 }
 function appendKreaMotifCover(container, item, loading) {
-  if (typeof item?.cover_url !== "string" || !/^\/api\/krea-motifs\/covers\/[\w-]+\.webp$/.test(item.cover_url)) return;
+  if (typeof item?.cover_url !== "string" || !/^\/api\/(?:krea-motifs\/covers\/[\w-]+|entry-covers\/[a-f0-9]{64})\.webp$/.test(item.cover_url)) return;
   const cover = kreaCastNode("img", undefined, "motif-cover");
   cover.alt = item.title + "的封面";
   cover.loading = loading;
@@ -700,6 +700,7 @@ function openKreaMotifEditor(item = null) {
   const cover = castElement("kreaMotifEditorCover");
   cover.replaceChildren();
   appendKreaMotifCover(cover, item, "eager");
+  castElement("motifEntryCover").hidden = !item?.entry_revision;
   const sourceDetails = castElement("kreaMotifSources");
   sourceDetails.open = false;
   sourceDetails.hidden = !item?.sources?.length;
@@ -969,6 +970,10 @@ function initializeKreaCast() {
     });
   });
   on("kreaMotifImport", "click", openKreaMotifImport);
+  on("motifEntryCovers", "click", () => openEntryCovers("motif"));
+  on("motifEntryCover", "click", () => {
+    if (kreaCastView.editingItem?.entry_revision) openEntryCovers("motif", kreaCastView.editingItem);
+  });
   for (const id of ["kreaMotifFormat", "kreaMotifImportMode", "kreaMotifImportText"]) on(id, "input", () => {
     if (id === "kreaMotifImportText" || (id === "kreaMotifFormat" && kreaCastView.fileLoading)) clearKreaMotifFile();
     resetKreaMotifImport(kreaCastView.validatedImport ? "内容或选项已更改，请重新检查。" : "");

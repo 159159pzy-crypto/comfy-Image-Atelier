@@ -45,6 +45,8 @@ from .history import ArtworkCollectionConflict, HistoryStore
 from .creative import CreativeStore
 from .single_drafts import register_single_drafts
 from .entry_identity import EntryConflict
+from .entry_cover_routes import register_entry_cover_routes
+from .entry_covers import EntryCovers
 from .workbench_directory import WorkbenchBusy, directory_writer
 from .data_pair import PAIRS, DataPair, PairError, check_root, paired_directory
 from .history_filters import HistoryFilterError, HistoryFilterService, parse_content_filters, validate_query
@@ -493,6 +495,8 @@ def _configure_workbench(
     style_preset_covers = StylePresetCoverStore(storage / "style-preset-covers", style_presets)
     krea_motifs = KreaMotifStore(storage / "krea_motifs.json", documents=documents)
     pool_lifecycle = LocalPools(storage, custom_prompts, profile_favorites)
+    covers = EntryCovers(storage / "entry-covers", documents, pool_lifecycle, natural_texts, krea_motifs)
+    krea_motifs.cover_lookup = lambda identity: covers.url("motif", identity)
     history_filters = HistoryFilterService(history, catalog, pool_lifecycle)
     # Deprecated argument retained for embedded callers. The legacy ownership
     # file is intentionally never opened, migrated, repaired, or overwritten.
@@ -543,6 +547,7 @@ def _configure_workbench(
     app = web.Application(middlewares=[error_middleware, local_only_middleware, workbench_requests],
                           client_max_size=MAX_IMAGE_BYTES + 1024 * 1024)
     register_krea_motif_routes(app, krea_motifs, _json_body)
+    register_entry_cover_routes(app, covers)
     register_prompt_editor_routes(app, storage, _json_body, _query_bool)
     register_export_routes(app, exports, _json_body)
     register_single_drafts(app, creative, _json_body)
@@ -681,6 +686,9 @@ def _configure_workbench(
             ids_only=ids_only,
             **({"predicate": lambda item: krea_cast.eligible_item(section, item)} if cast_pool else {}),
         )
+        for item in result.get("items", ()):
+            if url := covers.url(section, item["id"]):
+                item["cover_url"] = url
         return web.json_response(result)
 
     async def pool(request: web.Request) -> web.Response:

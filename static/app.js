@@ -4757,6 +4757,8 @@ async function openPool(section, { immediate = false, focusTarget = ui.poolSearc
   activeSection = section;
   ui.poolDrawer.dataset.section = section;
   ui.importLegacyFavorites.hidden = section === "artist" || poolBrowserProfile() !== "anima";
+  const coverAction = document.getElementById("poolEntryCovers");
+  if (coverAction) coverAction.hidden = section === "artist";
   if (single) {
     poolItems = []; poolFacets = {}; customGroups = [];
     favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false;
@@ -5496,7 +5498,8 @@ function renderPoolItems() {
       const savedFavorite = favMap.get(favoriteKey(item));
       const favorite = Boolean(savedFavorite?.groupIds?.length);
       article.className = `pool-item ${selected ? "selected" : ""}${favorite ? " favorite" : ""}`;
-      article.innerHTML = `<label><input type="checkbox" ${selected ? "checked" : ""}><span class="pool-thumb">${item.preview ? `<img loading="lazy" src="${escapeHtml(item.preview)}" alt="">` : "<span>+</span>"}</span><span class="pool-item-copy"><strong title="${escapeHtml(displayTitle(item))}">${escapeHtml(displayTitle(item))}</strong><span class="item-badges">${itemBadges(
+      const preview = item.cover_url || item.preview;
+      article.innerHTML = `<label><input type="checkbox" ${selected ? "checked" : ""}><span class="pool-thumb">${preview ? `<img loading="lazy" src="${escapeHtml(preview)}" alt="">` : "<span>+</span>"}</span><span class="pool-item-copy"><strong title="${escapeHtml(displayTitle(item))}">${escapeHtml(displayTitle(item))}</strong><span class="item-badges">${itemBadges(
         item,
       )
         .map((value) => `<em>${escapeHtml(value)}</em>`)
@@ -5506,6 +5509,15 @@ function renderPoolItems() {
       article
         .querySelector("label input")
         .addEventListener("change", (event) => toggleSelection(activeSection, item.id, event.target.checked));
+      if (!picker && item.entry_revision && activeSection !== "artist") {
+        const cover = document.createElement("button");
+        cover.type = "button";
+        cover.className = "pool-entry-cover";
+        cover.textContent = item.cover_url ? "换图" : "配图";
+        cover.setAttribute("aria-label", "更换封面 · " + displayTitle(item));
+        cover.addEventListener("click", () => openEntryCovers(item.section, item));
+        article.append(cover);
+      }
       if (single) {
         const input = article.querySelector("label input");
         input.disabled = !selected && !item.prompt?.trim();
@@ -7920,6 +7932,53 @@ ui.createFavoriteSelectionGroup.addEventListener("click", createFavoriteSelectio
 ui.closeFavoriteSelection.addEventListener("click", () => motionDialog(ui.favoriteSelectionDialog, false));
 ui.cancelFavoriteSelection.addEventListener("click", () => motionDialog(ui.favoriteSelectionDialog, false));
 ui.addCustom.addEventListener("click", () => openCustom());
+const ENTRY_COVER_UPDATE = "atelier:entry-covers";
+
+async function refreshEntryCovers(section) {
+  try {
+    if (section === "motif") {
+      await loadKreaMotifs({ throwOnError: true });
+      const dialog = document.getElementById("kreaMotifEditor");
+      const editing = kreaCastView.editingItem;
+      if (!dialog.open || !editing) return;
+      const changed = kreaCastView.library?.items.find(item => item.id === editing.id);
+      if (changed) {
+        const preview = document.getElementById("kreaMotifEditorCover");
+        preview.replaceChildren();
+        appendKreaMotifCover(preview, changed, "eager");
+      }
+    } else if (section === activeSection && ui.poolDrawer.classList.contains("open")) {
+      await loadPool({throwOnError: true, preserveView: true});
+    }
+  } catch (error) {
+    toast("封面已保存，刷新列表失败，请重新打开列表。" + error.message, true);
+  }
+}
+
+async function openEntryCovers(section, item = null) {
+  try {
+    const {openCoverDialog} = await import("./modules/entry-covers.mjs");
+    const library = config.library_id;
+    openCoverDialog(section, item, count => {
+      toast("已更换 " + count + " 项封面");
+      try {
+        localStorage.setItem(ENTRY_COVER_UPDATE, JSON.stringify({library, section, time:Date.now()}));
+      } catch { /* Local updates still work with browser storage disabled. */ }
+      void refreshEntryCovers(section);
+    });
+  } catch (error) {
+    toast("无法打开封面工具。" + error.message, true);
+  }
+}
+
+window.addEventListener("storage", event => {
+  if (event.key !== ENTRY_COVER_UPDATE || !event.newValue) return;
+  try {
+    const update = JSON.parse(event.newValue);
+    if (update.library && update.library === config.library_id) void refreshEntryCovers(update.section);
+  } catch { /* Ignore unrelated or incomplete storage events. */ }
+});
+document.getElementById("poolEntryCovers").addEventListener("click", () => openEntryCovers(activeSection));
 ui.importCustom.addEventListener("click", openImportDialog);
 ui.importLegacyFavorites.addEventListener("click", openLegacyFavorites);
 ui.customForm.addEventListener("submit", saveCustom);

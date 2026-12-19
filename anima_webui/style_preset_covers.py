@@ -88,7 +88,9 @@ class StylePresetCoverStore:
             raise WorkflowError("封面裁切比例必须为 4:3")
         return x * width, y * height, min(width, (x + w) * width), min(height, (y + h) * height)
 
-    def _add(self, body: bytes, crop: Any) -> dict[str, Any]:
+    @classmethod
+    def encode(cls, body: bytes, crop: Any = None) -> bytes:
+        """Validate, orient and downsample before publishing a local cover."""
         if not body or len(body) > MAX_IMAGE_BYTES:
             raise WorkflowError("封面图片必须非空且不超过 20 MiB")
         try:
@@ -101,17 +103,20 @@ class StylePresetCoverStore:
                     raise WorkflowError("封面仅支持单帧图片")
                 original.load()
                 with ImageOps.exif_transpose(original) as oriented:
-                    box = self._crop_box(crop, oriented.width, oriented.height)
+                    box = cls._crop_box(crop, oriented.width, oriented.height)
                     mode = "RGBA" if "A" in oriented.getbands() or "transparency" in oriented.info else "RGB"
                     with oriented.convert(mode) as converted:
                         with converted.resize(COVER_SIZE, Image.Resampling.LANCZOS, box=box) as cover:
                             stream = io.BytesIO()
                             cover.save(stream, format="WEBP", quality=90, method=4)
-                            encoded = stream.getvalue()
+                            return stream.getvalue()
         except WorkflowError:
             raise
         except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as error:
             raise WorkflowError("无法读取封面图片，图片可能已损坏") from error
+
+    def _add(self, body: bytes, crop: Any) -> dict[str, Any]:
+        encoded = self.encode(body, crop)
         asset_id = hashlib.sha256(encoded).hexdigest()
         target = self._path(asset_id)
         fd, temporary = tempfile.mkstemp(prefix=".upload-", dir=self.path)
