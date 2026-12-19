@@ -239,6 +239,67 @@ class WorkflowRequirementsTests(unittest.IsolatedAsyncioTestCase):
         unet = next(node for node in group["nodes"] if node["type"] == "UNETLoader")
         self.assertEqual(unet["widgets_values"][0], settings["model_name"])
 
+    async def test_native_v2_dispatch_preserves_actual_prompts_sampling_and_output_in_the_editor(self):
+        from anima_webui._vendor.sd_prompt_reader.comfyui import parse_comfyui
+        from anima_webui.pipeline_v3 import attached_nodes
+        from anima_webui.workflow_requirements import submission_issues
+
+        for profile, bench in (("krea2", "random"), ("anima", "single")):
+            with self.subTest(profile=profile, workbench=bench):
+                settings = settings_for(profile, bench)
+                settings.update(pipeline_version=2, width=704, height=976, steps=13, cfg=5.25,
+                                zero_negative=False, extra_prompt="blue stone", negative_prompt="fog")
+                settings["single"]["positive_prompt"] = "blue stone"
+                if bench == "random":
+                    settings["krea_cast"] = {"enabled": True, "version": 2, "character_mode": "off",
+                                             "clothing_mode": "off", "motif_mode": "fixed", "motif_fixed": "lake"}
+                self.configure(settings)
+                payload = await self.generate(settings)
+                workflow = payload["extra_data"]["extra_pnginfo"]["workflow"]
+                graph = payload["prompt"]
+                self.assertIn("UNETLoader", classes(graph))
+                self.assertNotIn("AtelierVerifiedUNETLoader", classes(graph))
+                self.assertEqual(submission_issues(payload, settings, {}), [])
+                self.assertEqual(workflow["extra"]["pipeline"]["api_prompt"], graph)
+                self.assertEqual(attached_nodes(workflow)["167:56"]["widgets_values"][0], settings["model_name"])
+                nodes = workflow["nodes"]
+                texts = [n["widgets_values"][0] for n in nodes if n["type"] == "CLIPTextEncode"]
+                encoded = [n["inputs"]["text"] for n in graph.values() if n["class_type"] == "CLIPTextEncode"]
+                self.assertTrue(any("blue stone" in text for text in encoded))
+                self.assertCountEqual(texts, encoded)
+                sampler = next(n for n in nodes if n["type"] == "KSampler")
+                selected = graph["691:1240"]["inputs"]
+                self.assertEqual(sampler["widgets_values"][:4], [selected["seed"], "fixed", 13, 5.25])
+                self.assertEqual([n["widgets_values"][0] for n in nodes if n["type"] == "SaveImage"],
+                                 [graph["v2:output"]["inputs"]["filename_prefix"]])
+                imported, = parse_comfyui(workflow)["candidates"]
+                self.assertIn("blue stone", imported["text"])
+                self.assertEqual(imported["negative"], "fog")
+                self.assertEqual(imported["parameters"]["model"], settings["model_name"])
+                self.assertEqual(imported["parameters"]["seed"], str(selected["seed"]))
+                sampler["widgets_values"][2] = 20
+                self.assertIn("workflow_mismatch", {i["code"] for i in submission_issues(payload, settings, {})})
+
+    async def test_native_v2_editor_missing_a_group_connection_cannot_be_dispatched(self):
+        from anima_webui import native_v2_workflow
+
+        settings = settings_for("anima", "single")
+        settings.update(pipeline_version=2, zero_negative=False)
+        self.configure(settings)
+        render = native_v2_workflow.prepare_native_v2
+
+        def disconnect(payload, template):
+            render(payload, template)
+            workflow = payload["extra_data"]["extra_pnginfo"]["workflow"]
+            workflow["definitions"]["subgraphs"][0]["links"].pop()
+
+        with patch.object(native_v2_workflow, "prepare_native_v2", disconnect):
+            response = await self.client.post("/api/batches", json=settings)
+            self.assertEqual(response.status, 201, await response.text())
+            await self.manager.wait()
+        self.assertEqual(self.comfy.submissions, [])
+        self.assertIn("可编辑工作流不一致", self.manager.snapshot()["error"])
+
     async def test_embedded_v1_template_keeps_its_own_loader_contract(self):
         from anima_webui.workflow import DEFAULT_SETTINGS, read_json
         from anima_webui.workflow_requirements import submission_issues

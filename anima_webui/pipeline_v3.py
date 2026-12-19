@@ -449,7 +449,16 @@ def refresh_submission_workflow(payload: dict, template: dict) -> None:
     png = payload["extra_data"]["extra_pnginfo"]
     version = png["anima_random_webui"]["settings"]["pipeline_version"]
     workflow = export_ui_workflow(graph, template, pipeline_version=version)
-    extra = {**png["workflow"].get("extra", {}), **workflow["extra"]}
+    previous = png["workflow"].get("extra", {})
+    if version == 2 and "pipeline_api_ids" not in previous:
+        # The original canvas offset and third-party sidebars target the old
+        # interactive template, not the freshly numbered execution graph.
+        previous = previous.copy()
+        defaults = template.get("extra", {})
+        for key in ("ds", "aaaliceGroupNavigation", "aaaliceSidebar", "aaaliceSidebarPresets"):
+            if key in defaults and previous.get(key) == defaults[key]:
+                previous.pop(key, None)
+    extra = {**previous, **workflow["extra"]}
     extra.setdefault("pipeline", {"version": version})["api_prompt"] = copy.deepcopy(graph)
     if "single_workbench" in extra:
         extra["single_workbench"]["api_prompt"] = copy.deepcopy(graph)

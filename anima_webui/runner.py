@@ -1612,6 +1612,9 @@ class BatchManager:
                     **({"resolved_resources": True} if self.resource_resolver is not None else {}),
                     **({"model_load": protected} if protected else {}),
                 )
+                if plan and protected is None and settings["pipeline_version"] == 2 and self._uses_v2_workflow():
+                    from .native_v2_workflow import prepare_native_v2
+                    prepare_native_v2(payload, self.templates.ui)
                 assembly = copy.deepcopy(resolved.get("assembly") or {})
                 encoders = encoder_prompt_inputs(payload.get("prompt", {}))
                 if encoders:

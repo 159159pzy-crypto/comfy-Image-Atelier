@@ -10,6 +10,7 @@ from typing import Any
 
 from .comfy_extension.atelier_resources.model_protocol import CHECK, LOADER
 from .model_profiles import base_resource_roles, get_model_profile
+from .native_v2_workflow import visible_graph
 from .pipeline_v3 import _link, attached_nodes, editable_graph, selected_properties, workflow_widgets
 from .resource_resolution import capability_issue
 from .sampling import node_input_issues
@@ -288,6 +289,9 @@ def _matches_workflow(graph: Graph, workflow: dict, version: int) -> bool:
         return False
     mapping = extra.get("pipeline_api_ids")
     if mapping is None:
+        # Losing the id map must not downgrade a projected graph to a legacy template.
+        if any("pipeline_api_id" in row.get("properties", {}) for row in workflow["nodes"]):
+            return False
         # A legacy attachment cannot express the executable proof edge.
         if any(node["class_type"] in (LOADER, CHECK) for node in graph.values()):
             return False
@@ -318,8 +322,9 @@ def _matches_workflow(graph: Graph, workflow: dict, version: int) -> bool:
         return False
     mapping = {**mapping, **widgets}
     graph = projected
-    nodes = {node["id"]: node for node in workflow["nodes"]}
-    if len(nodes) != len(graph) or len(nodes) != len(workflow["nodes"]):
+    rows, links = visible_graph(workflow)
+    nodes = {node["id"]: node for node in rows}
+    if len(nodes) != len(graph) or len(nodes) != len(rows):
         return False
     expected = {}
     for number, node in nodes.items():
@@ -340,14 +345,16 @@ def _matches_workflow(graph: Graph, workflow: dict, version: int) -> bool:
             if _link(value):
                 expected[key, name] = value
     actual = {}
-    for link, origin, slot, target, index, wire_type in workflow["links"]:
+    for link, origin, slot, target, index, wire_type in links:
+        if type(index) is not int or index < 0 or type(slot) is not int or slot < 0:
+            return False
         pin = nodes[target]["inputs"][index]
         output = nodes[origin]["outputs"][slot]
         if (pin["link"] != link or link not in output["links"] or pin["type"] != wire_type
                 or output["type"] not in ("*", wire_type)):
             return False
         actual[mapping[str(target)], pin["name"]] = [mapping[str(origin)], slot]
-    return expected == actual and len(actual) == len(workflow["links"])
+    return expected == actual and len(actual) == len(links)
 
 
 def submission_issues(payload: dict, settings: dict, inventory: dict) -> list[Issue]:
