@@ -3,6 +3,7 @@ export { createProfileDirectory } from "./model-profiles.mjs";
 export { artworkFacts } from "./artwork-details.mjs";
 export { createSingleDraft } from "./single-drafts.mjs";
 export * as layoutVersions from "./layout-versions.mjs";
+export { createResourceScans } from "./resource-scans.mjs";
 
 /**
  * Start each part once. A synchronous setup error must not prevent the other

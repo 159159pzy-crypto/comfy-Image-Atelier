@@ -1080,6 +1080,71 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.comfy.resource_inspection = peer.resource_inspection
         return peer
 
+    async def test_resource_scan_preserves_an_unsaved_and_cleared_role_and_reports_each_side(self):
+        from anima_webui.comfy import ResourceScanError
+
+        peer = self.use_inspected_resources()
+        name = peer.probes[2]["name"]
+        self.comfy.preview_items = [{"filename": "before.safetensors"}]
+        calls = []
+        lora_entered, release_lora = asyncio.Event(), asyncio.Event()
+
+        async def scan(kind):
+            calls.append(kind)
+            if kind == "loras" and calls.count(kind) == 1:
+                lora_entered.set()
+                await release_lora.wait()
+                raise ResourceScanError("scan_cancelled", "插件已取消扫描")
+            if kind == "loras":
+                self.comfy.preview_items = [{"filename": "after.safetensors"}]
+            elif calls.count(kind) == 1:
+                peer.inventory["models"].append("added.safetensors")
+
+        self.comfy.scan_resources = scan
+        await self.page.locator("#manageResourceOwnership").click()
+        kind = self.page.locator("#ownershipKind")
+        refresh = self.page.locator("#refreshResourceClassification")
+        search = self.page.locator("#ownershipSearch")
+        await kind.select_option("loras")
+        await self.expect(self.page.locator("#ownershipList")).to_contain_text("before.safetensors")
+        await kind.select_option("clips")
+        await search.fill(name)
+        row = self.page.locator(".ownership-row").filter(has_text=name)
+        await row.locator("select").select_option("anima.clip")
+        self.assertEqual(calls, [])
+        try:
+            await refresh.click()
+            await asyncio.wait_for(lora_entered.wait(), 10)
+            await self.expect(refresh).to_be_disabled()
+            await self.expect(self.page.locator("#ownershipModelsScan")).to_contain_text("已完成扫描")
+            await self.expect(self.page.locator("#ownershipLorasScan")).to_contain_text("正在扫描")
+            await self.expect(kind).to_have_value("clips")
+            await self.expect(search).to_have_value(name)
+            await self.expect(row.locator("select")).to_have_value("anima.clip")
+            await self.page.wait_for_function("resources.models.includes('added.safetensors')")
+        finally:
+            release_lora.set()
+        await self.expect(refresh).to_be_enabled()
+        await self.expect(self.page.locator("#ownershipLorasScan")).to_contain_text("已取消扫描，保留")
+        await search.fill("")
+        await kind.select_option("loras")
+        await self.expect(self.page.locator("#ownershipList")).to_contain_text("before.safetensors")
+        await kind.select_option("clips")
+        await self.expect(row.locator("select")).to_have_value("anima.clip")
+        await row.get_by_role("button", name="保存用途").click()
+        await self.expect(row).to_contain_text("手动用途")
+        self.assertCountEqual(calls, ["models", "loras"])
+        await row.locator("select").select_option("")
+        await refresh.click()
+        await self.expect(self.page.locator("#ownershipLorasScan")).to_contain_text("已完成扫描")
+        await self.expect(refresh).to_be_enabled()
+        await self.expect(row.locator("select")).to_have_value("")
+        await self.expect(row.get_by_role("button", name="保存用途")).to_be_disabled()
+        await kind.select_option("loras")
+        await self.expect(self.page.locator("#ownershipList")).to_contain_text("after.safetensors")
+        self.assertCountEqual(calls, ["models", "loras"] * 2)
+        self.assertEqual(self.requests.count(("POST", "/api/resources/scan")), 4)
+
     async def test_resource_explicit_unknown_has_separate_reassign_and_switch_actions(self):
         peer = self.use_inspected_resources()
         await self.page.wait_for_function("resourcesLoaded && resourceResolutionState.result !== null")

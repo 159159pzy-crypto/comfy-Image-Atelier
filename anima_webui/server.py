@@ -15,6 +15,7 @@ import webbrowser
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from email.utils import formatdate
 from importlib.metadata import PackageNotFoundError, distribution
+from itertools import count
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -23,7 +24,7 @@ from aiohttp import BodyPartReader, MultipartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
 from aiohttp.web_protocol import RequestPayloadError
 
-from .comfy import ComfyClient, ComfyError
+from .comfy import ComfyClient, ComfyError, ResourceScanError
 from .artwork_deletion import ArtworkDeletionService
 from .artwork_exports import ArtworkExportService, register_export_routes
 from .imported_images import ImportedImageService
@@ -461,6 +462,7 @@ def _configure_workbench(
     if comfy is None:
         client.bind_environment()
     instance_id = secrets.token_hex(16)
+    resource_read_sequence = count(1)
     local_only_reason = getattr(client, "local_only_reason", None)
     thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history)
     catalog = PromptCatalog(root, anima_tools_dir, builtin_pools=builtin_pools)
@@ -1033,12 +1035,19 @@ def _configure_workbench(
         except ValueError as error:
             raise WorkflowError(str(error)) from error
         inventory = await lora_library.classifications(refresh=_query_bool(request, "refresh"))
+        return web.json_response(_public_loras(inventory, model_profile))
+
+    def _public_loras(inventory: dict, model_profile: str) -> dict:
         inventory_items = inventory.get("items") or []
         public = {
             "items": [],
             "count": 0,
             "source": inventory["source"],
             "manager_url": inventory["manager_url"],
+            "instance_id": instance_id,
+            "read_sequence": next(resource_read_sequence),
+            "environment_id": inventory.get("environment_id"),
+            "manager_available": inventory.get("manager_available", True),
             "classification_items": inventory_items,
         }
         for item in inventory_items:
@@ -1047,7 +1056,7 @@ def _configure_workbench(
             public["items"].append(_public_lora_item(item, model_profile))
         public["count"] = len(public["items"])
         public["model_profile"] = model_profile
-        return web.json_response(public)
+        return public
 
     async def update_lora_triggers(request: web.Request) -> web.Response:
         body = await _json_body(request)
@@ -1098,6 +1107,11 @@ def _configure_workbench(
         except ValueError as error:
             raise WorkflowError(str(error)) from error
         inventory = await resource_service.inventory(refresh=_query_bool(request, "refresh"))
+        return web.json_response(_public_resources(inventory, selected_profile))
+
+    def _public_resources(inventory: dict, selected_profile: str) -> dict:
+        inventory["instance_id"] = instance_id
+        inventory["read_sequence"] = next(resource_read_sequence)
         inventory.setdefault("clips", [])
         inventory.setdefault("vaes", [])
         inventory.setdefault("seedvr2_models", [])
@@ -1168,7 +1182,32 @@ def _configure_workbench(
             profile_details[profile_id] = details
         inventory["model_profile_version"] = MODEL_PROFILE_VERSION
         inventory["model_profiles"] = profile_details
-        return web.json_response(inventory)
+        return inventory
+
+    async def scan_resources(request: web.Request) -> web.Response:
+        body = await _json_body(request)
+        kind, expected = body.get("kind"), body.get("environment_id")
+        if set(body) - {"kind", "environment_id", "instance_id", "model_profile"} or kind not in RESOURCE_KINDS:
+            raise WorkflowError("只能扫描 models 或 loras 本地资源")
+        if not isinstance(expected, str) or not expected.strip() or len(expected) > 512:
+            raise WorkflowError("请先读取当前生成环境的资源清单")
+        if body.get("instance_id") != instance_id:
+            return web.json_response({"error": "工作台已重启，请重新读取资源清单", "kind": kind,
+                                      "code": "scan_environment_changed"}, status=409)
+        try:
+            profile = normalize_model_profile(body.get("model_profile", "anima"))
+        except ValueError as error:
+            raise WorkflowError(str(error)) from error
+        try:
+            inventory = await resource_service.scan(kind, expected, lora_library)
+        except ComfyError as error:
+            code = error.code if isinstance(error, ResourceScanError) else "scan_failed"
+            status = {"scan_timeout": 504, "scan_environment_changed": 409, "scan_busy": 409,
+                      "scan_cancelled": 409, "scan_unavailable": 503}.get(code, 502)
+            return web.json_response({"error": str(error), "code": code, "kind": kind}, status=status)
+        public = _public_loras(inventory, profile) if kind == "loras" else _public_resources(inventory, profile)
+        return web.json_response({"kind": kind, "status": "success", "environment_id": expected,
+                                  "instance_id": instance_id, "inventory": public})
 
     async def resource_ownership(request: web.Request) -> web.Response:
         kind = request.query.get("kind", "models")
@@ -1188,6 +1227,10 @@ def _configure_workbench(
                 "kind": kind,
                 "source": classified["source"],
                 "manager_url": classified["manager_url"],
+                "instance_id": instance_id,
+                "read_sequence": next(resource_read_sequence),
+                "environment_id": classified.get("environment_id"),
+                "manager_available": classified.get("manager_available", True),
                 "items": items,
                 "unassigned": [item for item in items if item["model_profile"] is None],
                 "assignments": {
@@ -2352,6 +2395,7 @@ def _configure_workbench(
     app.router.add_put("/api/resource-usages", resource_usage)
     app.router.add_delete("/api/resource-usages", resource_usage)
     app.router.add_get("/api/resource-ownership", resource_ownership)
+    app.router.add_post("/api/resources/scan", scan_resources)
     app.router.add_put("/api/resource-ownership", update_resource_ownership)
     app.router.add_get("/api/style-presets", list_style_presets)
     app.router.add_post("/api/style-presets", create_style_preset)

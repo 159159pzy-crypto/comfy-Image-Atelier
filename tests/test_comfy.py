@@ -416,6 +416,7 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
 class ManagerClassificationApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.calls = Counter()
+        self.requests = []
         self.info = {
             "LoraLoader": {"input": {"required": {"lora_name": [["style\\one.safetensors"]]}}},
             "UNETLoader": {"input": {"required": {"unet_name": [["model.safetensors"]]}}},
@@ -431,6 +432,7 @@ class ManagerClassificationApiTests(unittest.IsolatedAsyncioTestCase):
 
         async def handler(request):
             self.calls[request.path] += 1
+            self.requests.append((request.method, request.path_qs))
             key = request.path + (f"?page={request.query['page']}" if "page" in request.query else "")
             if key in self.overrides:
                 value = self.overrides[key]
@@ -474,6 +476,68 @@ class ManagerClassificationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls["/object_info/LoraLoader"], 1)
         self.assertEqual(self.calls["/object_info/UNETLoader"], 1)
         self.assertFalse(any("anima-tools" in path or "scan" in path or "health-check" in path for path in self.calls))
+
+    async def test_explicit_scan_only_calls_local_full_rebuild_and_requires_a_completion_receipt(self):
+        for kind, prefix in (("models", "checkpoints"), ("loras", "loras")):
+            path = f"/api/lm/{prefix}/scan"
+            self.overrides[path] = {"status": "success"}
+            await self.client.scan_resources(kind)
+            self.assertEqual(self.requests, [("GET", path + "?full_rebuild=true")])
+            self.requests.clear()
+        for payload, code in (
+            ({"success": True}, "scan_failed"), ({"status": "started"}, "scan_failed"),
+            ({"status": "success", "error": "disk full"}, "scan_failed"),
+            ({"status": "cancelled"}, "scan_cancelled"), (web.Response(status=404), "scan_unavailable"),
+            (web.json_response({"status": "success"}, status=302, headers={"Location": "/follow-me"}), "scan_failed"),
+        ):
+            with self.subTest(payload=payload):
+                self.overrides[path] = payload
+                with self.assertRaises(ComfyError) as caught:
+                    await self.client.scan_resources("loras")
+                self.assertEqual(caught.exception.code, code)
+        self.assertEqual(self.requests, [("GET", path + "?full_rebuild=true")] * 6)
+        with self.assertRaises(ValueError):
+            await self.client.scan_resources("other")
+
+    async def test_post_scan_read_does_not_reuse_a_refresh_already_in_flight(self):
+        path = "/api/lm/checkpoints/scan"
+        self.overrides[path] = {"status": "success"}
+        before, release = asyncio.Event(), asyncio.Event()
+        received = asyncio.Event()
+        request = self.client._json
+        original = self.client._manager_inventory
+
+        async def capture(method, url, **options):
+            result = await request(method, url, **options)
+            if url.startswith(path):
+                received.set()
+            return result
+
+        async def slow(prefix):
+            rows = await original(prefix)
+            if not before.is_set():
+                before.set()
+                await release.wait()
+            return rows
+
+        self.client._manager_inventory = slow
+        self.client._json = capture
+        earlier = asyncio.create_task(self.client.resource_classifications("models", refresh=True))
+        await asyncio.wait_for(before.wait(), 5)
+        self.items["checkpoints"][1]["base_model"] = "Anima"
+
+        async def scan_and_read():
+            await self.client.scan_resources("models")
+            return await self.client.resource_classifications("models", refresh=True)
+
+        current = asyncio.create_task(scan_and_read())
+        try:
+            await asyncio.wait_for(received.wait(), 5)
+        finally:
+            release.set()
+        self.assertEqual((await earlier)["items"][0]["model_profile"], "krea2")
+        self.assertEqual((await current)["items"][0]["model_profile"], "anima")
+        self.assertEqual(self.calls["/api/lm/checkpoints/list"], 2)
 
     async def test_all_pages_are_read_before_matching(self):
         values = [{"file_path": f"F:/models/loras/unused/{i}.safetensors", "base_model": "Pony"} for i in range(100)]

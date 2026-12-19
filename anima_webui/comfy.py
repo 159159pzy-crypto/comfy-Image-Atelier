@@ -46,6 +46,12 @@ class ComfyTransportError(ComfyError):
     """A failed connection/read, distinct from a reported execution failure."""
 
 
+class ResourceScanError(ComfyError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 class LoraClassificationUnavailable(ComfyError):
     """The loader advertised these choices, but no file catalog was available."""
 
@@ -229,7 +235,8 @@ class ComfyClient:
         if self.session is not None and not self.session.closed:
             await self.session.close()
 
-    async def _json(self, method: str, path: str, *, expected_type: type = dict, **kwargs: Any) -> Any:
+    async def _json(self, method: str, path: str, *, expected_type: type = dict,
+                    require_status: int | None = None, **kwargs: Any) -> Any:
         session = await self._get_session(probe=method == "GET" and path == "/system_stats")
         try:
             kwargs.setdefault("allow_redirects", False)
@@ -241,7 +248,7 @@ class ComfyClient:
                     # 非 JSON 响应(如原版 ComfyUI 对未知路由返回纯文本 404)必须归一化为
                     # ComfyError,否则 JSONDecodeError 会绕过所有 except ComfyError 的降级逻辑。
                     data = None
-                if response.status >= 400:
+                if response.status >= 400 or require_status is not None and response.status != require_status:
                     message = data.get("error") if isinstance(data, dict) else raw[:200]
                     raise ComfyHTTPError(f"ComfyUI 返回 {response.status}: {message}", response.status)
                 if not isinstance(data, expected_type):
@@ -364,6 +371,32 @@ class ComfyClient:
                     raise ComfyError("LoRA Manager 返回的清单不完整，请在插件中检查并刷新")
                 return items
             page += 1
+
+    async def scan_resources(self, kind: str) -> None:
+        """Only the explicit workbench action can request a local index rebuild."""
+        if kind not in {"models", "loras"}:
+            raise ValueError("资源类型必须是 models 或 loras")
+        prefix = "checkpoints" if kind == "models" else "loras"
+        try:
+            receipt = await self._json("GET", f"/api/lm/{prefix}/scan?full_rebuild=true",
+                                       require_status=200, timeout=RESOURCE_INSPECTION_TIMEOUT)
+        except ComfyHTTPError as error:
+            if error.status in {404, 405}:
+                raise ResourceScanError("scan_unavailable", "未安装 LoRA Manager 或插件不支持本地扫描") from error
+            raise ResourceScanError("scan_failed", f"插件扫描失败（HTTP {error.status}）") from error
+        except ComfyTransportError as error:
+            if isinstance(error.__cause__, TimeoutError):
+                raise ResourceScanError("scan_timeout", "等待插件扫描超时，插件可能仍在运行") from error
+            raise
+        if receipt.get("status") == "cancelled":
+            raise ResourceScanError("scan_cancelled", "插件已取消扫描")
+        if receipt.get("status") != "success" or receipt.get("error") or receipt.get("success") is False:
+            raise ResourceScanError("scan_failed", "插件未确认扫描完成")
+        # A refresh that started before the scan may still be reading old
+        # pages. Drain it so that our readback cannot join that same task.
+        pending = self._classification_pending.get((kind, True))
+        if pending:
+            await asyncio.gather(asyncio.shield(pending), return_exceptions=True)
 
     async def resource_classifications(self, kind: str, *, refresh: bool = False) -> dict[str, Any]:
         if kind not in {"models", "loras"}:

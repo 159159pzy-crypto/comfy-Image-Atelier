@@ -83,7 +83,7 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
             digest = (probe if probe else metadata or {}).get("sha256") or ""
             verified_variant = MOSS_MODEL_DIGESTS.get(str(digest).lower()) if kind == "models" else None
             if metadata:
-                item.update({key: metadata[key] for key in ("classification_reason", "base_model") if key in metadata})
+                item.update({key: metadata[key] for key in ("classification_reason", "base_model", "manager_indexed") if key in metadata})
                 if metadata.get("base_model"):
                     item["evidence"].append("LoRA Manager: " + str(metadata["base_model"]))
             if item["status"] == "unknown" and metadata:

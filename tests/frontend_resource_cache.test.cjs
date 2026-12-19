@@ -39,7 +39,7 @@ function context() {
     reconcileLoraTriggers: loras => reconciled.push({ profile: ctx.activeProfileId, loras }),
     parseLoraTriggerInput: value => value.split(','), schedulePersist() {}, toast() {},
   });
-  for (const name of ['loadResources', 'loadLoraInventory', 'invalidateResourceInventories',
+  for (const name of ['loadResources', 'loadLoraInventory', 'adoptResourceSnapshot', 'invalidateResourceInventories',
     'replaceLoraInventoryItem', 'queueLoraTriggerWrite', 'saveLoraTriggers', 'resetLoraTriggers', 'refreshConnection', 'refreshResourceClassification']) {
     vm.runInContext(functionSource(name), ctx);
   }
@@ -345,7 +345,7 @@ test('trigger edits during inventory refresh restart the read and reject the pre
   assert.equal(ctx.loraInventory[0].trigger_words[0], 'saved');
 });
 
-test('manual classification refresh invalidates both cached profiles and keeps explicit refresh requests', async () => {
+test('rereading after a usage save invalidates both cached profiles without starting plugin scans', async () => {
   const { ctx, pending } = context();
   let loading = Promise.all([ctx.loadResources(), ctx.loadLoraInventory()]);
   pending[0].resolve(resourcePayload('anima'));
@@ -372,6 +372,36 @@ test('manual classification refresh invalidates both cached profiles and keeps e
   pending[6].resolve(resourcePayload('anima'));
   pending[7].resolve(loraPayload('anima'));
   await loading;
+});
+
+test('scan snapshots supersede pending reads and preserve cleared trigger choices', async () => {
+  const {ctx, pending, reconciled} = context();
+  ctx.draft.loras = [{enabled:true, filename:"anima.safetensors", trigger_words:[]}];
+  const old = Promise.all([ctx.loadResources(), ctx.loadLoraInventory()]);
+  await ctx.loadResources({snapshot:{...resourcePayload("anima", "new"), model_profile:"anima"}});
+  await ctx.loadLoraInventory({snapshot:{...loraPayload("anima", "changed"), model_profile:"anima"}});
+  pending[0].resolve(resourcePayload("anima", "old"));
+  pending[1].resolve(loraPayload("anima", "old"));
+  await old;
+  assert.deepEqual([...ctx.resources.samplers], ["new"]);
+  assert.equal(ctx.loraInventory[0].trigger_words[0], "changed");
+  assert.deepEqual(reconciled, []);
+  assert.deepEqual(ctx.draft.loras[0].trigger_words, []);
+});
+
+test('a scan started in another profile cannot cancel the selected profile read', async () => {
+  const {ctx, pending} = context();
+  ctx.activeProfileId = "krea2";
+  const fresh = Promise.all([ctx.loadResources(), ctx.loadLoraInventory()]);
+  await ctx.loadResources({snapshot:{...resourcePayload("anima"), model_profile:"anima"}});
+  await ctx.loadLoraInventory({snapshot:{...loraPayload("anima"), model_profile:"anima"}});
+  pending[0].resolve(resourcePayload("krea2"));
+  pending[1].resolve(loraPayload("krea2"));
+  await fresh;
+  assert.equal(ctx.resourcesLoaded, true);
+  assert.equal(ctx.loraInventoryLoaded, true);
+  assert.equal(ctx.resources.models[0], "krea2.safetensors");
+  assert.equal(ctx.loraInventory[0].filename, "krea2.safetensors");
 });
 
 test('offline to online transition refreshes inventories once; normal polling reuses them', async () => {

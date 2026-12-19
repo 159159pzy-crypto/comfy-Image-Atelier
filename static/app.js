@@ -327,6 +327,8 @@ const ui = Object.fromEntries(
     "ownershipKind",
     "ownershipSearch",
     "ownershipSummary",
+    "ownershipModelsScan",
+    "ownershipLorasScan",
     "ownershipList",
     "ownershipError",
     "openLoraManager",
@@ -2200,9 +2202,22 @@ function moveLora(index, delta) {
   renderLoras();
   schedulePersist();
 }
-async function loadLoraInventory({ refresh = false } = {}) {
+function adoptResourceSnapshot(cache, profile, snapshot) {
+  cache.values.clear();
+  if (snapshot.model_profile !== profile) {
+    // Leave the selected profile and its own in-flight read untouched.
+    for (const other of cache.pending.keys()) if (other !== profile) cache.pending.delete(other);
+    return false;
+  }
+  cache.generation++;
+  cache.pending.clear();
+  cache.values.set(profile, snapshot);
+  return true;
+}
+async function loadLoraInventory({ refresh = false, snapshot = null } = {}) {
   const cache = loadLoraInventory.cache ||= { generation: 0, values: new Map(), pending: new Map() };
   const requestedProfile = currentProfile();
+  if (snapshot && !adoptResourceSnapshot(cache, requestedProfile, snapshot)) return;
   if (refresh && !cache.pending.get(requestedProfile)?.refresh) { cache.generation++; cache.values.clear(); cache.pending.clear(); }
   const generation = cache.generation;
   const requestId = ++loraInventoryRequest;
@@ -2219,7 +2234,7 @@ async function loadLoraInventory({ refresh = false } = {}) {
     let pending = cache.pending.get(requestedProfile);
     if (!cached && !pending) {
       pending = request(`/api/loras?model_profile=${encodeURIComponent(requestedProfile)}${refresh ? "&refresh=1" : ""}`).then(data => {
-        if (generation === cache.generation) cache.values.set(requestedProfile, data);
+        if (generation === cache.generation && cache.pending.get(requestedProfile) === pending) cache.values.set(requestedProfile, data);
         return data;
       }).finally(() => { if (cache.pending.get(requestedProfile) === pending) cache.pending.delete(requestedProfile); });
       pending.refresh = refresh;
@@ -2231,7 +2246,8 @@ async function loadLoraInventory({ refresh = false } = {}) {
     loraClassificationItems = Array.isArray(data.classification_items) ? data.classification_items : loraInventory;
     loraInventoryLoaded = true;
     loraInventoryError = "";
-    reconcileLoraTriggers(draft.loras.filter((item) => item.enabled));
+    if (!snapshot) reconcileLoraTriggers(draft.loras.filter((item) => item.enabled));
+    if (!snapshot && !cached && typeof ownershipScans !== "undefined") ownershipScans.observe("loras", data);
     renderLoras();
     renderLoraCatalog();
   } catch (error) {
@@ -2342,7 +2358,10 @@ function initializeLoraManager() {
     request,
     notify: toast,
     onItemChanged: managedLoraItemChanged,
-    onInventoryChanged: () => loadLoraInventory({ refresh: true }),
+    onInventoryChanged: () => {
+      ownershipScans.changed("loras");
+      return loadLoraInventory({ refresh: true });
+    },
   });
 }
 function managedLoraItemChanged({ item, changedFields = [] } = {}) {
@@ -2373,6 +2392,7 @@ function parseLoraTriggerInput(value) {
 }
 function replaceLoraInventoryItem(value) {
   const identity = normalizedPath(value.filename);
+  if (typeof ownershipScans !== "undefined") ownershipScans.changed("loras", { keepList: true });
   // Trigger overrides are shared by both workbenches. Update every cached
   // profile and reject inventories which began before this edit completed.
   if (typeof loadLoraInventory === "function" && loadLoraInventory.cache) {
@@ -2715,8 +2735,9 @@ async function refreshConnection() {
   refreshConnection.pending = (async () => {
     const previous = refreshConnection.online;
     let online = false;
+    let status = null;
     try {
-      const status = await request("/api/status");
+      status = await request("/api/status");
       online = Boolean(status.online);
       refreshConnection.generationError = status.capabilities?.generate === false
         ? status.error || status.generation_error || "生成条件尚未满足，请核对模型和本地存储" : "";
@@ -2730,8 +2751,14 @@ async function refreshConnection() {
       ui.connection.querySelector("span").textContent = "ComfyUI 离线";
     }
     refreshConnection.online = online;
+    const changed = typeof ownershipScans !== "undefined" && ownershipScans.connect(status);
+    if (changed && previous !== undefined) {
+      ++ownershipRequest;
+      ownershipItems = [];
+      if (ui.resourceOwnershipDialog.open) void loadResourceOwnership();
+    }
     if (previous === true && !online) invalidateResourceInventories();
-    if (previous === false && online) {
+    if (online && (previous === false || previous === true && changed)) {
       invalidateResourceInventories();
       await Promise.allSettled([loadResources({ refresh: true }), loadLoraInventory({ refresh: true })]);
     }
@@ -6695,10 +6722,11 @@ function updateProfileResources() {
 function profileOptionsFromResources() {
   return modelProfileDirectory?.choices || [];
 }
-async function loadResources({ refresh = false } = {}) {
-  if (typeof invalidateResourceResolution === "function") invalidateResourceResolution();
+async function loadResources({ refresh = false, snapshot = null } = {}) {
   const cache = loadResources.cache ||= { generation: 0, values: new Map(), pending: new Map() };
   const selectedProfile = currentProfile();
+  if (snapshot && !adoptResourceSnapshot(cache, selectedProfile, snapshot)) return;
+  if (typeof invalidateResourceResolution === "function") invalidateResourceResolution();
   if (refresh && !cache.pending.get(selectedProfile)?.refresh) { cache.generation++; cache.values.clear(); cache.pending.clear(); }
   const generation = cache.generation;
   const requestId = ++resourceRequest;
@@ -6726,7 +6754,7 @@ async function loadResources({ refresh = false } = {}) {
     let pending = cache.pending.get(selectedProfile);
     if (!cached && !pending) {
       pending = request(`/api/resources?model_profile=${encodeURIComponent(selectedProfile)}${refresh ? "&refresh=1" : ""}`).then(payload => {
-        if (generation === cache.generation) cache.values.set(selectedProfile, payload);
+        if (generation === cache.generation && cache.pending.get(selectedProfile) === pending) cache.values.set(selectedProfile, payload);
         return payload;
       }).finally(() => { if (cache.pending.get(selectedProfile) === pending) cache.pending.delete(selectedProfile); });
       pending.refresh = refresh;
@@ -6736,6 +6764,7 @@ async function loadResources({ refresh = false } = {}) {
     if (generation !== cache.generation || requestId !== resourceRequest || selectedProfile !== currentProfile()) return;
     if (payload.model_profile_version !== undefined && payload.model_profile_version !== config.model_profile_version)
       throw new Error("资源清单与本机模型档案版本不同，请刷新工作台。");
+    if (!snapshot && !cached && typeof ownershipScans !== "undefined") ownershipScans.observe("models", payload);
     const modelProfiles = payload.model_profiles || payload.profiles || {};
     resources = {
       models: Array.isArray(payload.models) ? payload.models : [],
@@ -6884,6 +6913,45 @@ function updateRepairControls() {
 
 let ownershipItems = [];
 let ownershipRequest = 0;
+let ownershipScans;
+function initializeResourceScans(startup) {
+  ownershipScans = startup.createResourceScans({ request, apply: applyResourceScan, notify: renderResourceScans });
+  renderResourceScans();
+}
+function renderResourceScans() {
+  ui.refreshResourceClassification.disabled = ownershipScans.busy || !ownershipScans.connected;
+  for (const [kind, label, target] of [["models", "主模型", ui.ownershipModelsScan], ["loras", "LoRA", ui.ownershipLorasScan]]) {
+    const result = ownershipScans.result(kind);
+    const time = value => new Date(value).toLocaleString();
+    let message = "尚未请求扫描";
+    if (!ownershipScans.connected) message = result.readAt ? "已离线，上次读取于 " + time(result.readAt) : "等待连接生成环境";
+    else if (result.running) message = "正在扫描本地文件…";
+    else if (result.error) message = result.error + (result.readAt ? "，保留 " + time(result.readAt) + " 的清单" : "，暂无可信清单");
+    else if (result.scannedAt) message = "插件报告已完成扫描（" + time(result.scannedAt) + "）";
+    if (result.items) {
+      const indexed = result.items.filter(item => item.manager_indexed === true).length;
+      const usable = result.items.filter(item => item.roles?.length).length;
+      message += " · 加载器列出 " + result.items.length + " 项，确认插件收录 " + indexed + " 项，可判定用途 " + usable + " 项";
+    }
+    target.textContent = label + "：" + message;
+  }
+}
+async function applyResourceScan(kind, inventory) {
+  const selected = ui.ownershipKind.value;
+  if (ui.resourceOwnershipDialog.open && (selected === "loras") === (kind === "loras")) {
+    ++ownershipRequest;
+    ownershipItems = kind === "loras" ? inventory.classification_items : inventory.resource_catalog.filter(item => item.kind === selected);
+    ui.ownershipError.hidden = true;
+    setLoraManagerUrl(inventory.manager_url);
+    renderResourceOwnership();
+  }
+  if (kind === "models") await loadResources({ snapshot: inventory });
+  else {
+    await loadLoraInventory({ snapshot: inventory });
+    LoraManager.inventoryChanged();
+  }
+  regenerationOptions = null;
+}
 function safeLoraManagerUrl(value) {
   try {
     const url = new URL(value);
@@ -6902,7 +6970,12 @@ function renderResourceOwnership() {
   const filtered = ownershipItems.filter((item) => [item.name, item.architecture, item.base_model, item.classification_reason]
     .filter(Boolean).join(" ").toLocaleLowerCase().includes(query));
   ui.ownershipSummary.textContent = `${ownershipItems.length} 项资源 · ${ownershipItems.filter(item => Array.isArray(item.manual_roles)).length} 项已手动指定`;
-  ui.ownershipList.replaceChildren(...filtered.map(item => renderResourceUsageItem(item)));
+  ui.ownershipList.replaceChildren(...filtered.map(item => {
+    const row = renderResourceUsageItem(item, saveResourceUsage, ownershipScans.draft(item)?.value);
+    const select = row.querySelector("select");
+    select?.addEventListener("change", () => ownershipScans.edit(item, select.value));
+    return row;
+  }));
   if (!filtered.length) ui.ownershipList.innerHTML = '<div class="inline-empty">没有匹配的资源。</div>';
 }
 async function loadResourceOwnership({ refresh = false } = {}) {
@@ -6914,18 +6987,28 @@ async function loadResourceOwnership({ refresh = false } = {}) {
   ui.ownershipError.hidden = true;
   ui.ownershipSummary.textContent = "正在读取资源清单…";
   ui.ownershipList.replaceChildren();
+  const previous = ["models", "loras"].includes(kind) ? ownershipScans.result(kind) : null;
+  if (!refresh && previous?.error && previous.items) {
+    ownershipItems = previous.items;
+    setLoraManagerUrl(previous.url);
+    renderResourceOwnership();
+    return;
+  }
   try {
     const payload = await request(kind === "loras"
       ? `/api/resource-ownership?kind=loras${refresh ? "&refresh=1" : ""}`
       : `/api/resources?model_profile=${encodeURIComponent(currentProfile())}${refresh ? "&refresh=1" : ""}`);
     if (requestId !== ownershipRequest || kind !== ui.ownershipKind.value) return;
+    if (ownershipScans.connected && !ownershipScans.matches(payload)) throw new Error("资源清单所属环境已变化，请重新读取");
+    ownershipScans.observe(kind === "loras" ? "loras" : "models", payload);
     ownershipItems = kind === "loras" ? (Array.isArray(payload.items) ? payload.items : []) : (payload.resource_catalog || []).filter(item => item.kind === kind);
     setLoraManagerUrl(payload.manager_url);
     renderResourceOwnership();
   } catch (error) {
     if (requestId !== ownershipRequest || kind !== ui.ownershipKind.value) return;
-    ownershipItems = [];
-    ui.ownershipSummary.textContent = "资源清单读取失败";
+    ownershipItems = previous?.items || [];
+    if (previous?.items) renderResourceOwnership();
+    else ui.ownershipSummary.textContent = "资源清单读取失败";
     ui.ownershipError.textContent = error.message;
     ui.ownershipError.hidden = false;
   }
@@ -6942,7 +7025,8 @@ async function refreshResourceClassification() {
     regenerationOptions = null;
     if (selectedRecord && (!ui.replayDrawer.hidden || !ui.variantDrawer.hidden)) await loadRegenerationOptions();
   } finally {
-    ui.refreshResourceClassification.disabled = false;
+    if (typeof ownershipScans !== "undefined") renderResourceScans();
+    else ui.refreshResourceClassification.disabled = false;
   }
 }
 
@@ -7912,7 +7996,10 @@ ui.closeResourceOwnership.addEventListener("click", () => motionDialog(ui.resour
 ui.closeResourceOwnershipFooter.addEventListener("click", () => motionDialog(ui.resourceOwnershipDialog, false));
 ui.ownershipKind.addEventListener("change", loadResourceOwnership);
 ui.ownershipSearch.addEventListener("input", renderResourceOwnership);
-ui.refreshResourceClassification.addEventListener("click", refreshResourceClassification);
+ui.refreshResourceClassification.addEventListener("click", async () => {
+  await ownershipScans.scan(currentProfile());
+  if (selectedRecord && (!ui.replayDrawer.hidden || !ui.variantDrawer.hidden)) await loadRegenerationOptions();
+});
 if (typeof initializeKreaCast === "function") initializeKreaCast();
 for (const control of [
   ui.pixel_hires_enabled, ui.pixel_hires_model_name, ui.pixel_hires_percent, ui.pixel_hires_upscale_method, ui.dlss_enabled,
@@ -8055,6 +8142,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
     applyTheme(initialTheme());
     const startup = await startupModule;
     artworkFacts = startup.artworkFacts;
+    if (typeof initializeResourceScans === "function") initializeResourceScans(startup);
     const payload = await request("/api/config");
     config = payload;
     defaults = payload.defaults;

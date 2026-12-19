@@ -423,7 +423,7 @@ class LoraLibraryService:
                     "kind", "source", "status", "can_assign", "automatic_source", "automatic_status", "automatic_reason", "manual_fingerprint",
                     "classification_source", "architecture", "automatic_roles", "manual_roles", "assignable_roles",
                     "environment_id", "usage_token", "conflicting_roles", "manual_conflict", "review_roles", "carry_usage",
-                    "evidence", "roles", "compatible_roles", "incompatible_roles", "fingerprint", "legacy_fingerprint", "locally_inspected", "manager_indexed",
+                    "evidence", "roles", "compatible_roles", "incompatible_roles", "fingerprint", "legacy_fingerprint", "locally_inspected", "manager_indexed", "manager_available",
                     "metadata_source", "declared_base_model", "manager_base_model", "warnings") if key in match})
                 if match.get("locally_inspected"):
                     result[-1].update({key: match[key] for key in (

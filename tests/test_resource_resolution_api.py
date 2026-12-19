@@ -9,6 +9,7 @@ from pathlib import Path
 from aiohttp.test_utils import TestClient, TestServer
 
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
+from anima_webui.comfy import ComfyError
 from anima_webui.server import MANAGER_KEY, create_app
 from anima_webui.workflow import DEFAULT_SETTINGS
 
@@ -16,6 +17,7 @@ from anima_webui.workflow import DEFAULT_SETTINGS
 class InspectedComfy(FakeComfy):
     def __init__(self):
         super().__init__()
+        self.scan_calls = []
         self.lora_files = None
         self.inventory = {
             "models": ["custom-anima.safetensors", "seedvr2_7b_sharp_int8_convrot.safetensors"],
@@ -37,6 +39,9 @@ class InspectedComfy(FakeComfy):
     def item(kind, name, roles):
         return {"kind": kind, "name": name, "roles": roles, "source": "header",
                 "status": "recognized" if roles else "unknown", "fingerprint": "file-v1:" + name}
+
+    async def scan_resources(self, kind):
+        self.scan_calls.append(kind)
 
     async def resource_inventory(self):
         return copy.deepcopy(self.inventory)
@@ -76,6 +81,119 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/api/resources/resolve", json={"settings": settings})
         self.assertEqual(response.status, 200, await response.text())
         return await response.json()
+
+    async def scan(self, kind, **overrides):
+        if not hasattr(self, "instance_id"):
+            self.instance_id = (await (await self.client.get("/api/status")).json())["instance_id"]
+        body = {"kind": kind, "environment_id": self.comfy.environment_id, "instance_id": self.instance_id,
+                "model_profile": "anima", **overrides}
+        return await self.client.post("/api/resources/scan", json=body)
+
+    async def test_explicit_scan_returns_current_environment_and_new_loader_items_per_kind(self):
+        sequence = 0
+        for path in ("/api/resources?refresh=1", "/api/resource-ownership?kind=loras&refresh=1", "/api/loras?refresh=1"):
+            response = await self.client.get(path)
+            self.assertEqual(response.status, 200)
+            data = await response.json()
+            self.assertEqual(data["environment_id"], self.comfy.environment_id)
+            self.assertGreater(data["read_sequence"], sequence)
+            sequence = data["read_sequence"]
+        row = await self.usage_row("models", "custom-anima.safetensors")
+        save = await self.client.put("/api/resource-usages", json={
+            "kind": "models", "name": row["name"], "fingerprint": row["fingerprint"],
+            "roles": ["anima.model"], "usage_token": row["usage_token"],
+        })
+        self.assertEqual(save.status, 200, await save.text())
+        self.assertEqual(self.comfy.scan_calls, [])
+
+        async def populate(kind):
+            self.comfy.scan_calls.append(kind)
+            if kind == "models":
+                self.comfy.inventory["models"].append("new.safetensors")
+            else:
+                self.comfy.preview_items = [{"filename": "new-lora.safetensors"}]
+
+        self.comfy.scan_resources = populate
+        for kind in ("models", "loras"):
+            result = await self.scan(kind)
+            self.assertEqual(result.status, 200, await result.text())
+            data = await result.json()
+            self.assertEqual((data["kind"], data["status"], data["environment_id"]),
+                             (kind, "success", self.comfy.environment_id))
+            self.assertEqual(data["inventory"]["model_profile"], "anima")
+            self.assertGreater(data["inventory"]["read_sequence"], sequence)
+            sequence = data["inventory"]["read_sequence"]
+            if kind == "models":
+                self.assertIn("new.safetensors", data["inventory"]["models"])
+            else:
+                self.assertEqual(data["inventory"]["items"][0]["filename"], "new-lora.safetensors")
+            self.assertEqual(self.comfy.classification_calls[-1], (kind, True))
+        self.assertEqual(self.comfy.scan_calls, ["models", "loras"])
+
+    async def test_scan_rejects_unsupported_targets_and_stale_environments_before_and_after_calls(self):
+        for kind, params, status in (("vaes", {}, 400), ("loras", {"environment_id": ""}, 400),
+                                    ("loras", {"environment_id": "previous"}, 409),
+                                    ("models", {"instance_id": "previous"}, 409),
+                                    ("models", {"url": "https://example.invalid/"}, 400)):
+            response = await self.scan(kind, **params)
+            self.assertEqual(response.status, status, await response.text())
+        self.assertEqual(self.comfy.scan_calls, [])
+
+        async def changed_listener(expected):
+            self.assertEqual(expected, self.comfy.environment_id)
+            raise ComfyError("listener changed")
+
+        self.comfy.verify_environment = changed_listener
+        self.assertEqual((await self.scan("models")).status, 409)
+        self.assertEqual(self.comfy.scan_calls, [])
+        del self.comfy.verify_environment
+
+        async def change_environment(kind):
+            self.comfy.environment_id = "different"
+
+        self.comfy.scan_resources = change_environment
+        response = await self.scan("models")
+        self.assertEqual(response.status, 409)
+        self.assertEqual((await response.json())["code"], "scan_environment_changed")
+        self.assertFalse(self.comfy.classification_calls)
+
+    async def test_busy_scan_does_not_block_other_side_and_untrusted_readback_is_an_error(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def scan(kind):
+            self.comfy.scan_calls.append(kind)
+            if kind == "models":
+                entered.set()
+                await release.wait()
+            else:
+                raise TimeoutError()
+
+        original = self.comfy.resource_classifications
+
+        async def missing_index(kind, **options):
+            if kind == "models":
+                raise ComfyError("index failed")
+            return await original(kind, **options)
+
+        self.comfy.scan_resources = scan
+        self.comfy.resource_classifications = missing_index
+        first = asyncio.create_task(self.scan("models"))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            duplicate = await self.scan("models")
+            self.assertEqual(duplicate.status, 409)
+            self.assertEqual((await duplicate.json())["code"], "scan_busy")
+            other = await self.scan("loras")
+            self.assertEqual(other.status, 504)
+            self.assertEqual((await other.json())["code"], "scan_timeout")
+        finally:
+            release.set()
+            result = await first
+        self.assertEqual(result.status, 502)
+        self.assertEqual((await result.json())["code"], "scan_read_failed")
+        self.assertEqual(self.comfy.scan_calls, ["models", "loras"])
+        self.comfy.resource_classifications = original
+        self.assertEqual((await self.scan("models")).status, 200)
 
     async def test_disabled_seed_and_missing_recommendations_do_not_block_base(self):
         result = await self.resolve(self.settings())

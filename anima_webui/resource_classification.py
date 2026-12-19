@@ -82,6 +82,7 @@ def _loader_item(filename: str, candidates: list[dict]) -> dict[str, Any]:
         "base_model": base_model,
         "model_profile": profile,
         "classification_source": "lora-manager",
+        "manager_indexed": bool(metadata),
         "classification_status": status,
         "classification_reason": reason,
         "display_name": str(metadata.get("model_name") or normalized.rsplit("/", 1)[-1].rsplit(".", 1)[0]),

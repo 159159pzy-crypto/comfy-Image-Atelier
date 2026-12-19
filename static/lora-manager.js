@@ -1050,6 +1050,7 @@
     globalThis.addEventListener?.("focus",()=>{const now=Date.now();if(ui.loraDialog.open&&expanded&&!currentState().loading&&!currentState().revalidating&&now-lastFocusRead>=30000){lastFocusRead=now;void controller.load();}});
   }
   globalThis.LoraManager=Object.freeze({init:initialize,get ready(){return ready;},open,
+    inventoryChanged(){if(ready)controller.invalidate();},
     openCharacter:character=>ready?openBinding({character}):Promise.resolve(),
     refresh:()=>ready&&ui.loraDialog.open&&expanded?controller.load({revalidate:true}):Promise.resolve(),
     refreshConfigured(){if(!ready)return;render();if(detailItem&&!detailEditing)renderDetail(detailItem);if(expanded&&currentState().in_configured!==""&&!currentState().loading&&currentState().resultKey!==JSON.stringify(controller.query()))void controller.load();},

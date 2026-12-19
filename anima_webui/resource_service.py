@@ -1,10 +1,11 @@
 """Inventory orchestration shared by HTTP diagnostics and queue admission."""
 from __future__ import annotations
 
+import asyncio
 import copy
 from typing import Any
 
-from .comfy import ComfyError
+from .comfy import ComfyError, ResourceScanError
 from .comfy_extension.atelier_resources.model_protocol import ModelAttempt
 from .model_load import checked_attempt
 from .workflow import WorkflowError, WorkflowTemplates
@@ -48,6 +49,52 @@ class ResourceService:
     def __init__(self, client: Any, usage_store: Any):
         self.client = client
         self.usage_store = usage_store
+        self._scanning: set[str] = set()
+
+    async def _check_scan_environment(self, expected: str) -> None:
+        error = ResourceScanError("scan_environment_changed", "无法确认原生成环境，请重读资源清单")
+        if not expected or resource_environment(self.client) != expected:
+            raise error
+        verify = getattr(self.client, "verify_environment", None)
+        if verify:
+            try:
+                actual = await verify(expected)
+            except ComfyError as exc:
+                raise error from exc
+            if actual != expected:
+                raise error
+
+    async def scan(self, kind: str, environment_id: str, lora_library: Any) -> dict[str, Any]:
+        """Report success only after the plugin finishes and its index is readable."""
+        if kind in self._scanning:
+            raise ResourceScanError("scan_busy", "此分类已在扫描中，请稍后重试")
+        scan = getattr(self.client, "scan_resources", None)
+        if not scan:
+            raise ResourceScanError("scan_unavailable", "当前环境不支持 LoRA Manager 本地扫描")
+        self._scanning.add(kind)
+        try:
+            async with asyncio.timeout(300):
+                await self._check_scan_environment(environment_id)
+                await scan(kind)
+                await self._check_scan_environment(environment_id)
+                try:
+                    if kind == "models":
+                        inventory = await self.inventory(refresh=True)
+                    else:
+                        inventory = await lora_library.classifications(refresh=True)
+                except ComfyError as exc:
+                    raise ResourceScanError("scan_read_failed", f"扫描后读取清单失败：{exc}") from exc
+                await self._check_scan_environment(environment_id)
+                if inventory.get("environment_id") != environment_id:
+                    raise ResourceScanError("scan_environment_changed", "资源清单所属环境已变化")
+                if (inventory.get("manager_available") is False or inventory.get("classification_error")
+                        or inventory.get("manager_warning") or inventory.get("manager_error")):
+                    raise ResourceScanError("scan_read_failed", "扫描后无法读取插件索引，请重试")
+                return inventory
+        except TimeoutError as exc:
+            raise ResourceScanError("scan_timeout", "等待扫描结果超时，插件可能仍在运行") from exc
+        finally:
+            self._scanning.discard(kind)
 
     async def inventory(self, *, refresh: bool = False, modules: list[str] | None = None) -> dict[str, Any]:
         initial = resource_environment(self.client)
@@ -64,6 +111,7 @@ class ResourceService:
             inventory["classification_error"] = classification_error
         inventory["model_items"] = copy.deepcopy(classified["items"])
         inventory["source"] = classified.get("source", "")
+        inventory["manager_available"] = classified.get("manager_available", classification_error is None)
         inventory["manager_url"] = classified.get("manager_url", "")
         inspection = getattr(self.client, "resource_inspection", None)
         if inspection:

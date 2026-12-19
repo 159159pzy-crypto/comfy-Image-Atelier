@@ -79,7 +79,8 @@ class LocalLoraCatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_local_selector_and_usage_survive_manager_transitions(self):
         row, = await self.library.inventory()
         self.assertTrue(row["available"])
-        self.assertFalse(row["manager_indexed"])
+        self.assertIs(row["manager_indexed"], False)
+        self.assertIs(row["manager_available"], False)
         self.assertEqual((row["display_name"], row["trigger_words"]), ("Local artist", ["artist-style"]))
         self.assertEqual(row["automatic_roles"], ["anima.lora"])
         self.assertEqual(self.peer.digest_requests, 0)

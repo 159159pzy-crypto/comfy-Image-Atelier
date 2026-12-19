@@ -262,6 +262,8 @@ class ResourceUsageStore(StorageProtection):
         names = Counter(row["name"].replace("\\", "/").casefold() for row in inventory.get("items", []))
         for raw in inventory.get("items", []):
             row = dict(raw)
+            if inventory.get("manager_available") is False:
+                row["manager_available"] = False
             profile = raw.get("model_profile")
             role = f"{profile}.lora"
             automatic = raw.get("automatic_roles", [role] if role in RESOURCE_ROLES["loras"] else [])

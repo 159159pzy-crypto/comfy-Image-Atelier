@@ -342,6 +342,13 @@ function renderResourceUsageItem(item, onSave = saveResourceUsage, draftValue) {
     qwen35_9b: "Qwen3.5 9B", qwen3vl_4b: "Qwen3-VL 4B", qwen3_06b: "Qwen3 0.6B" }[item.architecture] || item.architecture || "未确定";
   reason.textContent = `架构：${architecture} · 自动兼容用途：${formatRoles(automatic) || "未确定"}`;
   copy.append(name, path, reason);
+  if (["models", "loras"].includes(item.kind)) {
+    const index = document.createElement("small");
+    const indexed = item.manager_available === false || item.status === "ambiguous" ? null : item.manager_indexed;
+    index.textContent = "加载器已列出 · " + (indexed === true ? "插件已收录"
+      : indexed === false ? "插件未收录" : "插件收录情况未确认");
+    copy.append(index);
+  }
   const evidence = document.createElement("small");
   const sources = { header: "文件头", "local-header": "本地文件头", "header-metadata": "文件头元数据",
     rgthree: "rgthree 元数据", file: "本地文件", "lora-manager": "LoRA Manager",
@@ -406,13 +413,22 @@ function renderResourceUsageItem(item, onSave = saveResourceUsage, draftValue) {
 }
 async function saveResourceUsage(item, roles, row, payload) {
   const owner = { kind: ui.ownershipKind.value, request: ownershipRequest };
-  row.querySelectorAll("button, select").forEach(element => { element.disabled = true; });
+  const draft = ownershipScans.draft(item);
+  const controls = [...row.querySelectorAll("button, select")];
+  const disabled = controls.map(element => element.disabled);
+  controls.forEach(element => { element.disabled = true; });
   try {
     await request("/api/resource-usages", { method: roles !== null ? "PUT" : "DELETE", body: JSON.stringify(payload) });
+    if (!ownershipScans.matches(item)) {
+      toast("已为原环境保存用途，当前连接已变化，请重新读取资源");
+      return;
+    }
+    ownershipScans.saved(item, draft);
     await refreshResourceClassification();
     toast(roles ? "模型用途已保存" : "已撤销指定用途");
   } catch (error) {
     if (owner.kind === ui.ownershipKind.value && owner.request === ownershipRequest) { ui.ownershipError.hidden = false; ui.ownershipError.textContent = error.message; }
-    row.querySelectorAll("button, select").forEach(element => { element.disabled = false; });
+  } finally {
+    controls.forEach((element, index) => { element.disabled = disabled[index]; });
   }
 }

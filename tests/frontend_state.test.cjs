@@ -389,6 +389,7 @@ test('only the latest ownership request can choose the Manager page for the sele
   ctx.config.comfy_url = 'http://127.0.0.1:8188';
   ctx.ownershipRequest = 0;
   ctx.ownershipItems = [];
+  ctx.ownershipScans = {result: () => ({}), observe() {}, connected:false};
   ctx.ui.ownershipKind = { value: 'models' };
   ctx.ui.ownershipError = {};
   ctx.ui.ownershipSummary = {};
