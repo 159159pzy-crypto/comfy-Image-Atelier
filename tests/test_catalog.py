@@ -9,6 +9,7 @@ from unittest.mock import patch
 APP_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP_DIR))
 
+from anima_webui.batch_inputs import BatchCatalog  # noqa: E402
 from anima_webui.catalog import CatalogError, PromptCatalog, compose_people_tags, resolve_history_selection  # noqa: E402
 from anima_webui.catalog import EXPRESSION_DATA  # noqa: E402
 from anima_webui.custom_prompts import CUSTOM_DATA_VERSION, MAX_GROUPS_PER_SECTION, CustomPromptStore  # noqa: E402
@@ -386,7 +387,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         settings["random_background"] = True
         settings["pools"]["background"]["mode"] = "all"
         fixed = {"background": self.catalog.resolve_prompt(settings, 2)["selected"]["background"]}
-        with patch.object(self.catalog, "resolve_prompt", wraps=self.catalog.resolve_prompt) as resolve:
+        # Count the five real draws on the frozen catalog. A fresh lookup against
+        # editable sources during execution would make this batch nondeterministic.
+        with (patch.object(self.catalog, "resolve_prompt", side_effect=AssertionError("live catalog")),
+              patch.object(BatchCatalog, "resolve_prompt", autospec=True, side_effect=BatchCatalog.resolve_prompt) as resolve):
             await manager.start(settings, regeneration={"mode": "content_redraw", "redraw_sections": ["clothing"],
                                                         "original_selection": {"clothing": [{"id": "deleted"}]}, "fixed_selection": fixed})
             result = await manager.wait()

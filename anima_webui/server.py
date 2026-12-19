@@ -1495,7 +1495,7 @@ def _configure_workbench(
                                                 confirm_conflict=body.get("confirm_conflict", False), carry=body.get("carry", False))
         return web.json_response(result)
 
-    async def hydrate_single_triggers(settings: dict[str, Any]) -> None:
+    async def hydrate_single_triggers(settings: dict[str, Any]) -> int | None:
         if settings.get("workbench") != "single":
             return
         single = settings.setdefault("single", {})
@@ -1511,7 +1511,9 @@ def _configure_workbench(
         if not (("primary" in active and primary) or ("secondary" in active and secondary)):
             return
         lookup = {}
+        revision = None
         if any(stack and name in active and name not in restored for name, stack in (("primary", primary), ("secondary", secondary))):
+            revision = lora_trigger_overrides.revision
             inventory = await lora_library.classifications(refresh=True)
             lookup = {normalize_lora_path(item.get("filename") or item.get("name")).casefold(): item for item in inventory["items"]}
         profile = settings.get("model_profile", "anima")
@@ -1530,6 +1532,7 @@ def _configure_workbench(
                         if isinstance(word, str) and word.strip() and word.casefold() not in {value.casefold() for value in words}:
                             words.append(word.strip())
             target[key] = words
+        return revision
 
     async def normalize_settings(request: web.Request) -> web.Response:
         body = await _json_body(request)
@@ -1631,9 +1634,9 @@ def _configure_workbench(
         await client.status()
         if requested_model_name:
             body["model_name"] = requested_model_name
-        await hydrate_single_triggers(body)
+        trigger_revision = await hydrate_single_triggers(body)
         state = await manager.start(body, seeds=seeds, resource_resolution={"replacements": valid_replacements},
-                                    only_if_idle=only_if_idle, request=submitted)
+                                    only_if_idle=only_if_idle, request=submitted, trigger_revision=trigger_revision)
         return web.json_response(state, status=201)
 
     async def read_uploaded_fields(request: web.Request, *, allow_crop: bool = False) -> tuple[bytes, str, Any]:

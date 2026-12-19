@@ -32,7 +32,7 @@ class GatedComfy(FakeComfy):
         return await super().wait_for_history(prompt_id, **kwargs)
 
 
-class BatchAdmissionTests(unittest.IsolatedAsyncioTestCase):
+class BatchFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -68,6 +68,8 @@ class BatchAdmissionTests(unittest.IsolatedAsyncioTestCase):
             return [dict(row) for row in db.execute("""SELECT b.id,b.status,r.* FROM batch_requests r
                 JOIN batches b ON b.id=r.batch_id ORDER BY r.admission_order""")]
 
+
+class BatchAdmissionTests(BatchFixture):
     async def test_duplicate_double_click_and_retry_after_completion(self):
         a, b = await asyncio.gather(self.submit("first"), self.submit("first"))
         self.assertEqual(a["id"], b["id"])
@@ -286,10 +288,28 @@ class BatchAdmissionTests(unittest.IsolatedAsyncioTestCase):
         await self._check_damaged_receipt(["DELETE FROM batch_requests"])
 
     async def test_loss_of_all_receipt_tables_is_not_a_legacy_installation(self):
-        await self._check_damaged_receipt(["DROP TABLE batch_requests", "DROP TABLE batch_protocol"])
+        await self._check_damaged_receipt(["DROP TABLE batch_progress", "DROP TABLE batch_requests",
+                                           "DROP TABLE batch_protocol"])
 
     async def test_changed_receipt_id_cannot_be_recalled_under_another_key(self):
         await self._check_damaged_receipt(["UPDATE batch_requests SET request_id='other'"])
+
+    async def test_missing_draw_table_is_not_a_fresh_protocol(self):
+        await self._check_damaged_receipt(["DROP TABLE batch_progress"])
+
+    async def test_missing_progress_columns_preserve_readable_artwork(self):
+        await self._check_damaged_receipt(["ALTER TABLE batch_progress RENAME COLUMN state_digest TO missing"])
+
+    async def test_waiting_batch_cannot_run_after_its_progress_row_disappears(self):
+        await self.submit("active")
+        await asyncio.wait_for(self.comfy.entered.wait(), 4)
+        waiting = await self.submit("queued")
+        with closing(sqlite3.connect(self.history.path)) as db, db:
+            db.execute("DELETE FROM batch_progress WHERE batch_id=?", (waiting["id"],))
+        self.comfy.release.set()
+        await self.manager.wait()
+        self.assertEqual((await self.history.get_batch(waiting["id"]))["status"], "paused")
+        self.assertEqual(len(self.comfy.submissions), 1)
 
     async def test_changed_environment_before_queue_head_pauses_without_another_submit(self):
         await self.submit("active")

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
 import json
 import re
@@ -11,13 +10,14 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from . import krea_cast
+from . import batch_inputs
+from .draw import DrawSession
 from .entry_identity import digest, revision
 from .workflow import WorkflowError
 
 
 MAX_QUEUE = 20
-INPUT_VERSION = 1
+INPUT_VERSION = 2
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -76,37 +76,64 @@ def _attach_keys(db: sqlite3.Connection, *, existing: bool) -> None:
     db.execute("CREATE UNIQUE INDEX batch_request_keys ON batches(request_key) WHERE request_key IS NOT NULL")
 
 
-def initialize(db: sqlite3.Connection) -> None:
-    # Either table on its own is evidence of a partial restore. Never treat
-    # missing receipts as an empty workbench and silently accept the same ID.
-    if _has_keys(db):
-        return
+def _has_columns(db: sqlite3.Connection, table: str, names: str) -> bool:
+    return set(names.split()).issubset(row[1] for row in db.execute(f"PRAGMA table_info({table})"))
+
+
+def _protocol(db: sqlite3.Connection) -> int | None:
     tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
-                                          AND name IN ('batch_protocol','batch_requests')""")}
-    if tables and (len(tables) != 2 or [r[0] for r in db.execute("SELECT version FROM batch_protocol LIMIT 2")] != [1]):
+                        AND name IN ('batch_protocol','batch_requests','batch_progress')""")}
+    if not tables:
+        return None if _has_keys(db) else 0
+    if (not {"batch_protocol", "batch_requests"} <= tables
+            or not _has_columns(db, "batch_protocol", "version")
+            or not _has_columns(db, "batch_requests",
+                                "admission_order request_id content_digest origin batch_id queue_id environment_id "
+                                "input_version input_json input_digest asset_refs_json refs_digest output_folder")):
+        return None
+    versions = [r[0] for r in db.execute("SELECT version FROM batch_protocol LIMIT 2")]
+    if versions == [1] and "batch_progress" not in tables:
+        return 1
+    if (versions == [2] and "batch_progress" in tables and _has_keys(db)
+            and _has_columns(db, "batch_progress", "batch_id sequence state_json state_digest")
+            and any(row[1] == "batch_request_keys" and row[2] for row in db.execute("PRAGMA index_list(batches)"))):
+        return 2
+    return None
+
+
+def initialize(db: sqlite3.Connection) -> None:
+    # Partial restores and future protocol versions stay readable and never dispatch.
+    current = _protocol(db)
+    if current not in (0, 1):
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
-        _attach_keys(db, existing=bool(tables))
-        if tables:
-            return
-        db.execute("CREATE TABLE batch_protocol(version INTEGER PRIMARY KEY)")
-        db.execute("INSERT INTO batch_protocol VALUES(1)")
-        db.execute("""CREATE TABLE batch_requests (
-            admission_order INTEGER PRIMARY KEY AUTOINCREMENT,
-            request_id TEXT NOT NULL UNIQUE, content_digest TEXT NOT NULL, origin TEXT NOT NULL,
-            batch_id TEXT NOT NULL UNIQUE REFERENCES batches(id),
-            queue_id TEXT NOT NULL UNIQUE, environment_id TEXT NOT NULL,
-            input_version INTEGER NOT NULL, input_json TEXT NOT NULL, input_digest TEXT NOT NULL,
-            asset_refs_json TEXT NOT NULL, refs_digest TEXT NOT NULL,
-            output_folder TEXT
+        if not _has_keys(db):
+            _attach_keys(db, existing=current == 1)
+        if current == 0:
+            db.execute("CREATE TABLE batch_protocol(version INTEGER PRIMARY KEY)")
+            db.execute("INSERT INTO batch_protocol VALUES(1)")
+            db.execute("""CREATE TABLE batch_requests (
+                admission_order INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id TEXT NOT NULL UNIQUE, content_digest TEXT NOT NULL, origin TEXT NOT NULL,
+                batch_id TEXT NOT NULL UNIQUE REFERENCES batches(id),
+                queue_id TEXT NOT NULL UNIQUE, environment_id TEXT NOT NULL,
+                input_version INTEGER NOT NULL, input_json TEXT NOT NULL, input_digest TEXT NOT NULL,
+                asset_refs_json TEXT NOT NULL, refs_digest TEXT NOT NULL,
+                output_folder TEXT
+            )""")
+        # Existing snapshots identified as v1 lack the actual pool candidates.
+        # They keep their receipts and references without gaining a fictitious cursor.
+        db.execute("""CREATE TABLE batch_progress (
+            batch_id TEXT PRIMARY KEY REFERENCES batch_requests(batch_id),
+            sequence INTEGER NOT NULL DEFAULT 0,
+            state_json TEXT, state_digest TEXT
         )""")
+        db.execute("UPDATE batch_protocol SET version=2")
 
 
 def supported(db: sqlite3.Connection) -> bool:
-    tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
-                                          AND name IN ('batch_protocol','batch_requests')""")}
-    return len(tables) == 2 and _has_keys(db) and [r[0] for r in db.execute("SELECT version FROM batch_protocol LIMIT 2")] == [1]
+    return _protocol(db) == 2
 
 
 def active_asset_ids(db: sqlite3.Connection) -> set[str]:
@@ -116,9 +143,9 @@ def active_asset_ids(db: sqlite3.Connection) -> set[str]:
     ids = set()
     for version, raw, expected, status in db.execute("""SELECT r.input_version,r.asset_refs_json,r.refs_digest,b.status
             FROM batches b LEFT JOIN batch_requests r ON b.id=r.batch_id AND b.request_key=r.request_id
-            WHERE b.status IN ('queued','paused') OR (b.request_key IS NOT NULL AND
-                  b.status NOT IN ('completed','error','cancelled','stopped'))"""):
-        if version != INPUT_VERSION or status not in ("queued", "running", "stopping", "paused", "interrupted", "unknown"):
+            WHERE b.status IN ('queued','paused') OR (b.status NOT IN ('completed','error','cancelled','stopped')
+                AND (b.request_key IS NOT NULL OR EXISTS(SELECT 1 FROM batch_requests rr WHERE rr.batch_id=b.id)))"""):
+        if version not in (1, INPUT_VERSION) or status not in ("queued", "running", "stopping", "paused", "interrupted", "unknown"):
             raise WorkflowError("批次等待记录格式不明，已保留反推缓存")
         if _checksum(raw) != expected:
             raise WorkflowError("批次参考图关联发生变化，已保留缓存")
@@ -137,38 +164,33 @@ def _checksum(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _encode(entry: dict, request: BatchRequest) -> tuple[str, str]:
-    rules = entry["rules"]
-    inputs = {name: entry[name] for name in ("settings", "seeds", "regeneration", "binding_snapshot",
-                                             "cast_sources", "resource_resolution")}
-    inputs["rules"] = None if rules is None else {
-        profile: {**values, "disabledBuiltins": sorted(values["disabledBuiltins"])}
-        for profile, values in rules.profiles.items()
-    }
-    inputs["input_revision"] = {"entries": request.entries}
-    settings = inputs["settings"]
-    refs = []
-    if settings.get("workbench") == "single" and settings.get("generation_mode") == "img2img":
-        refs.append(["input", settings["single"]["input_image_id"]])
-    return (json.dumps(inputs, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
-            json.dumps(refs, separators=(",", ":")))
-
-
 def _restore(entry: dict, encoded: str) -> dict:
     if _checksum(encoded) != entry["input_digest"]:
         raise BatchConflict("排队时保存的批次输入已变化，已暂停派发")
-    inputs = json.loads(encoded)
-    rules = inputs["rules"]
-    if rules is not None:
-        frozen = copy.copy(entry["rules"])
-        for values in rules.values():
-            values["disabledBuiltins"] = set(values["disabledBuiltins"])
-        frozen.profiles = rules
-        inputs["rules"] = frozen
-    if inputs["cast_sources"] is not None:
-        inputs["cast_sources"] = krea_cast.restore_sources(
-            inputs["cast_sources"], inputs["settings"], inputs["rules"])
-    return {**entry, **inputs}
+    try:
+        return {**entry, **batch_inputs.decode(encoded)}
+    except (TypeError, AttributeError, KeyError, ValueError, WorkflowError) as error:
+        raise BatchConflict("保存的批次输入不完整，无法可靠续抽") from error
+
+
+def _draw_record(batch_id: str, sequence: int, session: DrawSession | None) -> tuple[str, str]:
+    state = session.checkpoint() if session is not None else None
+    raw = json.dumps([batch_id, sequence, state], ensure_ascii=False, separators=(",", ":"))
+    return raw, _checksum(raw)
+
+
+def _restore_draw(batch_id: str, sequence: int, encoded: str | None, checksum: str | None):
+    if sequence == 0 and encoded is None and checksum is None:
+        return 0, None  # Still waiting for this batch's initial recent selections.
+    try:
+        if not isinstance(encoded, str) or _checksum(encoded) != checksum:
+            raise ValueError("进度记录不完整")
+        key, cursor, state = json.loads(encoded)
+        if key != batch_id or cursor != sequence:
+            raise ValueError("进度与批次不符")
+        return sequence, DrawSession.restore(state) if state is not None else None
+    except (TypeError, ValueError) as error:
+        raise BatchConflict(f"无法可靠续抽：{error}") from error
 
 
 class BatchRequests:
@@ -208,7 +230,7 @@ class BatchRequests:
         return {**receipt, "kind": "generation", "count": receipt["total"]}
 
     async def accept(self, request: BatchRequest, entry: dict, *, queued: bool, folder: str | None) -> dict:
-        encoded, refs = await asyncio.to_thread(_encode, entry, request)
+        encoded, refs = await asyncio.to_thread(batch_inputs.encode, entry, request.entries)
         return await self._call(self._accept, request, entry, encoded, refs, queued, folder)
 
     def _accept(self, request, entry, encoded, refs, queued, folder):
@@ -238,22 +260,30 @@ class BatchRequests:
                  asset_refs_json,refs_digest,output_folder) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 request.request_id, request.content_digest, request.origin, batch_id, queue_id,
                 entry["environment_id"], INPUT_VERSION, encoded, checksum, refs, _checksum(refs), folder))
+            db.execute("INSERT INTO batch_progress(batch_id) VALUES(?)", (batch_id,))
             history.check_identity()
             return {"id": batch_id, "queue_id": queue_id, "request_id": request.request_id,
                     "admission_order": cursor.lastrowid, "output_folder": folder, "input_digest": checksum}
 
     async def waiting_input(self, entry: dict) -> dict:
-        encoded = await self._call(self._waiting_input, entry)
-        return await asyncio.to_thread(_restore, entry, encoded)
+        return await self.resume_input(entry["id"], expected=entry)
 
-    def _waiting_input(self, entry):
+    async def resume_input(self, batch_id: str, *, expected: dict | None = None) -> dict:
+        row = await self._call(self._read_input, batch_id)
+        if expected and any(row[name] != expected[name] for name in ("queue_id", "input_digest", "environment_id")):
+            raise BatchConflict("排队记录或原环境已变化，已停止派发")
+        encoded = row.pop("input_json")
+        return await asyncio.to_thread(_restore, row, encoded)
+
+    def _read_input(self, batch_id: str):
         self.history.check_identity()
-        row = self.history.connection.execute("""SELECT input_json FROM batch_requests
-            WHERE batch_id=? AND queue_id=? AND input_version=? AND input_digest=?""",
-            (entry["id"], entry["queue_id"], INPUT_VERSION, entry["input_digest"])).fetchone()
-        if row is None:
-            raise BatchConflict("排队记录缺失或版本不支持，已停止派发")
-        return row[0]
+        row = self.history.connection.execute("""SELECT r.batch_id AS id,r.queue_id,r.request_id,r.admission_order,
+            r.environment_id,r.input_version,r.input_digest,r.input_json,r.output_folder
+            FROM batch_requests r JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
+            JOIN batch_progress p ON p.batch_id=r.batch_id WHERE r.batch_id=?""", (batch_id,)).fetchone()
+        if row is None or row["input_version"] != INPUT_VERSION:
+            raise BatchConflict("缺少完整批次输入或版本不支持，无法可靠续抽")
+        return {**dict(row), "kind": "generation"}
 
     async def begin(self, entry: dict, base_folder: str | None) -> str | None:
         return await self._call(self._begin, entry, base_folder)
@@ -263,7 +293,10 @@ class BatchRequests:
         with self.history.connection as db:
             db.execute("BEGIN IMMEDIATE")
             self.history.check_identity()
-            current = db.execute("""SELECT r.output_folder FROM batch_requests r JOIN batches b ON b.id=r.batch_id
+            current = db.execute("""SELECT r.output_folder FROM batch_requests r
+                JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
+                JOIN batch_progress p ON p.batch_id=r.batch_id AND p.sequence=0
+                    AND p.state_json IS NULL AND p.state_digest IS NULL
                 WHERE r.batch_id=? AND r.queue_id=? AND b.status='queued' AND r.environment_id=?
                 AND r.input_version=? AND r.input_digest=?""", (
                 entry["id"], entry["queue_id"], entry["environment_id"], INPUT_VERSION, entry["input_digest"])).fetchone()
@@ -276,6 +309,40 @@ class BatchRequests:
             db.execute("UPDATE batches SET status='running' WHERE id=?", (entry["id"],))
             return folder
 
+    async def progress(self, batch_id: str) -> tuple[int, DrawSession | None]:
+        row = await self._call(self._read_progress, batch_id)
+        return await asyncio.to_thread(_restore_draw, batch_id, *row)
+
+    def _read_progress(self, batch_id):
+        self.history.check_identity()
+        row = self.history.connection.execute("""SELECT p.sequence,p.state_json,p.state_digest
+            FROM batch_progress p JOIN batch_requests r ON r.batch_id=p.batch_id
+            JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
+            WHERE p.batch_id=? AND r.input_version=?""", (batch_id, INPUT_VERSION)).fetchone()
+        if row is None:
+            raise BatchConflict("缺少抽取进度或当前版本无法可靠续抽")
+        return tuple(row)
+
+    async def prepare_draw(self, batch_id: str, sequence: int, session: DrawSession | None):
+        return await asyncio.to_thread(_draw_record, batch_id, sequence, session)
+
+    async def advance_draw(self, batch_id: str, sequence: int, record: tuple[str, str]) -> None:
+        await self._call(self._advance_draw, batch_id, sequence, record)
+
+    def _advance_draw(self, batch_id, sequence, record):
+        self.history.ensure_writable()
+        with self.history.connection as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.history.check_identity()
+            if not db.execute("""UPDATE batch_progress SET sequence=?,state_json=?,state_digest=?
+                    WHERE batch_id=? AND sequence=? AND (state_json IS NULL) = ?
+                    AND EXISTS(SELECT 1 FROM batches b JOIN batch_requests r
+                        ON b.id=r.batch_id AND b.request_key=r.request_id
+                        WHERE b.id=? AND b.status='running' AND b.total>=? AND r.input_version=?)""",
+                    (sequence, *record, batch_id, max(0, sequence - 1), sequence == 0,
+                     batch_id, sequence, INPUT_VERSION)).rowcount:
+                raise BatchConflict("批次或抽取进度已变化，已停止派发")
+
     async def remove(self, ids: list[str]) -> None:
         if ids:
             await self._call(self._remove, ids)
@@ -287,7 +354,9 @@ class BatchRequests:
             self.history.check_identity()
             for batch_id in ids:
                 if not db.execute("""UPDATE batches SET status='cancelled',error='等待批次已取消'
-                                     WHERE id=? AND status='queued'""", (batch_id,)).rowcount:
+                                     WHERE id=? AND status='queued' AND EXISTS(
+                                         SELECT 1 FROM batch_requests r WHERE r.batch_id=batches.id
+                                         AND r.request_id=batches.request_key)""", (batch_id,)).rowcount:
                     raise BatchConflict("排队记录已变化，请先刷新批次状态")
 
     async def recovery(self) -> list[dict[str, Any]]:
@@ -296,8 +365,9 @@ class BatchRequests:
         return await self._call(self._recovery)
 
     def _recovery(self):
-        return [{**dict(row), "kind": "generation", "can_resume": False}
+        return [{**dict(row), "kind": "generation", "can_resume": False,
+                 **({"error": "旧批次缺少抽取进度，无法可靠续抽"} if row["input_version"] != INPUT_VERSION else {})}
                 for row in self.history.connection.execute("""SELECT b.id,b.status,b.total,b.completed,b.error,
-                    r.request_id,r.queue_id,r.admission_order,r.environment_id
-                    FROM batches b JOIN batch_requests r ON b.id=r.batch_id
+                    r.request_id,r.queue_id,r.admission_order,r.environment_id,r.input_version
+                    FROM batches b JOIN batch_requests r ON b.id=r.batch_id AND b.request_key=r.request_id
                     WHERE b.status IN ('paused','interrupted','unknown') ORDER BY r.admission_order""")]

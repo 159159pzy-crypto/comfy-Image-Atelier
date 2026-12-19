@@ -21,12 +21,25 @@ function revisions(body, observed) {
   /** @type {Record<string, string>} */
   const result = Object.create(null);
   if (body.workbench === "single") return result;
-  for (const [section, pool] of Object.entries(body.pools ?? {})) {
-    if (!body["random_" + section] || pool.mode === "all") continue;
+  /** @param {any} pool */
+  function include(pool) {
+    if (!pool || pool.mode === "all") return;
     const excluded = new Set(pool.excluded_ids ?? []);
     for (const id of pool.ids ?? []) {
       const expected = observed.get(id);
       if (expected && !excluded.has(id)) result[id] = expected;
+    }
+  }
+  const cast = body.krea_cast;
+  if (cast?.enabled) {
+    // Motif IDs belong to their own library. Five-pool switches are dormant on cards.
+    const character = cast.version === 2 ? cast.character_mode : "pool";
+    const clothing = cast.version === 2 ? cast.clothing_mode : cast.outfit_mode;
+    if (character === "pool") include(cast.character_pool);
+    if (character !== "off" && clothing === "pool") include(cast.clothing_pool);
+  } else {
+    for (const [section, pool] of Object.entries(body.pools ?? {})) {
+      if (body["random_" + section]) include(pool);
     }
   }
   return result;

@@ -405,12 +405,15 @@ class HistoryStore(StorageProtection):
         connection = self.connection
         if batch_requests.supported(connection):
             connection.execute(
-                "UPDATE batches SET status = 'interrupted', error = 'WebUI 重启，未完成批次未自动恢复', updated_at = ? WHERE status IN ('running', 'stopping')",
+                "UPDATE batches SET status = 'interrupted', error = 'WebUI 重启，未完成批次未自动恢复', updated_at = ? "
+                "WHERE status IN ('running', 'stopping') AND (request_key IS NULL OR EXISTS("
+                "SELECT 1 FROM batch_requests r WHERE r.batch_id=batches.id AND r.request_id=batches.request_key))",
                 (_now(),),
             )
             connection.execute(
                 "UPDATE batches SET status='paused',error='工作台重启，等待批次未自动派发',updated_at=? "
-                "WHERE status='queued' AND id IN (SELECT batch_id FROM batch_requests)", (_now(),),
+                "WHERE status='queued' AND EXISTS(SELECT 1 FROM batch_requests r "
+                "WHERE r.batch_id=batches.id AND r.request_id=batches.request_key)", (_now(),),
             )
         connection.execute(
             "UPDATE prompt_jobs SET status='interrupted',error='工作台重启，提示词任务未自动恢复',updated_at=? WHERE status IN ('queued','running','stopping')",

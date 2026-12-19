@@ -39,3 +39,24 @@ test("retry across a page reload is scoped to library, workbench input and endpo
     delete globalThis.sessionStorage;
   }
 });
+
+test("cards attach only the active character and clothing entry revisions", async () => {
+  const {prepareBatch} = await import("../static/modules/batch-receipts.mjs");
+  const observed = new Map([["character:a", "1".repeat(64)], ["clothing:b", "2".repeat(64)],
+    ["pose:c", "3".repeat(64)], ["motif:d", "4".repeat(64)]]);
+  const body = {
+    random_pose: true, pools: {pose: {ids: ["pose:c"]}},
+    krea_cast: {enabled: true, version: 2,
+      character_mode: "pool", character_pool: {ids: ["character:a"]},
+      clothing_mode: "pool", clothing_pool: {ids: ["clothing:b"]},
+      motif_mode: "pool", motif_pool: {ids: ["motif:d"]}},
+  };
+  const ticket = await prepareBatch("/api/batches", JSON.stringify(body), "cards", observed);
+  assert.deepEqual(JSON.parse(ticket.body).input_revision, {entries: {
+    "character:a": "1".repeat(64), "clothing:b": "2".repeat(64)}});
+  ticket.settle();
+  body.krea_cast.character_mode = "off";
+  const disabled = await prepareBatch("/api/batches", JSON.stringify(body), "cards", observed);
+  assert.equal(JSON.parse(disabled.body).input_revision, undefined);
+  disabled.settle();
+});

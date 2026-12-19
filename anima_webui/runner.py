@@ -15,6 +15,7 @@ from typing import Any
 from .comfy import ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyResultUnavailable, extract_images, extract_positive_prompt
 from .five_pool_tags import MOSS_PERSON_TAGS
 from .catalog import PromptCatalog, normalize_text, resolve_history_selection, split_prompt
+from .batch_inputs import BatchCatalog, freeze_candidates, relevant_recent
 from .batch_requests import BatchConflict, BatchRequest, BatchRequests, MAX_QUEUE
 from .draw import DrawSession
 from .draw_state import DrawStateStore
@@ -146,6 +147,7 @@ class BatchManager:
         # start 里的资源校验要 await 多次 ComfyUI 请求,期间若不上锁,
         # 第二个并发 start 也能通过 active() 检查并启动重复批次。
         self._start_lock = asyncio.Lock()
+        self._dispatch_lock = asyncio.Lock()
         self._shutdown_lock = asyncio.Lock()
 
     def active(self) -> bool:
@@ -895,6 +897,7 @@ class BatchManager:
         *,
         only_if_idle: bool = False,
         request: BatchRequest | None = None,
+        trigger_revision: int | None = None,
     ) -> dict[str, Any]:
         self._ensure_accepting()
         if request is None:
@@ -974,24 +977,12 @@ class BatchManager:
                     resource_resolution["spectrum_inputs"] = copy.deepcopy(resolved["spectrum_inputs"])
             if native_five and "manual_artist" in overrides:
                 settings["manual_artist"] = overrides["manual_artist"].strip()
-            cast_sources = self.prepare_cast_sources(settings, regeneration, rules=rules)
             seeds = validate_seeds(seeds)
             if settings.get("workbench") == "single":
                 if settings.get("generation_mode") == "img2img":
                     if self.input_images is None:
                         raise WorkflowError("输入图片服务不可用")
                     await self._validate_input_image(settings["single"]["input_image_id"])
-            if self.catalog and not settings["krea_cast"]["enabled"] and settings.get("workbench") != "single" and not (
-                regeneration and regeneration.get("mode") in {"replay", "prompt_variant"}
-            ):
-                validation_settings = settings
-                if regeneration and regeneration.get("mode") == "content_redraw":
-                    # Preserved dimensions use historical effective prompts,
-                    # even if their current source now needs classification.
-                    validation_settings = copy.deepcopy(settings)
-                    for section in (regeneration.get("fixed_selection") or {}):
-                        validation_settings[f"random_{section}"] = False
-                self.catalog.validate_settings(validation_settings)
             lora_filenames = getattr(self.comfy, "lora_filenames", None)
             active = active_lora_pipelines(settings)
             uses_loras = ("primary" in active and any(item["enabled"] for item in settings["loras"])) or (
@@ -1034,6 +1025,7 @@ class BatchManager:
             if (self.lora_library is not None and settings.get("workbench") == "random"
                     and settings["model_profile"] == "anima" and settings.get("random_character")
                     and binding_policy(regeneration) == "current"):
+                trigger_revision = getattr(getattr(self.lora_library, "trigger_store", None), "revision", None)
                 binding_snapshot = copy.deepcopy(await self.lora_library.binding_snapshot())
             self._ensure_accepting()
             if only_if_idle and (self.active() or self.queue or not await self.comfy.queue_idle()):
@@ -1041,10 +1033,42 @@ class BatchManager:
             if self.active() and len(self.queue) >= MAX_QUEUE:
                 raise BatchConflict(f"队列已满(最多 {MAX_QUEUE} 个)")
             environment_id = await self._verify_environment()
+            # No await from this final revision check through copying the selected records.
+            # Slow resource and binding lookups above must not mix old rules with new inputs.
             request.validate(self.catalog)
             self._ensure_accepting()
+            if rules and not frozen_text and settings["workbench"] == "random":
+                if self.prompt_rules.revision(profile) != rules.revision(profile):
+                    raise BatchConflict("提示词替换规则已变化，请核对后重新提交")
+            if trigger_revision is not None and trigger_revision != self.lora_library.trigger_store.revision:
+                raise BatchConflict("LoRA 触发词已变化，请核对后重新提交")
+            if binding_snapshot and (store := getattr(self.lora_library, "store", None)) is not None:
+                if binding_snapshot["revision"] != store.data["revision"]:
+                    raise BatchConflict("人物绑定已变化，请核对后重新提交")
+            cast_sources = self.prepare_cast_sources(settings, regeneration, rules=rules)
+            if cast_sources is not None:
+                cast_sources = copy.deepcopy(cast_sources, {id(rules): rules})
+            if self.catalog and not settings["krea_cast"]["enabled"] and settings.get("workbench") != "single" and not (
+                regeneration and regeneration.get("mode") in {"replay", "prompt_variant"}
+            ):
+                validation_settings = settings
+                if regeneration and regeneration.get("mode") == "content_redraw":
+                    # Preserved dimensions use historical effective prompts,
+                    # even if their current source now needs classification.
+                    validation_settings = copy.deepcopy(settings)
+                    for section in (regeneration.get("fixed_selection") or {}):
+                        validation_settings[f"random_{section}"] = False
+                self.catalog.validate_settings(validation_settings)
+            candidates = None
+            if native_five and not frozen_text and cast_sources is None:
+                candidates = freeze_candidates(self.catalog, settings, regeneration)
+                if binding_snapshot:
+                    characters = {item["id"] for item in candidates.get("character", ())}
+                    binding_snapshot["bindings"] = {key: value for key, value in binding_snapshot["bindings"].items()
+                                                    if key in characters}
             queued = self.active()
             entry = {
+                "candidates": candidates,
                 "settings": settings, "seeds": seeds, "regeneration": regeneration,
                 "binding_snapshot": binding_snapshot, "cast_sources": cast_sources, "rules": rules,
                 "kind": "generation", "resource_resolution": resource_resolution, "environment_id": environment_id,
@@ -1101,6 +1125,9 @@ class BatchManager:
             return receipt
         entry.update(receipt)
         if queued:
+            # Waiting batches reload these potentially large values from the receipt.
+            for name in ("candidates", "cast_sources", "binding_snapshot", "rules", "regeneration"):
+                entry.pop(name)
             self.queue.append(entry)
             return {key: entry[key] for key in ("id", "request_id", "queue_id", "admission_order",
                                                "kind", "resource_resolution")} | {
@@ -1134,14 +1161,14 @@ class BatchManager:
             "cancel_state": "not_requested",
             "memory_release": "not_requested",
             "memory_release_message": "",
-            "settings": settings,
-            "resource_resolution": resource_resolution,
+            "settings": copy.deepcopy(settings),
+            "resource_resolution": copy.deepcopy(resource_resolution),
         }
         self.task = asyncio.create_task(self._run(
             batch_id, settings, entry["seeds"], entry["regeneration"], entry["binding_snapshot"],
-            resource_resolution, entry["cast_sources"], entry["rules"], random_folder=random_folder,
+            resource_resolution, entry["cast_sources"], entry["rules"], candidates=entry["candidates"],
+            random_folder=random_folder,
         ))
-        self._ensure_monitor()
 
     def queue_snapshot(self) -> list[dict[str, Any]]:
         return [
@@ -1166,9 +1193,10 @@ class BatchManager:
 
     def _resolve_prompt(
         self, settings: dict[str, Any], prompt_seed: int, *, draw_session: DrawSession | None = None,
-        rules: PromptRuleStore | None = None, defer_compilation: bool = False,
+        rules: PromptRuleStore | None = None, defer_compilation: bool = False, catalog=None,
     ) -> dict[str, Any]:
         """Resolve Anima taxonomy pools or one seeded Krea natural prompt."""
+        catalog = self.catalog if catalog is None else catalog
         if settings.get("workbench") == "single":
             text = compose_prompt(settings)
             return {"composer_prompt": text, "full_prompt": text, "selected": {}}
@@ -1178,12 +1206,12 @@ class BatchManager:
         if settings.get("model_profile") == "krea2":
             extra = str(settings.get("extra_prompt") or "").strip()
             return {"composer_prompt": extra, "full_prompt": extra, "selected": {}}
-        if isinstance(self.catalog, PromptCatalog):
-            return self.catalog.resolve_prompt(settings, prompt_seed, draw_session=draw_session, rules=rules, defer_compilation=defer_compilation)
-        if self.catalog:
+        if isinstance(catalog, PromptCatalog):
+            return catalog.resolve_prompt(settings, prompt_seed, draw_session=draw_session, rules=rules, defer_compilation=defer_compilation)
+        if catalog:
             if draw_session is not None:
-                return self.catalog.resolve_prompt(settings, prompt_seed, draw_session=draw_session)
-            return self.catalog.resolve_prompt(settings, prompt_seed)
+                return catalog.resolve_prompt(settings, prompt_seed, draw_session=draw_session)
+            return catalog.resolve_prompt(settings, prompt_seed)
         return {"composer_prompt": "", "full_prompt": "", "selected": {}}
 
     async def remove_queued(self, queue_id: str) -> bool:
@@ -1206,6 +1234,11 @@ class BatchManager:
                             *, release_memory: bool = False) -> dict[str, Any]:
         if not self.state or self.state["id"] != batch_id:
             raise KeyError(batch_id)
+        stopping = self.active() and self.state.get("status") in {"running", "stopping"}
+        if stopping:
+            async with self._dispatch_lock:
+                self.stop_requested = True
+                self.state["status"] = "stopping"
         if clear_queue:
             await self.requests.remove([entry["id"] for entry in self.queue if entry.get("kind") == "generation"])
             for entry in self.queue:
@@ -1213,9 +1246,7 @@ class BatchManager:
                     await self.prompt_jobs.update(entry["job_id"], status="cancelled", error="队列已清空")
             self.queue.clear()
             self._wake_prompt_cache()
-        if self.active() and self.state.get("status") in {"running", "stopping"}:
-            self.stop_requested = True
-            self.state["status"] = "stopping"
+        if stopping and self.state.get("status") == "stopping":
             if (release_memory and self.state.get("kind", "generation") == "generation"
                     and self.state.get("memory_release", "not_requested") == "not_requested"):
                 self.state.update(memory_release="pending", memory_release_message="任务停止后将清缓存与垃圾回收")
@@ -1271,6 +1302,7 @@ class BatchManager:
 
     def _new_draw_session(
         self, settings: dict[str, Any], *, seeds: dict[str, int] | None, regeneration: dict[str, Any] | None,
+        candidates: dict | None = None, cast_sources=None,
     ) -> DrawSession | None:
         mode = (regeneration or {}).get("mode")
         if settings["workbench"] != "random" or mode in {"replay", "prompt_variant"}:
@@ -1288,9 +1320,11 @@ class BatchManager:
             if not any(settings[f"random_{section}"] for section in sections):
                 return None
         fixed_seed = (seeds or {}).get("prompt_seed")
+        recent = None
+        if self.draw_store and fixed_seed is None:
+            recent = relevant_recent(self.draw_store.snapshot(), candidates, cast_sources)
         return DrawSession(session_seed=fixed_seed if fixed_seed is not None else secrets.randbits(31),
-                           recent=self.draw_store.snapshot() if self.draw_store and fixed_seed is None else None,
-                           previous_ids=previous_ids)
+                           recent=recent, previous_ids=previous_ids)
 
     async def _run(
         self,
@@ -1304,9 +1338,11 @@ class BatchManager:
         rules: PromptRuleStore | None = None,
         *,
         random_folder: str | None,
+        candidates: dict | None = None,
     ) -> None:
         draw_session = None
         try:
+            catalog = BatchCatalog(candidates) if candidates is not None else self.catalog
             prompt_settings = settings
             natural_fields = None
             if is_krea_random(settings):
@@ -1318,7 +1354,13 @@ class BatchManager:
                     settings, _ = rules.normalize_settings(settings, model_profile=settings["model_profile"])
                     prompt_settings = {**settings, "lora_managed_triggers": natural_fields["lora_managed_triggers"]}
             single_runtime = await self._prepare_single_runtime(settings, regeneration) if settings.get("workbench") == "single" else None
-            draw_session = self._new_draw_session(settings, seeds=seeds, regeneration=regeneration)
+            draw_session = self._new_draw_session(settings, seeds=seeds, regeneration=regeneration,
+                                                  candidates=candidates, cast_sources=cast_sources)
+            start = await self.requests.prepare_draw(batch_id, 0, draw_session)
+            async with self._dispatch_lock:
+                if self.stop_requested:
+                    raise ComfyAborted("收到停止请求")
+                await self.requests.advance_draw(batch_id, 0, start)
             # V2 pipelines and the original embedded template can cache SaveImage
             # without executing it again when an identical prefix is submitted.
             reserve_single_prefix = random_folder is None and (
@@ -1343,17 +1385,20 @@ class BatchManager:
                     if regeneration and regeneration.get("mode") == "prompt_variant"
                     else secrets.randbelow(2**31)
                 )
+                trial = draw_session.fork() if draw_session is not None else None
                 if cast_sources is not None:
-                    resolved = krea_cast.resolve(prompt_settings, prompt_seed, cast_sources, draw_session, regeneration, rules=rules)
+                    resolved = krea_cast.resolve(prompt_settings, prompt_seed, cast_sources, trial, regeneration, rules=rules)
                 elif regeneration:
-                    resolved = self._resolve_regeneration(prompt_settings, prompt_seed, regeneration, draw_session=draw_session, rules=rules, defer_compilation=True)
+                    resolved = self._resolve_regeneration(prompt_settings, prompt_seed, regeneration, draw_session=trial,
+                                                          rules=rules, defer_compilation=True, catalog=catalog)
                 else:
-                    resolved = self._resolve_prompt(prompt_settings, prompt_seed, draw_session=draw_session, rules=rules, defer_compilation=True)
+                    resolved = self._resolve_prompt(prompt_settings, prompt_seed, draw_session=trial, rules=rules,
+                                                    defer_compilation=True, catalog=catalog)
                 effective_settings, resolved, lora_runtime = await self._prepare_character_loras(
                     settings, resolved, binding_snapshot, regeneration,
                 )
                 if "compile_five_pool" in resolved:
-                    resolved = compile_selection(self.catalog, effective_settings, resolved["selected"], rules,
+                    resolved = compile_selection(catalog, effective_settings, resolved["selected"], rules,
                                                  **resolved["compile_five_pool"])
                 if "assembly" in resolved and (regeneration or {}).get("mode") not in {"replay", "prompt_variant"}:
                     effective_settings = dict(effective_settings)
@@ -1512,8 +1557,14 @@ class BatchManager:
                     if checked["issues"] or checked["replacements"] or changes:
                         detail = "；".join(item["message"] for item in checked["issues"] + changes)
                         raise WorkflowError("入队后资源已变化，请重新提交任务：" + (detail or "已冻结的模型不可用或文件已变化"))
-                if self.stop_requested:
-                    break
+                record = await self.requests.prepare_draw(batch_id, sequence, trial)
+                async with self._dispatch_lock:
+                    if self.stop_requested:
+                        break
+                    await self.requests.advance_draw(batch_id, sequence, record)
+                    draw_session = trial
+                # The monitor belongs to granted work, never a speculative trial.
+                self._ensure_monitor()
                 prompt_id = await self.comfy.submit(payload)
                 self.state["prompt_id"] = prompt_id
                 try:
@@ -1931,8 +1982,9 @@ class BatchManager:
         regeneration: dict[str, Any],
         *,
         draw_session: DrawSession | None = None,
-        rules: PromptRuleStore | None = None, defer_compilation: bool = False,
+        rules: PromptRuleStore | None = None, defer_compilation: bool = False, catalog=None,
     ) -> dict[str, Any]:
+        catalog = self.catalog if catalog is None else catalog
         mode = regeneration["mode"]
         fixed_selection = copy.deepcopy(regeneration.get("fixed_selection") or {})
         if mode in {"replay", "prompt_variant"}:
@@ -1944,12 +1996,12 @@ class BatchManager:
                 **({"assembly": regeneration["prompt_assembly"]} if "fragments" in (regeneration.get("prompt_assembly") or {}) else {}),
             }
         if mode == "settings_reroll":
-            return self._resolve_prompt(settings, prompt_seed, draw_session=draw_session, rules=rules, defer_compilation=defer_compilation)
+            return self._resolve_prompt(settings, prompt_seed, draw_session=draw_session, rules=rules, defer_compilation=defer_compilation, catalog=catalog)
         if is_krea_random(settings):
             raise WorkflowError("当前随机提示词来源仅支持按配置整组重抽")
-        if not self.catalog:
+        if not catalog:
             raise WorkflowError("当前提示词目录不可用，无法重新抽取内容")
-        restored, issues = resolve_history_selection(fixed_selection, settings, self.catalog)
+        restored, issues = resolve_history_selection(fixed_selection, settings, catalog)
         for section in fixed_selection:
             if section in issues:
                 raise WorkflowError(issues[section])
@@ -1963,8 +2015,8 @@ class BatchManager:
             if not isinstance(entries, list):
                 entries = []
             previous_orders[section] = [item.get("id") for item in entries if isinstance(item, dict)]
-        if isinstance(self.catalog, PromptCatalog):
-            return self.catalog.resolve_prompt(
+        if isinstance(catalog, PromptCatalog):
+            return catalog.resolve_prompt(
                 settings, prompt_seed, draw_session=draw_session, rules=rules, preserved=fixed_selection,
                 previous_orders=previous_orders, previous_assembly=regeneration.get("prompt_assembly"), defer_compilation=defer_compilation,
             )
@@ -1978,7 +2030,7 @@ class BatchManager:
                     entry["prompt"] = ", ".join(part for part in split_prompt(entry["prompt"])
                                                 if normalize_text(part) not in MOSS_PERSON_TAGS)
             redraw_settings[f"fixed_{section}"] = ", ".join(item["prompt"] for item in entries)
-        resolved = self.catalog.resolve_prompt(redraw_settings, prompt_seed, draw_session=draw_session,
+        resolved = catalog.resolve_prompt(redraw_settings, prompt_seed, draw_session=draw_session,
                                                previous_orders=previous_orders,
                                                **({"preserved_characters": fixed_selection["character"]}
                                                   if moss_draw and "character" in fixed_selection else {}))

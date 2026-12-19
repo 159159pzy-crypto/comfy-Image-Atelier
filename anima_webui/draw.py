@@ -13,11 +13,13 @@ from typing import TypeVar
 
 
 MAX_AVOID_RECENT = 500
+MAX_BAG_WINDOW = 5
+DRAW_ALGORITHM = 1
 T = TypeVar("T")
 
 
 def recent_window_size(candidate_count: int) -> int:
-    return 0 if candidate_count <= 1 else max(1, min(5, candidate_count // 5))
+    return 0 if candidate_count <= 1 else max(1, min(MAX_BAG_WINDOW, candidate_count // 5))
 
 
 def stable_signature(ids: Sequence[str], weights: Mapping[str, int] | None = None) -> str:
@@ -57,6 +59,26 @@ class _Bag:
     cursor: int = 0
     round: int = 0
     last_id: str | None = None
+
+
+def _counter(value: int) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError("抽取位置无效")
+    return value
+
+
+def _ids(values: list) -> list[str]:
+    if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+        raise ValueError("抽取标识无效")
+    return list(values)
+
+
+def _window(value: dict) -> deque[str]:
+    size = _counter(value["window"])
+    ids = _ids(value["ids"])
+    if len(ids) > size or size > MAX_AVOID_RECENT:
+        raise ValueError("避重窗口无效")
+    return deque(ids, maxlen=size)
 
 
 class DrawSession:
@@ -185,12 +207,63 @@ class DrawSession:
     def recent_updates(self) -> dict[str, list[str]]:
         return {store_key: list(ids) for store_key, ids in self._updates.items()}
 
+    def checkpoint(self) -> dict:
+        """Save the inspected prefix as well as winners. A seed and count cannot reconstruct it."""
+        def window(values):
+            return {"window": values.maxlen, "ids": list(values)}
+
+        return {
+            "algorithm": DRAW_ALGORITHM, "seed": self.session_seed,
+            "initial": {key: list(values) for key, values in self._initial_recent.items()},
+            "previous": dict(self._previous_ids),
+            "updates": {key: window(values) for key, values in self._updates.items()},
+            "last": copy.deepcopy(self._last_draw),
+            "bags": {scope: {
+                "signature": state.signature, "round": state.round, "cursor": state.cursor,
+                "order": list(state.order), "last_id": state.last_id, "recent": window(state.recent),
+            } for scope, state in self._states.items()},
+        }
+
+    @classmethod
+    def restore(cls, checkpoint: dict) -> DrawSession:
+        try:
+            if _counter(checkpoint["algorithm"]) != DRAW_ALGORITHM:
+                raise ValueError("抽取算法版本不支持，无法可靠续抽")
+            initial = {key: _ids(ids) for key, ids in checkpoint["initial"].items()}
+            previous = checkpoint["previous"]
+            if not all(isinstance(item, str) for item in previous.values()):
+                raise ValueError("历史抽取标识无效")
+            session = cls(session_seed=_counter(checkpoint["seed"]), recent=initial, previous_ids=previous)
+            session._updates = {key: _window(values) for key, values in checkpoint["updates"].items()}
+            for scope, bag in checkpoint["bags"].items():
+                order = _ids(bag["order"])
+                cursor = _counter(bag["cursor"])
+                last_id = bag["last_id"]
+                signature = bag["signature"]
+                if (not isinstance(signature, str) or len(signature) != 16
+                        or not (last_id is None or isinstance(last_id, str))
+                        or len(order) != len(set(order)) or cursor >= max(1, len(order))):
+                    raise ValueError("抽取排列或游标无效")
+                session._states[scope] = _Bag(signature, _window(bag["recent"]), order, cursor,
+                                               _counter(bag["round"]), last_id)
+            for scope, last in checkpoint["last"].items():
+                if scope not in session._states or last["mode"] != "bag":
+                    raise ValueError("抽取状态缺少对应排列")
+                session._last_draw[scope] = {"mode": "bag", "round": _counter(last["round"]),
+                                             "index": _counter(last["index"])}
+            return session
+        except (TypeError, KeyError, AttributeError) as error:
+            raise ValueError("抽取进度格式无效，无法可靠续抽") from error
+
     def fork(self) -> DrawSession:
         """Try one recipe without consuming the batch's bags or recent history."""
         child = copy.copy(self)
         child._previous_ids = dict(self._previous_ids)
-        child._states = copy.deepcopy(self._states)
-        child._updates = copy.deepcopy(self._updates)
+        # IDs are immutable. Copy just the containers this trial can change.
+        child._states = {scope: _Bag(state.signature, state.recent.copy(), state.order.copy(),
+                                     state.cursor, state.round, state.last_id)
+                         for scope, state in self._states.items()}
+        child._updates = {scope: values.copy() for scope, values in self._updates.items()}
         child._last_draw = dict(self._last_draw)
         return child
 
