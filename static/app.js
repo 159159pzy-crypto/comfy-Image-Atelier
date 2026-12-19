@@ -4423,8 +4423,10 @@ async function loadRegenerationOptions() {
   ui.variantStatus.dataset.state = "pending";
   ui.variantStatus.textContent = "正在检查历史记录与本地资源…";
   try {
-    const value = await request(`/api/history/${record.id}/regeneration-options`);
+    if (!record.artwork_ref) throw new Error("缺少作品版本，请重新打开详情。");
+    const value = await request(`/api/history/${record.id}/regeneration-options?artwork=${encodeURIComponent(record.artwork_ref)}`);
     if (requestId !== regenerationRequest || selectedRecord !== record) return null;
+    if (value.artwork_ref !== record.artwork_ref) throw new Error("作品或资料库已变化，请重新打开详情。");
     regenerationOptions = value;
     renderRegenerationOptions();
     return value;
@@ -4458,6 +4460,7 @@ async function openRegenerationDrawer(kind, trigger) {
   trigger.setAttribute("aria-expanded", "true");
   if (fromMore) ui.closeReplayDrawer.focus({ preventScroll: true });
   const record = selectedRecord;
+  regenerationOptions = null;
   await loadRegenerationOptions();
   if (selectedRecord !== record || drawer.regenerationOpenToken !== token || drawer.hidden || drawer.classList.contains("closing")) return;
   if (typeof DetailActionFold !== "undefined") DetailActionFold.refresh();
@@ -4487,9 +4490,7 @@ function updateVariantDrawer() {
     content_redraw: "重新抽取所选内容",
     settings_reroll: "按此配置再抽",
   };
-  const resolution = regenerationOptions?.modes?.[mode];
-  const resourceChanged = resolution?.resourceChanged ?? resolution?.replacements?.some(item => item.reason !== "path_normalized");
-  ui.confirmVariant.textContent = `${resourceChanged ? "使用兼容模型 · " : ""}${labels[mode]}`;
+  ui.confirmVariant.textContent = labels[mode];
   const available = Boolean(regenerationOptions?.modes?.[mode]?.available);
   const issues = regenerationOptions?.modes?.[mode]?.resourceIssues ?? regenerationOptions?.resourceIssues ?? [];
   const reasons = [...regenerationReasons(mode)];
@@ -4521,13 +4522,17 @@ function updateVariantDrawer() {
 async function submitRegeneration(mode, count = 1, sections = []) {
   const button = mode === "replay" ? ui.confirmReplay : ui.confirmVariant;
   if (!selectedRecord || submitInFlight || button.disabled || !regenerationOptions?.modes?.[mode]?.available) return false;
+  if (!selectedRecord.artwork_ref || selectedRecord.artwork_ref !== regenerationOptions.artwork_ref) {
+    toast("请重新打开作品并核对生成条件。");
+    return false;
+  }
   const record = selectedRecord, owner = detailContext, requestId = regenerationRequest;
   const current = () => selectedRecord === record && detailContext === owner && regenerationRequest === requestId;
   submitInFlight = true;
   ui.confirmReplay.disabled = true;
   ui.confirmVariant.disabled = true;
   try {
-    const body = mode === "replay" ? { mode } : { mode, count };
+    const body = { mode, artwork: record.artwork_ref, ...(mode === "replay" ? {} : { count }) };
     if (mode === "content_redraw") body.sections = sections;
     const state = await request(`/api/history/${record.id}/regenerate`, {
       method: "POST",

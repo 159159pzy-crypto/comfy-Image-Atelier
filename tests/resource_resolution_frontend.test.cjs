@@ -302,19 +302,31 @@ test('history replacement explanations are scoped to the selected operation', ()
   const target = { children: [], append(node) { this.children.push(node); } };
   h.ctx.renderHistoricalResourceChanges(target, 'replay'); assert.equal(target.children.length, 0);
   h.ctx.renderHistoricalResourceChanges(target, 'content_redraw'); assert.match(target.children[0].textContent, /missing.*seed-7b/);
-  assert.match(target.children[0].textContent, /不属于严格复现/);
+  assert.match(target.children[0].textContent, /原资源不可用.*载入设置/);
 });
-test('all four historical actions disclose substitutions while replay keeps its seeds and clear non-strict labeling', () => {
+test('a verified move is disclosed without offering a substitute model', () => {
   const h = setup(), descriptions = {};
   h.ui.confirmReplay = {}; h.ui.replayDrawer = { querySelector: () => descriptions.replay ||= {} };
   h.elements.set('replayDrawerTitle', {});
   h.ui.variantModes = { querySelector: selector => ({ closest: () => ({ querySelector: () => descriptions[selector] ||= {} }) }) };
-  h.ctx.regenerationOptions = { modes: Object.fromEntries(['replay', 'prompt_variant', 'content_redraw', 'settings_reroll'].map(mode => [mode, { replacements: [seedReplacement] }])) };
+  const move = { module: 'base', field: 'model_name', reason: 'verified_move', from: 'old', to: 'moved' };
+  h.ctx.regenerationOptions = { modes: Object.fromEntries(['replay', 'prompt_variant', 'content_redraw', 'settings_reroll']
+    .map(mode => [mode, { available: true, replacements: [move] }])) };
   h.ctx.updateHistoricalResourceLabels();
-  assert.match(h.ui.confirmReplay.textContent, /兼容模型.*原种子/);
-  assert.match(h.elements.get('replayDrawerTitle').textContent, /非严格复现/);
-  assert.match(descriptions.replay.textContent, /双种子/);
-  for (const mode of ['prompt_variant', 'content_redraw', 'settings_reroll']) assert.match(descriptions[`input[value="${mode}"]`].textContent, /替换模型/);
+  assert.match(h.ui.confirmReplay.textContent, /原种子/);
+  assert.doesNotMatch(h.elements.get('replayDrawerTitle').textContent, /兼容|非严格/);
+  assert.match(descriptions.replay.textContent, /原主模型.*双种子/);
+  for (const mode of Object.keys(h.ctx.regenerationOptions.modes)) {
+    const target = { children: [], append(node) { this.children.push(node); } };
+    h.ctx.renderHistoricalResourceChanges(target, mode);
+    assert.match(target.children[0].textContent, /已按内容核实.*old.*moved/);
+    assert.doesNotMatch(target.children[0].textContent, /需要确认|原资源不可用/);
+    if (mode !== 'replay') assert.doesNotMatch(descriptions[`input[value="${mode}"]`].textContent, /替换模型/);
+    h.ctx.regenerationOptions.modes[mode] = { available: mode === 'settings_reroll', replacements: [seedReplacement] };
+    h.ctx.renderHistoricalResourceChanges(target, mode);
+    assert.match(target.children[1].textContent, mode === 'settings_reroll'
+      ? /需要确认辅助资源.*missing.*seed-7b/ : /原资源不可用.*missing.*seed-7b.*可载入设置/);
+  }
 });
 test('the real generation gate reads the shared resolver instead of the old profile-level missing list', async () => {
   const h = setup(); const start = app.indexOf('function generationClassificationIssues(');

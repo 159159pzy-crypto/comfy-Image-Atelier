@@ -5,6 +5,7 @@ import json
 import copy
 from unittest.mock import AsyncMock
 
+from history_peer import verified_peer
 from anima_webui.server import CATALOG_KEY, HISTORY_KEY, MANAGER_KEY
 from generation_client import ConfirmingClient
 from test_catalog_identity import CatalogCase
@@ -179,6 +180,7 @@ class ImportUpdateTests(CatalogCase):
             ids.append(((await self.values())[-1]["id"], trigger))
         await self.stop()
         await self.start(client_type=ConfirmingClient)
+        verified_peer(self.comfy)
 
         async def run(path, body):
             await self.request("POST", path, 201, json=body)

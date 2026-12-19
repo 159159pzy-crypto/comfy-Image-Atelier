@@ -167,7 +167,7 @@ def merge_resource_replacements(*groups: list[dict[str, str]]) -> list[dict[str,
 
 
 def resources_changed(replacements: list[dict[str, str]]) -> bool:
-    return any(item.get("reason") != "path_normalized" for item in replacements)
+    return any(item.get("reason") not in {"path_normalized", "verified_move"} for item in replacements)
 
 
 def changed_frozen_resources(expected: dict[str, Any], actual: dict[str, Any]) -> list[dict[str, str]]:

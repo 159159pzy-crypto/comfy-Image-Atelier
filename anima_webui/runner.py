@@ -32,6 +32,7 @@ from .prompt_rules import PromptRuleStore
 from .model_profiles import get_model_profile, uses_moss_tag_pool
 from .resource_resolution import merge_resource_replacements, resources_changed
 from .resource_service import compare_frozen_resources
+from .history_models import HistoryOrigin
 from .submission_models import model_attempt, recheck_model
 from .lora_binding import (append_trigger_words, binding_policy, manual_settings,
                            resolve_character_loras, runtime_snapshot, validate_frozen_resources)
@@ -398,6 +399,8 @@ class BatchManager:
                     await self._validate_input_image(settings["single"]["input_image_id"])
                 except KeyError:
                     issues.append({"type": "input_image", "name": settings["single"]["input_image_id"], "label": "输入图片"})
+                except WorkflowError as error:
+                    issues.append({"type": "input_image", "name": str(error), "label": "输入图片"})
         available_loras = {
             str(value).replace("\\", "/").casefold(): str(value)
             for value in await lora_filenames()
@@ -934,6 +937,7 @@ class BatchManager:
         request: BatchRequest | None = None,
         trigger_revision: int | None = None,
         model_confirmation: str = "",
+        origin: HistoryOrigin | None = None,
     ) -> dict[str, Any]:
         self._ensure_accepting()
         if request is None:
@@ -1001,10 +1005,17 @@ class BatchManager:
                 settings = migrate_settings(settings)
             if self.resource_resolver is not None:
                 frozen = (regeneration or {}).get("frozen_spectrum")
+                if bool(regeneration) != bool(origin):
+                    raise WorkflowError("直接重生成需要经过核对的原作品")
                 resolved = await self.resource_resolver(settings, refresh=True, prepare_model=not regeneration,
+                                                       **({"origin": origin} if origin else {}),
                                                        **({"frozen_spectrum": frozen} if frozen is not None else {}))
-                if settings["model_profile"] == "moss_image" and (regeneration or {}).get("mode") in {"replay", "prompt_variant"}:
-                    resolved["issues"].extend(await compare_frozen_resources(self.comfy, resource_resolution or {}, resolved))
+                if origin:
+                    reviewed = resource_resolution or {}
+                    resolved["issues"].extend(await compare_frozen_resources(self.comfy, reviewed, resolved))
+                    if not resolved["issues"] and (not reviewed.get("model_load")
+                                                   or resolved.get("model_load") != reviewed["model_load"]):
+                        raise WorkflowError("主模型或生成环境已变化，请重新打开作品后核对")
                 if resolved["issues"]:
                     raise WorkflowError("；".join(item["message"] for item in resolved["issues"]))
                 settings = resolved["effective_settings"]
@@ -1013,8 +1024,7 @@ class BatchManager:
                                        "resources": copy.deepcopy(resolved.get("resources", []))}
                 if "spectrum_inputs" in resolved:
                     resource_resolution["spectrum_inputs"] = copy.deepcopy(resolved["spectrum_inputs"])
-                if not regeneration:
-                    resource_resolution["model_load"] = resolved["model_load"]
+                resource_resolution["model_load"] = resolved["model_load"]
             if native_five and "manual_artist" in overrides:
                 settings["manual_artist"] = overrides["manual_artist"].strip()
             seeds = validate_seeds(seeds)
@@ -1112,7 +1122,7 @@ class BatchManager:
                 "binding_snapshot": binding_snapshot, "cast_sources": cast_sources, "rules": rules,
                 "kind": "generation", "resource_resolution": resource_resolution, "environment_id": environment_id,
             }
-            if self.resource_resolver is not None and not regeneration:
+            if self.resource_resolver is not None:
                 await self.requests.model_consent.check(resource_resolution["model_load"], environment_id,
                                                         request.content_digest, model_confirmation)
             encoded = await self.requests.encode_input(request, entry)
@@ -1400,6 +1410,9 @@ class BatchManager:
         attempt = None
         stage = "preparing"
         environment_id = self.state["environment_id"]
+        # A supplement reuses the frozen text of its own earlier attempt. It
+        # does not change a new creation into a run from a historical work.
+        historical_run = regeneration is not None
         replacement = continuation.replacement if continuation else None
         replacing = replacement["attempt_id"] if replacement else None
         try:
@@ -1550,6 +1563,10 @@ class BatchManager:
                 # gating these arguments on ``self.catalog`` would silently
                 # discard its natural-language pool selection.
                 plan = (resource_resolution or {}).get("model_load")
+                if self.resource_resolver is not None and (not plan or historical_run and (
+                        plan.get("status") != "required" or not plan.get("original")
+                        or plan["target"]["sha256"] != plan["original"]["sha256"])):
+                    raise WorkflowError("该批次缺少可核对的主模型依据，不能继续派发")
                 protected = model_attempt(plan, uuid.uuid4().hex) if plan else None
                 payload = self.templates.submission(
                     *submission_args,
@@ -1600,8 +1617,6 @@ class BatchManager:
                     self.state["execution_context"] = copy.deepcopy(execution_context)
                 if lora_runtime:
                     metadata["lora_runtime"] = copy.deepcopy(lora_runtime)
-                if resource_resolution:
-                    metadata["resource_resolution"] = copy.deepcopy(resource_resolution)
                 self._track_output_stages(payload.get("prompt") or {})
                 for key in ("progress_stage", "progress_stage_label", "failed_stage", "failed_stage_label"):
                     self.state.pop(key, None)
@@ -1645,7 +1660,13 @@ class BatchManager:
                     "frozen_negative_prompt", effective_settings["negative_prompt"]))
                 bound_resources = self._bound_resources(effective_settings)
                 if resource_resolution:
-                    bound_resources["resource_resolution"] = copy.deepcopy(resource_resolution)
+                    # Automatic character bindings are resolved per image. The
+                    # admitted batch continues to describe only its fixed inputs.
+                    actual = copy.deepcopy(resource_resolution)
+                    if "resources" in checked:
+                        actual["resources"] = copy.deepcopy(checked["resources"])
+                    bound_resources["resource_resolution"] = actual
+                    metadata["resource_resolution"] = copy.deepcopy(actual)
                 details = {
                     "positive_prompt": positive, "negative_prompt": negative, "resolved_prompt": positive or resolved["full_prompt"],
                     "settings": {**effective_settings, **natural_fields} if natural_fields is not None else effective_settings,

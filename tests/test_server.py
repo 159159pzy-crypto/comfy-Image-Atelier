@@ -11,6 +11,7 @@ import sys
 
 from aiohttp.test_utils import TestServer
 from generation_client import ConfirmingClient
+from history_peer import archived_image, verified_peer
 
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -1367,6 +1368,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bad.status, 400)
 
     async def test_batch_with_sample_only_seed_randomizes_prompts_and_can_replay(self):
+        verified_peer(self.comfy)
         with mock.patch("anima_webui.runner.secrets.randbelow", side_effect=[123, 456]):
             response = await self.client.post(
                 "/api/batches",
@@ -1478,6 +1480,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("v3:post", submitted["prompt"])
 
     async def test_v3_replay_refreshes_execution_identity_without_changing_seeds_or_settings(self):
+        verified_peer(self.comfy)
         image = await self._create_history_image()
         original_context = image["execution_context"]
         self.assertTrue(original_context["execution_id"])
@@ -1522,10 +1525,10 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             await launched.close()
 
     async def test_history_regeneration_keeps_versionless_legacy_pipeline(self):
+        verified_peer(self.comfy)
         settings = {"model_profile": "anima", "count": 1, "base_mode": "normal", "random_pose": True}
         store = self.client.server.app[HISTORY_KEY]
-        await store.create_batch("legacy-pipeline", 1, settings)
-        image = await store.add_image(batch_id="legacy-pipeline", sequence=1, prompt_id="legacy",
+        image = await archived_image(self.client.server.app, prompt_id="legacy",
                                       image={"filename": "legacy.png", "type": "output", "subfolder": ""},
                                       positive_prompt="standing", negative_prompt="", sample_seed=123,
                                       prompt_seed=456, settings=settings)
@@ -1545,13 +1548,13 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("pipeline_version", (await store.get_image(image["id"]))["settings"])
 
     async def test_v3_history_replay_and_edited_workbench_task_keep_original_pipeline(self):
+        verified_peer(self.comfy)
         from anima_webui.workflow import validate_settings
 
         settings = validate_settings({"pipeline_version": 3, "base_mode": "normal", "count": 1,
                                       "upscalers": {"latent": {"enabled": True}}})
         store = self.client.server.app[HISTORY_KEY]
-        await store.create_batch("frozen-v3", 1, settings)
-        image = await store.add_image(batch_id="frozen-v3", sequence=1, prompt_id="old",
+        image = await archived_image(self.client.server.app, prompt_id="old",
                                       image={"filename": "v3.png"}, positive_prompt="cat", negative_prompt="",
                                       sample_seed=12, prompt_seed=34, settings=settings)
         response = await self.client.post(f"/api/history/{image['id']}/regenerate", json={"mode": "replay"})
@@ -1572,6 +1575,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await store.get_image(image["id"]))["settings"], settings)
 
     async def test_regeneration_options_and_frozen_modes(self):
+        verified_peer(self.comfy)
         image = await self._create_history_image()
         options = await (
             await self.client.get(
@@ -1620,6 +1624,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_regeneration_validation_and_missing_resources(self):
+        verified_peer(self.comfy)
         image = await self._create_history_image()
         endpoint = f"/api/history/{image['id']}/regenerate"
         cases = [

@@ -13,9 +13,19 @@ class ConfirmingClient(TestClient):
     """Act like the user who accepts the first-use warning for a new creation.
 
     Send the unchanged body once more, only for this specific server challenge.
-    History requests and every other error go back to the caller untouched.
+    Use the selected artwork version for history actions. Never confirm a resource change.
     """
     async def _request(self, method, path, **options):
+        action = re.fullmatch(r"/api/history/(\d+)/regenerate", path)
+        if action and method == "POST":
+            data = options.get("json", {})
+            if isinstance(data, dict) and "artwork" not in data:
+                try:
+                    record = await self.server.app[HISTORY_KEY].get_image_file(int(action[1]))
+                except KeyError:
+                    pass
+                else:
+                    options["json"] = {**data, "artwork": record["artwork_ref"]}
         response = await super()._request(method, path, **options)
         if (response.status != 409 or method != "POST" or "json" not in options
                 or path not in {"/api/batches", "/api/launcher-test-generation"}

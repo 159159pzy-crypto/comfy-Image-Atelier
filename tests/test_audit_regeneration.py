@@ -5,6 +5,7 @@ import unittest
 
 import pytest
 
+from history_peer import archived_image, verified_peer
 import test_single_backend as fixtures
 from anima_webui.server import HISTORY_KEY
 from anima_webui.workflow import WorkflowTemplates, migrate_settings, validate_settings
@@ -14,6 +15,7 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.fixture = fixtures.SingleBackendTests()
         await self.fixture.asyncSetUp()
+        verified_peer(self.fixture.comfy)
         self.client = self.fixture.client
         self.manager = self.fixture.manager
         self.history = self.fixture.app[HISTORY_KEY]
@@ -191,8 +193,7 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
         self.fixture.comfy.resource_inventory = inventory
         settings = validate_settings({'model_profile': 'krea2', 'count': 1})
         settings['krea_prompt_pool'] = {'enabled': True, 'ids': ['prompt_deleted']}
-        await self.history.create_batch('old', 1, settings)
-        image = await self.history.add_image(batch_id='old', sequence=1, prompt_id='old',
+        image = await archived_image(self.client.server.app, prompt_id='old',
             image={'filename': 'old.png', 'type': 'output'}, positive_prompt='A saved complete scene.',
             negative_prompt='', sample_seed=1, prompt_seed=2, settings=settings)
         options = await (await self.client.get(f"/api/history/{image['id']}/regeneration-options")).json()

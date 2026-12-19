@@ -8,6 +8,7 @@ from pathlib import Path
 from aiohttp.test_utils import TestServer
 from generation_client import ConfirmingClient
 
+from history_peer import verified_peer
 from anima_webui.server import CUSTOM_PROMPTS_KEY, HISTORY_KEY, MANAGER_KEY, create_app
 from anima_webui.workflow import DEFAULT_SETTINGS
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
@@ -109,6 +110,7 @@ class CharacterClassificationApiTests(unittest.IsolatedAsyncioTestCase):
                     "prompt": [0, prompt_id, payload["prompt"], payload["extra_data"]]}
 
         self.comfy.wait_for_history = captured_history
+        verified_peer(self.comfy)
         for mode, expected in (
             ("trigger_tags", "white shirt, series, blue eyes, alpha, hair bow"),
             ("trigger", "series, alpha"),

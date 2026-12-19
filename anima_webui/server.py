@@ -32,7 +32,7 @@ from .artwork_originals import artwork_references, read_original, require_origin
 from .artwork_previews import ArtworkPreviews
 from .artwork_exports import ArtworkExportService, register_export_routes
 from .imported_images import ImportedImageService
-from .catalog import CatalogError, CharacterReviewRequired, PromptCatalog, SECTIONS, resolve_history_selection
+from .catalog import CatalogError, CharacterReviewRequired, PromptCatalog, SECTIONS
 from .persistence import StorageReadOnlyError
 from .custom_prompts import CustomPromptStore
 from .catalog_natural_text import CatalogNaturalTextStore
@@ -63,7 +63,6 @@ from .http_security import (
 )
 from .lora_triggers import LoraTriggerOverrideStore
 from .lora_library import LoraLibraryService, LoraLibraryStore, register_lora_routes
-from .lora_binding import validate_frozen_resources
 from .prompt_rules import PromptRuleStore
 from .prompt_editor_api import register_prompt_editor_routes
 from .prompt_assistant import generation_settings
@@ -74,11 +73,11 @@ from .draw_state import DrawStateStore
 from .batch_requests import BatchRequest, BatchUnavailable
 from .batch_witness import DispatchWitness, configured_root
 from .runner import BatchConflict, BatchManager
-from .regeneration import is_krea_random, retired_pool_in_history
+from .history_runs import requested_mode, review_history
 from .style_presets import StylePresetStore
 from .style_preset_covers import StylePresetCoverStore
 from .thumbnails import ThumbnailStore
-from .workflow import RETIRED_KREA_POOL, WorkflowError, WorkflowTemplates, normalize_lora_path, validate_settings
+from .workflow import WorkflowError, WorkflowTemplates, normalize_lora_path, validate_settings
 from .model_profiles import (
     DEFAULT_MODEL_PROFILE,
     MODEL_PROFILE_IDS,
@@ -90,9 +89,10 @@ from .model_profiles import (
     profile_public,
 )
 from .launcher import configure_resources, read_resource_mapping
-from .resource_service import ResourceService, compare_frozen_resources
+from .resource_service import ResourceService
+from .history_models import HistoryOrigin, OriginalModelError
 from .submission_models import ConfirmationRequired, model_attempt, plan_model
-from .resource_resolution import RESOURCE_FIELDS, resources_changed
+from .resource_resolution import RESOURCE_FIELDS
 from .resource_usage import ResourceUsageStore
 
 
@@ -1457,7 +1457,8 @@ def _configure_workbench(
                                           frozen_spectrum: dict | None = None,
                                           default_fields: frozenset[str] = frozenset(),
                                           submission: dict[str, Any] | None = None,
-                                          prepare_model: bool = False, model_load=None) -> dict[str, Any]:
+                                          prepare_model: bool = False, model_load=None,
+                                          origin: HistoryOrigin | None = None) -> dict[str, Any]:
         settings = validate_settings(raw)
         if raw.get("model_name"):
             settings["model_name"] = raw["model_name"]
@@ -1469,14 +1470,37 @@ def _configure_workbench(
         except ComfyError as error:
             return {"version": 1, "effective_settings": settings, "replacements": [], "ready": False,
                     "issues": [{"module": "connection", "field": "", "code": "inventory_unavailable", "message": str(error)}]}
+        model_issue = None
+        original_name = settings["model_name"]
+        if origin:
+            try:
+                settings["model_name"] = await origin.select(client, inventory, settings)
+            except OriginalModelError as error:
+                model_issue = error.issue
+            except ComfyError as error:
+                model_issue = OriginalModelError("unverifiable", f"无法核实原主模型：{error}").issue
         resolution = resource_service.resolve(settings, inventory, frozen_spectrum=frozen_spectrum, default_fields=default_fields)
         effective = resolution["effective_settings"]
         issues = resolution["issues"]
+        if model_issue:
+            issues.insert(0, model_issue)
+        elif origin and not any(issue["field"] == "model_name" for issue in issues):
+            try:
+                plan = await origin.plan(client, resolution, inventory["environment_id"])
+                resolution["model_load"] = plan
+                model_load = model_attempt(plan, "admission")
+                if effective["model_name"] != original_name:
+                    resolution["replacements"].append({
+                        "field": "model_name", "from": original_name, "to": effective["model_name"],
+                        "reason": "verified_move", "module": "base",
+                    })
+            except OriginalModelError as error:
+                issues.insert(0, error.issue)
         try:
             await validate_resource_ownership(effective, validate_model=False, refresh=refresh)
         except (WorkflowError, ComfyError) as error:
             issues.append({"module": "loras", "field": "loras", "code": "lora_unavailable", "message": str(error)})
-        if prepare_model and not issues:
+        if prepare_model and not origin and not issues:
             plan = await plan_model(client, resolution, inventory["environment_id"])
             resolution["model_load"] = plan
             model_load = model_attempt(plan, "admission")
@@ -1514,7 +1538,8 @@ def _configure_workbench(
                     or kind in {"model", "clip", "vae", "seedvr2", "seedvr2_vae", "upscale_model"}))
                 for item in issues
             ):
-                issues.append({"module": module, "field": kind, "code": "unavailable", "message": message})
+                code = "input_image" if kind == "input_image" else "unavailable"
+                issues.append({"module": module, "field": kind, "code": code, "message": message})
         resolution["ready"] = not issues
         return resolution
 
@@ -2040,180 +2065,22 @@ def _configure_workbench(
             page=page, limit=limit, revision=request.query.get("group_revision"),
         ))
 
-    async def _regeneration_record(image_id: int) -> dict[str, Any]:
+    async def _regeneration_record(image_id: int, artwork: str | None, *, inspect_only=False) -> dict[str, Any]:
         record = await history.get_image(image_id)
+        if not inspect_only or artwork is not None:
+            require_reference(record, artwork)
         settings = dict(record.get("settings") or {})
         profile = recorded_profile(settings, record.get("bound_resources") or {})
         if profile is not None:
             settings["model_profile"] = profile
         return {**record, "settings": settings}
 
-    async def _regeneration_context(record: dict[str, Any], *, check_live_pools: bool = True) -> dict[str, Any]:
-        settings = record["settings"]
-        retired_pool = retired_pool_in_history(settings, record.get("resolved_selection"))
-        settings.pop("krea_prompt_pool", None)
-        positive = ""
-        for candidate in (record.get("positive_prompt"), record.get("resolved_prompt")):
-            text = str(candidate or "")
-            if text.strip():
-                positive = text
-                break
-        krea_random = is_krea_random(settings)
-        saved_negative = record.get("negative_prompt")
-        assembly = record.get("prompt_assembly") or {}
-        encoders = assembly.get("encoder_inputs") or []
-        recorded_negative = next((row["text"] for row in encoders if row.get("slot") == "negative"
-                                  and isinstance(row.get("text"), str)), None)
-        if recorded_negative is not None:
-            negative = recorded_negative
-        elif (assembly.get("version") == 1 or krea_random or settings.get("model_profile") == "moss_image") and isinstance(saved_negative, str):
-            # Empty is a valid saved final negative prompt, even when an old
-            # settings snapshot contains a different authored value.
-            negative = saved_negative
-        else:
-            negative = next((str(value) for value in (saved_negative, settings.get("negative_prompt"))
-                             if str(value or "").strip()), "")
-        selected = record.get("resolved_selection") or {}
-        if not isinstance(selected, dict):
-            selected = {}
-        if retired_pool and "krea_prompt_pool" not in selected:
-            # Some old records kept the source setting but no selected item details.
-            selected = {**selected, "krea_prompt_pool": []}
-        cast_enabled = bool((settings.get("krea_cast") or {}).get("enabled"))
-        allows_redraw = (check_live_pools and not krea_random
-                         and (settings.get("model_profile") != "moss_image" or settings.get("workbench") != "single"))
-        restored, preserve_issues = resolve_history_selection(selected, settings, catalog, positive) if allows_redraw else ({}, {})
-        if allows_redraw and not assembly and settings.get("workbench", "random") == "random":
-            from .five_pool import recover_legacy
-            loras = record.get("lora_runtime") or {}
-            assembly, ambiguous = recover_legacy(settings, restored, positive, loras.get("automatic_trigger_words", []))
-            preserve_issues.update(ambiguous)
-        def historical_issues(resolution: dict[str, Any]) -> list[dict[str, Any]]:
-            return [{**issue, "type": issue["code"], "label": issue["module"], "name": issue["message"]}
-                    for issue in resolution["issues"]]
-
-        frozen_spectrum = (record.get("execution_context") or {}).get("moss_sampling", {}).get("spectrum")
-        frozen_resolution = await resolve_generation_settings(settings, refresh=True, frozen_spectrum=frozen_spectrum)
-        frozen_resource_issues = historical_issues(frozen_resolution)
-        runtime = record.get("lora_runtime") or {}
-        has_lora_runtime = isinstance(runtime, dict) and runtime.get("version") == 1 and isinstance(runtime.get("manual_loras"), list)
-        resource_resolution = frozen_resolution
-        resource_issues = list(frozen_resource_issues)
-        if frozen_spectrum and not has_lora_runtime and any(x.get("field") == "spectrum_enabled" for x in frozen_resolution["issues"]):
-            resource_resolution = await resolve_generation_settings(settings)
-            resource_issues = historical_issues(resource_resolution)
-        if settings.get("model_profile") == "moss_image":
-            recorded = (record.get("bound_resources") or {}).get("resource_resolution") or {}
-            changes = await compare_frozen_resources(client, recorded, frozen_resolution)
-            frozen_resource_issues.extend(historical_issues({"issues": changes}))
-        if has_lora_runtime:
-            if not frozen_resource_issues:
-                try:
-                    inventory = await lora_library.available_bindings(runtime.get("applied", []))
-                    validate_frozen_resources(frozen_resolution["effective_settings"], runtime, inventory)
-                except (WorkflowError, ComfyError) as error:
-                    frozen_resource_issues = [{"type": "lora", "name": str(error), "label": "历史 LoRA"}]
-            manual_settings = copy.deepcopy(settings)
-            manual_settings["loras"] = copy.deepcopy(runtime["manual_loras"])
-            resource_resolution = await resolve_generation_settings(manual_settings)
-            resource_issues = historical_issues(resource_resolution)
-            if frozen_resource_issues and not resource_issues:
-                preserve_issues["character"] = "历史人物 LoRA 已失效，请同时重抽人物以使用当前绑定"
-        sections: dict[str, Any] = {}
-        if check_live_pools and cast_enabled:
-            try:
-                manager.prepare_cast_sources(resource_resolution["effective_settings"])
-            except WorkflowError as error:
-                resource_issues = [*resource_issues, {"type": "krea_cast", "label": "三池配置", "name": str(error)}]
-        elif check_live_pools and retired_pool:
-            resource_issues = [*resource_issues, {"type": "retired_prompt_pool", "label": "旧提示词池", "name": RETIRED_KREA_POOL}]
-        for section in (SECTIONS if allows_redraw else ()):
-            random_enabled = bool(settings.get(f"random_{section}"))
-            actual = selected.get(section) if isinstance(selected.get(section), list) else []
-            previous_ids = [item.get("id") for item in actual if isinstance(item, dict)]
-            sections[section] = {
-                "random": random_enabled,
-                "hasSnapshot": bool(actual),
-                "canRedraw": random_enabled,
-                "hasAlternative": random_enabled and catalog.redraw_alternative(
-                    resource_resolution["effective_settings"], section, previous_ids
-                ),
-                "canPreserve": section not in preserve_issues,
-                "preserveReason": preserve_issues.get(section, ""),
-            }
-        warnings = [
-            "资源文件内容已被覆盖时无法识别，原种子重跑不承诺像素级一致。"
-        ]
-        from .five_pool import has_empty_snapshot
-        has_positive = bool(positive) or has_empty_snapshot(record.get("prompt_assembly"))
-        if not has_positive:
-            warnings.append("历史记录缺少最终正向提示词，无法可靠回放。")
-        context = {
-            "positive": positive,
-            "negative": negative,
-            "selected": selected,
-            "restored": restored,
-            "prompt_assembly": assembly,
-            "has_positive": has_positive,
-            "resourceIssues": resource_issues,
-            "frozenResourceIssues": frozen_resource_issues,
-            "resourceResolution": resource_resolution,
-            "frozenResourceResolution": frozen_resolution,
-            "sections": sections,
-            "warnings": warnings,
-        }
-        return context
-
     async def regeneration_options(request: web.Request) -> web.Response:
-        record = await _regeneration_record(_image_id(request.match_info["image_id"]))
-        context = await manager.switch.read(request[SWITCH_EPOCH], lambda: _regeneration_context(record))
-        resources_ok = not context["resourceIssues"] and not history.read_only_reason
-        frozen_context = {**context, "resourceIssues": context["frozenResourceIssues"]}
-        frozen_resources_ok = not context["frozenResourceIssues"] and not history.read_only_reason
-        positive_ok = bool(context["positive"])
-        frozen = {
-            "available": frozen_resources_ok and positive_ok,
-            "reasons": _regeneration_reasons(frozen_context, require_prompt=True),
-            "resourceIssues": context["frozenResourceIssues"],
-            "replacements": context["frozenResourceResolution"]["replacements"],
-            "resourceChanged": resources_changed(context["frozenResourceResolution"]["replacements"]),
-        }
-        reroll = {
-            "available": resources_ok,
-            "reasons": _regeneration_reasons(context),
-            "resourceIssues": context["resourceIssues"],
-            "replacements": context["resourceResolution"]["replacements"],
-            "resourceChanged": resources_changed(context["resourceResolution"]["replacements"]),
-        }
-        modes = {"replay": frozen, "prompt_variant": frozen, "settings_reroll": reroll}
-        if context["sections"]:
-            sections = context["sections"].values()
-            has_random = any(value["random"] for value in sections)
-            can_redraw = any(value["hasAlternative"] for value in sections)
-            reasons = _regeneration_reasons(context, require_random=has_random)
-            if has_random and not can_redraw:
-                reasons.append("所选维度无可用替代组合")
-            modes["content_redraw"] = {**reroll, "available": can_redraw and not reasons, "reasons": reasons}
-        return web.json_response({"modes": modes, "resourceIssues": context["resourceIssues"],
-                                  "warnings": context["warnings"], "sections": context["sections"]})
-
-    def _regeneration_reasons(
-        context: dict[str, Any],
-        *,
-        require_prompt: bool = False,
-        require_random: bool = True,
-    ) -> list[str]:
-        reasons = [
-            f"{item['label']} 不可用: {item['name']}"
-            for item in context["resourceIssues"]
-        ]
-        if history.read_only_reason:
-            reasons.append(history.read_only_reason)
-        if require_prompt and not context["has_positive"]:
-            reasons.append("历史记录缺少最终正向提示词")
-        if require_random is False:
-            reasons.append("历史设置没有可重新抽取的随机维度")
-        return reasons
+        record = await _regeneration_record(_image_id(request.match_info["image_id"]), request.query.get("artwork"),
+                                            inspect_only=True)
+        review = await manager.switch.read(request[SWITCH_EPOCH], lambda: review_history(manager, record))
+        require_reference(await history.get_image_file(record["id"]), record["artwork_ref"])
+        return web.json_response(review.public())
 
     async def regenerate_history(request: web.Request) -> web.Response:
         history.ensure_writable()
@@ -2227,141 +2094,13 @@ def _configure_workbench(
             require_session(request)
             submitted.validate(catalog)
             manager.switch.require_current(request[SWITCH_EPOCH])
-            return await submit_regeneration(request, image_id, body, submitted)
-
-    async def submit_regeneration(request: web.Request, image_id: int, body: dict, submitted: BatchRequest) -> web.Response:
-        unknown = set(body) - {"mode", "count", "sections"}
-        if unknown:
-            raise WorkflowError(
-                f"再生成请求包含未知参数: {', '.join(sorted(unknown))}"
-            )
-        mode = body.get("mode")
-        if not isinstance(mode, str) or mode not in {"replay", "prompt_variant", "content_redraw", "settings_reroll"}:
-            raise WorkflowError("mode 无效")
-        record = await _regeneration_record(image_id)
-        if mode == "content_redraw" and is_krea_random(record.get("settings") or {}):
-            raise WorkflowError("当前随机提示词来源仅支持按配置整组重抽")
-        await client.status()
-        context = await _regeneration_context(record, check_live_pools=mode not in {"replay", "prompt_variant"})
-        relevant_issues = context["frozenResourceIssues"] if mode in {"replay", "prompt_variant"} else context["resourceIssues"]
-        if relevant_issues:
-            missing = "；".join(
-                f"{item['label']}: {item['name']}" for item in relevant_issues
-            )
-            raise WorkflowError(f"历史资源不可用: {missing}")
-        resolution = context["frozenResourceResolution"] if mode in {"replay", "prompt_variant"} else context["resourceResolution"]
-        settings = copy.deepcopy(resolution["effective_settings"])
-        if mode in {"replay", "prompt_variant"} and (is_krea_random(settings) or settings.get("model_profile") == "moss_image"):
-            settings["negative_prompt"] = context["negative"]
-        if mode == "replay":
-            if set(body) - {"mode"}:
-                raise WorkflowError("replay 不接受 count 或 sections")
-            if not context["has_positive"]:
-                raise WorkflowError("历史记录缺少可回放的最终正向提示词")
-            settings["count"] = 1
-            regeneration = {
-                "mode": mode,
-                "frozen_positive_prompt": context["positive"],
-                "frozen_negative_prompt": context["negative"],
-                "fixed_selection": context["selected"],
-            }
-            seeds = {
-                "sample_seed": record["sample_seed"],
-                "prompt_seed": record["prompt_seed"],
-            }
-        else:
-            count = body.get("count", 4)
-            if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 100:
-                raise WorkflowError("count 必须是 1-100 之间的整数")
-            settings["count"] = count
-            seeds = None
-            if mode == "prompt_variant":
-                if "sections" in body:
-                    raise WorkflowError("prompt_variant 不接受 sections")
-                if not context["has_positive"]:
-                    raise WorkflowError("历史记录缺少可回放的最终正向提示词")
-                regeneration = {
-                    "mode": mode,
-                    "frozen_positive_prompt": context["positive"],
-                    "frozen_negative_prompt": context["negative"],
-                    "fixed_selection": context["selected"],
-                    "prompt_seed": record["prompt_seed"],
-                }
-            elif mode == "settings_reroll":
-                if "sections" in body:
-                    raise WorkflowError("settings_reroll 不接受 sections")
-                regeneration = {"mode": mode, "original_selection": context["selected"]}
-            else:
-                sections = body.get("sections")
-                if not isinstance(sections, list) or not sections:
-                    raise WorkflowError("content_redraw 至少选择一个重抽维度")
-                if any(not isinstance(section, str) for section in sections):
-                    raise WorkflowError("sections 必须是字符串数组")
-                if len(sections) != len(set(sections)):
-                    raise WorkflowError("重抽维度不能重复")
-                invalid = set(sections) - set(SECTIONS)
-                if invalid:
-                    raise WorkflowError(f"不支持的重抽维度: {', '.join(sorted(invalid))}")
-                not_random = [
-                    section for section in sections if not context["sections"][section]["random"]
-                ]
-                if not_random:
-                    raise WorkflowError(
-                        f"这些维度在历史设置中不是随机池: {', '.join(not_random)}"
-                    )
-                missing_fixed = [
-                    section
-                    for section, value in context["sections"].items()
-                    if value["random"] and section not in sections and not value["canPreserve"]
-                ]
-                if missing_fixed:
-                    raise WorkflowError(
-                        "无法可靠保留历史内容，请同时重抽: " + "; ".join(
-                            f"{section}: {context['sections'][section]['preserveReason']}" for section in missing_fixed
-                        )
-                    )
-                if not any(context["sections"][section]["hasAlternative"] for section in sections):
-                    raise WorkflowError("所选维度无可用替代组合")
-                fixed_selection = {
-                    section: context["restored"].get(section, [])
-                    for section, value in context["sections"].items()
-                    if value["random"] and section not in sections
-                }
-                regeneration = {
-                    "mode": mode,
-                    "redraw_sections": sections,
-                    "fixed_selection": fixed_selection,
-                    "original_selection": context["selected"],
-                }
-        if context.get("prompt_assembly") and mode in {"replay", "prompt_variant", "content_redraw"}:
-            regeneration["prompt_assembly"] = copy.deepcopy(context["prompt_assembly"])
-        if mode == "settings_reroll":
-            settings.update((record.get("prompt_assembly") or {}).get("authored_fields", {}))
-        if mode == "content_redraw":
-            regeneration["frozen_negative_prompt"] = context["negative"]
-        lora_runtime = record.get("lora_runtime") or {}
-        if isinstance(lora_runtime, dict) and lora_runtime.get("version") == 1 and isinstance(lora_runtime.get("manual_loras"), list):
-            regeneration["lora_runtime"] = copy.deepcopy(lora_runtime)
-            uses_current_bindings = mode == "settings_reroll" or (
-                mode == "content_redraw" and "character" in regeneration.get("redraw_sections", [])
-            )
-            if uses_current_bindings:
-                settings["loras"] = copy.deepcopy(lora_runtime["manual_loras"])
-                settings["lora_managed_triggers"] = copy.deepcopy(lora_runtime.get("manual_managed_triggers", []))
-        await validate_resource_ownership(settings, validate_model=False)
-        if mode in {"replay", "prompt_variant"} and settings.get("spectrum_enabled"):
-            frozen_spectrum = (record.get("execution_context") or {}).get("moss_sampling", {}).get("spectrum")
-            if frozen_spectrum is not None:
-                regeneration["frozen_spectrum"] = frozen_spectrum
-        if settings.get("workbench") == "single" and mode in {"replay", "prompt_variant"}:
-            runtime = record.get("single_runtime") or {}
-            if not runtime.get("effective_positive"):
-                runtime = {"positive": context["positive"], "effective_positive": {"primary": context["positive"], "secondary": context["positive"]}, "negative": context["negative"]}
-            regeneration["single_runtime"] = runtime
-        manager.switch.require_current(request[SWITCH_EPOCH])
-        state = await manager.start(settings, seeds=seeds, regeneration=regeneration,
-                                    resource_resolution=resolution, request=submitted)
-        return web.json_response(state, status=201)
+            mode = requested_mode(body)
+            record = await _regeneration_record(image_id, body.get("artwork"))
+            review = await manager.switch.read(request[SWITCH_EPOCH], lambda: review_history(manager, record, mode=mode))
+            prepared = review.prepare(body)
+            manager.switch.require_current(request[SWITCH_EPOCH])
+            state = await manager.start(**prepared, request=submitted)
+            return web.json_response(state, status=201)
 
     async def delete_artwork(request: web.Request, image_ids: int | list[int], mode: Any, *,
                              artworks: Any = None) -> dict[str, Any]:

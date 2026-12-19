@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 from aiohttp import FormData
 from aiohttp.test_utils import TestClient, TestServer
 from generation_client import approved_fixture_models
+from history_peer import verified_peer
 
 from anima_webui.comfy import ComfyError
 from anima_webui.entry_identity import revision
@@ -234,12 +235,13 @@ class BatchAdmissionTests(BatchFixture):
         self.assertFalse(self.comfy.submissions)
 
     async def test_regeneration_retries_find_the_original_even_when_the_source_is_gone(self):
+        verified_peer(self.comfy)
         self.comfy.release.set()
         await self.submit("source")
         await self.manager.wait()
         image = (await self.history.list_images())["items"][0]
         url = f"/api/history/{image['id']}/regenerate"
-        submitted = {"mode": "replay", "request_id": "replay-one"}
+        submitted = {"mode": "replay", "request_id": "replay-one", "artwork": image["artwork_ref"]}
         accepted = await self.client.post(url, json=submitted)
         self.assertEqual(accepted.status, 201, await accepted.text())
         original = await accepted.json()

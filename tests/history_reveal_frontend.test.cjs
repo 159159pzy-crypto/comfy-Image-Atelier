@@ -29,10 +29,14 @@ test('a late replay submission never replaces the next record, its mode choices 
   for (const success of [true, false]) {
     const pending = deferred(), calls = [], effects = [];
     const ctx = vm.createContext({
-      selectedRecord: { id: 7 }, detailContext: {}, regenerationRequest: 3, submitInFlight: false,
-      regenerationOptions: { modes: { replay: { available: true } } },
+      selectedRecord: { id: 7, artwork_ref: "source-7" }, detailContext: {}, regenerationRequest: 3, submitInFlight: false,
+      regenerationOptions: { artwork_ref: "source-7", modes: { replay: { available: true } } },
       ui: { confirmReplay: { disabled: false }, confirmVariant: { disabled: false } },
-      request(url) { calls.push(url); return url === '/api/batches/current' ? {} : pending.promise; },
+      request(url, options) {
+        calls.push(url);
+        if (url.endsWith("/regenerate")) assert.deepEqual(JSON.parse(options.body), { mode: "replay", artwork: "source-7" });
+        return url === '/api/batches/current' ? {} : pending.promise;
+      },
       closeRegenerationDrawers() { effects.push('drawer'); }, suppressDetailReturnFocus() {}, motionDialog() { effects.push('close'); },
       loadRegenerationOptions() { effects.push('reload'); }, renderBatchPayload() {}, updateGenerationAvailability() {},
       renderRegenerationOptions(options) { if (!options?.preserveSelection) effects.push('reset'); },

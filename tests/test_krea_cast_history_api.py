@@ -3,6 +3,7 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
+from history_peer import archived_image, verified_peer
 from test_server import FAKE_TOOLS_DATASETS
 from test_moss_workbench_integration import moss_inventory
 import test_single_backend as fixtures
@@ -18,6 +19,7 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
                                  for name in ("blue coat", "red jacket", "gold dress", "green vest")],
         }), patch("anima_webui.krea_motifs._read_defaults", return_value={}):
             await self.fixture.asyncSetUp()
+        verified_peer(self.fixture.comfy)
         self.addAsyncCleanup(self.fixture.asyncTearDown)
         self.client = self.fixture.client
         self.history = self.fixture.app[HISTORY_KEY]
@@ -246,9 +248,7 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/api/batches", json=settings)
         self.assertEqual(response.status, 400)
         self.assertIn("已停用", (await response.json())["error"])
-        await self.history.create_batch("old-prose", 1, settings)
-        original = await self.history.add_image(
-            batch_id="old-prose", sequence=1, prompt_id="old-prose", image={"filename": "legacy.png"},
+        original = await archived_image(self.client.server.app, prompt_id="old-prose", image={"filename": "legacy.png"},
             settings=settings, positive_prompt="Frozen text.\nAuthored.", negative_prompt="",
             sample_seed=75, prompt_seed=17, resolved_selection={"krea_prompt_pool": [{"id": "retired", "text": "Frozen text."}]})
         base = f"/api/history/{original['id']}"
@@ -272,9 +272,7 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_sparse_retired_history_keeps_reroll_reason_after_replay(self):
         settings = {"model_profile": "krea2", "krea_prompt_pool": {"enabled": True}}
-        await self.history.create_batch("sparse-prose", 1, settings)
-        original = await self.history.add_image(
-            batch_id="sparse-prose", sequence=1, prompt_id="old", image={"filename": "old.png"},
+        original = await archived_image(self.client.server.app, prompt_id="old", image={"filename": "old.png"},
             settings=settings, positive_prompt="Saved prose.", negative_prompt="", sample_seed=1, prompt_seed=2)
         replay = await self.generated(f"/api/history/{original['id']}/regenerate", {"mode": "replay"})
         self.assertEqual(replay["positive_prompt"], "Saved prose.")
@@ -298,8 +296,7 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_frozen_krea_keeps_a_saved_empty_negative_prompt(self):
         settings = {"model_profile": "krea2", "workbench": "random", "negative_prompt": "authored draft negative"}
-        await self.history.create_batch("krea-empty-negative", 1, settings)
-        source = await self.history.add_image(batch_id="krea-empty-negative", sequence=1, prompt_id="old",
+        source = await archived_image(self.client.server.app, prompt_id="old",
                                               image={"filename": "old.png"}, positive_prompt="A lakeside path.",
                                               negative_prompt="", sample_seed=75, prompt_seed=17, settings=settings)
         for body in ({"mode": "replay"}, {"mode": "prompt_variant", "count": 1}):

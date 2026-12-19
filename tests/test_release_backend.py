@@ -6,6 +6,7 @@ import pytest
 from aiohttp.test_utils import TestServer
 from generation_client import ConfirmingClient, approved_fixture_models
 
+from history_peer import verified_peer
 from anima_webui.prompt_processing import OUTPUT_NODE
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, create_app
 from anima_webui.single_workbench import single_resource_issues
@@ -79,6 +80,7 @@ def test_late_stop_preserves_completion_and_honors_queue_choice(tmp_path, kind, 
 def test_unused_lora_stack_is_preserved_without_blocking_generation_or_replay(tmp_path, active):
     async def run():
         async with studio(tmp_path) as (app, client, comfy):
+            verified_peer(comfy)
             dormant = [{"filename": "removed.safetensors", "enabled": True, "strength": 0.7}]
             payload = settings()
             payload["single"]["normal_pipeline"] = active

@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from history_peer import archived_image, verified_peer
 import test_single_backend as fixtures
 from anima_webui.comfy_extension.atelier_resources.inspector import MOSS_MODEL_DIGESTS, inspect_file, recognize_header
 from anima_webui.model_profiles import MOSS_VARIANTS, get_model_profile
@@ -104,6 +105,7 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.fixture = fixtures.SingleBackendTests()
         await self.fixture.asyncSetUp()
+        verified_peer(self.fixture.comfy)
         self.addAsyncCleanup(self.fixture.asyncTearDown)
         self.client = self.fixture.client
         self.history = self.fixture.app[HISTORY_KEY]
@@ -191,8 +193,7 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("3 people", fresh["positive_prompt"])
             self.assertEqual(fresh["resolved_selection"]["moss_people"], selected["moss_people"])
         old_selection = {name: entries for name, entries in selected.items() if name != "moss_people"}
-        old = await self.history.add_image(
-            batch_id=recent["batch_id"], sequence=99, prompt_id="legacy", image={"filename": "legacy.png"},
+        old = await archived_image(self.client.server.app, prompt_id="legacy", image={"filename": "legacy.png"},
             sample_seed=17, prompt_seed=24, positive_prompt="1girl, garden", negative_prompt="",
             settings=recent["settings"], resolved_selection=old_selection)
         for mode in ("replay", "prompt_variant"):
@@ -301,10 +302,14 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         refused = await self.client.post(path + "/regenerate", json={"mode": "replay"})
         self.assertEqual(refused.status, 400)
         self.assertEqual(len(self.fixture.comfy.submissions), 3)
-        # Model an image saved before per-stage receipts were introduced.
-        self.history.connection.execute("UPDATE images SET execution_context_json='{}' WHERE id=?", (original["id"],))
-        self.history.connection.commit()
-        legacy = await self.generate(path + "/regenerate", {"mode": "replay"})
+        # A sparse original snapshot is legitimate. Erasing stages from a
+        # modern work after it was accepted would invalidate its evidence.
+        older = await archived_image(self.fixture.app, prompt_id="legacy-moss", image={"filename": "old.png"},
+                                     settings=original["settings"], sample_seed=original["sample_seed"],
+                                     prompt_seed=original["prompt_seed"], positive_prompt=original["positive_prompt"],
+                                     negative_prompt=original["negative_prompt"],
+                                     spectrum_inputs={"warn_unverified_sampler": False, "forecast_gain": 0.5})
+        legacy = await self.generate(f"/api/history/{older['id']}/regenerate", {"mode": "replay"})
         self.assertEqual(legacy["execution_context"]["moss_sampling"]["spectrum"], {"warn_unverified_sampler": False, "forecast_gain": 0.5})
 
     async def test_changed_file_blocks_frozen_replay_but_allows_fresh_draw(self):
@@ -312,13 +317,20 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         self.inventory["resource_inspection"]["items"][0]["fingerprint"] = "v1:replacement"
         path = f"/api/history/{original['id']}"
         options = await (await self.client.get(path + "/regeneration-options")).json()
-        for mode in ("replay", "prompt_variant"):
-            self.assertFalse(options["modes"][mode]["available"])
-            self.assertEqual(options["modes"][mode]["resourceIssues"][0]["type"], "historical_resource_changed")
-        self.assertTrue(options["modes"]["settings_reroll"]["available"])
-        refused = await self.client.post(path + "/regenerate", json={"mode": "replay"})
-        self.assertEqual(refused.status, 400)
+        self.assertEqual(set(options["modes"]), {"replay", "prompt_variant", "content_redraw", "settings_reroll"})
+        for mode, option in options["modes"].items():
+            self.assertFalse(option["available"])
+            self.assertEqual(option["resourceIssues"][0]["type"], "original_model_changed")
+            body = {"mode": mode}
+            if mode == "content_redraw":
+                body["sections"] = ["pose"]
+            refused = await self.client.post(path + "/regenerate", json=body)
+            self.assertEqual(refused.status, 400, await refused.text())
+            self.assertIn("换件", (await refused.json())["error"])
         self.assertEqual(len(self.fixture.comfy.submissions), 1)
+        fresh = await self.generate("/api/batches", {"model_profile": "moss_image", "count": 1, "random_pose": True})
+        self.assertNotEqual(fresh["model_load"]["sha256"], original["model_load"]["sha256"])
+        self.assertEqual(len(self.fixture.comfy.submissions), 2)
 
     async def test_style_portability_and_shared_favorite_mutations(self):
         layout = {"items": [{"label": "object", "caption": "a tree", "bbox": [0.1, 0.2, 0.4, 0.5]}]}

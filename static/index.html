@@ -972,7 +972,7 @@
         <div id="detailDrawerHome" class="detail-drawer-home">
         <section id="replayDrawer" class="regeneration-drawer replay-drawer" aria-labelledby="replayDrawerTitle" hidden>
           <header><div><span class="kicker">REPLAY</span><h3 id="replayDrawerTitle">按原种子重跑</h3></div><button id="closeReplayDrawer" class="icon-button dark" type="button" title="收起" aria-label="收起原种子重跑选项">×</button></header>
-          <p>冻结历史最终提示词与双种子。缺失模型会使用兼容替代并明确列出；模型变更后不属于严格复现。</p>
+          <p>核对原主模型后，沿用当时的最终提示词、设置和双种子，另存为新作品。</p>
           <div id="replaySeedSummary" class="regeneration-seeds"></div>
           <div id="replayStatus" class="regeneration-status" role="status"></div>
           <button id="confirmReplay" class="button primary" type="button" disabled>按原种子重跑</button>
@@ -982,8 +982,8 @@
           <div id="variantStatus" class="regeneration-status regeneration-status-compact" role="status"></div>
           <fieldset id="variantModes" class="regeneration-modes">
             <legend class="sr-only">选择变体方式</legend>
-            <label class="regeneration-mode"><input type="radio" name="regenerationMode" value="prompt_variant" checked><span class="regeneration-mode-indicator" aria-hidden="true"></span><span class="regeneration-mode-copy"><strong>同提示词变体</strong><small>提示词不变，换图像种子；缺失模型使用兼容替代</small></span><span class="regeneration-mode-badge">推荐</span></label>
-            <label class="regeneration-mode"><input type="radio" name="regenerationMode" value="content_redraw"><span class="regeneration-mode-indicator" aria-hidden="true"></span><span class="regeneration-mode-copy"><strong>选择内容重抽</strong><small>重抽勾选内容，缺失模型使用兼容替代</small></span></label>
+            <label class="regeneration-mode"><input type="radio" name="regenerationMode" value="prompt_variant" checked><span class="regeneration-mode-indicator" aria-hidden="true"></span><span class="regeneration-mode-copy"><strong>同提示词变体</strong><small>保留原提示词与提示词种子，只换图像种子</small></span><span class="regeneration-mode-badge">推荐</span></label>
+            <label class="regeneration-mode"><input type="radio" name="regenerationMode" value="content_redraw"><span class="regeneration-mode-indicator" aria-hidden="true"></span><span class="regeneration-mode-copy"><strong>选择内容重抽</strong><small>只改变勾选的内容，沿用原主模型</small></span></label>
             <div id="redrawSections" class="redraw-sections" hidden>
               <label><input type="checkbox" value="character">角色</label>
               <label><input type="checkbox" value="clothing">服装</label>
@@ -991,7 +991,7 @@
               <label><input type="checkbox" value="background">背景</label>
               <label><input type="checkbox" value="expression">表情</label>
             </div>
-            <label class="regeneration-mode"><input type="radio" name="regenerationMode" value="settings_reroll"><span class="regeneration-mode-indicator" aria-hidden="true"></span><span class="regeneration-mode-copy"><strong>按此配置再抽</strong><small>沿用配置重新随机，缺失模型使用兼容替代</small></span></label>
+            <label class="regeneration-mode"><input type="radio" name="regenerationMode" value="settings_reroll"><span class="regeneration-mode-indicator" aria-hidden="true"></span><span class="regeneration-mode-copy"><strong>按此配置再抽</strong><small>保留原主模型和选择规则，使用当前词库</small></span></label>
           </fieldset>
           <div class="regeneration-footer"><label class="regeneration-count"><span>生成数量</span><input id="variantDrawerCount" type="number" min="1" max="100" value="4"></label><button id="confirmVariant" class="button primary" type="button" disabled>生成同提示词变体</button></div>
         </section>

@@ -11,6 +11,7 @@ from aiohttp import FormData
 from aiohttp.test_utils import TestServer
 from generation_client import ConfirmingClient
 
+from history_peer import verified_peer
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, create_app
 from anima_webui.style_presets import PRESET_SETTING_KEYS, StylePresetStore, preset_settings
 from anima_webui.workflow import WorkflowTemplates, validate_settings
@@ -156,6 +157,7 @@ def test_real_upload_generation_and_replay_keep_unified_triggers(tmp_path, base,
     """Real HTTP/storage/runner boundaries, with only Comfy inference replaced."""
     async def run():
         comfy = SingleComfy()
+        verified_peer(comfy)
         comfy.preview_items = [
             {"filename": "ink.safetensors", "trigger_words": ["shared word", "blue ink"]},
             {"filename": "unused.safetensors", "trigger_words": ["disabled trigger"]},

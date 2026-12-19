@@ -11,6 +11,7 @@ from typing import Any
 
 from .batch_requests import BatchConflict, BatchRequests, INPUT_VERSION, _checksum
 from .entry_identity import digest
+from .history_models import require_original
 from .model_load import executable_graph
 
 
@@ -48,6 +49,7 @@ class Attempt:
     prompt_seed: int
     evidence_json: str
     evidence_digest: str
+    original_plan: dict | None = None
 
     @classmethod
     def prepare(cls, *, batch_id: str, sequence: int, environment_id: str, input_digest: str,
@@ -67,7 +69,9 @@ class Attempt:
         if attempt_id:
             evidence["checked_graph_digest"] = digest(executable_graph(payload["prompt"]))
         raw = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        return cls(key, batch_id, sequence, environment_id, input_digest, sample_seed, prompt_seed, raw, _checksum(raw))
+        plan = ((details.get("bound_resources") or {}).get("resource_resolution") or {}).get("model_load") or {}
+        return cls(key, batch_id, sequence, environment_id, input_digest, sample_seed, prompt_seed,
+                   raw, _checksum(raw), plan if plan.get("original") else None)
 
 
 def linked_attempts(db, keys, *, with_load=False):
@@ -142,6 +146,8 @@ class BatchAttempts:
 
     def _grant(self, attempt: Attempt, record: tuple[str, str], previous: tuple[str, str], replacement_for):
         with self.requests.transition([attempt.batch_id]) as db:
+            if attempt.original_plan:
+                require_original(self.history, attempt.original_plan)
             if replacement_for:
                 # A supplement consumes no further draw. A result arriving just before
                 # this transaction takes precedence over the replacement request.

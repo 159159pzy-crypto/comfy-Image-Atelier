@@ -7,6 +7,7 @@ from pathlib import Path
 from aiohttp.test_utils import TestServer
 from generation_client import ConfirmingClient
 
+from history_peer import archived_image, verified_peer
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, create_app
 from anima_webui.workflow import DEFAULT_SETTINGS
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
@@ -17,6 +18,7 @@ class LoraRegenerationApiTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.comfy = FakeComfy()
+        verified_peer(self.comfy)
         tools = _write_fake_tools(root)
         (tools / "js" / "character_data.js").write_text("const data = " + json.dumps([
             {"name": "alpha", "copyright": "series", "gender": "1girl"},
@@ -43,13 +45,12 @@ class LoraRegenerationApiTests(unittest.IsolatedAsyncioTestCase):
         selected = {"character": [{"id": "character:alpha||series", "title": "alpha", "builtin": True,
                                    "prompt": "alpha, series", "tags": ["1girl"]}],
                     "pose": [{"id": "pose:stand", "title": "Standing", "prompt": "standing", "tags": ["standing"]}]}
-        await self.history.create_batch("lora-history", 1, settings)
         kwargs = {"lora_runtime": {"version": 1, "binding_revision": 1, "manual_loras": [],
                   "manual_managed_triggers": [], "effective_loras": copy.deepcopy(settings["loras"]),
                   "applied": [{"character_id": "character:alpha||series", "character_name": "alpha",
                                **settings["loras"][0], "sha256": stored_hash, "trigger_words": ["old trigger"]}],
                   "skipped": [], "conflicts": [], "automatic_trigger_words": ["old trigger"]}} if runtime else {}
-        return await self.history.add_image(batch_id="lora-history", sequence=1, prompt_id="historic",
+        return await archived_image(self.client.server.app, prompt_id="historic",
                     image={"filename": "historic.png", "type": "output"},
                     positive_prompt="1girl, alpha, series, standing, old trigger", negative_prompt="",
                     sample_seed=123, prompt_seed=456, settings=settings, resolved_selection=selected,

@@ -15,6 +15,7 @@ from aiohttp.test_utils import TestServer
 from generation_client import ConfirmingClient, approved_fixture_models
 from PIL import Image
 
+from history_peer import verified_peer
 from anima_webui.comfy import ComfyAborted, ComfyClient, ComfyError
 from anima_webui.history import HistoryStore
 from anima_webui.input_images import InputImageStore, MAX_IMAGE_BYTES
@@ -203,6 +204,7 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["single_runtime"]["positive"], "edited final")
 
     async def test_legacy_ai_is_ignored_in_img2img_and_frozen_replay(self):
+        verified_peer(self.comfy)
         form = FormData()
         form.add_field("image", png(), filename="test.png", content_type="image/png")
         response = await self.client.post("/api/input-images", data=form)
@@ -237,6 +239,7 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(image["filename"].rsplit("_", 2)[0], name)
 
     async def test_v2_single_repeated_seed_gets_distinct_save_prefix_in_submission_day(self):
+        verified_peer(self.comfy)
         settings = {**self.settings(), "pipeline_version": 2}
         records = []
         with patch("anima_webui.runner.datetime") as clock:
@@ -263,6 +266,7 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(records[1]["batch_id"], records[0]["batch_id"])
 
     async def test_single_variants_crossing_midnight_use_each_images_date(self):
+        verified_peer(self.comfy)
         response = await self.client.post("/api/batches", json=self.settings())
         self.assertEqual(response.status, 201, await response.text())
         await self.manager.wait()
@@ -436,6 +440,7 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app[HISTORY_KEY].connection.execute("SELECT COUNT(*) FROM prompt_jobs").fetchone()[0], 0)
 
     async def test_disabling_or_removing_last_loras_clears_both_managed_stacks(self):
+        verified_peer(self.comfy)
         self.comfy.preview_items = [
             {"filename": "primary.safetensors", "trigger_words": ["primary-trigger"]},
             {"filename": "secondary.safetensors", "trigger_words": ["secondary-trigger"]},

@@ -82,6 +82,14 @@ async def recheck_model(client, plan: dict, current: dict, environment_id: str) 
     if plan["status"] == "unverified":
         if not plan.get("confirmed") or await _supported(client, plan["selection"]):
             raise WorkflowError("主模型核验条件已变化，请重新提交")
+        return
+    # An unchanged inventory fingerprint is not proof of the current target.
+    # The extension reuses a protected live object when possible. The graph
+    # still enforces the same target after dispatch, immediately before use.
+    selected = plan["selection"]
+    target = await client.prepare_model_load(selected["unet_name"], selected["fingerprint"])
+    if not isinstance(target, ModelTarget) or asdict(target) != plan["target"]:
+        raise WorkflowError("主模型核验对象已变化，已停止派发，请刷新资源")
 
 
 def _approved(db, selection: dict, approval_id: str) -> bool:

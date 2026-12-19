@@ -496,7 +496,7 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("离线", payload["manager_warning"])
         self.assertNotIn("classification_error", payload)
 
-    async def test_all_history_modes_resolve_missing_models_without_rewriting_original(self):
+    async def test_all_history_modes_reject_missing_evidence_without_rewriting_original(self):
         settings = self.settings(random_background=True)
         settings["pools"]["background"] = {"mode": "all", "ids": [], "excluded_ids": []}
         await self.manager.history.create_batch("old", 1, settings)
@@ -508,23 +508,22 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
         options = await (await self.client.get(url + "/regeneration-options")).json()
         for mode, option in options["modes"].items():
             with self.subTest(mode=mode):
-                self.assertTrue(option["available"], option)
-                self.assertTrue(option["resourceChanged"])
+                self.assertFalse(option["available"], option)
+                self.assertIn("original_model_unverifiable", [e["code"] for e in option["resourceIssues"]])
                 body = {"mode": mode}
                 if mode != "replay":
                     body["count"] = 1
                 if mode == "content_redraw":
                     body["sections"] = ["background"]
                 response = await self.client.post(url + "/regenerate", json=body)
-                self.assertEqual(response.status, 201, await response.text())
-                self.assertTrue((await response.json())["resource_resolution"]["resourceChanged"])
-                await self.manager.wait()
-                if mode == "replay":
-                    metadata = self.comfy.submissions[-1]["extra_data"]["extra_pnginfo"]["anima_random_webui"]
-                    self.assertEqual(metadata["sample_seed"], 123)
-                    self.assertEqual(metadata["prompt_seed"], 456)
+                self.assertEqual(response.status, 400, await response.text())
+                self.assertIn("无法核实原主模型", (await response.json())["error"])
+        self.assertFalse(self.comfy.submissions)
+        self.assertEqual(self.manager.history.connection.execute("SELECT COUNT(*) FROM batches").fetchone()[0], 1)
         original = await self.manager.history.get_image(record["id"])
         self.assertEqual(original["settings"]["model_name"], settings["model_name"])
+        self.assertEqual((original["sample_seed"], original["prompt_seed"]), (123, 456))
+        self.assertEqual((original["positive_prompt"], original["negative_prompt"]), ("original prompt", "original negative"))
 
     async def test_missing_active_lora_blocks_even_when_base_models_can_be_replaced(self):
         result = await self.resolve(self.settings(loras=[{"filename": "deleted.safetensors", "enabled": True, "strength": 1}]))

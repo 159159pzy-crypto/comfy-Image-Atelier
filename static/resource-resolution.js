@@ -144,7 +144,7 @@ function resourceResolutionIssues(settings) {
   return [...new Set(messages)];
 }
 function physicalResourceReplacements(replacements = []) {
-  return replacements.filter(item => item.reason !== "path_normalized");
+  return replacements.filter(item => !["path_normalized", "verified_move"].includes(item.reason));
 }
 function resourceSelectionChanged(resolution) {
   return typeof resolution?.resourceChanged === "boolean" ? resolution.resourceChanged : physicalResourceReplacements(resolution?.replacements || []).length > 0;
@@ -279,30 +279,40 @@ function acceptSubmittedResourceResolution(state, submittedSettings, submittedKe
 }
 function renderHistoricalResourceChanges(element, mode) {
   const resolution = regenerationOptions?.modes?.[mode];
-  if (!resourceSelectionChanged(resolution) || !element) return;
-  const changes = physicalResourceReplacements(resolution?.replacements || []);
+  if (!resolution || !element) return;
+  const details = [];
+  for (const change of resolution.replacements || []) {
+    if (change.reason === "verified_move") {
+      details.push(`已按内容核实原主模型的新位置：${change.from} → ${change.to}`);
+    }
+  }
+  if (resourceSelectionChanged(resolution)) {
+    const changes = physicalResourceReplacements(resolution.replacements || []);
+    const text = resourceReplacementText(changes);
+    details.push(mode === "settings_reroll" && resolution.available
+      ? "需要确认辅助资源的变化：" + text
+      : "原资源不可用，请载入设置后核对：" + text);
+  }
+  if (resolution.available === false) details.push("可载入设置继续编辑，不会立即生图。");
+  if (!details.length) return;
   const note = document.createElement("span");
   note.className = "resource-replacement-note";
-  note.textContent = `本次模型已变更，不属于严格复现。${changes.length ? `将使用兼容模型：${resourceReplacementText(changes)}` : ""}`;
+  note.textContent = details.join("。");
   element.append(note);
 }
 function updateHistoricalResourceLabels() {
-  const changed = mode => resourceSelectionChanged(regenerationOptions?.modes?.[mode]);
-  const replayChanged = changed("replay");
-  ui.confirmReplay.textContent = replayChanged ? "使用兼容模型按原种子重跑" : "按原种子重跑";
+  ui.confirmReplay.textContent = "按原种子重跑";
   const title = document.getElementById("replayDrawerTitle");
-  if (title) title.textContent = replayChanged ? "按原种子重跑 · 非严格复现" : "按原种子重跑";
+  if (title) title.textContent = "按原种子重跑";
   const description = ui.replayDrawer?.querySelector("p");
-  if (description) description.textContent = replayChanged
-    ? "冻结历史最终提示词与双种子；缺失模型改用下方列出的兼容模型，本次不是严格复现。"
-    : "冻结历史最终提示词，沿用原设置与双种子。资源文件内容被覆盖时无法识别，不承诺像素级一致。";
-  for (const [mode, original, replacement] of [
-    ["prompt_variant", "提示词不变，只换图像种子", "提示词不变，换图像种子；本次也替换模型"],
-    ["content_redraw", "只改变勾选的内容维度", "重抽勾选内容；本次也替换模型"],
-    ["settings_reroll", "候选池和设置不变，全部重新随机", "沿用配置重新随机；本次也替换模型"],
+  if (description) description.textContent = "核对原主模型，沿用最终提示词、原设置和双种子。图生图沿用原参考图。另存为新作品，结果可能受节点版本等因素影响。";
+  for (const [mode, label] of [
+    ["prompt_variant", "沿用原提示词和提示词种子，只换图像种子"],
+    ["content_redraw", "只改变勾选的内容，保留其余片段和负面提示词"],
+    ["settings_reroll", "保留原主模型和选择规则，用当前词库和绑定重新抽取"],
   ]) {
     const text = ui.variantModes?.querySelector(`input[value="${mode}"]`)?.closest("label")?.querySelector("small");
-    if (text) text.textContent = changed(mode) ? replacement : original;
+    if (text) text.textContent = label;
   }
 }
 function resourceResolutionRecordMarkup(record) {

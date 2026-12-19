@@ -15,6 +15,7 @@ from . import batch_inputs, submission_models
 from .batch_witness import Discontinuous, DispatchWitness
 from .draw import DrawSession
 from .entry_identity import digest, revision
+from .history_models import require_original
 from .workflow import WorkflowError
 
 
@@ -311,6 +312,11 @@ class BatchRequests:
                 return {**existing, "recalled": True}
             if queued and db.execute("SELECT COUNT(*) FROM batches WHERE status='queued'").fetchone()[0] >= MAX_QUEUE:
                 raise BatchConflict(f"队列已满(最多 {MAX_QUEUE} 个)")
+            if request.origin.startswith("regenerate:"):
+                plan = (entry.get("resource_resolution") or {}).get("model_load") or {}
+                if not plan.get("original") or plan.get("status") != "required":
+                    raise BatchConflict("无法核实原主模型，请载入设置后另作新图")
+                require_original(history, plan)
             history._insert_batch(batch_id, settings["count"], settings)
             db.execute("UPDATE batches SET request_key=? WHERE id=?", (request.request_id, batch_id))
             if queued:

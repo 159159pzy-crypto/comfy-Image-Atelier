@@ -72,8 +72,19 @@ def _dispatch_digest(record) -> str:
 
 
 def _work_digest(slot, image, details) -> str:
+    # Match HistoryStore._insert_image defaults. Everything that can influence
+    # a direct run belongs to the receipt. Folders, previews and favorites can
+    # change independently without invalidating the original work.
+    snapshots = {}
+    for field in ("settings", "bound_resources", "resolved_selection", "single_runtime",
+                  "execution_context", "lora_runtime", "prompt_assembly"):
+        value = details.get(field)
+        if value is not None and not isinstance(value, dict):
+            raise ValueError("作品的生成快照类型错误")
+        snapshots[field] = value or {}
     return digest([slot["node_id"], slot["position"], slot["receipt_digest"], _record_parts(image),
-                   details["positive_prompt"], details["negative_prompt"]])
+                   details["positive_prompt"], details["negative_prompt"], details.get("resolved_prompt") or "",
+                   snapshots])
 
 
 def _bind_outputs(db, record, outputs, details, load, *, repeated):
@@ -117,7 +128,7 @@ def attach_loads(db, slots_by_attempt) -> None:
                 if (item["file_type"] != "output"
                         or _work_digest(slot, item, item) != proof["works"][item["work_id"]]):
                     continue
-            except (ImageLocationError, KeyError, ValueError, TypeError):
+            except (ImageLocationError, KeyError, ValueError, TypeError, RecursionError):
                 continue
             if receipt := stored_receipt(item, row, proof):
                 item["model_load"] = {"status": "verified", "version": VERSION,

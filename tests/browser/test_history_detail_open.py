@@ -13,7 +13,8 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
-from anima_webui.server import ARTWORK_PREVIEWS_KEY, HISTORY_KEY  # noqa: E402
+from anima_webui.server import ARTWORK_PREVIEWS_KEY, HISTORY_KEY, MANAGER_KEY  # noqa: E402
+from history_peer import archived_image, verified_peer  # noqa: E402
 from anima_webui.comfy import ComfyError  # noqa: E402
 from anima_webui.artwork_originals import original_receipt  # noqa: E402
 from anima_webui.thumbnails import make_thumbnail  # noqa: E402
@@ -67,7 +68,8 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.app[ARTWORK_PREVIEWS_KEY].idle()
 
         async def image_bytes(record, *, max_bytes=None):
-            return originals[record["filename"]], "image/png"
+            name = "random.png" if record["filename"] == "test.png" else record["filename"]
+            return originals[name], "image/png"
 
         # Only the thumbnail encoder is substituted. Both authenticated reads
         # receive identical original bytes. A distinct swatch exposes upscaling.
@@ -170,12 +172,14 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_narrow_keyboard_replay_returns_focus_to_visible_more_and_shows_its_own_reason(self):
         async def options(route):
-            await route.fulfill(json={"modes": {
+            ref = route.request.url.split("?artwork=")[1]
+            self.assertIn("?artwork=" + ref, [url[url.index("?"):] for url in self.urls.values()])
+            await route.fulfill(json={"artwork_ref": ref, "modes": {
                 "replay": {"available": False, "reasons": ["历史提示词缺失"]},
                 "prompt_variant": {"available": True, "reasons": []},
             }})
 
-        await self.page.route("**/regeneration-options", options)
+        await self.page.route("**/regeneration-options?artwork=*", options)
         await self.show_gallery()
         await self.open_card("random")
         await self.page.set_viewport_size({"width": 320, "height": 568})
@@ -237,12 +241,14 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
             if not allowed:
                 entered.set()
                 await release.wait()
-            await route.fulfill(json={"modes": {
+            ref = route.request.url.split("?artwork=")[1]
+            self.assertIn("?artwork=" + ref, [url[url.index("?"):] for url in self.urls.values()])
+            await route.fulfill(json={"artwork_ref": ref, "modes": {
                 "replay": {"available": allowed},
                 "prompt_variant": {"available": allowed, "reasons": [] if allowed else ["旧图限制"]},
             }})
 
-        await self.page.route("**/regeneration-options", options)
+        await self.page.route("**/regeneration-options?artwork=*", options)
         variant = self.dialog.locator("#variantButton")
         confirm = self.dialog.locator("#confirmVariant")
         await variant.click()
@@ -263,7 +269,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
             await navigate("#imagePreviewPrevious", "single")
             await variant.click()
             await self.expect(confirm).to_be_enabled()
-            async with self.page.expect_response(f"**/history/{second}/regeneration-options"):
+            async with self.page.expect_response(f"**/history/{second}/regeneration-options?artwork=*"):
                 release.set()
             await self.page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
             await self.expect(self.dialog.locator("#variantStatus")).not_to_contain_text("旧图限制")
@@ -298,6 +304,45 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(modes.get_by_text("按配置整组重抽", exact=True)).to_be_visible()
         await self.expect(modes.locator('[value="content_redraw"]')).to_be_disabled()
 
+    async def test_unverified_record_explains_why_a_replay_cannot_be_submitted(self):
+        await self.show_gallery()
+        await self.open_card("random")
+        await self.dialog.locator('[data-detail-action="more"]').click()
+        await self.dialog.locator("#reproduceImage").click()
+        status = self.dialog.locator("#replayStatus")
+        await self.expect(status).to_contain_text("无法核实原主模型")
+        await self.expect(status).to_contain_text("载入设置")
+        await self.expect(self.dialog.locator("#confirmReplay")).to_be_disabled()
+        self.assertFalse(any(method == "POST" and url.endswith("/regenerate") for method, url in self.requests))
+
+    async def test_checked_replay_posts_the_displayed_artwork_and_saves_another_work(self):
+        verified_peer(self.comfy)
+        item = await archived_image(self.app, capture=True, settings={"workbench": "random", "model_profile": "anima"},
+                                    prompt_id="checked", image={"filename": "random.png"}, sample_seed=0, prompt_seed=0,
+                                    positive_prompt="Blue teapot", negative_prompt="blur")
+        self.cards["archived"] = self.page.locator(f'#gallery .image-card[data-record-id="{item["id"]}"]')
+        await self.show_gallery()
+        await self.open_card("archived")
+        await self.dialog.locator('[data-detail-action="more"]').click()
+        await self.dialog.locator("#reproduceImage").click()
+        await self.expect(self.dialog.locator("#confirmReplay")).to_be_enabled()
+        path = f"/api/history/{item['id']}/regenerate"
+        async with self.page.expect_response(self.origin + path) as pending:
+            await self.dialog.locator("#confirmReplay").click()
+        response = await pending.value
+        self.assertEqual(response.status, 201, (await response.text())[:400])
+        body = response.request.post_data_json
+        self.assertEqual((body["mode"], body["artwork"]), ("replay", item["artwork_ref"]))
+        self.expected_fake_submissions, self.expected_batch_requests = 1, 0
+        self.assertEqual((await self.app[MANAGER_KEY].wait())["status"], "completed")
+        await self.expect(self.dialog).not_to_be_visible()
+        self.assertEqual(self.requests.count(("POST", path)), 1)
+        latest = (await self.app[HISTORY_KEY].list_images())["items"][0]
+        self.assertNotEqual(latest["artwork_ref"], item["artwork_ref"])
+        self.assertEqual(latest["model_load"]["status"], "verified")
+        self.assertEqual((latest["positive_prompt"], latest["negative_prompt"]), ("Blue teapot", "blur"))
+        self.assertEqual((latest["sample_seed"], latest["prompt_seed"]), (0, 0))
+
     async def test_retired_krea_history_shows_reroll_reason_and_keeps_frozen_actions_available(self):
         inventory = await self.comfy.resource_inventory()
         inventory["models"].append("krea2_turbo_int8_convrot.safetensors")
@@ -308,11 +353,10 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         self.comfy.resource_inventory = installed_krea
         settings = {"workbench": "random", "model_profile": "krea2", "extra_prompt": "Authored.",
                     "krea_prompt_pool": {"enabled": True, "ids": ["old-card"]}}
-        history = self.app[HISTORY_KEY]
-        await history.create_batch("retired-prose", 1, settings)
+        verified_peer(self.comfy)
         saved_prompt = "Waves under moonlight.\nAuthored."
-        record = await history.add_image(
-            batch_id="retired-prose", sequence=1, prompt_id="retired", image={"filename": "random.png"}, original=self.receipts["random.png"],
+        record = await archived_image(self.app, capture=True,
+            prompt_id="retired", image={"filename": "random.png"},
             sample_seed=75, prompt_seed=17, positive_prompt=saved_prompt, negative_prompt="", settings=settings,
             resolved_selection={"krea_prompt_pool": [{"id": "old-card", "text": "Waves under moonlight."}]},
         )

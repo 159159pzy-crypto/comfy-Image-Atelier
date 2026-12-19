@@ -7,6 +7,7 @@ from pathlib import Path
 from aiohttp.test_utils import TestServer
 from generation_client import ConfirmingClient
 
+from history_peer import archived_image, verified_peer
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, PROMPT_RULES_KEY, create_app
 from anima_webui.workflow import DEFAULT_SETTINGS
@@ -32,6 +33,7 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def create_legacy_image(self, *, positive="1girl, alpha, series, standing", character=None):
+        verified_peer(self.comfy)
         settings = copy.deepcopy(DEFAULT_SETTINGS)
         # A historical snapshot predating pipeline v3 must remain versionless;
         # copying today's public defaults must not silently opt it into v3.
@@ -53,9 +55,7 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
             }],
             "pose": [{"id": "pose:stand", "title": "Standing", "prompt": "standing", "tags": ["standing"]}],
         }
-        await self.history.create_batch("legacy", 1, settings)
-        return await self.history.add_image(
-            batch_id="legacy", sequence=1, prompt_id="legacy-prompt",
+        return await archived_image(self.client.server.app, prompt_id="legacy-prompt",
             image={"filename": "legacy.png", "subfolder": "AnimaRandom/2026-12-04/legacy", "type": "output"},
             positive_prompt=positive, negative_prompt="historical negative",
             sample_seed=123456, prompt_seed=98765, settings=settings,
@@ -107,6 +107,7 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
             }
 
         self.comfy.wait_for_history = captured_history
+        verified_peer(self.comfy)
         settings = copy.deepcopy(DEFAULT_SETTINGS)
         settings.update({"count": 1, "random_character": True, "character_detail": "trigger_tags_no_clothing",
                          "quality_prompt": "", "manual_artist": ""})
@@ -241,10 +242,23 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["positive_prompt"], "1girl, alpha, series, sitting")
         self.assertTrue(options["modes"]["replay"]["available"])
 
+    async def test_legacy_final_negative_retains_empty_and_whitespace_without_assembly(self):
+        original = await self.create_legacy_image()
+        for n, saved in enumerate(("", "  ", "  old,  ")):
+            with self.subTest(saved=saved):
+                item = await archived_image(self.client.server.app, prompt_id=f"sparse-{n}", image={"filename": "old.png"},
+                                            positive_prompt="  A teapot,  ", negative_prompt=saved, sample_seed=0,
+                                            prompt_seed=0, settings={**original["settings"], "negative_prompt": "author text"})
+                reply = await self.client.post(f"/api/history/{item['id']}/regenerate", json={"mode": "replay"})
+                self.assertEqual(reply.status, 201, await reply.text())
+                self.assertEqual((await self.manager.wait())["status"], "completed")
+                graph = self.comfy.submissions[-1]["prompt"]
+                self.assertEqual(graph["1010:1004"]["inputs"]["text"], saved)
+                self.assertEqual(graph["1010:995"]["inputs"]["text"], "  A teapot,  ")
+
     async def test_empty_recorded_anima_negative_survives_authored_setting_and_replay(self):
         original = await self.create_legacy_image()
-        stored = await self.history.add_image(
-            batch_id=original["batch_id"], sequence=11, prompt_id="exact", image={"filename": "exact.png"},
+        stored = await archived_image(self.client.server.app, prompt_id="exact", image={"filename": "exact.png"},
             positive_prompt=original["positive_prompt"], negative_prompt="", sample_seed=22, prompt_seed=33,
             settings={**original["settings"], "negative_prompt": "older authored input"},
             resolved_selection=original["resolved_selection"],
@@ -272,6 +286,7 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
                 "prompt": [0, prompt_id, payload["prompt"], payload["extra_data"]],
             }
         self.comfy.wait_for_history = captured_history
+        verified_peer(self.comfy)
         rule = await self.rules.create({"from": "alpha", "to": "beta", "scopes": ["positive"]})
         settings = copy.deepcopy(DEFAULT_SETTINGS)
         settings.update({"count": 1, "random_character": True, "random_pose": True,

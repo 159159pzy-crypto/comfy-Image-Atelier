@@ -336,6 +336,6 @@ function singleDetailActions(single, kreaRandom = false) {
   if (single || kreaRandom) ui.redrawSections.hidden = true;
   const description = ui.replayDrawer.querySelector("p");
   description.textContent = single
-    ? "使用已保存的最终提示词、图像种子和生成设置重跑；图生图沿用原参考图。资源文件发生变化时可能影响结果。"
-    : "冻结历史最终提示词，沿用原设置与双种子。资源文件内容被覆盖时无法识别，不承诺像素级一致。";
+    ? "沿用原主模型、最终提示词与双种子，图生图使用原参考图。结果另存为新作品。"
+    : "核对原主模型后沿用当时的最终提示词与双种子。硬件和节点版本等差异可能影响结果。";
 }
