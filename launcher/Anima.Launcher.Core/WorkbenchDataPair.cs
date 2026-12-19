@@ -20,27 +20,73 @@ internal static class WorkbenchDataPair
 
     internal static string Pointer(LauncherConfig config) => Path.Combine(config.DataDir, Managed, "pair.json");
 
-    private static string ValidateCurrent(string root, JsonElement record)
+    private static bool MatchesMarker(string path, string identity)
+    {
+        var marker = new FileInfo(path);
+        return marker.Exists && !marker.Attributes.HasFlag(FileAttributes.ReparsePoint)
+            && marker.Length == identity.Length && File.ReadAllText(path) == identity;
+    }
+
+    // A healthy creative store can identify a running workbench when history failed
+    // to open. This evidence never selects a directory for desktop writes or updates.
+    private static bool MatchesCreativeOnly(string path, JsonElement record, string id)
+    {
+        var activation = new FileInfo(Path.Combine(Path.GetDirectoryName(path)!, "activated"));
+        var database = new FileInfo(Path.Combine(path, "creative.sqlite3"));
+        if (!activation.Exists || activation.Attributes.HasFlag(FileAttributes.ReparsePoint) || activation.Length > 2048
+            || !database.Exists || database.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+        using var ticket = JsonDocument.Parse(File.ReadAllBytes(activation.FullName));
+        return ticket.RootElement.GetPropertyCount() == 1
+            && ticket.RootElement.GetProperty("slot").GetString() == record.GetProperty("slot").GetString()
+            && MatchesMarker(Path.Combine(path, ".creative.sqlite3.atelier"),
+                $"v1:{record.GetProperty("library_id").GetString()}:{id}");
+    }
+
+    private static string ValidateCurrent(string root, JsonElement record, JsonElement? health)
     {
         var slot = record.GetProperty("slot").GetString();
         var id = record.GetProperty("library_id").GetString();
         if (!Guid.TryParseExact(slot, "N", out _) || !Guid.TryParseExact(id, "N", out _))
             throw new InvalidDataException("资料版本或标识损坏。");
         var path = Path.Combine(ExternalWorkbench.ResolveDirectory(root), Managed, slot!, "current");
-        var marker = Path.Combine(path, ".history.sqlite3.atelier");
-        if (!string.Equals(ExternalWorkbench.ResolveDirectory(path), path, StringComparison.OrdinalIgnoreCase)
-            || !File.Exists(marker) || new FileInfo(marker).LinkTarget is not null
-            || new FileInfo(marker).Length != 35 || File.ReadAllText(marker) != "v1:" + id)
+        if (!string.Equals(ExternalWorkbench.ResolveDirectory(path), path, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("无法确认工作台资料目录。");
+        if (health is { } live)
+        {
+            var capabilities = live.GetProperty("capabilities");
+            var history = live.GetProperty("library_id").GetString();
+            var local = capabilities.GetProperty("local_read").GetBoolean();
+            if (live.TryGetProperty("creative_id", out var reported))
+            {
+                var creative = reported.GetString();
+                var reads = capabilities.GetProperty("creative_read").GetBoolean();
+                var writes = capabilities.GetProperty("creative_write").GetBoolean();
+                if (reads != (creative is not null) || writes && !reads
+                    || creative is not null && (!Guid.TryParseExact(creative, "N", out _)
+                        || creative != record.GetProperty("creative_id").GetString()))
+                    throw new InvalidDataException("创作库身份与工作台能力或配对记录不符。");
+                if (history is null && !local && creative is not null
+                    && !capabilities.GetProperty("local_write").GetBoolean()
+                    && !capabilities.GetProperty("generate").GetBoolean()
+                    && MatchesCreativeOnly(path, record, creative)) return path;
+            }
+            // Older health responses identify only the history library.
+            if (history != id || !local) throw new InvalidDataException("工作台与当前资料配对不符。");
+        }
+        if (!MatchesMarker(Path.Combine(path, ".history.sqlite3.atelier"), "v1:" + id))
             throw new InvalidDataException("无法确认工作台资料归属。");
         return path;
     }
 
-    internal static string ActiveDirectory(LauncherConfig config)
+    internal static string ActiveDirectory(LauncherConfig config) => ActiveDirectory(config, null);
+
+    private static string ActiveDirectory(LauncherConfig config, JsonElement? health)
     {
         ValidateRoot(config.DataDir);
         var pointer = Pointer(config);
         if (!File.Exists(pointer))
         {
+            if (health is not null) throw new InvalidDataException("找不到当前工作台的配对记录。");
             var managed = Path.GetDirectoryName(pointer)!;
             // An interrupted first conversion never transferred ownership. A missing
             // pointer without the preparation record is a different, unsafe case.
@@ -58,7 +104,7 @@ internal static class WorkbenchDataPair
             if (state.GetProperty("format").GetInt32() != 1 ||
                 state.GetProperty("active").GetString() != (current ? "current" : "legacy"))
                 throw new InvalidDataException("程序与工作台资料未配对，请先通过版本切换核对资料。");
-            return current ? ValidateCurrent(config.DataDir, state) : config.DataDir;
+            return current ? ValidateCurrent(config.DataDir, state, health) : config.DataDir;
         }
         catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or JsonException or FormatException)
         {
@@ -80,11 +126,8 @@ internal static class WorkbenchDataPair
             ValidateLaunch(config);
             return true;
         }
-        if (!File.Exists(Pointer(config))) return false;
         var actual = response.GetProperty("active_data_dir").GetString();
-        var active = ActiveDirectory(config);
-        if (response.TryGetProperty("library_id", out var library) && library.ValueKind != JsonValueKind.Null
-            && File.ReadAllText(Path.Combine(active, ".history.sqlite3.atelier")) != "v1:" + library.GetString()) return false;
+        var active = ActiveDirectory(config, response);
         return response.GetProperty("data_format").GetInt32() == 1 && Path.IsPathFullyQualified(actual!)
             && string.Equals(ExternalWorkbench.ResolveDirectory(actual!), active, StringComparison.OrdinalIgnoreCase);
     }

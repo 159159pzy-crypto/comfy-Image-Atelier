@@ -122,7 +122,8 @@ public sealed partial class ServiceCard : UserControl
             UpdateBadge(animate && hasPrevious, becameReady);
         }
         StartButton.IsEnabled = canStart && !busy && info.Configured && !info.Running && info.Status != "starting";
-        StopButton.IsEnabled = !busy && info.Managed;
+        var waitingForIdle = info.Managed && info.Access is { CanShutdown: false };
+        StopButton.IsEnabled = !busy && info.Managed && !waitingForIdle;
         OpenButton.IsEnabled = info.Running && (info.Ours || info.Managed);
         HintText.Text = !info.Configured ? "先在「安装环境」页选择 ComfyUI 目录并完成首次配置。"
             : info.Status switch
@@ -134,6 +135,7 @@ public sealed partial class ServiceCard : UserControl
                 "error" when string.IsNullOrWhiteSpace(info.Detail) => "服务还未通过健康检查，可查看日志后重试。",
                 _ => info.Detail,
             };
+        if (waitingForIdle) HintText.Text += "工作台空闲后可停止。";
         HintText.IsVisible = !string.IsNullOrWhiteSpace(HintText.Text);
     }
 

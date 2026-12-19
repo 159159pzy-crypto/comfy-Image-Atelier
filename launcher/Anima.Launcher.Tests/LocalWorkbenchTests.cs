@@ -74,7 +74,7 @@ internal static class LocalWorkbenchTests
                 "two opens share the verified writer and process incarnation");
             var viewer = new ServiceManager(state, Console.WriteLine);
             var access = await viewer.InspectWorkbenchAsync(config, manifest, default);
-            Check(access.InstanceId == first.InstanceId && !access.CanShutdown,
+            Check(access.InstanceId == first.InstanceId && !access.HasShutdownControl && !access.CanShutdown,
                 "a second viewer can reuse the workbench without inheriting shutdown rights");
             var health = (await ServiceManager.Json(config.WebUrl + "/api/launcher-health"))!.Value;
             var changed = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(health)!;
@@ -111,7 +111,7 @@ internal static class LocalWorkbenchTests
             foreign.Stop();
             var source = Path.Combine(state, "fixture-comfy");
             Directory.CreateDirectory(Path.Combine(source, "output"));
-            File.Copy(Path.Combine(repository, "tests", "fixtures", "workbench_environment.py"), Path.Combine(source, "main.py"));
+            InstallControlledPeer(repository, source);
             File.WriteAllText(Path.Combine(source, "folder_paths.py"), "# controlled");
             config.ComfyRoot = source;
             config.Python = testPython;
@@ -132,6 +132,7 @@ internal static class LocalWorkbenchTests
                 var online = await services.InspectWorkbenchAsync(config, manifest, default);
                 Check(online.Online && online.CanGenerate && online.CanShutdown && online.InstanceId != local.InstanceId,
                     "one-click verifies the selected listener and changes an idle local writer into a connected one");
+                await CheckBusyReadAsync(services, config, manifest, online.InstanceId, Check);
                 await services.StartWebUI(config, manifest, default);
                 Check((await services.InspectWorkbenchAsync(config, manifest, default)).InstanceId == online.InstanceId,
                     "a second connected launch does not replace a healthy writer");
@@ -150,6 +151,9 @@ internal static class LocalWorkbenchTests
             await services.StopOwnedServicesWhenIdleAsync(config, default);
             Check(!services.IsOwnedRunning("WebUI") && !await ServiceManager.PortOpen(config.WebPort, default),
                 "the disconnected workbench can still stop safely");
+            // Older workbenches identify only the history side of a pair.
+            if (health.TryGetProperty("creative_id", out var creative))
+                await CheckCreativeOnlyAsync(services, config, manifest, creative.GetString(), Check);
         }
         finally
         {
@@ -157,6 +161,87 @@ internal static class LocalWorkbenchTests
             if (services.RunningOwned().Length > 0) await services.StopOwnedAsync();
         }
         return passed;
+    }
+
+    private static void InstallControlledPeer(string repository, string source)
+    {
+        File.Copy(Path.Combine(repository, "tests", "fixtures", "workbench_environment.py"), Path.Combine(source, "peer.py"));
+        File.WriteAllText(Path.Combine(source, "main.py"), """
+            import sys
+            import time
+            from http.server import ThreadingHTTPServer
+            from peer import Handler, root
+
+            class HeldRead(Handler):
+                def do_GET(self):
+                    if self.path.startswith("/object_info") and (root / "hold").exists():
+                        (root / "reading").touch()
+                        deadline = time.monotonic() + 30
+                        while (root / "hold").exists() and time.monotonic() < deadline:
+                            time.sleep(0.02)
+                    super().do_GET()
+
+            server = ThreadingHTTPServer(("127.0.0.1", int(sys.argv[-1])), HeldRead)
+            (root / "port").write_text(str(server.server_port))
+            server.serve_forever()
+            """);
+    }
+
+    private static async Task CheckBusyReadAsync(ServiceManager services, LauncherConfig config, RuntimeManifest manifest,
+        string instance, Action<bool, string> check)
+    {
+        var hold = Path.Combine(config.ComfyRoot, "hold");
+        var reading = Path.Combine(config.ComfyRoot, "reading");
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        File.WriteAllText(hold, "");
+        var read = http.GetAsync(config.WebUrl + "/api/resources?refresh=1", deadline.Token);
+        try
+        {
+            while (!File.Exists(reading) && !read.IsCompleted) await Task.Delay(20, deadline.Token);
+            check(File.Exists(reading), "resource refresh reached the controlled peer");
+            var busy = await services.InspectWorkbenchAsync(config, manifest, deadline.Token);
+            check(busy.InstanceId == instance && busy.HasShutdownControl && !busy.CanShutdown,
+                "an active resource read preserves the owner's identity without granting idle shutdown");
+            check(await services.StopWorkbenchWhenIdleAsync(config, deadline.Token) == IdleShutdownResult.Busy
+                && services.IsOwnedRunning("WebUI") && !read.IsCompleted,
+                "an active read prevents idle shutdown without losing the owned writer");
+        }
+        finally
+        {
+            File.Delete(hold);
+            using var response = await read;
+            response.EnsureSuccessStatusCode();
+        }
+        var idle = await services.InspectWorkbenchAsync(config, manifest, deadline.Token);
+        check(idle.InstanceId == instance && idle.CanShutdown, "the same instance regains idle shutdown after the read");
+    }
+
+    private static async Task CheckCreativeOnlyAsync(ServiceManager services, LauncherConfig config, RuntimeManifest manifest,
+        string? creative, Action<bool, string> check)
+    {
+        var current = WorkbenchDataPair.ActiveDirectory(config);
+        var marker = Path.Combine(current, ".history.sqlite3.atelier");
+        var backup = Path.Combine(config.DataDir, "saved-history-marker");
+        File.Move(marker, backup);
+        try
+        {
+            var access = await services.StartLocalWorkbenchAsync(config, manifest, default);
+            var proof = (await ServiceManager.Json(config.WebUrl + "/api/launcher-health"))!.Value;
+            check(!access.LocalRead && !access.LocalWrite && !access.CanGenerate && access.CanShutdown
+                && proof.GetProperty("library_id").ValueKind == JsonValueKind.Null
+                && creative is not null && proof.GetProperty("creative_id").GetString() == creative
+                && proof.GetProperty("capabilities").GetProperty("creative_read").GetBoolean(),
+                "the activated creative store identifies the live workbench without recreating history");
+            try { PromptEditorStore.ForWorkbench(config); check(false, "creative-only health authorized desktop writes"); }
+            catch (InvalidDataException) { check(!File.Exists(marker), "desktop writes still require a verified history marker"); }
+            check(await services.StopWorkbenchWhenIdleAsync(config, default) == IdleShutdownResult.Stopped,
+                "the identified creative-only workbench can stop when idle");
+        }
+        finally
+        {
+            if (!services.IsOwnedRunning("WebUI") && !File.Exists(marker)) File.Move(backup, marker);
+        }
     }
 
     private static async Task CheckSwitchChoicesAsync(Action<bool, string> check)

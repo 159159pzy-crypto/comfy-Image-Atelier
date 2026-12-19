@@ -54,7 +54,7 @@ internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManage
                     var access = await services.InspectWorkbenchAsync(config, manifest, timeout.Token);
                     info.Access = access;
                     info.Ours = info.Running = true;
-                    info.Managed = access.CanShutdown;
+                    info.Managed = access.HasShutdownControl;
                     info.Status = !access.Online ? "local" : !access.CanGenerate ? "limited" : info.Managed ? "ready" : "external";
                     info.Detail = !access.LocalRead ? "历史资料无法读取，仍可打开工作台检查其他可用数据。"
                         : !access.LocalWrite ? "历史资料已受保护，暂时只能读取。"

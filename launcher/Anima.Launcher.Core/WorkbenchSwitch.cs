@@ -40,7 +40,7 @@ public sealed partial class ServiceManager
             throw new IdleShutdownException(IdleShutdownResult.Unsupported);
         // Opening a port or finding a matching folder does not establish ownership.
         var access = await InspectWorkbenchAsync(previous, manifest, ct);
-        if (!access.CanShutdown) throw new IdleShutdownException(IdleShutdownResult.MissingToken);
+        if (!access.HasShutdownControl) throw new IdleShutdownException(IdleShutdownResult.MissingToken);
         var pid = await FindPortOwner(previous.WebPort, ct);
         var listener = ReadProcessIdentity(pid, "WebUI");
         var owner = listener is null ? null : await FindWebUiOwnerAsync(listener, ct);

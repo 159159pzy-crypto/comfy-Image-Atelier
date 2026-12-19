@@ -850,6 +850,9 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 || latest.Value.GetProperty("switch_id").GetString() != writer.Id
                 || latest.Value.GetProperty("switch_status").GetString() != "ready"))
                 return IdleShutdownResult.IdentityMismatch;
+            if (SupportsLocalWorkbench(config) && !latest!.Value.GetProperty("capabilities").GetProperty("idle_shutdown").GetBoolean())
+                return IdleShutdownResult.Busy;
+            // The workbench checks again atomically if work starts after this observation.
             ct.ThrowIfCancellationRequested();
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {

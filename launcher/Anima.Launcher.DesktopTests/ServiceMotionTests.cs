@@ -75,6 +75,29 @@ public sealed partial class DesktopTests
             Assert.Equal("本机可用", Find<TextBlock>(card, "StatusText").Text);
         });
 
+    [Fact]
+    public Task BusyWorkbenchRemainsOpenableWithoutOfferingStop() =>
+        desktop.RunAsync(async shell =>
+        {
+            shell.CancelSetup();
+            await RenderPage<ServicesPage>(shell, capture: false);
+            shell.State.SetPresentationVisible(false);
+            var card = Find<ServiceCard>(Page<ServicesPage>(shell), "StudioCard");
+            var studio = new ServiceInfo
+            {
+                Configured = true, Running = true, Ours = true, Managed = true, Status = "ready",
+                Access = new("owned", true, true, false, true, true, false) { HasShutdownControl = true }
+            };
+            card.Update(studio, busy: false, animate: false);
+            Assert.True(Find<Button>(card, "OpenButton").IsEnabled);
+            Assert.False(Find<Button>(card, "StopButton").IsEnabled);
+            Assert.Contains("空闲", Find<TextBlock>(card, "HintText").Text);
+            studio.Access = studio.Access with { CanShutdown = true };
+            card.Update(studio, busy: false, animate: false);
+            Assert.True(Find<Button>(card, "StopButton").IsEnabled);
+            Assert.False(Find<TextBlock>(card, "HintText").IsVisible);
+        });
+
     [Theory]
     [InlineData("dark")]
     [InlineData("light")]

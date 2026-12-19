@@ -5,7 +5,11 @@ using System.Text.Json;
 namespace Anima.Launcher.Core;
 
 public sealed record WorkbenchAccess(string InstanceId, bool LocalRead, bool LocalWrite, bool LocalOnly,
-    bool Online, bool CanGenerate, bool CanShutdown);
+    bool Online, bool CanGenerate, bool CanShutdown)
+{
+    // Ownership survives a busy interval. CanShutdown also requires an idle observation.
+    public bool HasShutdownControl { get; init; } = CanShutdown;
+}
 
 public sealed class WorkbenchRecoveryException(string message, Exception? cause = null) : IOException(message, cause);
 
@@ -34,6 +38,8 @@ public sealed partial class ServiceManager
         var online = capabilities.GetProperty("environment_reachable").GetBoolean();
         var generate = capabilities.GetProperty("generate").GetBoolean();
         var localOnly = health.GetProperty("local_only").GetBoolean();
+        var idle = capabilities.GetProperty("idle_shutdown").GetBoolean();
+        var supportsShutdown = health.GetProperty("idle_shutdown_supported").GetBoolean();
         return IsWorkbenchHealth(health)
             && Guid.TryParseExact(health.GetProperty("instance_id").GetString(), "N", out _)
             && health.GetProperty("pid").GetInt32() > 0
@@ -46,13 +52,17 @@ public sealed partial class ServiceManager
                 && health.GetProperty("environment_started").GetInt64() > 0
                 && Path.IsPathFullyQualified(health.GetProperty("environment_root").GetString()!)
                 : health.GetProperty("environment_id").ValueKind == JsonValueKind.Null)
-            && capabilities.GetProperty("idle_shutdown").GetBoolean() == health.GetProperty("idle_shutdown_supported").GetBoolean();
+            && (!idle || supportsShutdown);
     }
 
     private static bool SameWorkbenchInstance(JsonElement first, JsonElement second, int listener) =>
         first.GetProperty("pid").GetInt32() == listener && second.GetProperty("pid").GetInt32() == listener
         && first.GetProperty("instance_id").GetString() == second.GetProperty("instance_id").GetString()
-        && first.GetProperty("library_id").GetString() == second.GetProperty("library_id").GetString();
+        && first.GetProperty("library_id").GetString() == second.GetProperty("library_id").GetString()
+        && CreativeId(first) == CreativeId(second);
+
+    private static string? CreativeId(JsonElement health) =>
+        health.TryGetProperty("creative_id", out var id) ? id.GetString() : null;
 
     private static long Started(OwnedProcess listener) =>
         new DateTime(listener.StartTimeUtcTicks, DateTimeKind.Utc).ToFileTimeUtc();
@@ -97,10 +107,12 @@ public sealed partial class ServiceManager
             if (comparison?.Listener is not { } listener || !EnvironmentMatches(health, config, listener))
                 throw new IOException("工作台连接的生成环境与当前选择不符。已保留原窗口与任务，请核对目录及服务状态。");
         }
+        var control = health.GetProperty("idle_shutdown_supported").GetBoolean()
+            && !string.IsNullOrEmpty(ownership?.Record.ShutdownToken);
         return new(health.GetProperty("instance_id").GetString()!, capabilities.GetProperty("local_read").GetBoolean(),
             capabilities.GetProperty("local_write").GetBoolean(), health.GetProperty("local_only").GetBoolean(),
             online, capabilities.GetProperty("generate").GetBoolean(),
-            capabilities.GetProperty("idle_shutdown").GetBoolean() && !string.IsNullOrEmpty(ownership?.Record.ShutdownToken));
+            control && capabilities.GetProperty("idle_shutdown").GetBoolean()) { HasShutdownControl = control };
     }
 
     /// <summary>Never launches or provisions ComfyUI and never requires a generation grant.</summary>
