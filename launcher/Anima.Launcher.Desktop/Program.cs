@@ -144,6 +144,33 @@ internal static class Program
         return (AppRoot, Runtime);
     }
 
+    // A missing file is a first launch. A malformed one belongs to the existing
+    // configuration recovery UI. An inaccessible file cannot establish either.
+    internal static LauncherConfig? ReadInstalledConfiguration(string stateDirectory)
+    {
+        var path = Path.Combine(stateDirectory, "launcher.json");
+        var config = new LauncherConfig();
+        FileAttributes? attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { attributes = null; }
+        if (attributes is { } file)
+        {
+            if ((file & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new InvalidDataException("启动器配置文件路径异常，请保留原有资料并核对 launcher.json。");
+            try { config = JsonFile.Read<LauncherConfig>(path); config.Validate(validateArguments: false); }
+            catch (Exception error) when (error is not IOException and not UnauthorizedAccessException) { return null; }
+        }
+        RuntimePolicies.EnsureWorkbenchDefaults(config, "", Path.Combine(stateDirectory, "data"));
+        return config;
+    }
+
+    private static LauncherUpdateCoordinator UpdateCoordinator(LauncherUpdates updates, string[] args) =>
+        new(updates, Log, PrepareRecoveryBundle, message =>
+        {
+            if (args.Contains("--diagnose")) Console.Error.WriteLine(message);
+            else NativeMessage(message, "上一版本已恢复", false);
+        });
+
     private static int? RouteInstalledVersion(LauncherUpdates updates, string[] args)
     {
         using var gate = new Mutex(false, updates.Store.MutexName);
@@ -163,7 +190,7 @@ internal static class Program
             {
                 var transaction = updates.Store.ReadTransaction(pending);
                 if (LauncherUpdateStore.IsRunning(transaction.Parent)) { WakeRunningInstance(); return 0; }
-                var recovered = new LauncherUpdateCoordinator(updates, Log, PrepareRecoveryBundle)
+                var recovered = UpdateCoordinator(updates, args)
                     .Run(transaction.Id, transaction.Token, recoverOnly: true);
                 var after = updates.Store.ReadTransaction(transaction.Id, transaction.Token);
                 if (after.Phase == "recovery-required")
@@ -175,15 +202,10 @@ internal static class Program
             }
             // Never route into ordinary setup or source mode while a package
             // transaction is waiting for an authenticated data handover.
-            var configPath = Path.Combine(StateDir, "launcher.json");
-            LauncherConfig? config = null;
-            if (File.Exists(configPath))
-            {
-                try { config = JsonFile.Read<LauncherConfig>(configPath); config.Validate(validateArguments: false); }
-                catch { return null; } // Existing configuration recovery UI owns malformed config.
-                var versions = Path.GetFullPath(Path.Combine(StateDir, "versions")) + Path.DirectorySeparatorChar;
-                if (config.AppRoot.Length > 0 && !Path.GetFullPath(config.AppRoot).StartsWith(versions, StringComparison.OrdinalIgnoreCase)) return null;
-            }
+            var config = ReadInstalledConfiguration(StateDir);
+            if (config is null) return null;
+            var versions = Path.GetFullPath(Path.Combine(StateDir, "versions")) + Path.DirectorySeparatorChar;
+            if (config.AppRoot.Length > 0 && !Path.GetFullPath(config.AppRoot).StartsWith(versions, StringComparison.OrdinalIgnoreCase)) return null;
             if (File.Exists(Path.Combine(AppContext.BaseDirectory, "build-info.json"))
                 && !state.EntryPaths.Any(path => LauncherUpdateStore.SamePath(path, Environment.ProcessPath!)))
             {
@@ -219,9 +241,9 @@ internal static class Program
                 if (!updates.IsFailed(local))
                 {
                     if (RunningLauncher()) throw new IOException("请先从托盘退出正在运行的启动器，再打开此新版；现有服务可以保留。");
+                    config = RuntimePolicies.NormalizeUpdateConfig(config, StateDir);
                     PackageInfo();
                     local = updates.ImportAsync(Environment.ProcessPath!, Version, default).GetAwaiter().GetResult();
-                    config ??= new LauncherConfig { DataDir = Path.Combine(StateDir, "data") };
                     var running = ServiceManager.PortOpen(config.WebPort).GetAwaiter().GetResult();
                     if (running)
                     {
@@ -374,7 +396,7 @@ internal static class Program
             }
             using var updates = new LauncherUpdates(StateDir, Environment.ProcessPath!, Version, Log);
             if (args.Contains("--apply-update"))
-                return new LauncherUpdateCoordinator(updates, Log, PrepareRecoveryBundle)
+                return UpdateCoordinator(updates, args)
                     .Run(Argument(args, "--apply-update"), Argument(args, "--update-token"));
             var candidate = args.Contains("--update-candidate");
             IsUpdateRecovery = args.Contains("--recover-update");

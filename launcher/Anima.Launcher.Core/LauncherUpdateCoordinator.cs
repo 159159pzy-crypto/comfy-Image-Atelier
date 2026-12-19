@@ -4,8 +4,13 @@ namespace Anima.Launcher.Core;
 
 /// <summary>Runs before the desktop UI in a separate copy of the single EXE. Never overwrites a running binary.</summary>
 public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, Action<string>? logger = null,
-    Func<(string AppRoot, RuntimeManifest Runtime)>? recoveryBundle = null)
+    Func<(string AppRoot, RuntimeManifest Runtime)>? recoveryBundle = null, Action<string>? recoveryNotice = null)
 {
+    // The earliest verified --show contract predates the in-app updater.
+    // Older builds may start services even when asked to show their window.
+    private static readonly Version WindowOnlySince = new(1, 0, 1);
+    // Earlier recoveries used config.Python directly, ignoring readOnly.
+    private static readonly Version ReadOnlySince = new(1, 8, 0);
     private readonly Action<string> log = text => { try { logger?.Invoke(text); } catch { } };
     private LauncherUpdateStore Store => updates.Store;
     public static string ExitEventName(UpdateTransaction transaction) => "Local\\AnimaLauncherUpdateExit-" + transaction.Id + "-" + transaction.Token[..16];
@@ -22,6 +27,25 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
         catch (Exception ex) { log("更新协调器失败：" + ex.Message); return 1; }
         finally { mutex.ReleaseMutex(); }
     }
+    // Called only under the update mutex. Never mark an unrelated transaction
+    // as failed, or let a stale request republish the wrong previous package.
+    private void RequirePrevious(LauncherUpdateState state, UpdateTransaction transaction)
+    {
+        if (state.PendingTransactionId != transaction.Id)
+            throw new InvalidDataException("此更新事务已失效。");
+        // The first update can be prepared before any active entry exists.
+        if (state.Active is null || state.Active == transaction.Previous) return;
+        const string reason = "活动启动器与更新前记录不符。请核对安装版本，暂不替换程序或配置。";
+        if (transaction.ProtocolVersion == UpdateTransaction.PairedHandover)
+        {
+            transaction.Phase = "recovery-required";
+            if (transaction.Error?.EndsWith(reason, StringComparison.Ordinal) != true)
+                transaction.Error = string.IsNullOrEmpty(transaction.Error) ? reason : transaction.Error + "\n" + reason;
+            Store.WriteTransaction(transaction);
+        }
+        throw new InvalidDataException(reason);
+    }
+
     private async Task<int> RunAsync(string id, string token, bool recoverOnly)
     {
         var transaction = Store.ReadTransaction(id, token);
@@ -30,12 +54,12 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
         // transaction's handover fence, even if its candidate is still active.
         if (state.PendingTransactionId is { } pending && pending != transaction.Id)
             throw new InvalidDataException("另一笔更新尚未完成，请先恢复当前更新。");
-        if (state.Active?.Sha256 == transaction.Candidate.Sha256 && state.Active.Version == transaction.Candidate.Version)
+        if (state.Active == transaction.Candidate)
         {
             transaction.Phase = "committed"; Store.WriteTransaction(transaction);
             state.PendingTransactionId = null; Store.Save(state); return 0;
         }
-        if (state.PendingTransactionId != transaction.Id) throw new InvalidDataException("此更新事务已失效。");
+        RequirePrevious(state, transaction);
         if (!recoverOnly && (transaction.ProtocolVersion != 1 || transaction.Phase != "prepared"))
             throw new InvalidDataException("此更新已启动，请从新版启动器恢复未完成的更新。");
         transaction.Coordinator = LauncherUpdateStore.Identity(Process.GetCurrentProcess());
@@ -49,6 +73,7 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
                 throw new InvalidDataException("待启动的新版本文件校验失败。");
             var receipt = Store.ReceiptPath(id);
             if (File.Exists(receipt)) File.Delete(receipt);
+            RequirePrevious(Store.Load(), transaction);
             // The v1 parent has now acknowledged our PID and exited. Fence
             // older coordinators before the child can select a data copy.
             transaction.ProtocolVersion = UpdateTransaction.PairedHandover;
@@ -72,6 +97,7 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
                 if (!ServiceManager.IsOurWebUi(health, config)) throw new IOException("新工作台健康验证未通过。");
             }
             state = Store.Load();
+            RequirePrevious(state, transaction);
             state.Previous = transaction.Previous; state.Active = transaction.Candidate; state.PendingTransactionId = null;
             state.Failed.RemoveAll(x => x.Version == transaction.Candidate.Version && x.Sha256 == transaction.Candidate.Sha256);
             Store.Save(state); // Commit point: normal entries can now select the new EXE.
@@ -88,6 +114,7 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
     }
     private async Task<int> Rollback(UpdateTransaction transaction, string reason)
     {
+        RequirePrevious(Store.Load(), transaction);
         if (!LauncherUpdateStore.IsRunning(transaction.Parent))
             transaction.ProtocolVersion = UpdateTransaction.PairedHandover;
         transaction.Phase = "rolling-back"; transaction.Error = reason; Store.WriteTransaction(transaction);
@@ -106,13 +133,30 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
             if (reopen && (pinned is null || !await Downloads.Verify(package.Executable, package.Size, package.Sha256, default)))
                 throw new IOException("上一版本启动器缺失或与备份不符。请恢复已核验的原安装包，再从新版启动器重试。");
             var configPath = Path.Combine(Store.StateDirectory, "launcher.json");
-            await RestoreDataSelectionAsync(transaction, configPath);
+            var (state, reviewAccess) = await RestoreDataSelectionAsync(transaction, configPath);
+            var version = LauncherUpdates.ParseVersion(package.Version);
+            var supportsWindowOnly = version >= WindowOnlySince;
+            var incompatible = transaction.PreviousConfig.ReadOnlyConnection && version < ReadOnlySince;
+            // Old recovery saves the snapshot even when no service was running.
+            // Keep that compatibility path only when --show is unavailable.
+            var showOnly = (reviewAccess || incompatible) && (supportsWindowOnly || transaction.WorkbenchWasRunning)
+                || transaction.PreviousConfigText is null && !transaction.WorkbenchWasRunning;
+            var manual = reopen && showOnly && !supportsWindowOnly;
+            string? notice = null;
+            if (manual)
+                notice = "已恢复上一版本的程序、资料和配置。无法确认旧版能否只打开窗口，未自动启动。请先核对环境及自动启动设置，再手动打开启动器。";
+            else if (reopen && incompatible && showOnly)
+                notice = "上一版本不支持只读连接，本次仅打开启动器窗口。请勿在旧版启动或维护此外部环境，请使用支持只读连接的版本。";
+            if (notice is not null)
+            {
+                reason += "\n" + notice;
+                transaction.Error = reason;
+            }
             if (transaction.PreviousConfigText is not null)
             {
                 var temp = configPath + ".update-restore.tmp"; File.WriteAllText(temp, transaction.PreviousConfigText); File.Move(temp, configPath, true);
             }
             else if (File.Exists(configPath)) File.Delete(configPath);
-            var state = Store.Load();
             state.Active = transaction.Previous; state.PendingTransactionId = null;
             state.Failed.RemoveAll(x => x.Version == transaction.Candidate.Version && x.Sha256 == transaction.Candidate.Sha256);
             state.Failed.Add(new(transaction.Candidate.Version, transaction.Candidate.Sha256, reason, DateTimeOffset.UtcNow));
@@ -120,14 +164,21 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
             Store.Save(state);
             transaction.ProtocolVersion = 1; // --recover-update may still run in a pre-pair executable.
             transaction.Phase = "failed"; Store.WriteTransaction(transaction);
-            if (reopen)
+            if (notice is not null)
+            {
+                try { recoveryNotice?.Invoke(notice); }
+                catch (Exception error) { log("显示恢复提示失败：" + error.Message); }
+            }
+            if (reopen && !manual)
             {
                 var launch = updates.ProcessInfo(transaction.Previous.Executable, "--recover-update", transaction);
-                if (transaction.PreviousConfigText is null && !transaction.WorkbenchWasRunning)
+                if (showOnly)
                 {
-                    // A never-configured launcher should recreate its own defaults,
-                    // not persist an empty synthetic snapshot from the handoff.
+                    // Legacy recovery can directly run an unreviewed external
+                    // interpreter, then save the frozen snapshot. Leave both
+                    // it and first-run defaults to ordinary window startup.
                     launch.ArgumentList.Clear(); launch.ArgumentList.Add("--show");
+                    if (reviewAccess) log("旧配置未记录外部环境的维护授权。仅打开上一版本的启动器窗口，请核对环境后再启动服务。");
                 }
                 using var previous = Process.Start(launch);
                 if (previous is null) throw new IOException("配置已恢复，但旧启动器未能重新打开。");

@@ -8,6 +8,47 @@ public enum WorkbenchActivity { Unknown, Idle, Busy }
 /// <summary>Pure decisions shared by the launcher UI and its regression tests.</summary>
 public static class RuntimePolicies
 {
+    // Installed entry points and transactions written by older launchers do
+    // not pass through the interactive configuration reader. Preserve the
+    // snapshot itself for recovery, and apply the same access rules to a copy.
+    public static LauncherConfig NormalizeUpdateConfig(LauncherConfig source, string stateDir)
+    {
+        var effective = source.Clone();
+        effective.Validate(validateArguments: false);
+        EnsureWorkbenchDefaults(effective, "", Path.Combine(stateDir, "data"));
+        if (!effective.InstallPending && MissingEnvironmentDecision(effective))
+            UseReadOnlyEnvironment(effective, stateDir);
+        return effective;
+    }
+
+    public static bool MissingEnvironmentDecision(LauncherConfig config) =>
+        config.ExternalEnvironmentMode is null && !string.IsNullOrWhiteSpace(config.ComfyRoot) && !ManagedInstallation(config);
+
+    private static bool ManagedInstallation(LauncherConfig config)
+    {
+        if (!config.ManagedComfy || !Path.IsPathFullyQualified(config.ComfyRoot)) return false;
+        try
+        {
+            var file = Path.Combine(config.ComfyRoot, ".anima-revision.json");
+            if (!File.Exists(file) || File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint)) return false;
+            var marker = JsonFile.Read<Repository>(file);
+            if (!string.Equals(marker.Id, "ComfyUI", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(marker.Commit))
+                return false;
+            Safety.Commit(marker.Commit);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException
+            or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
+    }
+
+    public static void UseReadOnlyEnvironment(LauncherConfig config, string stateDirectory)
+    {
+        config.ExternalEnvironmentMode = "readOnly";
+        config.StartOnLaunch = false;
+        config.ManagedComfy = false;
+        config.RuntimeRoot = ExternalWorkbench.RuntimeRoot(stateDirectory, config.ComfyRoot);
+    }
+
     /// <summary>Restore omitted launcher-owned paths without changing an explicit source checkout or version pin.</summary>
     public static bool EnsureWorkbenchDefaults(LauncherConfig config, string bundledAppRoot, string defaultDataDir)
     {

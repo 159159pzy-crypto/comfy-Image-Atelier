@@ -21,23 +21,73 @@ internal static class PackagePairRecoveryTests
             count++;
         }
         string Selection() => JsonFile.Read<JsonElement>(pointer).GetProperty("active").GetString()!;
+        UpdateTransaction Interrupted(LauncherUpdates registry, LauncherConfig before, bool firstRun) => new()
+        {
+            Id = Guid.NewGuid().ToString("N"), Token = new string('a', 64), ProtocolVersion = 2,
+            Candidate = new("2.0.0", registry.Store.CandidatePath("2.0.0", hash), 1, hash),
+            Previous = new("1.0.0", previous, 1, new string('b', 64)),
+            PreviousConfig = before.Clone(), PreviousConfigText = firstRun ? null : JsonSerializer.Serialize(before, JsonFile.Options),
+            Parent = LauncherUpdateStore.Identity(owner)
+        };
+
+        // The legacy snapshot has an external environment but no maintenance
+        // decision. Even a working Python on PATH cannot replace a missing receipt.
+        var unreviewed = Path.Combine(state, "unreviewed");
+        using (var registry = new LauncherUpdates(unreviewed, previous, "1.0.0"))
+        {
+            var external = old.Clone();
+            external.ComfyRoot = Directory.CreateDirectory(Path.Combine(unreviewed, "external")).FullName;
+            external.ExternalEnvironmentMode = null;
+            external.ManagedComfy = false;
+            var pending = Interrupted(registry, external, false);
+            registry.Store.WriteTransaction(pending);
+            registry.Store.Save(new() { Active = pending.Previous, PendingTransactionId = pending.Id });
+            var file = Path.Combine(unreviewed, "launcher.json");
+            external.AppRoot = next.AppRoot;
+            JsonFile.Write(file, external);
+            var original = File.ReadAllBytes(file);
+            var coordinator = new LauncherUpdateCoordinator(registry, recoveryBundle: () => (next.AppRoot, runtime));
+            await Task.Run(() => coordinator.Run(pending.Id, pending.Token, recoverOnly: true));
+            var blocked = registry.Store.ReadTransaction(pending.Id);
+            Check(blocked.Phase == "recovery-required" && blocked.ProtocolVersion == 2
+                && blocked.Error?.Contains("独立工作台") == true && registry.Store.Load().PendingTransactionId == pending.Id
+                && File.ReadAllBytes(file).SequenceEqual(original) && Selection() == "current"
+                && !Directory.EnumerateFileSystemEntries(external.ComfyRoot).Any(),
+                "unreviewed external access without a prepared runtime cannot switch copies or publish legacy settings");
+        }
+
+        var standalone = old.Clone();
+        standalone.ComfyRoot = "";
+        var local = next.Clone();
+        local.ComfyRoot = "";
         foreach (var firstRun in new[] { false, true })
         {
-            var transaction = new UpdateTransaction
-            {
-                Id = Guid.NewGuid().ToString("N"), Token = new string('a', 64), ProtocolVersion = 2,
-                Candidate = new("2.0.0", updates.Store.CandidatePath("2.0.0", hash), 1, hash),
-                Previous = new("1.0.0", previous, 1, new string('b', 64)),
-                PreviousConfig = old.Clone(), PreviousConfigText = firstRun ? null : JsonSerializer.Serialize(old, JsonFile.Options),
-                Parent = LauncherUpdateStore.Identity(owner)
-            };
+            var transaction = Interrupted(updates, standalone, firstRun);
             if (firstRun) transaction.PreviousConfig.AppRoot = "";
             updates.Store.WriteTransaction(transaction);
             updates.Store.Save(new() { Active = transaction.Previous, PendingTransactionId = transaction.Id });
-            JsonFile.Write(config, next);
+            JsonFile.Write(config, local);
             var candidateConfig = File.ReadAllBytes(config);
             var coordinator = new LauncherUpdateCoordinator(updates, recoveryBundle: () => (next.AppRoot, runtime));
             Task<int> Restore() => Task.Run(() => coordinator.Run(transaction.Id, transaction.Token, recoverOnly: true));
+
+            if (!firstRun)
+            {
+                var changed = local.Clone();
+                changed.ComfyPort++;
+                var raced = new LauncherUpdateCoordinator(updates, recoveryBundle: () =>
+                {
+                    JsonFile.Write(config, changed);
+                    return (next.AppRoot, runtime);
+                });
+                await Task.Run(() => raced.Run(transaction.Id, transaction.Token, recoverOnly: true));
+                var rejected = updates.Store.ReadTransaction(transaction.Id);
+                Check(rejected.Phase == "recovery-required" && rejected.Error?.Contains("恢复期间") == true
+                    && updates.Store.Load().PendingTransactionId == transaction.Id && Selection() == "current"
+                    && JsonFile.Read<LauncherConfig>(config).ComfyPort == changed.ComfyPort,
+                    "a change while checking the bundled runtime prevents both selection and config restoration");
+                File.WriteAllBytes(config, candidateConfig);
+            }
 
             using (new WorkbenchDataPair.SettingsDirectory(next, "prompt-editor").BeginWrite(".writer-lock"))
             {

@@ -11,6 +11,40 @@ internal static class WorkbenchDataPair
     internal static bool Supported(LauncherConfig config) =>
         !string.IsNullOrWhiteSpace(config.AppRoot) && File.Exists(Path.Combine(config.AppRoot, "anima_webui", "data_pair.py"));
 
+    // A launcher can be updated before the first setup. With no previous
+    // installation or data there is nothing to convert; Python will own the
+    // first selection under its ordinary directory lock when setup is ready.
+    internal static bool CanDeferFirstSelection(LauncherConfig previous, LauncherConfig target)
+    {
+        static bool Unconfigured(LauncherConfig config) =>
+            !config.SetupComplete && !config.InstallPending && !config.ManagedComfy && !config.PythonExplicit
+            && config.ExternalEnvironmentMode is null
+            && string.IsNullOrWhiteSpace(config.ComfyRoot) && string.IsNullOrWhiteSpace(config.Python)
+            && string.IsNullOrWhiteSpace(config.InstallRoot) && string.IsNullOrWhiteSpace(config.RuntimeRoot);
+
+        if (previous.WebPort != target.WebPort || !Supported(target) || !Unconfigured(previous) || !Unconfigured(target)) return false;
+        if (!Path.IsPathFullyQualified(previous.DataDir) || !Path.IsPathFullyQualified(target.DataDir)
+            || !LauncherUpdateStore.SamePath(previous.DataDir, target.DataDir)) return false;
+
+        var root = new DirectoryInfo(target.DataDir);
+        if (root.Parent is null)
+            throw new InvalidDataException("请指定单独的工作台资料目录。");
+        // Directory.Exists also returns false on access errors. Only an absent
+        // path or an enumerable empty directory (including hidden files) is safe.
+        var present = false;
+        for (var part = root; part is not null; part = part.Parent)
+        {
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(part.FullName); }
+            catch (Exception error) when (part.Parent is not null && error is (FileNotFoundException or DirectoryNotFoundException))
+            { continue; }
+            if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != FileAttributes.Directory)
+                throw new InvalidDataException("工作台资料路径不是独立目录，请先核对原有资料。");
+            if (part == root) present = true;
+        }
+        return !present || !root.EnumerateFileSystemInfos().Any();
+    }
+
     internal static void ValidateRoot(string directory)
     {
         if (string.IsNullOrWhiteSpace(directory)) return;
@@ -250,9 +284,10 @@ public sealed partial class ServiceManager
 
     /// <summary>Before publishing an update, including when the workbench was stopped.</summary>
     public async Task SelectWorkbenchDataAsync(LauncherConfig previous, LauncherConfig target, RuntimeManifest manifest,
-        CancellationToken ct)
+        CancellationToken ct, bool stoppedForUpdate = false)
     {
         ValidateWorkbenchHandover(target);
+        if (stoppedForUpdate && WorkbenchDataPair.CanDeferFirstSelection(previous, target)) return;
         var current = WorkbenchDataPair.Supported(target);
         if (!current && !File.Exists(WorkbenchDataPair.Pointer(target)))
         {
@@ -269,6 +304,8 @@ public sealed partial class ServiceManager
         if (!string.Equals(ExternalWorkbench.ResolveDirectory(target.DataDir),
                            ExternalWorkbench.ResolveDirectory(verifier.DataDir), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("回退资料目录与当前版本不一致。");
+        if (!ExternalWorkbench.UsesIsolatedRuntime(verifier) && string.IsNullOrWhiteSpace(verifier.Python))
+            throw new IOException("尚未准备可核对已有资料的工作台运行时。请保留原目录，准备好工作台后再更新。");
         var python = await WorkbenchInterpreterAsync(verifier, manifest, ct);
         await RunSelectionAsync(verifier, target, python.Python, requirePointer: true, ct);
     }

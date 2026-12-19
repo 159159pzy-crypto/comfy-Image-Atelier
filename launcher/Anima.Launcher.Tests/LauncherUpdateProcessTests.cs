@@ -23,9 +23,34 @@ internal static class LauncherUpdateProcessTests
             return true;
         }
         var parent = args.Contains("--update-handshake");
-        if (!parent && !args.Contains("--update-candidate") && !args.Contains("--recover-update")) return false;
+        var showOnly = args is ["--show"];
+        var prepare = args is ["--prepare-installed-update", _];
+        if (!parent && !showOnly && !prepare && !args.Contains("--update-candidate") && !args.Contains("--recover-update")) return false;
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Marker))) return false;
         var state = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_HOME") ?? throw new IOException("Fixture state is missing.");
+        if (prepare)
+        {
+            var executable = Environment.ProcessPath!;
+            using var updates = new LauncherUpdates(state, executable, args[1]);
+            var saved = JsonFile.Read<LauncherConfig>(Path.Combine(state, "launcher.json"));
+            var current = RuntimePolicies.NormalizeUpdateConfig(saved, state);
+            var health = await ServiceManager.Json(current.WebUrl + "/api/launcher-health", default);
+            if (!ServiceManager.IsOurWebUi(health, current)) throw new IOException("Unknown fixture workbench.");
+            await updates.PrepareAsync(await updates.IdentifyAsync(executable, args[1], default), current, true, default);
+            return true;
+        }
+        void ReportLaunch(string marker)
+        {
+            // Publish only complete process paths to the polling parent.
+            var path = Path.Combine(state, marker);
+            File.WriteAllText(path + ".tmp", Environment.ProcessPath);
+            File.Move(path + ".tmp", path, true);
+        }
+        if (showOnly)
+        {
+            ReportLaunch("show-observed.txt");
+            return true;
+        }
         var store = new LauncherUpdateStore(state);
         var recovery = args.Contains("--recover-update");
         string Arg(string name) => args[Array.IndexOf(args, name) + 1];
@@ -45,7 +70,7 @@ internal static class LauncherUpdateProcessTests
         {
             // An earlier launcher refuses any transaction format other than v1.
             if (transaction.ProtocolVersion != 1) throw new InvalidDataException("Legacy recovery cannot read this transaction.");
-            File.WriteAllText(Path.Combine(state, "recovery-observed.txt"), Environment.ProcessPath);
+            ReportLaunch("recovery-observed.txt");
             return true;
         }
         var mode = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, Marker)).Trim();
@@ -190,6 +215,7 @@ internal static class LauncherUpdateProcessTests
         {
             var original = damaged.Transaction.Previous;
             damaged.Transaction.Previous = original with { Sha256 = new string('f', 64) };
+            damaged.Updates.Store.Mutate(state => state.Active = damaged.Transaction.Previous);
             damaged.Updates.Store.WriteTransaction(damaged.Transaction);
             var coordinator = new LauncherUpdateCoordinator(damaged.Updates);
             await Task.Run(() => coordinator.Run(damaged.Transaction.Id, damaged.Transaction.Token));
@@ -200,6 +226,7 @@ internal static class LauncherUpdateProcessTests
                 && !File.Exists(Path.Combine(damaged.State, "recovery-observed.txt")),
                 "a mismatched previous executable cannot restore its config or clear the transaction");
             blocked.Previous = original;
+            damaged.Updates.Store.Mutate(state => state.Active = original);
             damaged.Updates.Store.WriteTransaction(blocked);
             await Task.Run(() => coordinator.Run(blocked.Id, blocked.Token, recoverOnly: true));
             await WaitFor(() => File.Exists(Path.Combine(damaged.State, "recovery-observed.txt")));
@@ -208,17 +235,111 @@ internal static class LauncherUpdateProcessTests
                 "the verified previous executable can retry the same recovery");
         }
         finally { await StopCandidate(damaged); damaged.Updates.Dispose(); }
+        await RecoveryLaunchModes(root, Check);
         return passed + await LauncherUpdateDownloadTests.Run(work) + await SoftwareUpdateServiceTests.Run(work, manifest);
     }
 
     private sealed record Fixture(string State, LauncherUpdates Updates, UpdateTransaction Transaction);
 
-    private static async Task<Fixture> Prepare(string root, string name, string? candidateMode = null)
+    private static async Task RecoveryLaunchModes(string root, Action<bool, string> check)
     {
-        var state = Path.Combine(root, name, "state");
-        var updates = new LauncherUpdates(state, Environment.ProcessPath!, "1.0.0");
-        var old = await CopyPackage(updates, "1.0.0", "success");
-        var next = await CopyPackage(updates, "1.0.1", candidateMode ?? name);
+        await Verify("1.0.0", "manual");
+        await Verify("1.0.1", "show");
+        await Verify("1.2.0", "show");
+        await Verify("1.9.0", "show");
+        await Verify("2.0.0", "show");
+        await Verify("1.9.0", "show", reviewed: true);
+        await Verify("1.9.0", "recover", reviewed: true, savedReview: true);
+        await Verify("1.0.0", "recover", running: false);
+        await Verify("1.0.1", "show", running: false);
+        await Verify("1.9.0", "show", running: false);
+        await Verify("1.9.0", "show", running: false, reviewed: true);
+        await Verify("1.9.0", "recover", running: false, reviewed: true, savedReview: true);
+        await VerifyInstalledReadOnly("1.7.0", "show");
+        await VerifyInstalledReadOnly("1.8.0", "recover");
+
+        async Task VerifyInstalledReadOnly(string version, string mode)
+        {
+            // Opening a newer installed entry can prepare a transaction while
+            // the active backup predates the saved read-only connection mode.
+            var state = Path.Combine(root, "installed-" + version, "state");
+            using var updates = new LauncherUpdates(state, Environment.ProcessPath!, "2.1.0");
+            var old = await CopyPackage(updates, version, "success");
+            var next = await CopyPackage(updates, "2.1.0", "success");
+            updates.Store.Save(new LauncherUpdateState { Active = old });
+            var config = PreviousConfig(state);
+            RuntimePolicies.UseReadOnlyEnvironment(config, state);
+            config.StartOnLaunch = true;
+            using var service = await StartBusyWorkbench(old.Executable, config);
+            try
+            {
+                JsonFile.Write(Path.Combine(state, "launcher.json"), config);
+                var entry = new ProcessStartInfo(next.Executable) { UseShellExecute = false, CreateNoWindow = true };
+                entry.Environment["ANIMA_LAUNCHER_HOME"] = state;
+                entry.ArgumentList.Add("--prepare-installed-update");
+                entry.ArgumentList.Add(next.Version);
+                using var process = Process.Start(entry)!;
+                try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)); }
+                finally { if (!process.HasExited) await EndFixture(process); }
+                check(process.ExitCode == 0, "the newer entry prepares an update with a verified running workbench");
+            }
+            finally { await EndFixture(service); }
+
+            var tx = updates.Store.ReadTransaction(updates.Store.Load().PendingTransactionId!);
+            check(tx.Previous == old && tx.Candidate == next && tx.WorkbenchWasRunning && tx.PreviousConfig.ReadOnlyConnection
+                && JsonSerializer.Deserialize<LauncherConfig>(tx.PreviousConfigText!, JsonFile.Options)!.ReadOnlyConnection
+                && tx.Parent is not null && !LauncherUpdateStore.IsRunning(tx.Parent),
+                "the old active package and both read-only settings survive the real parent exit");
+            await Recover(new(state, updates, tx), mode, version + ", installed read-only",
+                mode == "show" ? "不支持只读连接" : null);
+        }
+
+        async Task Verify(string version, string mode, bool running = true, bool reviewed = false, bool savedReview = false)
+        {
+            var name = $"access-{version}-{running}-{reviewed}-{savedReview}";
+            var fixture = await Prepare(root, name, previousVersion: version, nextVersion: "2.1.0");
+            using var updates = fixture.Updates;
+            var tx = fixture.Transaction;
+            tx.WorkbenchWasRunning = running;
+            tx.ProtocolVersion = 2;
+            tx.PreviousConfig.StartOnLaunch = true;
+            var original = tx.PreviousConfig.Clone();
+            if (savedReview) original.ExternalEnvironmentMode = "readOnly";
+            if (reviewed) tx.PreviousConfig.ExternalEnvironmentMode = "readOnly";
+            tx.PreviousConfigText = JsonSerializer.Serialize(original, JsonFile.Options).Insert(1, "\"retained\":true,");
+            updates.Store.WriteTransaction(tx);
+            var config = Path.Combine(fixture.State, "launcher.json");
+            JsonFile.Write(config, tx.PreviousConfig);
+            await Recover(fixture, mode, $"{version}, running={running}, reviewed={reviewed}, saved={savedReview}",
+                mode == "manual" ? "手动打开" : null);
+        }
+
+        async Task Recover(Fixture fixture, string mode, string scenario, string? expectedNotice)
+        {
+            var updates = fixture.Updates;
+            var tx = fixture.Transaction;
+            var shown = Path.Combine(fixture.State, "show-observed.txt");
+            var recovered = Path.Combine(fixture.State, "recovery-observed.txt");
+            var notices = new List<string>();
+            await Task.Run(() => new LauncherUpdateCoordinator(updates, recoveryNotice: notices.Add)
+                .Run(tx.Id, tx.Token, recoverOnly: true));
+            if (mode != "manual") await WaitFor(() => File.Exists(shown) || File.Exists(recovered));
+            var result = updates.Store.ReadTransaction(tx.Id);
+            check(File.Exists(shown) == (mode == "show") && File.Exists(recovered) == (mode == "recover")
+                && (mode == "manual" || File.ReadAllText(mode == "show" ? shown : recovered) == tx.Previous.Executable)
+                && (expectedNotice is null ? notices.Count == 0
+                    : notices.Count == 1 && notices[0].Contains(expectedNotice) && result.Error?.Contains(notices[0]) == true),
+                $"old launcher receives only the permitted startup mode ({scenario}, mode={mode})");
+            check(result.WorkbenchWasRunning == tx.WorkbenchWasRunning && result.PreviousConfig.StartOnLaunch
+                && result.PreviousConfig.ExternalEnvironmentMode == tx.PreviousConfig.ExternalEnvironmentMode
+                && File.ReadAllText(Path.Combine(fixture.State, "launcher.json")) == tx.PreviousConfigText
+                && updates.Store.Load().PendingTransactionId is null && updates.Store.Load().Active == tx.Previous,
+                "safe startup preserves the captured settings, original configuration bytes and running-state evidence");
+        }
+    }
+
+    private static LauncherConfig PreviousConfig(string state)
+    {
         var previous = new LauncherConfig
         {
             AppRoot = Path.Combine(state, "versions", "previous-workbench"), DataDir = Path.Combine(state, "retained-user-data"),
@@ -229,6 +350,17 @@ internal static class LauncherUpdateProcessTests
         freePort.Start(); previous.WebPort = ((IPEndPoint)freePort.LocalEndpoint).Port; freePort.Stop();
         Directory.CreateDirectory(previous.AppRoot);
         File.WriteAllText(Path.Combine(previous.AppRoot, "run.py"), "# retained old workbench\n");
+        return previous;
+    }
+
+    private static async Task<Fixture> Prepare(string root, string name, string? candidateMode = null,
+        string previousVersion = "1.0.0", string nextVersion = "1.0.1")
+    {
+        var state = Path.Combine(root, name, "state");
+        var updates = new LauncherUpdates(state, Environment.ProcessPath!, previousVersion);
+        var old = await CopyPackage(updates, previousVersion, "success");
+        var next = await CopyPackage(updates, nextVersion, candidateMode ?? name);
+        var previous = PreviousConfig(state);
         JsonFile.Write(Path.Combine(state, "launcher.json"), previous);
         var transaction = new UpdateTransaction
         {

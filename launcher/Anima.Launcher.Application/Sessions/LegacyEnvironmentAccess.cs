@@ -9,35 +9,12 @@ internal static class LegacyEnvironmentAccess
 {
     public const string ReviewNotice = "旧任务没有记录此环境的维护授权。已保留下载进度，请重新检查已有环境，需要补齐时再确认改动。";
 
-    private static bool ManagedInstallation(LauncherConfig config)
-    {
-        if (!config.ManagedComfy || !Path.IsPathFullyQualified(config.ComfyRoot)) return false;
-        try
-        {
-            var file = Path.Combine(config.ComfyRoot, ".anima-revision.json");
-            if (!File.Exists(file) || File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint)) return false;
-            var marker = JsonFile.Read<Repository>(file);
-            if (!string.Equals(marker.Id, "ComfyUI", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(marker.Commit))
-                return false;
-            Safety.Commit(marker.Commit);
-            return true;
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or JsonException
-            or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
-    }
-
-    private static bool MissingDecision(LauncherConfig config) =>
-        config.ExternalEnvironmentMode is null && !string.IsNullOrWhiteSpace(config.ComfyRoot) && !ManagedInstallation(config);
+    private static bool MissingDecision(LauncherConfig config) => RuntimePolicies.MissingEnvironmentDecision(config);
 
     public static bool NeedsMigration(LauncherConfig config) => !config.InstallPending && MissingDecision(config);
 
-    public static void UseReadOnly(LauncherConfig config, string stateDirectory)
-    {
-        config.ExternalEnvironmentMode = "readOnly";
-        config.StartOnLaunch = false;
-        config.ManagedComfy = false;
-        config.RuntimeRoot = ExternalWorkbench.RuntimeRoot(stateDirectory, config.ComfyRoot);
-    }
+    public static void UseReadOnly(LauncherConfig config, string stateDirectory) =>
+        RuntimePolicies.UseReadOnlyEnvironment(config, stateDirectory);
 
     public static (string Path, bool Created) Backup(string file)
     {

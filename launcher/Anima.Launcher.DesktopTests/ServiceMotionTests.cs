@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using static Anima.Launcher.DesktopTests.DesktopFixture;
 
 namespace Anima.Launcher.DesktopTests;
@@ -12,6 +13,13 @@ public sealed partial class DesktopTests
 {
     [Fact]
     public Task FailedVersionRecoveryDoesNotPublishAnUnverifiedCandidateOnRetry() =>
+        VerifyVersionFailure(invalidRoot: false);
+
+    [Fact]
+    public Task VersionSwitchRejectsAnInvalidRootBeforeChangingThePreviousSelection() =>
+        VerifyVersionFailure(invalidRoot: true);
+
+    private Task VerifyVersionFailure(bool invalidRoot) =>
         desktop.RunAsync(async shell =>
         {
             shell.CancelSetup();
@@ -33,19 +41,48 @@ public sealed partial class DesktopTests
             settings.Python = Path.Combine(settings.ComfyRoot, "python.exe");
             File.WriteAllText(settings.Python, "");
             settings.PythonExplicit = true;
-            settings.DataDir = Path.Combine(Program.StateDir, "damaged", ".atelier-pairs", "current");
+            var root = Path.Combine(Program.StateDir, "damaged-" + Guid.NewGuid().ToString("N"));
+            var pairs = Directory.CreateDirectory(Path.Combine(root, ".atelier-pairs"));
+            var pointer = Path.Combine(pairs.FullName, "pair.json");
+            // An invalid root fails before any version change. A valid root
+            // with an unreadable pointer fails both selection and restoration.
+            settings.DataDir = invalidRoot ? Path.Combine(pairs.FullName, "current") : root;
+            if (!invalidRoot) File.WriteAllText(pointer, "{}");
             var entry = Path.Combine(Program.AppRoot, "run.py");
             File.WriteAllText(entry, "");
             try
             {
+                var expected = invalidRoot ? "完整资料根目录" : "资料配对记录损坏";
                 for (var attempt = 0; attempt < 2; attempt++)
                 {
-                    await Assert.ThrowsAsync<Core.WorkbenchRecoveryException>(
-                        () => shell.State.ApplyBundledVersionAsync(TestContext.Current.CancellationToken));
-                    Assert.True(shell.State.UpgradePending);
+                    if (invalidRoot)
+                    {
+                        var error = await Assert.ThrowsAsync<InvalidDataException>(
+                            () => shell.State.ApplyBundledVersionAsync(TestContext.Current.CancellationToken));
+                        Assert.Contains(expected, error.Message);
+                    }
+                    else
+                    {
+                        var error = await Assert.ThrowsAsync<Core.WorkbenchRecoveryException>(
+                            () => shell.State.ApplyBundledVersionAsync(TestContext.Current.CancellationToken));
+                        Assert.Contains(expected, error.Message);
+                        Assert.True(shell.State.UpgradePending);
+                        Assert.Equal("{}", File.ReadAllText(pointer));
+                    }
                     Assert.Equal(previous, shell.State.Config.AppRoot);
                     Assert.False(File.Exists(Path.Combine(Program.StateDir, "launcher.previous.json")));
                 }
+                // Route the same action through the task queue and real error dialog.
+                await shell.State.Run(shell.State.ApplyBundledVersionAsync, applyDrafts: false);
+                await WaitForUiAsync(shell, () => shell.OwnedWindows.Any());
+                var dialog = Assert.IsType<DialogWindow>(Assert.Single(shell.OwnedWindows));
+                await LayoutAsync(dialog);
+                Assert.Contains(dialog.GetVisualDescendants().OfType<SelectableTextBlock>(),
+                    text => text.IsEffectivelyVisible && text.Text?.Contains(expected) == true);
+                dialog.Close();
+                await WaitForUiAsync(shell, () => !shell.OwnedWindows.Any());
+                Assert.Equal(previous, shell.State.Config.AppRoot);
+                Assert.False(File.Exists(Path.Combine(Program.StateDir, "launcher.previous.json")));
             }
             finally { File.Delete(entry); }
         });

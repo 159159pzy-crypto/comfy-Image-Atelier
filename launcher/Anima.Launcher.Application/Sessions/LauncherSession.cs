@@ -1047,6 +1047,15 @@ internal partial class LauncherSession : IDisposable
     public Task ApplySoftwareUpdateAsync(bool workbenchWasRunning, CancellationToken ct) =>
         ApplySoftwareUpdateAsync(Config.Clone(), workbenchWasRunning, ct);
 
+    private LauncherConfig UpdateSnapshot(LauncherConfig previous)
+    {
+        if (configWriteError is not null) throw new IOException(configWriteError);
+        var effective = RuntimePolicies.NormalizeUpdateConfig(previous, hostRuntime.StateDir);
+        if (Config.ReadOnlyConnection && !effective.ReadOnlyConnection)
+            throw new InvalidDataException("当前环境已设为只读，不能用更新前的维护权限覆盖。请重新检查环境后再更新。");
+        return effective;
+    }
+
     /// <summary>
     /// Candidate startup uses the transaction's proven prior configuration, not
     /// page drafts. Stopped services stay stopped; a running workbench must grant
@@ -1054,6 +1063,7 @@ internal partial class LauncherSession : IDisposable
     /// </summary>
     public async Task ApplySoftwareUpdateAsync(LauncherConfig previous, bool workbenchWasRunning, CancellationToken ct)
     {
+        previous = UpdateSnapshot(previous);
         if (!RuntimePolicies.CanApplyBundledSoftwareUpdate(previous, Path.Combine(hostRuntime.StateDir, "versions"), workbenchWasRunning))
             throw new IOException("当前使用源码工作台，无法自动替换其目录；请先切换到启动器内置工作台。");
         var next = previous.Clone();
@@ -1063,7 +1073,9 @@ internal partial class LauncherSession : IDisposable
             Path.Combine(hostRuntime.StateDir, "versions"), workbenchWasRunning, ct);
         // Do not publish either the workbench pointer or pin removal until the
         // requested service transition has completed successfully.
-        JsonFile.Write(Path.Combine(hostRuntime.StateDir, "launcher.previous.json"), previous);
+        // A first launch has no selected version to offer as a rollback.
+        if (!string.IsNullOrWhiteSpace(previous.AppRoot))
+            JsonFile.Write(Path.Combine(hostRuntime.StateDir, "launcher.previous.json"), previous);
         Config = next;
         Save();
         UpgradePending = false;
@@ -1078,7 +1090,7 @@ internal partial class LauncherSession : IDisposable
     /// </summary>
     public async Task RecoverSoftwareUpdateAsync(LauncherConfig previous, bool workbenchWasRunning, CancellationToken ct)
     {
-        var restored = previous.Clone();
+        var restored = UpdateSnapshot(previous);
         ServiceManager.ValidateWorkbenchHandover(restored);
         var live = restored.Clone();
         if (await ServiceManager.PortOpen(restored.WebPort, ct))
@@ -1108,7 +1120,9 @@ internal partial class LauncherSession : IDisposable
             }
         }
         if (!await ServiceManager.PortOpen(restored.WebPort, ct))
-            await Services.SelectWorkbenchDataAsync(live, restored, hostRuntime.Runtime, ct);
+            await Services.SelectWorkbenchDataAsync(live, restored, hostRuntime.Runtime, ct, stoppedForUpdate: !workbenchWasRunning);
+        else if (!workbenchWasRunning)
+            throw new IdleShutdownException(IdleShutdownResult.IdentityMismatch);
         if (workbenchWasRunning) await Services.StartWebUIForSoftwareUpdateAsync(restored, hostRuntime.Runtime, ct);
         Config = restored;
         Save();

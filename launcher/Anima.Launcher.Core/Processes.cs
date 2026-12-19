@@ -931,7 +931,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             // A service started after the update snapshot belongs to a newer
             // user action; do not silently stop it or change its configuration.
             if (running) throw new IdleShutdownException(IdleShutdownResult.IdentityMismatch);
-            await SelectWorkbenchDataAsync(previous, target, manifest, ct);
+            await SelectWorkbenchDataAsync(previous, target, manifest, ct, stoppedForUpdate: true);
             return;
         }
         if (running)
