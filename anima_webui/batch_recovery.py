@@ -343,6 +343,8 @@ class BatchRecovery:
             source = await manager.attempts.read(replacement) if replacement else None
             if source is not None and source["batch_id"] != batch_id:
                 raise BatchConflict("待补图的尝试与此批次不符")
+            if source is not None and not isinstance(source["evidence"]["details"].get("resolved_selection"), dict):
+                raise BatchConflict("原派发缺少抽选记录，无法补图。仍可核对原结果。")
             async with manager._start_lock:
                 if epoch != manager._queue_epoch:
                     raise BatchConflict("队列已经清除，未继续批次")

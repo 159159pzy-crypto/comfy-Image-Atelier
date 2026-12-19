@@ -175,7 +175,7 @@ class BatchOutputs:
             await asyncio.to_thread(_check_peer, current_client, record["environment_id"])
         details = evidence["details"]
         if actual is not None:
-            details.update(positive_prompt=actual, resolved_prompt=actual or details["resolved_prompt"])
+            details.update(positive_prompt=actual, resolved_prompt=actual or details.get("resolved_prompt", ""))
         # Never hash a file found by name long after dispatch and certify it as the old original.
         originals = []
         sources = self.history.preview_sources

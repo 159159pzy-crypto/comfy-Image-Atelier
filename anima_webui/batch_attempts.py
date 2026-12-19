@@ -15,11 +15,13 @@ from .batch_requests import BatchConflict, BatchRequests, RESUMABLE_VERSIONS, _c
 from .entry_identity import digest
 from .history_models import require_original
 from .model_load import executable_graph
+from .submission_models import validate_attempt_model
 
 
+_GRAPH_DIGEST = re.compile(r"[0-9a-f]{64}")
 _REMOTE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
-_MIN_SETTINGS = 4 * 1024
-_MAX_SETTINGS = 2 * 1024 * 1024
+_MIN_PACKED_BYTES = 4 * 1024
+_MAX_PACKED_BYTES = 2 * 1024 * 1024
 _MIN_SAVING = 1024
 
 
@@ -27,39 +29,66 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+_DRAW_TEXT = frozenset(("positive_prompt", "negative_prompt", "resolved_prompt"))
+_DRAW_OBJECTS = frozenset(("settings", "resolved_selection", "bound_resources"))
+_DRAW_OPTIONAL = frozenset(("prompt_assembly", "single_runtime", "lora_runtime", "execution_context"))
+_DRAW_FIELDS = _DRAW_TEXT | _DRAW_OBJECTS | _DRAW_OPTIONAL
+
+
+def _valid_draw(details, *, legacy=False) -> bool:
+    # Legacy snapshots can omit the nullable _insert_image arguments. For a
+    # complete draw, replacement must have its own selection and bindings.
+    if not isinstance(details, dict) or not details.keys() <= _DRAW_FIELDS:
+        return False
+    required = {"positive_prompt", "negative_prompt", "settings"} if legacy else _DRAW_TEXT | _DRAW_OBJECTS
+    if not required <= details.keys():
+        return False
+    for key, value in details.items():
+        if legacy and value is None and key not in required and key not in _DRAW_TEXT:
+            continue
+        if not isinstance(value, str if key in _DRAW_TEXT else dict):
+            return False
+    return True
+
+
 def _encode_evidence(evidence: dict) -> str:
-    # Settings can change on each draw. Keep them inside this attempt, even
-    # when identical to the batch. Only their on-disk representation changes.
+    # Freeze one independent draw. Its prompts, resource bindings and assembly
+    # share much of the settings, so complete draws use a single stream (v3).
+    # Smaller, partial records can still use the settings-only envelope (v2).
     details = evidence["details"]
-    if isinstance(details.get("settings"), dict):
-        raw = _json(details["settings"]).encode("utf-8")
-        if _MIN_SETTINGS <= len(raw) <= _MAX_SETTINGS:
-            packed = {"bytes": len(raw), "zlib_b64": base64.b64encode(zlib.compress(raw, 1)).decode("ascii")}
+    complete = _valid_draw(details)
+    value = details if complete else details.get("settings")
+    if isinstance(value, dict):
+        raw = _json(value).encode("utf-8")
+        if _MIN_PACKED_BYTES <= len(raw) <= _MAX_PACKED_BYTES:
+            packed = {"bytes": len(raw), "zlib_b64": base64.b64encode(zlib.compress(raw)).decode("ascii")}
             if len(_json(packed)) + _MIN_SAVING <= len(raw):
-                evidence = {**evidence, "version": 2, "details": {**details, "settings": packed}}
+                if complete:
+                    return _json({**evidence, "version": 3, "details": packed})
+                return _json({**evidence, "version": 2, "details": {**details, "settings": packed}})
     return _json(evidence)
 
 
-def _unpack_settings(value) -> dict:
+def _unpack_object(value) -> dict:
     if not isinstance(value, dict) or value.keys() != {"bytes", "zlib_b64"}:
-        raise ValueError("无效的派发设置")
+        raise ValueError("无效的派发记录")
     size, text = value["bytes"], value["zlib_b64"]
-    if (type(size) is not int or not _MIN_SETTINGS <= size <= _MAX_SETTINGS
+    if (type(size) is not int or not _MIN_PACKED_BYTES <= size <= _MAX_PACKED_BYTES
             or not isinstance(text, str) or len(text) > size - _MIN_SAVING):
-        raise ValueError("派发设置长度不符")
+        raise ValueError("派发记录长度不符")
     compressed = base64.b64decode(text, validate=True)
     if base64.b64encode(compressed).decode("ascii") != text:
-        raise ValueError("派发设置编码不符")
+        raise ValueError("派发记录编码不符")
     # Do not flush an untrusted stream without a bound. One spare byte detects overruns.
     stream = zlib.decompressobj()
     raw = stream.decompress(compressed, size + 1)
     if len(raw) != size or not stream.eof or stream.unconsumed_tail or stream.unused_data:
-        raise ValueError("派发设置未完整读取")
-    settings = json.loads(raw.decode("utf-8"))
-    # Reject duplicate keys and non-finite values instead of silently changing settings.
-    if not isinstance(settings, dict) or _json(settings).encode("utf-8") != raw:
-        raise ValueError("派发设置内容不符")
-    return settings
+        raise ValueError("派发记录未完整读取")
+    obj = json.loads(raw.decode("utf-8"))
+    # Require the original canonical bytes, including unique keys and finite numbers.
+    if not isinstance(obj, dict) or _json(obj).encode("utf-8") != raw:
+        raise ValueError("派发记录内容不符")
+    return obj
 
 
 def valid_prompt_id(value: Any) -> bool:
@@ -170,14 +199,23 @@ def _details(row: dict) -> dict:
     try:
         evidence = json.loads(row.pop("evidence_json"), object_pairs_hook=_unique_fields)
         version = evidence.get("version") if isinstance(evidence, dict) else None
-        if type(version) is not int or version not in (1, 2):
+        if type(version) is not int or version not in (1, 2, 3):
             raise ValueError("未知派发依据版本")
+        if type(evidence["use_history_positive"]) is not bool or not _GRAPH_DIGEST.fullmatch(evidence["graph_digest"]):
+            raise ValueError("派发图依据不完整")
+        if "checked_graph_digest" in evidence and not _GRAPH_DIGEST.fullmatch(evidence["checked_graph_digest"]):
+            raise ValueError("采样图依据不完整")
+        details = evidence["details"]
         if version == 2:
-            details = evidence["details"]
-            details["settings"] = _unpack_settings(details["settings"])
+            details["settings"] = _unpack_object(details["settings"])
+        elif version == 3:
+            details = evidence["details"] = _unpack_object(details)
+        if not _valid_draw(details, legacy=version < 3):
+            raise ValueError("派发明细与作品不符")
+        validate_attempt_model(evidence)
     except (KeyError, TypeError, ValueError, RecursionError, zlib.error) as error:
         raise BatchConflict("尝试依据无法读取，无法核对远端结果") from error
-    if any(evidence.get(key) != row[key] for key in
+    if any(type(evidence.get(key)) is not type(row[key]) or evidence[key] != row[key] for key in
             ("attempt_id", "batch_id", "sequence", "environment_id", "input_digest", "sample_seed", "prompt_seed")):
         raise BatchConflict("尝试依据与批次不符，无法核对远端结果")
     return {**row, "evidence": evidence}

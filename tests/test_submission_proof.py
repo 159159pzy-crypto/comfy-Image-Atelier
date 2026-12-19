@@ -17,6 +17,7 @@ from anima_webui.comfy_extension.atelier_resources.model_protocol import CHECK, 
 from anima_webui.batch_requests import BatchConflict
 from anima_webui.entry_identity import digest
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, create_app
+from anima_webui.submission_models import validate_attempt_model
 from anima_webui.workflow import DEFAULT_SETTINGS
 from test_server import FakeComfy, _write_fake_tools
 
@@ -256,7 +257,11 @@ class SubmissionProofTests(unittest.IsolatedAsyncioTestCase):
             saved = self.history.connection.execute(
                 "SELECT * FROM batch_attempts WHERE attempt_id=?", (attempt,)).fetchone()
             self.assertEqual(saved["status"], "completed")
-            self.assertNotIn("source_id", json.loads(saved["evidence_json"])["details"]["bound_resources"])
+            proof = (await self.manager.attempts.read(attempt))["evidence"]
+            self.assertEqual(proof["attempt_id"], json.loads(saved["evidence_json"])["attempt_id"])
+            self.assertNotIn("source_id", proof["details"]["bound_resources"])
+            self.assertEqual(proof["details"]["bound_resources"],
+                             payload["extra_data"]["extra_pnginfo"]["anima_random_webui"]["bound_resources"])
             for image in self.images()[-2:]:
                 item = await self.history.get_image(image["id"])
                 self.assertEqual(item["bound_resources"],
@@ -269,6 +274,36 @@ class SubmissionProofTests(unittest.IsolatedAsyncioTestCase):
                     gate["inputs"]["weight_dtype"], "b" * 32))
         self.assertEqual(4, len(self.images()))
         self.assertEqual(2, len({p["extra_data"]["atelier_attempt_id"] for p in self.comfy.submissions}))
+
+    async def test_protected_dispatch_cannot_be_downgraded_or_redirected_after_submission(self):
+        self.comfy.protected = True
+        await self.submit("bound", 201)
+        await self.manager.wait()
+        attempt = self.comfy.submissions[-1]["extra_data"]["atelier_attempt_id"]
+        proof = (await self.manager.attempts.read(attempt))["evidence"]
+        validate_attempt_model(proof)
+        for defect in ("graph", "plan", "status", "owner", "fingerprint", "unet", "model_name"):
+            data = copy.deepcopy(proof)
+            details = data["details"]
+            bound = details["bound_resources"]
+            resolution = bound["resource_resolution"]
+            plan = resolution["model_load"]
+            if defect == "graph":
+                del data["checked_graph_digest"]
+            elif defect == "plan":
+                del resolution["model_load"]
+            elif defect == "status":
+                plan.update(status="unverified", warning="unverified")
+            elif defect == "owner":
+                plan["selection"]["environment_id"] = "another"
+            elif defect == "fingerprint":
+                plan["selection"]["fingerprint"] = "other"
+            elif defect == "unet":
+                bound["unet"] = "other.safetensors"
+            else:
+                details["settings"]["model_name"] = "other.safetensors"
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                validate_attempt_model(data)
 
     async def test_confirmation_never_overrides_known_wrong_selection_or_failed_pin(self):
         token = await self.challenge("stale")

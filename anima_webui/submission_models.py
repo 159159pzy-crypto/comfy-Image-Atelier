@@ -165,6 +165,36 @@ class ModelConsent:
             db.execute("DELETE FROM model_approvals WHERE environment_id=? AND model_name=?", key)
 
 
+def validate_attempt_model(evidence: dict) -> None:
+    """Validate the stored binding before recovery selects or archives this draw."""
+    bound = evidence["details"].get("bound_resources") or {}
+    resolution = bound.get("resource_resolution", {})
+    protected = "checked_graph_digest" in evidence
+    if not isinstance(resolution, dict):
+        raise WorkflowError("派发记录中的资源依据不完整")
+    if "model_load" not in resolution:
+        if protected:
+            raise WorkflowError("采样图缺少主模型加载依据")
+        return
+    plan = resolution["model_load"]
+    if not isinstance(plan, dict) or type(plan.get("version")) is not int or plan["version"] != VERSION:
+        raise WorkflowError("派发记录中的主模型版本无效")
+    selection = plan.get("selection")
+    if (not isinstance(selection, dict) or selection.get("environment_id") != evidence["environment_id"]
+            or not isinstance(selection.get("unet_name"), str) or not selection["unet_name"]):
+        raise WorkflowError("派发记录与主模型选择不符")
+    attempt = model_attempt(plan, evidence["attempt_id"])
+    if attempt is None:
+        if protected or not isinstance(plan.get("warning"), str):
+            raise WorkflowError("派发记录中的主模型确认不完整")
+    elif (not protected or attempt.target.unet_name != selection["unet_name"]
+          or attempt.target.unet_name != bound.get("unet")
+          or attempt.target.unet_name != evidence["details"]["settings"].get("model_name")
+          or attempt.target.fingerprint != selection.get("fingerprint")
+          or selection.get("inspected_sha256") not in ("", None, attempt.target.sha256)):
+        raise WorkflowError("派发记录与实际核验目标不符")
+
+
 def execution_evidence(record: dict, entry: dict) -> dict | None:
     """The immutable attempt digest stands in for the original graph after a restart."""
     evidence = record["evidence"]

@@ -101,6 +101,7 @@ class BatchDispatchTests(BatchFixture):
         async def inspect(payload):
             attempt, = self.attempts()
             sampled["before"] = attempt
+            sampled["read"] = await self.manager.attempts.read(attempt["attempt_id"])
             sampled["before_db"] = await self.reopen_checkpoint("before-ack")
             sampled["progress"] = await self.manager.requests.progress(attempt["batch_id"])
             return await submit(payload)
@@ -117,8 +118,14 @@ class BatchDispatchTests(BatchFixture):
         self.assertTrue(sampled["progress"][1].recent_updates())
         proof = json.loads(before["evidence_json"])
         self.assertEqual(proof["attempt_id"], self.comfy.submissions[0]["extra_data"]["atelier_attempt_id"])
-        self.assertTrue(proof["details"]["resolved_selection"]["pose"])
-        self.assertTrue(proof["details"]["positive_prompt"])
+        self.assertEqual(sampled["read"]["status"], "sending")
+        frozen = sampled["read"]["evidence"]
+        self.assertEqual(frozen["attempt_id"], proof["attempt_id"])
+        self.assertTrue(frozen["details"]["resolved_selection"]["pose"])
+        self.assertTrue(frozen["details"]["positive_prompt"])
+        metadata = self.comfy.submissions[0]["extra_data"]["extra_pnginfo"]["anima_random_webui"]
+        self.assertEqual(frozen["details"]["resolved_selection"], metadata["resolved_selection"])
+        self.assertEqual(frozen["details"]["positive_prompt"], metadata["positive_prompt"])
         self.assertEqual(len(proof["graph_digest"]), 64)
         self.assertNotIn("client_id", proof)
         after = await self.manager.attempts.read(before["attempt_id"])
