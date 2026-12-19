@@ -111,10 +111,11 @@ test('X, backdrop and final Escape invalidate a pending import before the close 
   const workbench = fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8');
   const start = workbench.indexOf('async function singleWorkbenchFromHistory('), end = workbench.indexOf('\n}', start) + 2;
   for (const close of ['x', 'click', 'cancel']) {
-    const pending = deferred(), switches = [], image = { ...work(32), settings: { model_profile: 'anima' } };
+    const pending = deferred(), switches = [], image = { ...work(32), positive_prompt: 'cloud', settings: { model_profile: 'anima' } };
     const trigger = { setAttribute() {}, removeAttribute() {} };
-    const h = dismissalContext({ artworkLinks, document: { getElementById: () => trigger }, currentProfile: () => 'anima',
-      readSettings: () => ({}),
+    const h = dismissalContext({ artworkLinks, artworkEdits: require('../static/modules/artwork-edit.mjs'),
+      document: { getElementById: () => trigger }, currentProfile: () => 'anima',
+      readSettings: () => ({}), SECTIONS: [],
       singleHistoryTriggerSnapshots: () => ({}), singleHistoryEditablePrompt: () => ({ text: 'cloud' }),
       detailContext: { origin: 'random' }, selectedRecord: image, request: () => pending.promise,
       singleWorkbenchSwitch: () => switches.push('switch'), toast() {},

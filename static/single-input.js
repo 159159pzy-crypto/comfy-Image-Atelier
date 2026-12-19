@@ -48,7 +48,7 @@ function singleWorkbenchRenderInput() {
     const src = value.image_url || `/api/input-images/${encodeURIComponent(value.id)}/image`;
     if (image.getAttribute("src") !== src) image.src = src;
   } else image.removeAttribute("src");
-  document.getElementById("singleInputRemove").hidden = !id && !state.inputBusy;
+  document.getElementById("singleInputRemove").hidden = !id && !state.inputBusy && state.generationMode !== "img2img";
   document.getElementById("singleUseInputSize").hidden = !value;
   document.getElementById("singleInputFields").hidden = !id;
   const status = document.getElementById("singleInputStatus");
@@ -148,10 +148,16 @@ async function singleWorkbenchUpload(file) {
   }
 }
 
-async function singleWorkbenchRestoreInput() {
+async function singleWorkbenchRestoreInput({ preserveMissingMode = false } = {}) {
   singleWorkbenchCancelInput({ render: false });
   const state = singleWorkbenchState, id = state.single.input_image_id;
   if (!id) {
+    if (preserveMissingMode && state.generationMode === "img2img") {
+      state.inputImage = null;
+      state.inputError = "图生图缺少参考图。请重新添加或移除关联后再生成。";
+      singleWorkbenchRenderInput();
+      return;
+    }
     singleWorkbenchSetInput(null);
     return;
   }

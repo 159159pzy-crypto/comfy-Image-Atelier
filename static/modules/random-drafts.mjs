@@ -292,6 +292,8 @@ export function createRandomDraft(dependencies) {
     return doc;
   }
   return {open, baseline, edit, removeCandidates, adopt, retry, transport,
+    /** @param {string} profile @param {Entry} entry */
+    differs(profile, entry) { return visible?.profile === profile && canonical(visible.state) !== canonical(project(entry, profile)); },
     /** @param {string} profile @param {Entry} fallback @param {string} [source] */
     entry(profile, fallback, source) { return randomEntry(doc, profile, fallback, source); },
     /** @param {string} profile */

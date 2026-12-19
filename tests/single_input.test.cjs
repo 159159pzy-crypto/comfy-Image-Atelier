@@ -129,6 +129,21 @@ test('restoring a draft with no reference preserves its dual-sampler choice', as
   assert.equal(ctx.singleWorkbenchInputBlocked(), false);
 });
 
+test('an explicit history image mode without its reference stays blocked and removable', async () => {
+  const { ctx, state, elements } = setup();
+  state.generationMode = 'img2img';
+  state.inputImage = asset('previous');
+  await ctx.singleWorkbenchRestoreInput({ preserveMissingMode: true });
+  assert.equal(state.generationMode, 'img2img');
+  assert.equal(state.inputImage, null);
+  assert.equal(elements.singleInputRemove.hidden, false);
+  assert.match(elements.singleInputStatus.textContent, /参考图/);
+  assert.equal(ctx.singleWorkbenchInputBlocked(), true);
+  elements.singleInputRemove.emit('click');
+  assert.equal(state.generationMode, 'txt2img');
+  assert.equal(ctx.singleWorkbenchInputBlocked(), false);
+});
+
 test('a missing saved reference remains removable and blocks generation until removed', async () => {
   const { ctx, state, elements } = setup({ request: async () => { throw new Error('图片不存在'); } });
   state.single.input_image_id = 'missing';

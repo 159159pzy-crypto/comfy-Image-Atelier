@@ -2,6 +2,7 @@ export { openDraftSource, restoreDrafts, restoreEditorProfiles } from "./draft-r
 export { createProfileDirectory } from "./model-profiles.mjs";
 export { artworkFacts } from "./artwork-details.mjs";
 export * as artworkLinks from "./artwork-links.mjs";
+export * as artworkEdits from "./artwork-edit.mjs";
 export { attachPreviewView } from "./artwork-preview-view.mjs";
 export { createSingleDraft } from "./single-drafts.mjs";
 export { createRandomDraft } from "./random-drafts.mjs";

@@ -463,7 +463,7 @@ let config = { catalog: { counts: {} } };
 let currentBatch = null;
 let stopRequestId = "";
 let selectedRecord = null;
-let artworkFacts, artworkLinks, attachPreviewView;
+let artworkFacts, artworkLinks, artworkEdits, attachPreviewView;
 let detailContext = null;
 const imagePreview = {
   phase: "closed", token: 0, zoom: 1, fit: 1, x: 0, y: 0, width: 0, height: 0,
@@ -8082,14 +8082,11 @@ for (const button of document.querySelectorAll("[data-detail-action]")) {
 ui.restoreSettings.addEventListener("click", async () => {
   if (!selectedRecord) return;
   try {
-    if (typeof singleWorkbenchRestoreHistory === "function") { if (await singleWorkbenchRestoreHistory(selectedRecord) === false) return; }
-    else applySettings(await canonicalizeWorkflowSettings(selectedRecord.settings));
+    if (await singleWorkbenchRestoreHistory(selectedRecord) === false) return;
     suppressDetailReturnFocus();
     closeImagePreview({ immediate: true, restoreFocus: false });
     motionDialog(ui.detailDialog, false);
-    schedulePersist();
     if (typeof revealHistoryWorkbench === "function") revealHistoryWorkbench();
-    toast("已载入历史参数，保留生成数量和卡池配置");
   } catch (error) { toast(`载入失败：${error.message}`); }
 });
 function deleteSelectedHistoryRecord() {
@@ -8471,6 +8468,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
     const startup = await startupModule;
     artworkFacts = startup.artworkFacts;
     artworkLinks = startup.artworkLinks;
+    artworkEdits = startup.artworkEdits;
     attachPreviewView = startup.attachPreviewView;
     if (typeof initializeResourceScans === "function") initializeResourceScans(startup);
     const payload = await request("/api/config");

@@ -288,6 +288,8 @@ export function createDraftSession({profile, request, change, storage}) {
   }
 
   return {open, baseline, edit, refresh, resolve, adopt, settled: async () => { if (saving) await saving; },
+    /** @param {Entry} entry */
+    differs(entry) { return Boolean(displayed && comparable(displayed) !== comparable(singleDraftValue(entry))); },
     retry: () => pending.length ? drain() : refresh(),
     get head() { return head; },
     get problem() { return problem; },

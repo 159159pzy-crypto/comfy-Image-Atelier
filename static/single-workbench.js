@@ -324,7 +324,7 @@ function singleWorkbenchApply(raw, { preservePromptProcessing = false } = {}) {
     singleWorkbenchRenderRestoredTriggers();
     singleWorkbenchState.resourceValues = singleWorkbenchResourceValues({ ...full, ...raw });
     singleWorkbenchRenderProcessed();
-    void singleWorkbenchRestoreInput();
+    void singleWorkbenchRestoreInput({ preserveMissingMode: raw.generation_mode === "img2img" && raw.base_mode !== "dual_sampler" });
   } else if (raw.workbench === "random") singleWorkbenchState.mode = "random";
   if (typeof promptAssistantRender === "function") promptAssistantRender();
   singleWorkbenchRenderMode();
@@ -831,29 +831,88 @@ function singleWorkbenchShowSettings() {
     target?.scrollIntoView({ block: "center", behavior: "auto" });
   });
 }
-function singleWorkbenchBeginSettingsImport(record = null) {
+function singleWorkbenchBeginSettingsImport(record = null, intent = null, preferred = "") {
   const state = singleWorkbenchState;
-  return { token: state.settingsImportRequest = (state.settingsImportRequest || 0) + 1,
+  if (intent && (state.ready === false || state.initializing || state.composing)) {
+    toast("请等待草稿打开并完成当前输入后再载入。");
+    return null;
+  }
+  const token = state.settingsImportRequest = (state.settingsImportRequest || 0) + 1;
+  let session;
+  function protect(profile) {
+    const mode = intent.mode;
+    const target = () => ({
+      session: mode === "single" ? state.sessions?.[profile] : state.randomDraft?.transport,
+      draft: state.drafts?.[mode]?.[profile],
+    });
+    const active = mode === state.mode && profile === currentProfile();
+    session = target().session;
+    const dirty = active && (mode === "single"
+      ? session?.differs?.(singleWorkbenchCapture())
+      : state.randomDraft?.differs?.(profile, singleWorkbenchCapture()));
+    return artworkEdits.protect(mode, target, dirty, message => confirm(message));
+  }
+  let guard = intent && preferred ? protect(preferred) : () => true;
+  if (!guard) return null;
+  return { token,
     mode: state.mode, profile: currentProfile(), settings: JSON.stringify(readSettings()),
     seed: document.getElementById("singleSampleSeed")?.value, seedMode: document.getElementById("singleSeedMode")?.value,
+    // Only the offline normalizer can identify legacy models whose original
+    // settings predate model_profile. Protect the actual selected profile.
+    destination(normalized) {
+      const profile = normalized.model_profile ?? (preferred || "anima");
+      if (preferred && preferred !== profile) throw new Error("模型档案已变化，请重新打开作品。");
+      if (intent && !preferred) guard = protect(profile);
+      return guard && guard() ? profile : null;
+    },
+    // Focus events do not tell us about a save in another browser. Re-read
+    // the destination after the last slow operation and before changing UI.
+    refreshTarget() {
+      if (session?.head && !session.pending && !session.problem) return session.refresh?.();
+    },
+    targetCurrent: () => guard && guard(), promptSeed: state.promptSeed, input: state.inputRequest,
+    transfer: record && state.historyTransferRequest, artwork: record?.artwork_ref,
     detail: typeof detailContext !== "undefined" ? detailContext : null,
     record: typeof selectedRecord !== "undefined" && selectedRecord === record ? record : null };
 }
-function singleWorkbenchSettingsImportCurrent(owner) {
-  return !singleWorkbenchState.composing && owner.token === singleWorkbenchState.settingsImportRequest
+function singleWorkbenchSettingsImportCurrent(owner, reportChange = false) {
+  const current = owner && !singleWorkbenchState.composing && owner.token === singleWorkbenchState.settingsImportRequest
     && owner.mode === singleWorkbenchState.mode && owner.profile === currentProfile()
     && owner.settings === JSON.stringify(readSettings())
     && owner.seed === document.getElementById("singleSampleSeed")?.value && owner.seedMode === document.getElementById("singleSeedMode")?.value
-    && (!owner.record || (selectedRecord === owner.record && (typeof detailContext === "undefined" || detailContext === owner.detail)));
+    && owner.promptSeed === singleWorkbenchState.promptSeed && owner.input === singleWorkbenchState.inputRequest
+    && (!owner.record || (selectedRecord === owner.record && owner.artwork === selectedRecord.artwork_ref
+      && owner.transfer === singleWorkbenchState.historyTransferRequest
+      && (typeof detailContext === "undefined" || detailContext === owner.detail)));
+  if (!current) return false;
+  if (owner.targetCurrent()) return true;
+  if (reportChange) toast("目标草稿已变化或无法核对，保留当前输入。请核对后重新载入。");
+  return false;
+}
+function singleWorkbenchCommitHistory(intent) {
+  const { sampleSeed, promptSeed } = intent;
+  document.getElementById("singleSeedMode").value = sampleSeed === undefined ? "random" : "fixed";
+  if (sampleSeed !== undefined) document.getElementById("singleSampleSeed").value = sampleSeed;
+  if (promptSeed !== undefined) singleWorkbenchState.promptSeed = promptSeed;
+  singleWorkbenchLayout();
+  singleWorkbenchPersist({ replace: true });
+  singleWorkbenchShowSettings();
 }
 async function singleWorkbenchRestoreHistory(record) {
-  const owner = singleWorkbenchBeginSettingsImport(record);
-  if (typeof modelProfileDirectory !== "undefined" && modelProfileDirectory)
-    record = { ...record, settings: modelProfileDirectory.historySettings(record) };
-  if (typeof canonicalizeWorkflowSettings === "function") record = { ...record, settings: await canonicalizeWorkflowSettings(record.settings || {}) };
+  const source = typeof modelProfileDirectory !== "undefined" && modelProfileDirectory
+    ? modelProfileDirectory.historySettings(record) : record.settings || {};
+  const intent = artworkEdits.plan(record, "settings", source);
+  const mode = intent.mode;
+  const owner = singleWorkbenchBeginSettingsImport(record, intent, source.model_profile);
+  if (!owner) return false;
+  const selected = artworkEdits.settingsForEdit(source, intent, SECTIONS);
+  const normalized = typeof canonicalizeWorkflowSettings === "function" ? await canonicalizeWorkflowSettings(selected) : selected;
   if (!singleWorkbenchSettingsImportCurrent(owner)) return false;
-  const mode = record.settings?.workbench === "single" ? "single" : "random";
-  const profile = record.settings?.model_profile || "anima";
+  const profile = owner.destination(normalized);
+  if (!profile) return false;
+  const refresh = owner.refreshTarget();
+  if (refresh) await refresh;
+  if (!singleWorkbenchSettingsImportCurrent(owner, true)) return false;
   const fallback = mode === "single" ? singleWorkbenchDefaultSettings(profile) : randomWorkbenchDefaultSettings(profile);
   const active = singleWorkbenchState.mode === mode && currentProfile() === profile;
   // The current DOM may be ahead of the debounced shared draft. Project the
@@ -871,7 +930,7 @@ async function singleWorkbenchRestoreHistory(record) {
     if (storedPools?.[key] !== undefined) poolDraft[key] = {...poolDraft[key], ...singleWorkbenchClone(storedPools[key])};
   }
   if (["krea2", "moss_image"].includes(profile) && (storedPools?.krea_cast || current.krea_cast)) poolDraft.krea_cast = singleWorkbenchClone(storedPools?.krea_cast || current.krea_cast);
-  const settings = { ...singleWorkbenchClone(record.settings || {}),
+  const settings = { ...singleWorkbenchClone(normalized),
     count: mode === "single" ? 1 : current.count ?? fallback.count,
     ...(poolDraft.krea_cast ? { krea_cast: singleWorkbenchClone(poolDraft.krea_cast) } : {}),
     pools: singleWorkbenchClone(poolDraft.pools),
@@ -882,23 +941,19 @@ async function singleWorkbenchRestoreHistory(record) {
     settings[`fixed_${section}`] = poolDraft.modes[section] === "fixed" ? poolDraft.fixed[section] || "" : "";
   }
   if (singleWorkbenchSwitch(mode, profile, { settings, poolDraft }) === false) return false;
-  document.getElementById("singleSeedMode").value = "fixed";
-  document.getElementById("singleSampleSeed").value = record.sample_seed ?? 0;
-  singleWorkbenchState.promptSeed = record.prompt_seed ?? 0;
-  singleWorkbenchLayout();
-  singleWorkbenchPersist({replace: true});
-  singleWorkbenchShowSettings();
+  singleWorkbenchCommitHistory(intent);
+  if (typeof toast === "function") toast(["已载入历史参数，保留生成数量和卡池配置", ...intent.notes].join("。"));
   return true;
 }
-function singleHistoryTriggerSnapshots(record) {
-  const saved = record.settings || {}, single = saved.single, runtime = record.single_runtime;
-  if (saved.workbench !== "single" || !single || !runtime?.effective_positive) return {};
+function singleHistoryTriggerSnapshots(record, intent) {
+  const saved = record.settings || {}, single = saved.single, runtime = record.single_runtime || {};
+  if (intent.source !== "single" || !single) return {};
   const snapshots = {};
   const tokens = text => singleWorkbenchTriggerTokens(text).map(token => token.word);
   const base = typeof runtime.positive === "string" ? runtime.positive : null;
   for (const name of singleWorkbenchActivePipelines(saved)) {
     const files = singleLoraFiles(name === "primary" ? saved.loras : single.loras_secondary);
-    let text = runtime.effective_positive[name];
+    let text = intent.encoders[name];
     if (!files.length || typeof text !== "string") continue;
     if (saved.model_profile === "moss_image" && saved.moss_layout?.items?.length) {
       try { text = JSON.parse(text).summary.caption; } catch { continue; }
@@ -928,25 +983,14 @@ function singleHistoryTriggerSnapshots(record) {
   return snapshots;
 }
 
-function singleHistoryEditablePrompt(record) {
-  const saved = record.settings || {}, single = saved.workbench === "single";
-  const runtime = single ? record.single_runtime : null;
-  if (typeof runtime?.positive === "string") return { text: runtime.positive };
-  const final = [record.positive_prompt, record.resolved_prompt].find(value => typeof value === "string" && value.trim());
-  if (!final) return { text: single ? saved.single?.processed_prompt_override ?? saved.single?.positive_prompt ?? "" : "" };
-  if (!single || saved.model_profile !== "moss_image" || !Number.isInteger(saved.width) || !Number.isInteger(saved.height)) return { text: final };
-  let layout;
-  try { layout = JSON.parse(final); } catch { return { text: final }; }
-  if (layout?.bbox_coord_space !== "abs_centralized" || layout.bbox_format !== "yxyx" || !Array.isArray(layout.items)
-      || !layout.items.length || typeof layout.summary?.caption !== "string") return { text: final };
-  // Only unpack a graph-owned historical layout. An authored JSON caption is valid text too.
-  const recordedLayout = saved.moss_layout;
-  const frozen = Object.values(runtime?.effective_positive || {}).includes(final);
-  if (!recordedLayout?.items?.length && (!frozen || Array.isArray(recordedLayout?.items))) return { text: final };
-  return singleHistoryRestoreLayout(saved, recordedLayout, layout, final);
+function singleHistoryEditablePrompt(record, intent) {
+  const layout = artworkEdits.compiledLayout(record.settings, intent);
+  if (!layout) return { text: intent.positive };
+  return singleHistoryRestoreLayout(record.settings, record.settings.moss_layout, layout)
+    .then(result => ({ ...result, text: typeof intent.body === "string" ? intent.body : result.text }));
 }
 
-async function singleHistoryRestoreLayout(saved, recordedLayout, layout, final) {
+async function singleHistoryRestoreLayout(saved, recordedLayout, layout) {
   const convert = (operation, source, caption) => request("/api/moss-layout/convert", { method: "POST", body: JSON.stringify({
     operation, layout: source, caption, width: saved.width, height: saved.height,
   }) });
@@ -954,7 +998,9 @@ async function singleHistoryRestoreLayout(saved, recordedLayout, layout, final) 
     const expected = (await convert("export", recordedLayout, layout.summary.caption)).layout;
     const sortedKeys = (_, value) => value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value;
-    if (JSON.stringify(expected, sortedKeys) !== JSON.stringify(layout, sortedKeys)) return { text: final, layout: { items: [] } };
+    if (JSON.stringify(expected, sortedKeys) !== JSON.stringify(layout, sortedKeys)) {
+      throw new Error("历史布局与最终提示词中的区域不一致，请先核对作品。");
+    }
     return { text: layout.summary.caption, layout: recordedLayout };
   }
   const imported = await convert("import", layout);
@@ -963,65 +1009,75 @@ async function singleHistoryRestoreLayout(saved, recordedLayout, layout, final) 
 
 async function singleWorkbenchFromHistory(record, asImage = false) {
   if (!record) return;
-  const owner = singleWorkbenchBeginSettingsImport(record);
   const token = singleWorkbenchState.historyTransferRequest = (singleWorkbenchState.historyTransferRequest || 0) + 1;
   singleWorkbenchState.historyTransferOwner = token;
-  const trigger = asImage ? document.getElementById("useAsInputImage") : null;
+  // A plain edit can supersede a pending image import. Its completion must
+  // release the old button even if the user cancels this newer edit.
+  const trigger = document.getElementById("useAsInputImage");
   singleWorkbenchState.historyTransferBusy = true;
-  if (trigger) { trigger.disabled = true; trigger.setAttribute("aria-busy", "true"); }
+  if (asImage && trigger) { trigger.disabled = true; trigger.setAttribute("aria-busy", "true"); }
+  let owner;
+  const current = () => token === singleWorkbenchState.historyTransferRequest && singleWorkbenchSettingsImportCurrent(owner);
   try {
-  if (typeof modelProfileDirectory !== "undefined" && modelProfileDirectory)
-    record = { ...record, settings: modelProfileDirectory.historySettings(record) };
-  const snapshots = singleHistoryTriggerSnapshots(record);
-  let editable = singleHistoryEditablePrompt(record);
-  if (editable instanceof Promise) editable = await editable;
-  if (token !== singleWorkbenchState.historyTransferRequest || !singleWorkbenchSettingsImportCurrent(owner)) return;
-  if (typeof canonicalizeWorkflowSettings === "function") record = { ...record, settings: await canonicalizeWorkflowSettings(record.settings || {}) };
-  if (token !== singleWorkbenchState.historyTransferRequest || !singleWorkbenchSettingsImportCurrent(owner)) return;
-  // Resolve the managed reference before changing the user's current draft.
-  // A failed or abandoned import must leave the detail and its list in place.
-  let importedInput = null;
-  if (asImage) {
-    importedInput = await request("/api/input-images/from-history", { method: "POST", body: JSON.stringify(artworkLinks.asInput(record)) });
-    if (token !== singleWorkbenchState.historyTransferRequest || !singleWorkbenchSettingsImportCurrent(owner)) return;
-  }
-  const profile = record.settings?.model_profile || "anima";
-  const settings = singleWorkbenchMerge(singleWorkbenchDefaultSettings(profile), record.settings || {});
-  settings.workbench = "single"; settings.count = 1; settings.generation_mode = "txt2img";
-  settings.single = singleWorkbenchMerge(singleWorkbenchDefaultSettings(profile).single, record.settings?.workbench === "single" ? record.settings.single || {} : {});
-  if (typeof adaptPostprocessSettings === "function") adaptPostprocessSettings(settings, record.settings || {}, "single");
-  singleWorkbenchAdaptZeroNegative(settings, record.settings || {}, "single");
-  const prefix = settings.single.prefix || "";
-  const ownsPrefix = settings.single.lora_prefix_managed_triggers?.length && prefix &&
-    (editable.text === prefix || editable.text.startsWith(prefix + ", ") || editable.text.startsWith(prefix + "\n"));
-  settings.single.prefix = ownsPrefix ? prefix : ""; settings.single.suffix = "";
-  settings.single.positive_prompt = ownsPrefix ? editable.text.slice(prefix.length).replace(/^(?:, |\n+)/, "") : editable.text;
-  if (editable.layout) settings.moss_layout = editable.layout;
-  if (!ownsPrefix) settings.single.lora_prefix_managed_triggers = [];
-  if (Object.keys(snapshots).length) settings.single.restored_lora_triggers = snapshots;
-  settings.single.prompt_processing.expand.enabled = false; settings.single.prompt_processing.oc.enabled = false;
-  settings.single.prompt_job_id = ""; settings.single.processed_prompt_override = null; settings.single.input_image_id = "";
-  settings.negative_prompt = (record.settings?.workbench === "single" ? record.single_runtime?.negative : null) ?? record.negative_prompt ?? settings.negative_prompt ?? "";
-  settings.lora_managed_triggers = [];
-  if (singleWorkbenchSwitch("single", profile, { settings }) === false) return;
-  if (typeof showPipelineUpgradeNotice === "function") showPipelineUpgradeNotice(record.settings);
-  document.getElementById("singleSampleSeed").value = record.sample_seed || 0;
-  singleWorkbenchState.promptSeed = record.prompt_seed || 0;
-  document.getElementById("singleSeedMode").value = "fixed";
-  singleWorkbenchLayout();
-  if (importedInput) singleWorkbenchSetInput(importedInput);
-  if (typeof suppressDetailReturnFocus === "function") suppressDetailReturnFocus();
-  closeImagePreview({ immediate: true, restoreFocus: false }); motionDialog(ui.detailDialog, false);
-  singleWorkbenchShowSettings();
-  singleWorkbenchPersist({replace: true});
-  if (typeof revealHistoryWorkbench === "function") revealHistoryWorkbench();
-  toast(asImage ? "已送入单图工作台作为参考图" : "已载入最终提示词和生成参数");
+    const source = typeof modelProfileDirectory !== "undefined" && modelProfileDirectory
+      ? modelProfileDirectory.historySettings(record) : record.settings || {};
+    const intent = artworkEdits.plan(record, asImage ? "reference" : "single", source);
+    const input = asImage ? artworkLinks.asInput(record) : null;
+    owner = singleWorkbenchBeginSettingsImport(record, intent, source.model_profile);
+    if (!owner) return;
+    record = { ...record, settings: source };
+    const snapshots = singleHistoryTriggerSnapshots(record, intent);
+    let editable = singleHistoryEditablePrompt(record, intent);
+    if (editable?.then) editable = await editable;
+    if (!current()) return;
+
+    // Validate an independent editing copy. Stale input and prompt-job ids
+    // do not belong to the final text or to a newly imported reference.
+    const selected = artworkEdits.settingsForEdit(source, intent, SECTIONS);
+    if (editable.layout) selected.moss_layout = editable.layout;
+    record.settings = typeof canonicalizeWorkflowSettings === "function" ? await canonicalizeWorkflowSettings(selected) : selected;
+    if (!current()) return;
+    const profile = owner.destination(record.settings);
+    if (!profile) return;
+    let importedInput = null;
+    if (input) {
+      importedInput = await request("/api/input-images/from-history", { method: "POST", body: JSON.stringify(input) });
+      if (!current()) return;
+      artworkEdits.validateInput(importedInput);
+    }
+    const refresh = owner.refreshTarget();
+    if (refresh) await refresh;
+    if (!singleWorkbenchSettingsImportCurrent(owner, true)) return;
+    const settings = singleWorkbenchMerge(singleWorkbenchDefaultSettings(profile), record.settings || {});
+    settings.workbench = "single"; settings.count = 1; settings.generation_mode = "txt2img";
+    settings.single = singleWorkbenchMerge(singleWorkbenchDefaultSettings(profile).single, record.settings?.workbench === "single" ? record.settings.single || {} : {});
+    if (typeof adaptPostprocessSettings === "function") adaptPostprocessSettings(settings, record.settings || {}, "single");
+    singleWorkbenchAdaptZeroNegative(settings, record.settings || {}, "single");
+    const prefix = settings.single.prefix || "";
+    const ownsPrefix = settings.single.lora_prefix_managed_triggers?.length && prefix &&
+      (editable.text === prefix || editable.text.startsWith(prefix + ", ") || editable.text.startsWith(prefix + "\n"));
+    settings.single.prefix = ownsPrefix ? prefix : ""; settings.single.suffix = "";
+    settings.single.positive_prompt = ownsPrefix ? editable.text.slice(prefix.length).replace(/^(?:, |\n+)/, "") : editable.text;
+    if (!ownsPrefix) settings.single.lora_prefix_managed_triggers = [];
+    if (Object.keys(snapshots).length) settings.single.restored_lora_triggers = snapshots;
+    settings.single.prompt_processing.expand.enabled = false; settings.single.prompt_processing.oc.enabled = false;
+    settings.single.prompt_job_id = ""; settings.single.processed_prompt_override = null; settings.single.input_image_id = "";
+    settings.negative_prompt = intent.negative;
+    settings.lora_managed_triggers = [];
+    if (singleWorkbenchSwitch("single", profile, { settings }) === false) return;
+    if (typeof showPipelineUpgradeNotice === "function") showPipelineUpgradeNotice(record.settings);
+    if (importedInput) singleWorkbenchSetInput(importedInput);
+    if (typeof suppressDetailReturnFocus === "function") suppressDetailReturnFocus();
+    closeImagePreview({ immediate: true, restoreFocus: false }); motionDialog(ui.detailDialog, false);
+    singleWorkbenchCommitHistory(intent);
+    if (typeof revealHistoryWorkbench === "function") revealHistoryWorkbench();
+    toast([asImage ? "已送入单图工作台作为参考图" : "已载入最终提示词和生成参数", ...intent.notes].join("。"));
   } catch (error) {
-    if (token === singleWorkbenchState.historyTransferRequest && singleWorkbenchSettingsImportCurrent(owner)) toast(`${asImage ? "参考图导入" : "载入"}失败，当前草稿未更改：${error.message}`);
+    if (!owner || current()) toast(`${asImage ? "参考图导入" : "载入"}失败，当前草稿未更改。${error.message}`);
   } finally {
     if (token === singleWorkbenchState.historyTransferOwner) {
       singleWorkbenchState.historyTransferBusy = false;
-      if (trigger) { trigger.disabled = false; trigger.removeAttribute("aria-busy"); }
+      if (trigger) { trigger.disabled = Boolean(artworkLinks.unavailable(record)); trigger.removeAttribute("aria-busy"); }
     }
   }
 }
