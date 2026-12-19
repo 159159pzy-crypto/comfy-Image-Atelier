@@ -79,13 +79,17 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
             transaction.ProtocolVersion = UpdateTransaction.PairedHandover;
             transaction.Phase = "starting";
             Store.WriteTransaction(transaction);
+            // An earlier parent may have captured an in-memory connection and
+            // the text of a different on-disk configuration in the same plan.
+            Store.CheckCandidateConnection(transaction);
             using var child = Process.Start(updates.ProcessInfo(transaction.Candidate.Executable, "--update-candidate", transaction))
                 ?? throw new IOException("无法打开新版本启动器。");
             transaction.CandidateProcess = LauncherUpdateStore.Identity(child);
             transaction.Phase = "candidate"; Store.WriteTransaction(transaction);
             var ready = await WaitReady(transaction, child, TimeSpan.FromMinutes(8));
             if (!ready.Success) throw new IOException(ready.Error ?? "新版本初始化失败。");
-            var config = JsonFile.Read<LauncherConfig>(Path.Combine(Store.StateDirectory, "launcher.json"));
+            var candidate = new UpdateConnectionSnapshot(Store.StateDirectory, transaction.PreviousConfig, transaction.PreviousConfigText);
+            var config = candidate.Current ?? throw new InvalidDataException("新版本尚未保存工作台配置。");
             config.Validate();
             if (config.AppRoot != ready.AppRoot || config.PinnedAppRoot.Length != 0) throw new IOException("新版本尚未完成工作台切换。");
             var versions = Path.GetFullPath(Path.Combine(Store.StateDirectory, "versions")) + Path.DirectorySeparatorChar;
@@ -98,6 +102,7 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
             }
             state = Store.Load();
             RequirePrevious(state, transaction);
+            candidate.VerifyUnchanged();
             state.Previous = transaction.Previous; state.Active = transaction.Candidate; state.PendingTransactionId = null;
             state.Failed.RemoveAll(x => x.Version == transaction.Candidate.Version && x.Sha256 == transaction.Candidate.Sha256);
             Store.Save(state); // Commit point: normal entries can now select the new EXE.
@@ -133,13 +138,12 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
             if (reopen && (pinned is null || !await Downloads.Verify(package.Executable, package.Size, package.Sha256, default)))
                 throw new IOException("上一版本启动器缺失或与备份不符。请恢复已核验的原安装包，再从新版启动器重试。");
             var configPath = Path.Combine(Store.StateDirectory, "launcher.json");
-            var (state, reviewAccess) = await RestoreDataSelectionAsync(transaction, configPath);
+            var (state, reviewAccess) = await RestoreDataSelectionAsync(transaction);
             var version = LauncherUpdates.ParseVersion(package.Version);
             var supportsWindowOnly = version >= WindowOnlySince;
             var incompatible = transaction.PreviousConfig.ReadOnlyConnection && version < ReadOnlySince;
             // Old recovery saves the snapshot even when no service was running.
-            // Keep that compatibility path only when --show is unavailable.
-            var showOnly = (reviewAccess || incompatible) && (supportsWindowOnly || transaction.WorkbenchWasRunning)
+            var showOnly = reviewAccess || incompatible
                 || transaction.PreviousConfigText is null && !transaction.WorkbenchWasRunning;
             var manual = reopen && showOnly && !supportsWindowOnly;
             string? notice = null;
@@ -203,7 +207,7 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
             var path = Store.ReceiptPath(transaction.Id);
             if (File.Exists(path))
             {
-                var ready = JsonFile.Read<UpdateReady>(path);
+                var ready = JsonFile.ReadStrict<UpdateReady>(path);
                 if (ready.Token != transaction.Token || ready.Pid != child.Id) throw new InvalidDataException("新启动器确认消息身份无效。");
                 return ready;
             }

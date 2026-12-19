@@ -403,11 +403,13 @@ if (args.Contains("--dependency-installation-only"))
     count += await DependencyInstallationTests.Run(work);
     Console.WriteLine($"{count} dependency installation checks passed; artifacts: {work}"); return;
 }
-if (args.Contains("--updates-only"))
+if (args.Contains("--updates-only") || args.Contains("--update-processes-only"))
 {
+    var processesOnly = args.Contains("--update-processes-only");
     count += await LauncherUpdateTests.Run(work);
-    count += await LauncherUpdateProcessTests.Run(work, manifest);
-    Console.WriteLine($"{count} software update checks passed; artifacts: {work}");
+    count += await LauncherUpdateProcessTests.Run(work, manifest, processesOnly);
+    var group = processesOnly ? "launcher handover" : "software update";
+    Console.WriteLine($"{count} {group} checks passed; artifacts: {work}");
     return;
 }
 if (args.Contains("--resource-policy-only"))

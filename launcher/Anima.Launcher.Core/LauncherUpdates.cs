@@ -63,7 +63,7 @@ public sealed class LauncherUpdateStore
     public LauncherUpdateState Load()
     {
         if (!File.Exists(StatePath)) return new();
-        var value = JsonFile.Read<LauncherUpdateState>(StatePath);
+        var value = JsonFile.ReadStrict<LauncherUpdateState>(StatePath);
         if (value.ProtocolVersion != 1) throw new InvalidDataException("不支持此启动器更新状态版本。");
         return value;
     }
@@ -85,7 +85,7 @@ public sealed class LauncherUpdateStore
     public string ReceiptPath(string id) => TransactionPath(id) + ".ready";
     public UpdateTransaction ReadTransaction(string id, string? token = null)
     {
-        var value = JsonFile.Read<UpdateTransaction>(TransactionPath(id));
+        var value = JsonFile.ReadStrict<UpdateTransaction>(TransactionPath(id));
         if (value.ProtocolVersion is not (1 or UpdateTransaction.PairedHandover)
             || value.Id != id || !Regex.IsMatch(value.Token, "^[a-f0-9]{64}$")
             || token is not null && value.Token != token) throw new InvalidDataException("更新事务验证失败。");
@@ -96,6 +96,12 @@ public sealed class LauncherUpdateStore
     }
     public void WriteTransaction(UpdateTransaction value) => JsonFile.Write(TransactionPath(value.Id), value);
 
+    internal void CheckCandidateConnection(UpdateTransaction transaction)
+    {
+        var snapshot = new UpdateConnectionSnapshot(StateDirectory, transaction.PreviousConfig, transaction.PreviousConfigText);
+        snapshot.RequireSavedFile();
+    }
+
     // Process.Start can race the write of CandidateProcess. A child must never
     // touch data before recovery can identify it (including a coordinator crash).
     public UpdateTransaction RegisteredCandidate(string id, string token)
@@ -104,12 +110,16 @@ public sealed class LauncherUpdateStore
         while (true)
         {
             var value = ReadTransaction(id, token);
+            var state = Load();
             if (value.ProtocolVersion != UpdateTransaction.PairedHandover || !IsRunning(value.Coordinator)
-                || Load().PendingTransactionId != id) break;
+                || state.PendingTransactionId != id || state.Active is not null && state.Active != value.Previous) break;
             if (value.CandidateProcess is { } process)
             {
-                if (value.Phase == "candidate" && process.Pid == Environment.ProcessId && IsRunning(process)) return value;
-                break;
+                if (value.Phase != "candidate" || process.Pid != Environment.ProcessId || !IsRunning(process)) break;
+                // The file can be replaced between Process.Start and the child
+                // accepting its registration, before session setup touches it.
+                CheckCandidateConnection(value);
+                return value;
             }
             if (value.Phase != "starting" || clock.Elapsed > TimeSpan.FromSeconds(10)) break;
             Thread.Sleep(50);
@@ -211,7 +221,7 @@ public sealed class LauncherUpdates : IDisposable
         try
         {
             if (!File.Exists(CachePath)) return null;
-            var cached = JsonFile.Read<LauncherReleaseCache>(CachePath);
+            var cached = JsonFile.ReadStrict<LauncherReleaseCache>(CachePath);
             if (cached.Release is { } release) ValidateRelease(release);
             return cached;
         }
@@ -230,7 +240,7 @@ public sealed class LauncherUpdates : IDisposable
         if (!force && ReadCache() is { } cached && DateTimeOffset.UtcNow - cached.CheckedAt < TimeSpan.FromHours(24))
             return cached.Release;
         var json = await GetText(LatestReleaseUrl, 1024 * 1024, ct);
-        using var document = JsonDocument.Parse(json);
+        using var document = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var root = document.RootElement;
         if (root.GetProperty("draft").GetBoolean() || root.GetProperty("prerelease").GetBoolean()) throw new InvalidDataException("发布记录不是稳定版本。");
         var tag = root.GetProperty("tag_name").GetString() ?? "";
@@ -258,7 +268,8 @@ public sealed class LauncherUpdates : IDisposable
         if (size <= 0 || size > 1024L * 1024 * 1024) throw new InvalidDataException("启动器更新大小无效。");
         var sumText = await GetText(Url(sums), 64 * 1024, ct);
         var sha = ReadChecksum(sumText, "AnimaRandomStudio.exe");
-        using var buildDocument = JsonDocument.Parse(await GetText(Url(build), 1024 * 1024, ct));
+        using var buildDocument = JsonDocument.Parse(await GetText(Url(build), 1024 * 1024, ct),
+            new JsonDocumentOptions { AllowDuplicateProperties = false });
         ValidateBuildInfo(buildDocument.RootElement, version);
         var result = new LauncherRelease(version, tag, root.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "",
             root.GetProperty("published_at").GetDateTimeOffset(), Url(exe), size, sha, Url(build), buildDocument.RootElement.Clone());
@@ -374,7 +385,7 @@ public sealed class LauncherUpdates : IDisposable
             try { await process.WaitForExitAsync(deadline.Token); }
             catch { if (!process.HasExited) process.Kill(); throw; }
             if (process.ExitCode != 0 || !File.Exists(report)) throw new InvalidDataException("启动器包自检失败。");
-            var result = JsonFile.Read<LauncherPackageInfo>(report);
+            var result = JsonFile.ReadStrict<LauncherPackageInfo>(report);
             if (result.ProtocolVersion != 1 || result.PackageFormat != "single-exe-v1" || !LauncherUpdateStore.SamePath(result.ExecutablePath, executable))
                 throw new InvalidDataException("启动器包验证协议不匹配。");
             ValidateBuildInfo(result.BuildInfo, result.Version);
@@ -413,6 +424,7 @@ public sealed class LauncherUpdates : IDisposable
     }
     public async Task<UpdateTransaction> PrepareAsync(InstalledLauncher installed, LauncherConfig config, bool workbenchWasRunning, CancellationToken ct)
     {
+        var frozen = RuntimePolicies.SnapshotConfig(config);
         using var cacheUse = await LauncherCache.AcquireUseAsync(Store.StateDirectory, ct);
         Store.ValidateInstalled(installed, true);
         if (!await Downloads.Verify(installed.Executable, installed.Size, installed.Sha256, ct))
@@ -425,14 +437,17 @@ public sealed class LauncherUpdates : IDisposable
         var previous = state.Active ?? await ImportAsync(CurrentExecutable, CurrentVersion, ct);
         if (!await Downloads.Verify(previous.Executable, previous.Size, previous.Sha256, ct)) throw new IOException("旧启动器备份校验失败，暂不能安全更新。");
         if (ParseVersion(installed.Version) <= ParseVersion(previous.Version)) throw new InvalidOperationException("不能覆盖相同或更新的活动版本。");
+        var snapshot = new UpdateConnectionSnapshot(Store.StateDirectory, frozen);
         var transaction = new UpdateTransaction { Id = Guid.NewGuid().ToString("N"), Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
-            Candidate = installed, Previous = previous, PreviousConfig = RuntimePolicies.SnapshotConfig(config), WorkbenchWasRunning = workbenchWasRunning,
-            PreviousConfigText = File.Exists(Path.Combine(Store.StateDirectory, "launcher.json")) ? File.ReadAllText(Path.Combine(Store.StateDirectory, "launcher.json")) : null,
+            Candidate = installed, Previous = previous, PreviousConfig = frozen, WorkbenchWasRunning = workbenchWasRunning,
+            PreviousConfigText = snapshot.CurrentText,
             Parent = LauncherUpdateStore.Identity(Process.GetCurrentProcess()) };
         Store.Mutate(current =>
         {
             if (current.PendingTransactionId is not null || current.Active is not null && current.Active != previous)
                 throw new IOException("活动版本或更新事务已改变，请重新检查后再更新。");
+            snapshot.RequireConnection(config);
+            snapshot.VerifyUnchanged();
             Store.WriteTransaction(transaction); current.PendingTransactionId = transaction.Id; return true;
         });
         return transaction;

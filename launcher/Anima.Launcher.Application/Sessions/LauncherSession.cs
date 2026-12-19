@@ -836,6 +836,7 @@ internal partial class LauncherSession : IDisposable
     {
         using var cacheUse = await LauncherCache.AcquireUseAsync(hostRuntime.StateDir, ct);
         if (!File.Exists(Path.Combine(target, "run.py"))) throw new IOException("目标工作台版本资源不存在。");
+        Services.ValidateInstalledWorkbench(target);
         ResolvePaths();
         var proposed = Config.Clone();
         proposed.AppRoot = target;
@@ -869,7 +870,7 @@ internal partial class LauncherSession : IDisposable
             await Services.SelectWorkbenchDataAsync(previous, Config, hostRuntime.Runtime, ct);
             await Services.Start(Config, hostRuntime.Runtime, ct);
             // Publish the new pointer only after both services are healthy.
-            JsonFile.Write(Path.Combine(hostRuntime.StateDir, "launcher.previous.json"), previous);
+            JsonFile.WriteLauncherConfiguration(Path.Combine(hostRuntime.StateDir, "launcher.previous.json"), previous);
             Save();
             UpgradePending = false;
             Reloaded();
@@ -1047,13 +1048,10 @@ internal partial class LauncherSession : IDisposable
     public Task ApplySoftwareUpdateAsync(bool workbenchWasRunning, CancellationToken ct) =>
         ApplySoftwareUpdateAsync(Config.Clone(), workbenchWasRunning, ct);
 
-    private LauncherConfig UpdateSnapshot(LauncherConfig previous)
+    private UpdateConnectionSnapshot UpdateSnapshot(LauncherConfig previous)
     {
         if (configWriteError is not null) throw new IOException(configWriteError);
-        var effective = RuntimePolicies.NormalizeUpdateConfig(previous, hostRuntime.StateDir);
-        if (Config.ReadOnlyConnection && !effective.ReadOnlyConnection)
-            throw new InvalidDataException("当前环境已设为只读，不能用更新前的维护权限覆盖。请重新检查环境后再更新。");
-        return effective;
+        return UpdateConnectionSnapshot.ForSession(hostRuntime.StateDir, previous, Config, hostRuntime.UpdateContext);
     }
 
     /// <summary>
@@ -1063,7 +1061,8 @@ internal partial class LauncherSession : IDisposable
     /// </summary>
     public async Task ApplySoftwareUpdateAsync(LauncherConfig previous, bool workbenchWasRunning, CancellationToken ct)
     {
-        previous = UpdateSnapshot(previous);
+        var snapshot = UpdateSnapshot(previous);
+        previous = snapshot.Previous;
         if (!RuntimePolicies.CanApplyBundledSoftwareUpdate(previous, Path.Combine(hostRuntime.StateDir, "versions"), workbenchWasRunning))
             throw new IOException("当前使用源码工作台，无法自动替换其目录；请先切换到启动器内置工作台。");
         var next = previous.Clone();
@@ -1074,8 +1073,12 @@ internal partial class LauncherSession : IDisposable
         // Do not publish either the workbench pointer or pin removal until the
         // requested service transition has completed successfully.
         // A first launch has no selected version to offer as a rollback.
+        snapshot.VerifySession(Config);
         if (!string.IsNullOrWhiteSpace(previous.AppRoot))
-            JsonFile.Write(Path.Combine(hostRuntime.StateDir, "launcher.previous.json"), previous);
+        {
+            JsonFile.WriteLauncherConfiguration(Path.Combine(hostRuntime.StateDir, "launcher.previous.json"), previous);
+            snapshot.VerifyUnchanged();
+        }
         Config = next;
         Save();
         UpgradePending = false;
@@ -1090,8 +1093,10 @@ internal partial class LauncherSession : IDisposable
     /// </summary>
     public async Task RecoverSoftwareUpdateAsync(LauncherConfig previous, bool workbenchWasRunning, CancellationToken ct)
     {
-        var restored = UpdateSnapshot(previous);
+        var snapshot = UpdateSnapshot(previous);
+        var restored = snapshot.Previous;
         ServiceManager.ValidateWorkbenchHandover(restored);
+        Services.ValidateInstalledWorkbench(restored.AppRoot);
         var live = restored.Clone();
         if (await ServiceManager.PortOpen(restored.WebPort, ct))
         {
@@ -1104,6 +1109,7 @@ internal partial class LauncherSession : IDisposable
             if (!ServiceManager.IsOurWebUi(health, live)) throw new IdleShutdownException(IdleShutdownResult.IdentityMismatch);
             if (!workbenchWasRunning || !SamePath(live.AppRoot, restored.AppRoot))
             {
+                snapshot.VerifySession(Config);
                 var stopped = workbenchWasRunning
                     ? await Services.TryStopWebUiWhenIdleAsync(live, Path.Combine(hostRuntime.StateDir, "versions"), ct)
                     : IdleShutdownResult.IdentityMismatch;
@@ -1111,6 +1117,7 @@ internal partial class LauncherSession : IDisposable
                 {
                     // Preserve the live context (including a deliberate version
                     // pin) if newer user work prevents recovery.
+                    snapshot.VerifySession(Config);
                     Config = live;
                     Config.PinnedAppRoot = live.AppRoot;
                     Save();
@@ -1120,10 +1127,18 @@ internal partial class LauncherSession : IDisposable
             }
         }
         if (!await ServiceManager.PortOpen(restored.WebPort, ct))
+        {
+            snapshot.VerifySession(Config);
             await Services.SelectWorkbenchDataAsync(live, restored, hostRuntime.Runtime, ct, stoppedForUpdate: !workbenchWasRunning);
+        }
         else if (!workbenchWasRunning)
             throw new IdleShutdownException(IdleShutdownResult.IdentityMismatch);
-        if (workbenchWasRunning) await Services.StartWebUIForSoftwareUpdateAsync(restored, hostRuntime.Runtime, ct);
+        if (workbenchWasRunning)
+        {
+            snapshot.VerifySession(Config);
+            await Services.StartWebUIForSoftwareUpdateAsync(restored, hostRuntime.Runtime, ct);
+        }
+        snapshot.VerifySession(Config);
         Config = restored;
         Save();
         UpgradePending = false;
@@ -1148,7 +1163,15 @@ internal partial class LauncherSession : IDisposable
     {
         var previousFile = Path.Combine(hostRuntime.StateDir, "launcher.previous.json");
         if (!File.Exists(previousFile)) throw new IOException("还没有可回退的上一工作台版本。");
-        var previous = JsonFile.Read<LauncherConfig>(previousFile);
+        LauncherConfig previous;
+        try { previous = JsonFile.ReadStrict<LauncherConfig>(previousFile); }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException("上一版本的配置不完整或包含重复字段。请保留原文件并核对备份。", ex);
+        }
+        previous.Validate(validateArguments: false);
+        if (string.IsNullOrWhiteSpace(previous.DataDir) || string.IsNullOrWhiteSpace(previous.AppRoot))
+            throw new InvalidDataException("上一版本缺少工作台或资料目录，不能自动回退。");
         if (!SamePath(previous.DataDir, Config.DataDir))
             throw new InvalidDataException("上一版本属于另一份资料，不能自动回退。");
         await TransitionVersionAsync(previous.AppRoot, previous.AppRoot, ct);

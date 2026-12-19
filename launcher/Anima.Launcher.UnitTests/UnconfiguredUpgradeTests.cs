@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
 using Anima.Launcher.Application;
 using Anima.Launcher.Core;
 using Anima.Launcher.Infrastructure;
@@ -70,6 +72,31 @@ public sealed class UnconfiguredUpgradeTests : IDisposable
         using var queue = new LauncherTaskQueue(catalog, NullLogger<LauncherTaskQueue>.Instance);
         using var session = new LauncherSession(host, new NoDesktop(), () => { }, queue, catalog);
         await check(session, TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData("versions/1.9.0-0123456789abcdef/app-0123456789abcdef")]
+    [InlineData("versions/1.9.0-0123456789abcdef/app-renamed")]
+    [InlineData("versions/renamed/app-0123456789abcdef")]
+    public async Task RollbackChecksInstalledTargetBeforeResolvingOrStoppingServices(string target)
+    {
+        var older = previous.Clone();
+        older.AppRoot = sandbox.CreateSubdirectory(target).FullName;
+        File.WriteAllText(Path.Combine(older.AppRoot, "run.py"), "raise SystemExit(111)");
+        var backup = Path.Combine(State, "launcher.previous.json");
+        JsonFile.Write(backup, older);
+        JsonFile.Write(ConfigFile, candidate);
+        var original = File.ReadAllBytes(ConfigFile);
+        var saved = File.ReadAllBytes(backup);
+        await CheckSession(async (session, token) =>
+        {
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => session.RollbackVersionAsync(token));
+            Assert.Contains("payload.zip", error.Message);
+            Assert.Equal(candidate.AppRoot, session.Config.AppRoot);
+        });
+        Assert.Equal(original, File.ReadAllBytes(ConfigFile));
+        Assert.Equal(saved, File.ReadAllBytes(backup));
+        Assert.False(Directory.Exists(candidate.DataDir));
     }
 
     [Theory]
@@ -144,6 +171,51 @@ public sealed class UnconfiguredUpgradeTests : IDisposable
         Assert.Equal(original, File.ReadAllBytes(ConfigFile));
     }
 
+    [Theory]
+    [InlineData(false, "readOnly", "data")]
+    [InlineData(false, "repair", "root")]
+    [InlineData(true, "readOnly", "root")]
+    [InlineData(true, "repair", "data")]
+    [InlineData(false, "readOnly", "late-port")]
+    [InlineData(true, "readOnly", "late-port")]
+    [InlineData(false, null, "pending")]
+    [InlineData(true, null, "pending")]
+    public async Task UpdateCannotPublishOverAnotherConnection(bool restore, string? mode, string change)
+    {
+        // Both workbench versions predate the pair protocol. No interpreter
+        // or runtime may be needed to expose a stale settings write.
+        File.Delete(Path.Combine(candidate.AppRoot, "anima_webui", "data_pair.py"));
+        previous.AppRoot = sandbox.CreateSubdirectory("versions/previous").FullName;
+        previous.ComfyRoot = sandbox.CreateSubdirectory("environment").FullName;
+        previous.ExternalEnvironmentMode = mode;
+        if (change == "pending")
+        {
+            previous.ComfyRoot = "";
+            previous.PythonExplicit = true;
+            previous.Python = Path.Combine(State, "unverified-python.exe");
+        }
+        var current = previous.Clone();
+        if (change == "pending") current.InstallPending = true;
+        if (change == "data") current.DataDir = Path.Combine(State, "other-library");
+        if (change == "root") current.ComfyRoot = sandbox.CreateSubdirectory("other-environment").FullName;
+        JsonFile.Write(ConfigFile, current);
+        await CheckSession(async (session, token) =>
+        {
+            if (change == "late-port")
+            {
+                current.ComfyPort = previous.WebPort == 8201 ? 8202 : 8201;
+                JsonFile.Write(ConfigFile, current);
+            }
+            var original = File.ReadAllBytes(ConfigFile);
+            var failure = await Record.ExceptionAsync(() => restore
+                ? session.RecoverSoftwareUpdateAsync(previous, false, token)
+                : session.ApplySoftwareUpdateAsync(previous, false, token));
+            Assert.Equal(original, File.ReadAllBytes(ConfigFile));
+            Assert.False(File.Exists(Path.Combine(State, "launcher.previous.json")));
+            Assert.IsType<InvalidDataException>(failure);
+        });
+    }
+
     [Fact]
     public async Task StoppedRecoveryOfAnEmptyNewFormatVersionAlsoDefersItsFirstSelection()
     {
@@ -153,6 +225,95 @@ public sealed class UnconfiguredUpgradeTests : IDisposable
         await CheckSession((session, token) => session.RecoverSoftwareUpdateAsync(previous, false, token));
         Assert.Equal(candidate.DataDir, JsonFile.Read<LauncherConfig>(ConfigFile).DataDir);
         Assert.False(Directory.Exists(candidate.DataDir));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeDuringTheLastHealthCheckSurvivesTheSwitch(bool restore)
+    {
+        previous.AppRoot = sandbox.CreateSubdirectory("versions/previous").FullName;
+        File.WriteAllText(Path.Combine(previous.AppRoot, "run.py"), "raise SystemExit(111)");
+        foreach (var module in new[] { "data_pair.py", "generation_environment.py" })
+            File.Delete(Path.Combine(candidate.AppRoot, "anima_webui", module));
+        JsonFile.Write(ConfigFile, previous);
+        var replacement = previous.Clone();
+        replacement.DataDir = Path.Combine(State, "new-selection");
+        var changed = JsonSerializer.Serialize(replacement, JsonFile.Options);
+        var health = JsonSerializer.Serialize(new
+        {
+            app = ServiceManager.WorkbenchAppName, app_dir = restore ? previous.AppRoot : candidate.AppRoot,
+            data_dir = previous.DataDir, comfy_url = previous.ComfyUrl
+        });
+        web.Listen();
+
+        async Task Serve(CancellationToken ct)
+        {
+            while (true)
+            {
+                using var client = await web.AcceptAsync(ct);
+                using var stream = new NetworkStream(client);
+                using var reader = new StreamReader(stream);
+                var request = await reader.ReadLineAsync(ct);
+                if (request is null) continue; // Port probes have no HTTP request.
+                while (await reader.ReadLineAsync(ct) is { Length: > 0 }) { }
+                var status = request.StartsWith("GET /api/status ", StringComparison.Ordinal);
+                if (status) File.WriteAllText(ConfigFile, changed);
+                var body = status ? """{"online":false}""" : health;
+                var response = $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(response), ct);
+                if (status) return;
+            }
+        }
+
+        await CheckSession(async (session, token) =>
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var serving = Serve(timeout.Token);
+            try
+            {
+                var error = await Assert.ThrowsAsync<InvalidDataException>(() => restore
+                    ? session.RecoverSoftwareUpdateAsync(previous, true, timeout.Token)
+                    : session.ApplySoftwareUpdateAsync(previous, true, timeout.Token));
+                Assert.Contains("期间", error.Message);
+                Assert.Equal(previous.AppRoot, session.Config.AppRoot);
+                Assert.Equal(changed, File.ReadAllText(ConfigFile));
+                Assert.False(File.Exists(Path.Combine(State, "launcher.previous.json")));
+            }
+            finally
+            {
+                await timeout.CancelAsync();
+                try { await serving; } catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("truncated")]
+    [InlineData("future")]
+    [InlineData("missing-path")]
+    public async Task WorkbenchRollbackRejectsAnAmbiguousBackupBeforeSwitching(string error)
+    {
+        JsonFile.Write(ConfigFile, candidate);
+        var active = File.ReadAllText(ConfigFile);
+        var path = Path.Combine(State, "launcher.previous.json");
+        var backup = error switch
+        {
+            "duplicate" => active.Insert(1, "\"APPROOT\":\"another\","),
+            "truncated" => "{",
+            "future" => """{"schemaVersion":99}""",
+            _ => """{}"""
+        };
+        File.WriteAllText(path, backup);
+        await CheckSession(async (session, token) =>
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => session.RollbackVersionAsync(token));
+            Assert.Equal(candidate.AppRoot, session.Config.AppRoot);
+        });
+        Assert.Equal(active, File.ReadAllText(ConfigFile));
+        Assert.Equal(backup, File.ReadAllText(path));
     }
 
     [Theory]

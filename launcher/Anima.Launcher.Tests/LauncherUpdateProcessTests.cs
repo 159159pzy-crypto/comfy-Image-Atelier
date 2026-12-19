@@ -85,17 +85,29 @@ internal static class LauncherUpdateProcessTests
             var next = transaction.PreviousConfig.Clone();
             next.AppRoot = Path.Combine(state, "versions", "candidate-workbench");
             next.PinnedAppRoot = "";
+            if (mode == "changed-data") next.DataDir = Path.Combine(state, "other-artwork");
+            if (mode == "changed-root") next.ComfyRoot = Path.Combine(state, "other-environment");
+            if (mode == "changed-port") next.ComfyPort = next.WebPort == 8201 ? 8202 : 8201;
+            if (mode == "changed-install") next.InstallPending = true;
+            if (mode == "changed-setup") next.SetupComplete = false;
             Directory.CreateDirectory(next.AppRoot);
             File.WriteAllText(Path.Combine(next.AppRoot, "run.py"), "# isolated updater fixture\n");
-            JsonFile.Write(Path.Combine(state, "launcher.json"), next);
-            JsonFile.Write(store.ReceiptPath(transaction.Id),
-                new UpdateReady(transaction.Token, mode != "reject", mode == "reject" ? "fixture refused startup" : null, next.AppRoot, Environment.ProcessId));
+            var configFile = Path.Combine(state, "launcher.json");
+            JsonFile.Write(configFile, next);
+            if (mode.StartsWith("changed-", StringComparison.Ordinal))
+                File.Copy(configFile, Path.Combine(state, "conflicting-settings.json"));
+            var ready = new UpdateReady(transaction.Token, mode != "reject", mode == "reject" ? "fixture refused startup" : null, next.AppRoot, Environment.ProcessId);
+            var text = JsonSerializer.Serialize(ready, JsonFile.Options);
+            if (mode == "duplicate-ready") text = text.Insert(1, "\"sUcCeSs\":false,");
+            var receipt = store.ReceiptPath(transaction.Id);
+            File.WriteAllText(receipt + ".tmp", text);
+            File.Move(receipt + ".tmp", receipt);
         }
         await Task.Run(() => exit.WaitOne(TimeSpan.FromSeconds(45)));
         return true;
     }
 
-    public static async Task<int> Run(string work, RuntimeManifest manifest)
+    public static async Task<int> Run(string work, RuntimeManifest manifest, bool processesOnly = false)
     {
         if (!OperatingSystem.IsWindows()) return 0;
         var root = Path.Combine(work, "update-processes");
@@ -235,11 +247,56 @@ internal static class LauncherUpdateProcessTests
                 "the verified previous executable can retry the same recovery");
         }
         finally { await StopCandidate(damaged); damaged.Updates.Dispose(); }
+        await ConnectionHandover(root, Check);
         await RecoveryLaunchModes(root, Check);
+        if (processesOnly) return passed;
         return passed + await LauncherUpdateDownloadTests.Run(work) + await SoftwareUpdateServiceTests.Run(work, manifest);
     }
 
     private sealed record Fixture(string State, LauncherUpdates Updates, UpdateTransaction Transaction);
+
+    private static async Task ConnectionHandover(string root, Action<bool, string> check)
+    {
+        foreach (var mode in new[] { "changed-data", "changed-root", "changed-port", "changed-install",
+            "changed-setup", "duplicate-ready", "stale-disk", "mixed-snapshot" })
+        {
+            var fixture = await Prepare(root, mode, external: mode is not ("changed-install" or "changed-setup"));
+            using var updates = fixture.Updates;
+            var tx = fixture.Transaction;
+            var path = Path.Combine(fixture.State, "launcher.json");
+            var stale = mode is "stale-disk" or "mixed-snapshot";
+            if (stale)
+            {
+                var other = tx.PreviousConfig.Clone();
+                other.DataDir = Path.Combine(fixture.State, "other-artwork");
+                if (mode == "stale-disk") JsonFile.Write(path, other);
+                else tx.PreviousConfigText = JsonSerializer.Serialize(other, JsonFile.Options);
+                updates.Store.WriteTransaction(tx);
+            }
+            var original = File.ReadAllBytes(path);
+            try
+            {
+                var code = await Task.Run(() => new LauncherUpdateCoordinator(updates).Run(tx.Id, tx.Token));
+                var state = updates.Store.Load();
+                var after = updates.Store.ReadTransaction(tx.Id);
+                check(code == 1 && state.Active == tx.Previous && after.Phase != "committed",
+                    mode + " cannot commit a different connection or ambiguous receipt");
+                if (stale)
+                    check(after.CandidateProcess is null && File.ReadAllBytes(path).SequenceEqual(original),
+                        mode + " prevents candidate launch before touching either data copy");
+                if (mode != "duplicate-ready")
+                    check(state.PendingTransactionId == tx.Id && after.Phase == "recovery-required"
+                        && after.ProtocolVersion == 2 && (stale || File.ReadAllBytes(path)
+                            .SequenceEqual(File.ReadAllBytes(Path.Combine(fixture.State, "conflicting-settings.json")))),
+                        mode + " retains the conflicting file and retry transaction");
+                else
+                    check(File.Exists(updates.Store.ReceiptPath(tx.Id)) && after.Phase == "failed"
+                        && state.PendingTransactionId is null && File.ReadAllBytes(path).SequenceEqual(original),
+                        "an ambiguous acknowledgement restores the verified old configuration");
+            }
+            finally { await StopCandidate(fixture); }
+        }
+    }
 
     private static async Task RecoveryLaunchModes(string root, Action<bool, string> check)
     {
@@ -250,7 +307,9 @@ internal static class LauncherUpdateProcessTests
         await Verify("2.0.0", "show");
         await Verify("1.9.0", "show", reviewed: true);
         await Verify("1.9.0", "recover", reviewed: true, savedReview: true);
-        await Verify("1.0.0", "recover", running: false);
+        await Verify("1.0.0", "recover", running: false, external: false);
+        await Verify("1.0.0", "manual", running: false);
+        await Verify("1.0.0", "manual", running: false, reviewed: true, savedReview: true);
         await Verify("1.0.1", "show", running: false);
         await Verify("1.9.0", "show", running: false);
         await Verify("1.9.0", "show", running: false, reviewed: true);
@@ -267,7 +326,7 @@ internal static class LauncherUpdateProcessTests
             var old = await CopyPackage(updates, version, "success");
             var next = await CopyPackage(updates, "2.1.0", "success");
             updates.Store.Save(new LauncherUpdateState { Active = old });
-            var config = PreviousConfig(state);
+            var config = PreviousConfig(state, external: true);
             RuntimePolicies.UseReadOnlyEnvironment(config, state);
             config.StartOnLaunch = true;
             using var service = await StartBusyWorkbench(old.Executable, config);
@@ -294,10 +353,10 @@ internal static class LauncherUpdateProcessTests
                 mode == "show" ? "不支持只读连接" : null);
         }
 
-        async Task Verify(string version, string mode, bool running = true, bool reviewed = false, bool savedReview = false)
+        async Task Verify(string version, string mode, bool running = true, bool reviewed = false, bool savedReview = false, bool external = true)
         {
-            var name = $"access-{version}-{running}-{reviewed}-{savedReview}";
-            var fixture = await Prepare(root, name, previousVersion: version, nextVersion: "2.1.0");
+            var name = $"access-{version}-{running}-{reviewed}-{savedReview}-{external}";
+            var fixture = await Prepare(root, name, previousVersion: version, nextVersion: "2.1.0", external: external);
             using var updates = fixture.Updates;
             var tx = fixture.Transaction;
             tx.WorkbenchWasRunning = running;
@@ -310,7 +369,7 @@ internal static class LauncherUpdateProcessTests
             updates.Store.WriteTransaction(tx);
             var config = Path.Combine(fixture.State, "launcher.json");
             JsonFile.Write(config, tx.PreviousConfig);
-            await Recover(fixture, mode, $"{version}, running={running}, reviewed={reviewed}, saved={savedReview}",
+            await Recover(fixture, mode, $"{version}, running={running}, reviewed={reviewed}, saved={savedReview}, external={external}",
                 mode == "manual" ? "手动打开" : null);
         }
 
@@ -338,12 +397,12 @@ internal static class LauncherUpdateProcessTests
         }
     }
 
-    private static LauncherConfig PreviousConfig(string state)
+    private static LauncherConfig PreviousConfig(string state, bool external)
     {
         var previous = new LauncherConfig
         {
             AppRoot = Path.Combine(state, "versions", "previous-workbench"), DataDir = Path.Combine(state, "retained-user-data"),
-            PinnedAppRoot = Path.Combine(state, "versions", "previous-workbench"), ComfyRoot = Path.Combine(state, "ComfyUI"),
+            PinnedAppRoot = Path.Combine(state, "versions", "previous-workbench"), ComfyRoot = external ? Path.Combine(state, "ComfyUI") : "",
             Python = Path.Combine(state, "missing-python.exe"), SetupComplete = true, StartOnLaunch = true,
         };
         var freePort = new TcpListener(IPAddress.Loopback, 0);
@@ -354,13 +413,13 @@ internal static class LauncherUpdateProcessTests
     }
 
     private static async Task<Fixture> Prepare(string root, string name, string? candidateMode = null,
-        string previousVersion = "1.0.0", string nextVersion = "1.0.1")
+        string previousVersion = "1.0.0", string nextVersion = "1.0.1", bool external = false)
     {
         var state = Path.Combine(root, name, "state");
         var updates = new LauncherUpdates(state, Environment.ProcessPath!, previousVersion);
         var old = await CopyPackage(updates, previousVersion, "success");
         var next = await CopyPackage(updates, nextVersion, candidateMode ?? name);
-        var previous = PreviousConfig(state);
+        var previous = PreviousConfig(state, external);
         JsonFile.Write(Path.Combine(state, "launcher.json"), previous);
         var transaction = new UpdateTransaction
         {

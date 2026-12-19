@@ -124,6 +124,35 @@ internal static class PackagePairRecoveryTests
         var script = Path.Combine(paired, "anima_webui", "data_pair.py");
         File.Move(script, script + ".offline");
         await VerifyGeneration("missing installed data_pair.py", paired);
+        var services = new ServiceManager(state, _ => { });
+        var target = local.Clone();
+        target.AppRoot = paired;
+        var versions = Path.Combine(state, "versions");
+        async Task RejectSwitch(string label, Func<Task> attempt)
+        {
+            var original = File.ReadAllBytes(pointer);
+            try { await attempt(); }
+            catch (InvalidDataException error) when (error.Message.Contains("payload.zip"))
+            {
+                Check(File.ReadAllBytes(pointer).SequenceEqual(original), label);
+                return;
+            }
+            throw new IOException($"{label}: unexpected selection, active={Selection()}");
+        }
+        await RejectSwitch("manual selection rejects an incomplete installed workbench",
+            () => services.SelectWorkbenchDataAsync(local, target, runtime, default));
+        await RejectSwitch("stopped software update rejects the same incomplete target",
+            () => services.SwitchWorkbenchWhenIdleAsync(local, target, runtime, versions, false));
+        using (var occupied = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+        {
+            occupied.Start();
+            var running = local.Clone();
+            var desired = target.Clone();
+            running.WebPort = desired.WebPort = ((System.Net.IPEndPoint)occupied.LocalEndpoint).Port;
+            await RejectSwitch("running update rejects a damaged target before investigating shutdown",
+                () => services.SwitchWorkbenchWhenIdleAsync(running, desired, runtime, versions, true));
+            Check(!occupied.Pending(), "a damaged target does not even probe the running workbench");
+        }
         File.Move(script + ".offline", script);
         await VerifyGeneration("data_pair.py disappears during recovery", paired,
             prepare: () => File.Move(script, script + ".offline"));
@@ -134,10 +163,18 @@ internal static class PackagePairRecoveryTests
         await VerifyGeneration("an editable checkout cannot be classified by launcher version", next.AppRoot,
             version: "1.9.0");
         var legacy = Snapshot(state, "2.0.0", entryPoint, paired: false);
+        target.AppRoot = legacy;
+        await services.SelectWorkbenchDataAsync(local, target, runtime, default);
+        Check(Selection() == "legacy", "manual rollback with an intact legacy snapshot selects the original");
+        await services.SelectWorkbenchDataAsync(target, local, runtime, default);
+        Check(Selection() == "current" && File.Exists(Path.Combine(current, "increment")),
+            "switching back to a source workbench keeps the paired copy and its increments");
         await VerifyGeneration("verified pre-pair 2.0.0", legacy, "legacy");
         await VerifyGeneration("verified paired 2.0.0", paired, "current");
         File.AppendAllText(Path.Combine(legacy, "anima_webui", "server.py"), "# changed locally");
         await VerifyGeneration("partially replaced legacy workbench", legacy);
+        await RejectSwitch("manual rollback rejects a changed server",
+            () => services.SelectWorkbenchDataAsync(local, target, runtime, default));
         File.AppendAllText(Path.Combine(Directory.GetParent(paired)!.FullName, "payload.zip"), "changed");
         await VerifyGeneration("archive identity disagrees with extraction path", paired);
 

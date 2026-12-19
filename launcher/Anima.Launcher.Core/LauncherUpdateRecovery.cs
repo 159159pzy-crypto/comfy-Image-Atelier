@@ -7,46 +7,35 @@ public sealed partial class LauncherUpdateCoordinator
     // A pre-pair --recover-update can immediately open the root, even when the
     // candidate failed before saving launcher.json. Neither a restored config
     // nor an apparently idle port proves which copy is allowed to be written.
-    private async Task<(LauncherUpdateState State, bool ReviewAccess)> RestoreDataSelectionAsync(
-        UpdateTransaction transaction, string configPath)
+    private async Task<(LauncherUpdateState State, bool ReviewAccess)> RestoreDataSelectionAsync(UpdateTransaction transaction)
     {
-        string? CurrentText()
-        {
-            try { return File.ReadAllText(configPath); }
-            catch (FileNotFoundException) { return null; }
-        }
         RequirePrevious(Store.Load(), transaction);
-        var observed = CurrentText();
+        var snapshot = new UpdateConnectionSnapshot(Store.StateDirectory, transaction.PreviousConfig,
+            transaction.PreviousConfigText, validateRestoreTarget: ServiceManager.ValidateStoredSelection);
         // Preparing the verifier and reconciling the databases can both take
         // time. Never publish over a replacement config or active package.
         LauncherUpdateState Recheck()
         {
             var state = Store.Load();
             RequirePrevious(state, transaction);
-            if (CurrentText() != observed)
-                throw new IOException("恢复期间启动器配置已变化，已保留当前配置。请核对后重试。");
+            snapshot.VerifyUnchanged();
             return state;
         }
 
-        var target = RuntimePolicies.NormalizeUpdateConfig(transaction.PreviousConfig, Store.StateDirectory);
-        var review = NeedsAccessReview(transaction.PreviousConfig, target);
-        ServiceManager.ValidateStoredSelection(target);
+        var target = snapshot.Previous;
         var managed = HasPairDirectory(target);
         bool RecoveryGeneration(LauncherConfig config) =>
             WorkbenchDataPair.RecoverySupported(config, transaction.Previous.Version, Store.StateDirectory);
         var currentGeneration = managed && RecoveryGeneration(target);
-        if (transaction.PreviousConfigText is { } text)
+        if (snapshot.Saved is { } saved)
         {
-            var saved = EffectiveConfig(text, target, out var savedNeedsReview);
-            review |= savedNeedsReview;
-            ServiceManager.ValidateStoredSelection(saved);
             // On a subsequent launch the exact persisted config wins. Never
             // switch a second, unrelated library to reconcile differing drafts.
-            if (!SameConnection(saved, target) || managed && RecoveryGeneration(saved) != currentGeneration)
+            if (managed && RecoveryGeneration(saved) != currentGeneration)
                 throw new InvalidDataException("更新前保存的配置与运行中的工作台不一致。请保留完整资料并核对目录、端口和环境。");
         }
 
-        var running = await CheckLiveWorkbenchAsync(target, observed, transaction.WorkbenchWasRunning, managed);
+        var running = await CheckLiveWorkbenchAsync(target, snapshot.Current, transaction.WorkbenchWasRunning, managed);
         if (managed && !running)
         {
             if (recoveryBundle is null)
@@ -64,7 +53,7 @@ public sealed partial class LauncherUpdateCoordinator
                 throw new InvalidDataException("恢复期间上一版本工作台已发生变化，请核对安装包后再重试。");
             WorkbenchDataPair.ValidateSelection(target);
         }
-        return (Recheck(), review);
+        return (Recheck(), snapshot.ReviewAccess);
     }
 
     private static bool HasPairDirectory(LauncherConfig config)
@@ -77,51 +66,10 @@ public sealed partial class LauncherUpdateCoordinator
         return true;
     }
 
-    private static readonly JsonSerializerOptions RecoveryOptions = new(JsonFile.Options) { AllowDuplicateProperties = false };
-
-    private static bool NeedsAccessReview(LauncherConfig original, LauncherConfig effective) =>
-        original.ExternalEnvironmentMode is null && (effective.ReadOnlyConnection
-            || original.InstallPending && RuntimePolicies.MissingEnvironmentDecision(original));
-
-    private LauncherConfig EffectiveConfig(string text, LauncherConfig previous, out bool review)
+    private async Task<bool> CheckLiveWorkbenchAsync(LauncherConfig previous, LauncherConfig? current, bool wasRunning, bool managed)
     {
-        try
-        {
-            var config = JsonSerializer.Deserialize<LauncherConfig>(text, RecoveryOptions)
-                ?? throw new InvalidDataException("无法核对更新时的启动器配置。");
-            var effective = RuntimePolicies.NormalizeUpdateConfig(config, Store.StateDirectory);
-            review = NeedsAccessReview(config, effective);
-            RuntimePolicies.EnsureWorkbenchDefaults(effective, previous.AppRoot, previous.DataDir);
-            ExternalWorkbench.ValidateDataDirectory(effective);
-            return effective;
-        }
-        catch (JsonException ex)
-        {
-            throw new InvalidDataException("启动器配置不完整或包含重复字段。请保留配置文件并核对原始备份。", ex);
-        }
-    }
-
-    // AppRoot and the version pin intentionally change during the update.
-    // Blank connection paths are valid before setup and must never resolve to the launcher's cwd.
-    private static bool SameConnection(LauncherConfig first, LauncherConfig second)
-    {
-        static bool SamePath(string left, string right) =>
-            string.IsNullOrWhiteSpace(left) ? string.IsNullOrWhiteSpace(right)
-                : !string.IsNullOrWhiteSpace(right) && LauncherUpdateStore.SamePath(left, right);
-        return first.WebPort == second.WebPort && first.ComfyPort == second.ComfyPort
-            && first.ExternalEnvironmentMode == second.ExternalEnvironmentMode && first.ManagedComfy == second.ManagedComfy
-            && first.PythonExplicit == second.PythonExplicit && first.ComfyArguments.SequenceEqual(second.ComfyArguments)
-            && SamePath(first.ComfyRoot, second.ComfyRoot) && SamePath(first.Python, second.Python)
-            && string.Equals(ExternalWorkbench.ResolveDirectory(first.DataDir), ExternalWorkbench.ResolveDirectory(second.DataDir),
-                             StringComparison.OrdinalIgnoreCase);
-    }
-
-    private async Task<bool> CheckLiveWorkbenchAsync(LauncherConfig previous, string? currentText, bool wasRunning, bool managed)
-    {
-        if (currentText is null && !wasRunning && !managed) return false;
-        var current = currentText is null ? previous : EffectiveConfig(currentText, previous, out _);
-        if (!SameConnection(current, previous))
-            throw new IOException("资料目录、端口或生成环境已变化，暂不恢复旧配置。请先核对当前环境。");
+        if (current is null && !wasRunning && !managed) return false;
+        current ??= previous;
         if (!await ServiceManager.PortOpen(current.WebPort)) return false;
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));

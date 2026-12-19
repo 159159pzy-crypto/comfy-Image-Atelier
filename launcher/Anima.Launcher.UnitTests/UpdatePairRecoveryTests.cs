@@ -61,6 +61,118 @@ public sealed class UpdatePairRecoveryTests : IDisposable
     }
 
     [Theory]
+    [InlineData("readOnly", "data")]
+    [InlineData("repair", "root")]
+    [InlineData("readOnly", "comfy-port")]
+    [InlineData("repair", "web-port")]
+    [InlineData("readOnly", "python")]
+    [InlineData("repair", "duplicate")]
+    public async Task PrepareRefusesSeparateMemoryAndDiskConnections(string mode, string change)
+    {
+        var current = Candidate();
+        current.ExternalEnvironmentMode = mode;
+        var saved = current.Clone();
+        switch (change)
+        {
+            case "data": saved.DataDir = state.CreateSubdirectory("different").FullName; break;
+            case "root": saved.ComfyRoot = state.CreateSubdirectory("other").FullName; break;
+            case "comfy-port": saved.ComfyPort = saved.WebPort == 8191 ? 8192 : 8191; break;
+            case "web-port": saved.WebPort = saved.WebPort == 8191 ? 8192 : 8191; break;
+            case "python": saved.Python = Path.Combine(saved.ComfyRoot, "another.exe"); break;
+        }
+        JsonFile.Write(LauncherFile, saved);
+        if (change == "duplicate")
+            File.WriteAllText(LauncherFile, File.ReadAllText(LauncherFile).Insert(1, "\"DaTaDiR\":\"ambiguous\","));
+        var original = File.ReadAllBytes(LauncherFile);
+        var next = await InstalledCandidate();
+        var failure = await Record.ExceptionAsync(() => updates.PrepareAsync(next, current, false, TestContext.Current.CancellationToken));
+        Assert.Equal(original, File.ReadAllBytes(LauncherFile));
+        Assert.Null(updates.Store.Load().PendingTransactionId);
+        Assert.IsType<InvalidDataException>(failure);
+    }
+
+    [Fact]
+    public async Task PrepareAcceptsEquivalentLegacyDefaultsAndUnrelatedPresentationChanges()
+    {
+        var current = Candidate();
+        var saved = current.Clone();
+        saved.ExternalEnvironmentMode = null; // legacy default becomes read-only
+        saved.Theme = "dark";
+        saved.DataDir = Path.Combine(current.DataDir, ".");
+        saved.PinnedAppRoot = saved.AppRoot;
+        JsonFile.Write(LauncherFile, saved);
+        var original = File.ReadAllText(LauncherFile);
+        var next = await InstalledCandidate();
+        var plan = await updates.PrepareAsync(next, current, false, TestContext.Current.CancellationToken);
+        Assert.Equal(plan.Id, updates.Store.Load().PendingTransactionId);
+        Assert.Equal(original, plan.PreviousConfigText);
+        Assert.True(plan.PreviousConfig.ReadOnlyConnection);
+        Assert.Equal(original, File.ReadAllText(LauncherFile));
+    }
+
+    private async Task<InstalledLauncher> InstalledCandidate()
+    {
+        File.WriteAllText(transaction.Previous.Executable, "local test package");
+        var old = await updates.IdentifyAsync(transaction.Previous.Executable, "1.9.0", TestContext.Current.CancellationToken);
+        var next = old with { Version = "2.0.0", Executable = updates.Store.CandidatePath("2.0.0", old.Sha256) };
+        Directory.CreateDirectory(Path.GetDirectoryName(next.Executable)!);
+        File.Copy(old.Executable, next.Executable);
+        updates.Store.Save(new() { Active = old });
+        return next;
+    }
+
+    [Theory]
+    [InlineData("install", false)]
+    [InlineData("install", true)]
+    [InlineData("setup", false)]
+    [InlineData("setup", true)]
+    public async Task AChangedInstallationStateCannotReuseTheOtherSnapshotsInterpreter(string field, bool before)
+    {
+        var current = transaction.PreviousConfig;
+        current.PythonExplicit = true;
+        current.Python = Path.Combine(state.FullName, "unverified-python.exe");
+        current.InstallPending = field == "install" && before;
+        current.SetupComplete = field == "setup" && before;
+        var saved = current.Clone();
+        if (field == "install") saved.InstallPending = !before;
+        else saved.SetupComplete = !before;
+        JsonFile.Write(LauncherFile, saved);
+        var original = File.ReadAllBytes(LauncherFile);
+        var next = await InstalledCandidate();
+        var token = TestContext.Current.CancellationToken;
+        await Assert.ThrowsAsync<InvalidDataException>(() => updates.PrepareAsync(next, current, false, token));
+        Assert.Null(updates.Store.Load().PendingTransactionId);
+        Assert.Equal(original, File.ReadAllBytes(LauncherFile));
+
+        // The same flags on both sides are valid evidence. A later runtime
+        // check still decides whether the selected interpreter can run.
+        var prepared = await updates.PrepareAsync(next, saved, false, token);
+        Assert.Equal(saved.InstallPending, prepared.PreviousConfig.InstallPending);
+        Assert.Equal(saved.SetupComplete, prepared.PreviousConfig.SetupComplete);
+    }
+
+    [Theory]
+    [InlineData("previousConfig")]
+    [InlineData("nested")]
+    [InlineData("state")]
+    public void UpdatePlanRejectsAmbiguousMembers(string field)
+    {
+        var path = field == "state" ? updates.Store.StatePath : updates.Store.TransactionPath(transaction.Id);
+        var raw = File.ReadAllText(path);
+        raw = field switch
+        {
+            "previousConfig" => raw.Insert(1, "\"PREVIOUSCONFIG\":{},"),
+            "nested" => raw.Replace("\"previousConfig\": {", "\"previousConfig\": {\"ComfyPort\":9100,"),
+            _ => raw.Insert(1, "\"AcTiVe\":null,")
+        };
+        Assert.NotEqual(File.ReadAllText(path), raw);
+        File.WriteAllText(path, raw);
+        if (field == "state") Assert.Throws<JsonException>(() => updates.Store.Load());
+        else Assert.Throws<JsonException>(() => updates.Store.ReadTransaction(transaction.Id));
+        Assert.Equal(raw, File.ReadAllText(path));
+    }
+
+    [Theory]
     [InlineData("root")]
     [InlineData("python")]
     [InlineData("port")]
@@ -297,6 +409,27 @@ public sealed class UpdatePairRecoveryTests : IDisposable
         transaction.CandidateProcess = transaction.Parent! with { StartTimeUtcTicks = 1 };
         updates.Store.WriteTransaction(transaction);
         Assert.Throws<InvalidDataException>(() => updates.Store.RegisteredCandidate(transaction.Id, transaction.Token));
+    }
+
+    [Theory]
+    [InlineData("active")]
+    [InlineData("file")]
+    [InlineData("saved")]
+    [InlineData("removed")]
+    public void CandidateRegistrationRejectsReplacementBeforeSessionConstruction(string change)
+    {
+        var current = Candidate();
+        transaction.CandidateProcess = transaction.Coordinator = transaction.Parent;
+        if (change == "active")
+            updates.Store.Save(new() { Active = transaction.Previous with { Version = "1.1.0" }, PendingTransactionId = transaction.Id });
+        if (change == "file") current.DataDir = Path.Combine(state.FullName, "new-selection");
+        if (change == "saved") transaction.PreviousConfigText = """{"dataDir":"another"}""";
+        if (change != "removed") JsonFile.Write(LauncherFile, current);
+        updates.Store.WriteTransaction(transaction);
+
+        Assert.Throws<InvalidDataException>(() => updates.Store.RegisteredCandidate(transaction.Id, transaction.Token));
+        Assert.Equal(transaction.Id, updates.Store.Load().PendingTransactionId);
+        Assert.Equal(change != "removed", File.Exists(LauncherFile));
     }
 
     public void Dispose()

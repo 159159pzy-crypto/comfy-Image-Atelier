@@ -927,6 +927,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         ct.ThrowIfCancellationRequested();
         if (!File.Exists(Path.Combine(target.AppRoot, "run.py"))) throw new IOException("目标工作台版本资源不存在。");
         ValidateWorkbenchHandover(target);
+        if (workbenchWasRunning) ValidateInstalledWorkbench(target.AppRoot);
         var running = await PortOpen(previous.WebPort, ct);
         if (!workbenchWasRunning)
         {

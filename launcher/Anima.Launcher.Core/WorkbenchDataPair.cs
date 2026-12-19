@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Anima.Launcher.Core;
 
@@ -8,6 +9,7 @@ namespace Anima.Launcher.Core;
 internal static class WorkbenchDataPair
 {
     private const string Managed = ".atelier-pairs";
+    private const string SnapshotError = "无法确认工作台使用的资料格式。请恢复完整的工作台快照和配套的 payload.zip，再重试。";
     internal static readonly JsonDocumentOptions PairOptions = new() { AllowDuplicateProperties = false };
 
     internal static bool Supported(LauncherConfig config) =>
@@ -19,63 +21,73 @@ internal static class WorkbenchDataPair
     // which can also be pinned to a different version from the executable.
     internal static bool RecoverySupported(LauncherConfig config, string previousVersion, string stateDirectory)
     {
-        const string message = "无法确认上一版本工作台使用的资料格式。请恢复完整的原工作台快照和配套的 payload.zip，再重试恢复。";
         if (string.IsNullOrWhiteSpace(config.AppRoot))
         {
             // A first update of the original 1.x packages may have no extracted
             // path at all. Only those versions unambiguously predate pairing.
             var version = LauncherUpdates.ParseVersion(previousVersion);
             if (version.Major == 1 && version <= new Version(1, 9, 0)) return false;
-            throw new InvalidDataException(message);
+            throw new InvalidDataException(SnapshotError);
         }
 
-        if (!Path.IsPathFullyQualified(config.AppRoot)) throw new InvalidDataException(message);
-        var app = new DirectoryInfo(config.AppRoot);
+        return InstalledSupport(config.AppRoot, stateDirectory) ?? throw new InvalidDataException(SnapshotError);
+    }
+
+    // Source checkouts have no package receipt. Their ordinary version switches
+    // keep feature detection, but they cannot vouch for an installed rollback.
+    internal static bool? InstalledSupport(string appRoot, string stateDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(appRoot) || !Path.IsPathFullyQualified(appRoot)) return null;
+        var app = new DirectoryInfo(appRoot);
         if (app.Parent is not { Parent: { } versions } bundle
             || !LauncherUpdateStore.SamePath(versions.FullName, Path.Combine(stateDirectory, "versions")))
-            throw new InvalidDataException(message);
+            return null;
+        var packaged = Regex.IsMatch(bundle.Name, @"^[0-9]+\.[0-9]+\.[0-9]+-[0-9a-fA-F]{16}$");
+        var extracted = Regex.IsMatch(app.Name, "^app-[0-9a-f]{16}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!packaged && !extracted) return null;
+        if (!packaged || !extracted) throw new InvalidDataException(SnapshotError);
         try
         {
             LauncherUpdateStore.RequireNoLinks(Path.Combine(app.FullName, "anima_webui"));
             using var payload = OpenFile(Path.Combine(bundle.FullName, "payload.zip"));
             var id = Convert.ToHexString(SHA256.HashData(payload))[..16];
             if (!app.Name.Equals("app-" + id, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException(message);
+                throw new InvalidDataException(SnapshotError);
             payload.Position = 0;
             using var zip = new ZipArchive(payload, ZipArchiveMode.Read);
+            var index = zip.Entries.ToLookup(entry => entry.FullName.Replace('\\', '/'), StringComparer.OrdinalIgnoreCase);
             Match("run.py");
             Match("anima_webui/server.py");
             return Match("anima_webui/data_pair.py", optional: true);
 
             bool Match(string name, bool optional = false)
             {
-                var entries = zip.Entries.Where(entry => entry.FullName.Replace('\\', '/')
-                    .Equals(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+                var entries = index[name].Take(2).ToArray();
                 var file = Path.Combine(app.FullName, name);
                 if (optional && entries.Length == 0)
                 {
                     try { File.GetAttributes(file); }
                     catch (FileNotFoundException) { return false; }
-                    throw new InvalidDataException(message);
+                    throw new InvalidDataException(SnapshotError);
                 }
-                if (entries.Length != 1) throw new InvalidDataException(message);
+                if (entries.Length != 1) throw new InvalidDataException(SnapshotError);
                 using var installed = OpenFile(file);
                 using var original = entries[0].Open();
                 if (entries[0].Length != installed.Length
                     || !SHA256.HashData(original).AsSpan().SequenceEqual(SHA256.HashData(installed)))
-                    throw new InvalidDataException(message);
+                    throw new InvalidDataException(SnapshotError);
                 return true;
             }
 
             static FileStream OpenFile(string path)
             {
                 if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                    throw new InvalidDataException(message);
+                    throw new InvalidDataException(SnapshotError);
                 return File.OpenRead(path);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { throw new InvalidDataException(message, error); }
+        { throw new InvalidDataException(SnapshotError, error); }
     }
 
     // A launcher can be updated before the first setup. With no previous
@@ -342,6 +354,9 @@ internal static class WorkbenchDataPair
 
 public sealed partial class ServiceManager
 {
+    public void ValidateInstalledWorkbench(string appRoot) =>
+        WorkbenchDataPair.InstalledSupport(appRoot, stateDir);
+
     /// <summary>Reject unsafe legacy targets before disrupting the currently active version.</summary>
     public static void ValidateWorkbenchHandover(LauncherConfig target)
     {
@@ -362,14 +377,15 @@ public sealed partial class ServiceManager
         CancellationToken ct, bool stoppedForUpdate = false)
     {
         ValidateWorkbenchHandover(target);
-        if (stoppedForUpdate && WorkbenchDataPair.CanDeferFirstSelection(previous, target)) return;
-        var current = WorkbenchDataPair.Supported(target);
+        var installed = WorkbenchDataPair.InstalledSupport(target.AppRoot, stateDir);
+        var current = installed ?? WorkbenchDataPair.Supported(target);
+        if (stoppedForUpdate && current && WorkbenchDataPair.CanDeferFirstSelection(previous, target)) return;
         if (!current && !File.Exists(WorkbenchDataPair.Pointer(target)))
         {
             WorkbenchDataPair.ValidateLaunch(target);
             return;
         }
-        if (!current && !WorkbenchDataPair.Supported(previous))
+        if (!current && !(WorkbenchDataPair.InstalledSupport(previous.AppRoot, stateDir) ?? WorkbenchDataPair.Supported(previous)))
         {
             // Both programs are legacy. They can reuse only an already verified legacy selection.
             WorkbenchDataPair.ValidateLaunch(target);
@@ -382,7 +398,7 @@ public sealed partial class ServiceManager
         if (!ExternalWorkbench.UsesIsolatedRuntime(verifier) && string.IsNullOrWhiteSpace(verifier.Python))
             throw new IOException("尚未准备可核对已有资料的工作台运行时。请保留原目录，准备好工作台后再更新。");
         var python = await WorkbenchInterpreterAsync(verifier, manifest, ct);
-        await RunSelectionAsync(verifier, target, python.Python, requirePointer: true, ct);
+        await RunSelectionAsync(verifier, target, python.Python, requirePointer: true, ct, installed);
     }
 
     // During package recovery the bundled program is the only trusted
@@ -404,10 +420,12 @@ public sealed partial class ServiceManager
     }
 
     private async Task RunSelectionAsync(LauncherConfig verifier, LauncherConfig target, string python, bool requirePointer,
-        CancellationToken ct, bool? recoveryCurrent = null)
+        CancellationToken ct, bool? verifiedCurrent)
     {
-        // Never retarget an authenticated rollback on a fresh File.Exists result.
-        var current = recoveryCurrent ?? WorkbenchDataPair.Supported(target);
+        // A fresh File.Exists failure may interrupt the transition, never retarget it.
+        var current = WorkbenchDataPair.Supported(target);
+        if (verifiedCurrent is { } expected && current != expected)
+            throw new InvalidDataException("工作台文件已变化，请核对目标版本后再切换资料。");
         var generation = current ? "current" : "legacy";
         try
         {
