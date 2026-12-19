@@ -22,7 +22,7 @@
 
 ### 新建与导入的区别
 
-**新建环境**准备独立 Python、ComfyUI、基础节点、Anima 三件套和默认双采样使用的 Sesqui；Krea 2、MOSS-Image、Spectrum、SeedVR2、脸部细化、本地反推、VSR 和 DLSS 按需选择，默认不勾选。新建环境使用 Python 3.11.9 与独立 `.venv`，准备 PyTorch 2.13.0（CUDA 13.0）及安装工具。启动器不会更改显卡驱动。请选择较短的安装位置，例如 `D:\Atelier`，以免 Windows 长路径限制导致安装失败。
+**新建环境**准备独立 Python、ComfyUI、基础节点、Anima 三件套和默认双采样使用的 Sesqui；Krea 2、MOSS-Image、Spectrum、SeedVR2、脸部细化、本地反推、VSR 和 DLSS 按需选择，默认不勾选。新建环境使用 Python 3.11.9 与独立 `.venv`，准备 PyTorch 2.13.0（CUDA 13.0）及安装工具。启动器不会更改显卡驱动。建议在可写磁盘的根目录下新建一个短名文件夹（如 `Atelier`），避免安装时超出 Windows 路径长度限制。
 
 **续装和导入**会保留原环境的 GPU 版本。已有 CUDA 12.8 安装计划可以在 570.65 或更新的驱动上选择原位置继续。若原安装记录缺失或与实际版本冲突，请先核对 Python 路径、恢复配套计划，或直接导入可用环境。无需为了打开本地作品更新驱动。
 
