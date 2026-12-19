@@ -99,6 +99,9 @@ class CoverBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(p.locator("#kreaMotifList .motif-cover")).to_have_count(1)
         await p.locator("#motifEntryCovers").click()
         dialog = p.locator("#entryCoverDialog")
-        await dialog.locator("input").set_input_files(upload("Study.png", "blue"))
+        await self.expect(dialog).to_be_visible()
+        async with p.expect_response(lambda r: r.url.endswith("/api/entry-covers/motif/preview")) as preview:
+            await dialog.locator("input[multiple]").set_input_files(upload("Study.png", "blue"))
+        self.assertEqual((await preview.value).status, 200)
         await self.expect(dialog.locator("ol")).to_contain_text("名称或别名对应多个词条")
         await self.expect(dialog.locator("[data-apply]")).to_be_disabled()

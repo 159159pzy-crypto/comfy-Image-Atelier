@@ -1632,7 +1632,6 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests.count(("POST", "/api/resources/scan")), 4)
 
     async def test_resource_explicit_unknown_has_separate_reassign_and_switch_actions(self):
-        peer = self.use_inspected_resources()
         await self.page.wait_for_function("resourcesLoaded && resourceResolutionState.result !== null")
         selected = await self.page.locator("#model_name").input_value()
         self.assertTrue(selected)
@@ -1640,6 +1639,9 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.wait_for_function(
             "name => JSON.parse(localStorage.getItem(WORKBENCH_DRAFT_KEY))?.drafts.random.anima.settings.model_name === name",
             arg=selected)
+        # Introduce the alternative only after the initial choice has been saved.
+        peer = self.use_inspected_resources()
+        self.assertNotIn(selected, peer.inventory["models"])
         self.comfy.base_models[selected] = "Unknown"
         peer.inventory["models"].append(selected)
         peer.probes.append(peer.item("models", selected, []))
