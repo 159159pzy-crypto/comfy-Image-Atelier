@@ -132,6 +132,23 @@ def test_single_krea_preserves_custom_encoder_and_vae(templates):
     assert validate_settings({**raw, "workbench": "single"})["vae_name"] == raw["vae_name"]
 
 
+@pytest.mark.parametrize("manual,other_type", [(True, True), (False, False)])
+def test_stale_encoder_migration_never_overrides_an_individual_selection(manual, other_type):
+    before, current = get_model_profile("anima"), get_model_profile("krea2")
+    settings = validate_settings({"model_profile": "krea2", "workbench": "single",
+                                  "clip_name": before["clip_name"],
+                                  "clip_type": (before if other_type else current)["clip_type"]})
+    inventory = {"clips": [before["clip_name"], current["clip_name"]], "resource_catalog": [
+        {"kind": "clips", "name": before["clip_name"], "roles": ["anima.clip"], "status": "recognized",
+         "source": "manual" if manual else "header"},
+        {"kind": "clips", "name": current["clip_name"], "roles": ["krea2.clip"], "status": "recognized"},
+    ]}
+    result = resolve_resources(settings, inventory)
+    assert not result["ready"]
+    assert result["effective_settings"]["clip_name"] == before["clip_name"]
+    assert any(row.get("suggestion") == current["clip_name"] for row in result["issues"])
+
+
 def test_prompt_composition_never_duplicates_managed_words():
     settings = validate_settings({"workbench": "single", "lora_managed_triggers": ["CAT", "soft fur"],
                                   "single": {"prefix": "prefix", "positive_prompt": "cat", "suffix": "suffix", "secondary_managed_triggers": ["dog"]}})

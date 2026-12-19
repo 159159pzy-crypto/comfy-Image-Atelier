@@ -9,7 +9,8 @@ from .comfy import ComfyError, ResourceScanError
 from .comfy_extension.atelier_resources.model_protocol import ModelAttempt
 from .model_load import checked_attempt
 from .workflow import WorkflowError, WorkflowTemplates
-from .workflow_requirements import graph_issues, main_model_loader, submission_issues
+from .pipeline_v3 import refresh_submission_workflow
+from .workflow_requirements import bypass_legacy_image_debug, graph_issues, main_model_loader, submission_issues
 from .model_profiles import MODEL_PROFILE_IDS
 from .resource_resolution import build_resource_catalog, changed_frozen_resources, resolve_resources
 from .resource_usage import resource_environment
@@ -188,6 +189,14 @@ class ResourceService:
                 inventory = {**inventory, "workflow_schemas": schemas}
             requirements = (submission_issues(submission, settings, inventory) if submission is not None
                             else graph_issues(graph, settings, inventory))
+            if (settings.get("pipeline_version") == 2 and requirements
+                    and all(row["code"] == "missing_node" and row["field"] == "nodes.VRAM_Debug" for row in requirements)
+                    and bypass_legacy_image_debug(graph, templates.api)):
+                if submission is not None:
+                    refresh_submission_workflow(submission, templates.ui)
+                    requirements = submission_issues(submission, settings, inventory)
+                else:
+                    requirements = graph_issues(graph, settings, inventory)
             for item in requirements:
                 if not any(row["field"] == item["field"] and row["code"] == item["code"] for row in issues):
                     issues.append(item)

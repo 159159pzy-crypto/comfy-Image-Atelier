@@ -74,3 +74,21 @@ class MemoryCleanupPreflightTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(workbench=workbench):
                 result = await self.resolve(self.settings(2, workbench))
                 self.assertTrue(result["ready"], result["issues"])
+
+    async def test_v2_without_debug_node_submits_matching_api_and_editable_graphs(self):
+        self.comfy.inventory["node_types"].remove("VRAM_Debug")
+        for workbench in ("random", "single"):
+            with self.subTest(workbench=workbench):
+                response = await self.client.post("/api/batches", json=self.settings(2, workbench))
+                self.assertEqual(response.status, 201, await response.text())
+                await self.manager.wait()
+                submitted = self.comfy.submissions[-1]
+                graph = submitted["prompt"]
+                workflow = submitted["extra_data"]["extra_pnginfo"]["workflow"]
+                self.assertNotIn("VRAM_Debug", {node["class_type"] for node in graph.values()})
+                self.assertNotIn("VRAM_Debug", {node["type"] for node in workflow["nodes"]})
+                self.assertEqual(workflow["extra"]["pipeline"]["api_prompt"], graph)
+                self.assertEqual(set(workflow["extra"]["pipeline_api_ids"].values()), set(graph))
+                if workbench == "single":
+                    self.assertEqual(workflow["extra"]["single_workbench"]["api_prompt"], graph)
+        self.assertEqual(len(self.comfy.submissions), 2)

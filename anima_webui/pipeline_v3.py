@@ -400,6 +400,20 @@ def record_v2_workflow(api: dict[str, Any], workflow: dict[str, Any]) -> None:
     extra["pipeline"] = {"version": 2, "api_prompt": copy.deepcopy(api)}
 
 
+def refresh_submission_workflow(payload: dict, template: dict) -> None:
+    """Rebuild every editable copy after adapting the actual execution graph."""
+    graph = payload["prompt"]
+    png = payload["extra_data"]["extra_pnginfo"]
+    version = png["anima_random_webui"]["settings"]["pipeline_version"]
+    workflow = export_ui_workflow(graph, template, pipeline_version=version)
+    extra = {**png["workflow"].get("extra", {}), **workflow["extra"]}
+    extra.setdefault("pipeline", {"version": version})["api_prompt"] = copy.deepcopy(graph)
+    if "single_workbench" in extra:
+        extra["single_workbench"]["api_prompt"] = copy.deepcopy(graph)
+    workflow["extra"] = extra
+    png["workflow"] = workflow
+
+
 def export_ui_workflow(api: dict[str, Any], template: dict[str, Any], *, pipeline_version: int = 3) -> dict[str, Any]:
     """Flatten the executable graph into an editable ComfyUI 0.4 workflow.
 

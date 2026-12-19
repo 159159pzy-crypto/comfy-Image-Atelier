@@ -20,6 +20,21 @@ def _identity(value: Any) -> str:
     return str(value or "").replace("\\", "/").casefold()
 
 
+def _previous_encoder_pair(settings: dict, selected: dict) -> bool:
+    """Older single-image drafts carried both defaults across profile changes."""
+    if (settings.get("workbench") != "single" or selected.get("source") == "manual"
+            or selected.get("manual_roles") is not None or selected.get("status") != "recognized"):
+        return False
+    basename = _identity(selected["name"]).rsplit("/", 1)[-1]
+    for other in MODEL_PROFILE_IDS:
+        if other == settings["model_profile"] or selected.get("roles") != [other + ".clip"]:
+            continue
+        previous = get_model_profile(other)
+        if settings["clip_type"] == previous["clip_type"] and basename == _identity(previous["clip_name"]):
+            return True
+    return False
+
+
 def default_resources(items: list[dict], role: str, recommended: str) -> list[dict]:
     """Automatic compatibility wins. Conflicting overrides are opt-in only."""
     preferred = _identity(recommended)
@@ -257,6 +272,10 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
         # Keep a present loader choice, even if classification has changed.
         # A replacement for a missing default must not overwrite that choice.
         target = selected if selected in compatible else (defaults[0] if not selected and defaults else None)
+        old_pair = (field == "clip_name" and selected is not None and target is None
+                    and bool(defaults) and _previous_encoder_pair(settings, selected))
+        if old_pair:
+            target = defaults[0]
         if target:
             _set(effective, field, target["name"])
             selected_resources.append({"field": field, "kind": kind, "name": target["name"],
@@ -264,6 +283,8 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
                                        **{k: target[k] for k in ("legacy_fingerprint", "verified_sha256") if target.get(k)}})
             if current != target["name"]:
                 reason = "template_default" if initial else "missing_model"
+                if old_pair:
+                    reason = "incompatible_encoder_pair"
                 if selected is target:
                     reason = "path_normalized"
                 replacements.append({"module": module, "field": field, "from": current, "to": target["name"], "reason": reason})

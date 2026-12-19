@@ -1,11 +1,10 @@
 """Bind one main-model edge, preserving the rest of the submitted graph."""
 from __future__ import annotations
 
-import copy
 import json
 
 from .comfy_extension.atelier_resources.model_protocol import CHECK, LOADER, ModelAttempt, ModelReceipt, ModelTarget
-from .pipeline_v3 import export_ui_workflow
+from .pipeline_v3 import refresh_submission_workflow
 from .workflow import WorkflowError
 
 _SOURCE = "atelier:model:source"
@@ -53,17 +52,8 @@ def checked_attempt(graph: dict, main: str) -> tuple[str, ModelAttempt, str]:
 
 
 def bind_submission(payload: dict, template: dict, attempt: ModelAttempt) -> None:
-    graph = payload["prompt"]
-    png = payload["extra_data"]["extra_pnginfo"]
-    version = png["anima_random_webui"]["settings"]["pipeline_version"]
-    bind_model(graph, attempt)
-    workflow = export_ui_workflow(graph, template, pipeline_version=version)
-    extra = {**png["workflow"].get("extra", {}), **workflow["extra"]}
-    extra.setdefault("pipeline", {"version": version})["api_prompt"] = copy.deepcopy(graph)
-    if "single_workbench" in extra:
-        extra["single_workbench"]["api_prompt"] = copy.deepcopy(graph)
-    workflow["extra"] = extra
-    png["workflow"] = workflow
+    bind_model(payload["prompt"], attempt)
+    refresh_submission_workflow(payload, template)
 
 
 def model_load_receipt(payload: dict, history: dict, prompt_id: str) -> ModelReceipt:

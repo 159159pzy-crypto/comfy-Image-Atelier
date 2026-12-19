@@ -198,6 +198,38 @@ def _invalid_literal(value: Any, spec: Any) -> bool:
     return False
 
 
+def bypass_legacy_image_debug(graph: Graph, original: Graph) -> bool:
+    """v2 only. Its optional debug nodes pass an unchanged IMAGE on slot 1.
+
+    Never bypass an injected node, a model or latent dependency, a stage
+    cleanup gate, or a different socket. Check the full rewrite before editing.
+    """
+    sources = {}
+    for key, node in graph.items():
+        if node["class_type"] != "VRAM_Debug":
+            continue
+        inputs = node["inputs"]
+        if (original.get(key, {}).get("class_type") != "VRAM_Debug"
+                or set(inputs) != {"image_pass", "empty_cache", "gc_collect", "unload_all_models"}
+                or inputs["unload_all_models"] is not False or not _link(inputs["image_pass"])):
+            return False
+        sources[key] = inputs["image_pass"]
+    if not sources or any(link[0] not in graph or link[0] in sources for link in sources.values()):
+        return False
+    replacements = []
+    for node in graph.values():
+        for name, value in node["inputs"].items():
+            if _link(value) and value[0] in sources:
+                if value[1] != 1:
+                    return False
+                replacements.append((node["inputs"], name, sources[value[0]]))
+    for inputs, name, source in replacements:
+        inputs[name] = source.copy()
+    for key in sources:
+        del graph[key]
+    return True
+
+
 def graph_issues(graph: Graph, settings: dict, inventory: dict) -> list[Issue]:
     """The modern peer supplies complete schemas. Compact peers expose partial facts."""
     issues = []
@@ -209,7 +241,10 @@ def graph_issues(graph: Graph, settings: dict, inventory: dict) -> list[Issue]:
         stage = node.get("_meta", {}).get("pipeline_stage", "base")
         field = "nodes." + kind
         if (declared is not None and kind not in declared) or (declared is None and compact.get(kind) is False):
-            issues.append(_issue(stage, field, "missing_node", f"缺少节点：{kind}"))
+            message = f"缺少节点：{kind}"
+            if kind == "VRAM_Debug":
+                message += "（清缓存和垃圾回收，请安装或更新 ComfyUI-KJNodes 后重启 ComfyUI）"
+            issues.append(_issue(stage, field, "missing_node", message))
             continue
         for name, value in values.items():
             if _link(value) and (value[0] not in graph or value[1] < 0):

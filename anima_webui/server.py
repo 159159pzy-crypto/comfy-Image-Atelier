@@ -1445,7 +1445,12 @@ def _configure_workbench(
             resource_name = str(issue["name"]).split("=", 1)[-1] if kind in {"single_parameter", "sampling_parameter"} else str(issue["name"])
             # The resolver owns model/node diagnostics. Keep parameter and
             # legacy-only checks without showing the same missing resource twice.
-            if not any((item["module"] == module and item["message"].endswith("：" + resource_name)) or (item["module"] == module and kind in {"model", "clip", "vae", "seedvr2", "seedvr2_vae", "upscale_model"}) for item in issues):
+            if not any(
+                (item["field"] == "nodes." + resource_name and item["code"] == "missing_node")
+                or (item["module"] == module and (item["message"].endswith("：" + resource_name)
+                    or kind in {"model", "clip", "vae", "seedvr2", "seedvr2_vae", "upscale_model"}))
+                for item in issues
+            ):
                 issues.append({"module": module, "field": kind, "code": "unavailable", "message": message})
         resolution["ready"] = not issues
         return resolution
