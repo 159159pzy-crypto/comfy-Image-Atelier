@@ -41,6 +41,29 @@ public sealed class UpdatePairRecoveryTests : IDisposable
         updates.Store.WriteTransaction(transaction);
     }
 
+    [Fact]
+    public async Task ExitedCandidateKeepsItsFailureButCannotConfirmSuccess()
+    {
+        var coordinator = new LauncherUpdateCoordinator(updates);
+        using var child = Process.Start(new ProcessStartInfo("dotnet", "--version")
+        {
+            WorkingDirectory = state.FullName, UseShellExecute = false, CreateNoWindow = true
+        }) ?? throw new IOException("Could not start the short-lived test process.");
+        await child.WaitForExitAsync(TestContext.Current.CancellationToken);
+        var path = updates.Store.ReceiptPath(transaction.Id);
+        var failure = new UpdateReady(transaction.Token, false, "missing workbench runtime", "", child.Id);
+        Task<UpdateReady> Read() => coordinator.WaitReady(transaction, child, TimeSpan.FromSeconds(1));
+
+        JsonFile.Write(path, failure);
+        Assert.Equal(failure, await Read());
+        JsonFile.Write(path, failure with { Success = true, Error = null });
+        await Assert.ThrowsAsync<IOException>(Read);
+        JsonFile.Write(path, failure with { Pid = -1 });
+        await Assert.ThrowsAsync<InvalidDataException>(Read);
+        JsonFile.Write(path, failure with { Token = "different" });
+        await Assert.ThrowsAsync<InvalidDataException>(Read);
+    }
+
     private Task<int> Resume() => Task.Run(() => new LauncherUpdateCoordinator(updates)
         .Run(transaction.Id, transaction.Token, recoverOnly: true), TestContext.Current.CancellationToken);
 

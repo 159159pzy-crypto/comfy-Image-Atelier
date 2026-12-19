@@ -159,8 +159,19 @@ function Wait-PortableWindow([string]$path) {
         if ($windows.Count -gt 1) { throw 'Unexpected duplicate launcher windows.' }
         if ($windows.Count -eq 1) {
             $p = $windows[0]
-            $window = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-            if ($window -and $window.Current.ProcessId -eq $p.Id -and $p.MainWindowTitle -like '*Comfy Image Atelier*') {
+            # The 1.9 WinUI process also owns input indicators with no title.
+            # Select the visible, titled top-level window of this exact fixture PID.
+            $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$p.Id)
+            $owners = @([Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$condition) | Where-Object {
+                $_.Current.NativeWindowHandle -ne 0 -and $_.Current.ProcessId -eq $p.Id -and
+                $_.Current.Name -like '*Comfy Image Atelier*' -and -not $_.Current.IsOffscreen
+            })
+            if ($owners.Count -gt 1) { throw 'Unexpected duplicate launcher windows.' }
+            if ($owners.Count -eq 1) {
+                $window = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$owners[0].Current.NativeWindowHandle)
+                if ($p.HasExited -or $p.Path -ne $path -or !$window -or $window.Current.ProcessId -ne $p.Id -or $window.Current.Name -notlike '*Comfy Image Atelier*') {
+                    throw 'Launcher window changed.'
+                }
                 Write-Trace "Window PID=$($p.Id) path=$path"
                 return [pscustomobject]@{ Process = $p; Root = $window; Path = $path }
             }

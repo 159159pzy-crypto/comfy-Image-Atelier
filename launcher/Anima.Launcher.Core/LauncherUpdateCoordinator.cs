@@ -196,19 +196,23 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
         }
         return 1;
     }
-    private async Task<UpdateReady> WaitReady(UpdateTransaction transaction, Process child, TimeSpan timeout)
+    internal async Task<UpdateReady> WaitReady(UpdateTransaction transaction, Process child, TimeSpan timeout)
     {
         var clock = Stopwatch.StartNew();
+        var path = Store.ReceiptPath(transaction.Id);
         while (clock.Elapsed < timeout)
         {
-            if (child.HasExited) throw new IOException("新启动器在完成验证前退出。");
-            var path = Store.ReceiptPath(transaction.Id);
+            // The candidate can publish a refusal and exit between polls. Sample
+            // exit first so our last read includes any receipt it left behind.
+            var exited = child.HasExited;
             if (File.Exists(path))
             {
                 var ready = JsonFile.ReadStrict<UpdateReady>(path);
                 if (ready.Token != transaction.Token || ready.Pid != child.Id) throw new InvalidDataException("新启动器确认消息身份无效。");
-                return ready;
+                if (!ready.Success || !child.HasExited) return ready;
+                exited = true;
             }
+            if (exited) throw new IOException("新启动器在完成验证前退出。");
             await Task.Delay(150);
         }
         throw new TimeoutException("新启动器未能在规定时间内完成窗口与工作台验证。");
