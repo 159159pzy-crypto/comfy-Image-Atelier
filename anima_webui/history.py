@@ -121,6 +121,7 @@ class HistoryStore(StorageProtection):
         self.load_warnings: list[str] = []
         self.library_id: str | None = None
         self.notify_previews: Callable[[], None] | None = None
+        self.preview_sources: artwork_previews.PreviewSources | None = None
         self._identity = None
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)

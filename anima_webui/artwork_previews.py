@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import astuple, dataclass
+import io
 import logging
 from pathlib import Path
 import sqlite3
@@ -100,6 +101,99 @@ class _Job:
         return _description(self.record, self.status, self.file)
 
 
+class _Source:
+    """One event-loop-only buffer, charged until discarded or encoding finishes."""
+
+    def __init__(self, owner: PreviewSources):
+        self.owner = owner
+        self._buffer = io.BytesIO()
+        self.body = b""
+        self.reference: str | None = None
+        self.proof: dict | None = None
+        self.expiry = asyncio.get_running_loop().call_later(owner.LIFETIME, self.release)
+
+    @property
+    def size(self) -> int:
+        return len(self.body) if self._buffer.closed else self._buffer.tell()
+
+    def append(self, chunk: bytes) -> None:
+        if self._buffer.closed:
+            return
+        if (type(chunk) is not bytes or self.size + len(chunk) > self.owner.MAX_IMAGE
+                or sum(s.size for s in self.owner.slots) + len(chunk) > self.owner.MAX_TOTAL):
+            self.release()
+            return
+        try:
+            self._buffer.write(chunk)
+        except MemoryError:
+            self.release()
+
+    def seal(self, proof: dict) -> None:
+        if self._buffer.closed or proof["status"] != "verified" or self.size != proof["size"]:
+            self.release()
+            return
+        # Freeze exactly the immutable chunks hashed at intake. No writable
+        # buffer or shared receipt is retained by the consumer.
+        try:
+            self.body = self._buffer.getvalue()
+            self.proof = proof.copy()
+        except MemoryError:
+            self.release()
+        finally:
+            self._buffer.close()
+
+    def release(self) -> None:
+        self.expiry.cancel()
+        self.owner.slots.discard(self)
+        self._buffer.close()
+        self.body = b""
+
+
+class PreviewSources:
+    """Transient verified input for one preview service. Never a source for original operations."""
+
+    MAX_IMAGE = 8 * 1024**2
+    MAX_TOTAL = 32 * 1024**2
+    MAX_COUNT = 8
+    LIFETIME = 30
+
+    def __init__(self):
+        self.slots: set[_Source] = set()
+        self.misses = 0
+        self._recent_misses: deque[str] = deque(maxlen=self.MAX_COUNT)
+
+    def reserve(self) -> _Source | None:
+        if len(self.slots) >= self.MAX_COUNT:
+            return None
+        source = _Source(self)
+        self.slots.add(source)
+        return source
+
+    def take(self, reference: str, proof: dict) -> _Source | None:
+        source = next((s for s in self.slots if s.reference == reference), None)
+        if source is not None:
+            if source.proof == proof and len(source.body) == proof["size"]:
+                source.reference = None
+                source.expiry.cancel()
+                return source
+            source.release()
+        self.misses += 1
+        self._recent_misses.append(reference)
+        return None
+
+    def offer(self, source: _Source, reference: str, since: int) -> None:
+        # A wake-up can reach the worker before the commit returns here. Only
+        # drop the work already fetched, unless the bounded log has wrapped.
+        if (source in self.slots and self.misses - since <= len(self._recent_misses)
+                and reference not in self._recent_misses):
+            source.reference = reference
+
+    def clear(self, *, offered_only: bool = False) -> None:
+        for source in tuple(self.slots):
+            if not offered_only or source.reference is not None:
+                source.release()
+
+
 class ArtworkPreviews:
     def __init__(self, directory: Path, history: HistoryStore, client: Any, *,
                  creative: CreativeStore | None = None, pair: DataPair | None = None):
@@ -116,6 +210,7 @@ class ArtworkPreviews:
         self._fetch: asyncio.Task | None = None
         self._active: tuple[str, asyncio.Event] | None = None
         self._closed = False
+        self._sources = PreviewSources()
 
     def _signal(self) -> None:
         self._idle.clear()
@@ -126,6 +221,7 @@ class ArtworkPreviews:
             return
         loop = asyncio.get_running_loop()
         self.history.notify_previews = lambda: loop.call_soon_threadsafe(self._signal)
+        self.history.preview_sources = self._sources
         self._worker = asyncio.create_task(self._run(), name="artwork-previews")
         self._signal()
 
@@ -135,7 +231,10 @@ class ArtworkPreviews:
 
     async def close(self) -> None:
         self._closed = True
-        self.history.notify_previews = None
+        if self.history.preview_sources is self._sources:
+            self.history.notify_previews = None
+            self.history.preview_sources = None
+        self._sources.clear()
         self._wake.set()
         if self._fetch is not None:
             self._fetch.cancel()
@@ -204,6 +303,8 @@ class ArtworkPreviews:
                 logger.warning("本地预览暂时无法更新，已保留待办记录 (%s)", error)
             finally:
                 if not self._wake.is_set() or self._closed:
+                    # A deleted or replaced work may have left an unclaimed offer.
+                    self._sources.clear(offered_only=True)
                     self._idle.set()
 
     async def _make(self, job: _Job) -> tuple[PreviewFile, bytes]:
@@ -211,10 +312,14 @@ class ArtworkPreviews:
             proof = require_original(job.record)
             if proof["size"] > preview_files.MAX_SOURCE_BYTES:
                 raise PreviewError("oversize")
-            self._fetch = asyncio.create_task(read_original(
-                self.client, job.record, max_bytes=preview_files.MAX_SOURCE_BYTES
-            ))
-            body, _ = await asyncio.wait_for(self._fetch, timeout=30)
+            source = self._sources.take(job.record["artwork_ref"], proof) if job.file is None else None
+            if source is not None:
+                body = source.body
+            else:
+                self._fetch = asyncio.create_task(read_original(
+                    self.client, job.record, max_bytes=preview_files.MAX_SOURCE_BYTES
+                ))
+                body, _ = await asyncio.wait_for(self._fetch, timeout=30)
         except ImageLocationError as error:
             code = {"original_changed": "changed", "original_environment": "environment",
                     "original_unverified": "unverified"}.get(error.code, "missing")
@@ -223,7 +328,11 @@ class ArtworkPreviews:
             raise PreviewError("missing") from error
         finally:
             self._fetch = None
-        return await asyncio.to_thread(preview_files.encode, job.record, body, self._session)
+        try:
+            return await asyncio.to_thread(preview_files.encode, job.record, body, self._session)
+        finally:
+            if source is not None:
+                source.release()
 
     async def _process(self, job: _Job) -> None:
         try:

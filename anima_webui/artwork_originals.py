@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import aclosing
 import hashlib
 import json
@@ -145,8 +146,9 @@ def check_local_owner(client: Any, record: dict) -> None:
             raise error from exc
 
 
-async def capture_original(client: Any, image: dict, expected_environment_id: str | None) -> dict:
-    """Hash an acknowledged output at intake. A failure must not lose its history."""
+async def capture_original(client: Any, image: dict, expected_environment_id: str | None, *,
+                           retain: Callable[[bytes], None] | None = None) -> dict:
+    """Hash live output; retained chunks are provisional until verified and committed."""
     # An upstream node can also return "id" and "file_type". Those fields
     # designate a local history row to ComfyClient and would let a fresh 404
     # read a previous installation's output. Only forward the live locator.
@@ -164,12 +166,16 @@ async def capture_original(client: Any, image: dict, expected_environment_id: st
                     if size > MAX_ORIGINAL_BYTES:
                         return _unverified(expected_environment_id, "oversize")
                     digest.update(chunk)
+                    if retain is not None:
+                        retain(chunk)
         elif read := getattr(client, "image_bytes", None):
             body, _ = await read(image, max_bytes=MAX_ORIGINAL_BYTES)
             size = len(body)
             if size > MAX_ORIGINAL_BYTES:
                 return _unverified(expected_environment_id, "oversize")
             digest = await asyncio.to_thread(hashlib.sha256, body)
+            if retain is not None:
+                retain(body)
         else:
             return _unverified(expected_environment_id, "unsupported")
         await verify_environment(client, expected_environment_id)

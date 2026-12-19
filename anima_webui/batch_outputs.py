@@ -5,7 +5,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 
-from .artwork_originals import capture_original
+from .artwork_originals import attach_artwork_identity, capture_original
 from .batch_attempts import BatchAttempts, check_reply, intact_evidence, linked_attempts, valid_prompt_id
 from .batch_requests import BatchConflict, _has_columns
 from .comfy import extract_positive_prompt
@@ -173,21 +173,46 @@ class BatchOutputs:
         outputs = _outputs(entry, actual)
         if current_client is not None:
             await asyncio.to_thread(_check_peer, current_client, record["environment_id"])
-        # Never hash a file found by name long after dispatch and certify it as the old original.
-        originals = []
-        for output in outputs:
-            if current_client is not None and record["status"] == "submitted":
-                original = await capture_original(current_client, output.image, record["environment_id"])
-                await asyncio.to_thread(_check_peer, current_client, record["environment_id"])
-            else:
-                original = {"status": "unverified", "environment_id": record["environment_id"]}
-            originals.append(original)
         details = evidence["details"]
         if actual is not None:
             details.update(positive_prompt=actual, resolved_prompt=actual or details["resolved_prompt"])
-        return await self.attempts.requests._call(self._commit, record, outputs, originals, details, load)
+        # Never hash a file found by name long after dispatch and certify it as the old original.
+        originals = []
+        sources = self.history.preview_sources
+        pending = {}
+        try:
+            for index, output in enumerate(outputs):
+                if current_client is not None and record["status"] == "submitted":
+                    source = sources.reserve() if sources and sources is self.history.preview_sources else None
+                    if source:
+                        pending[index] = source
+                    original = await capture_original(current_client, output.image, record["environment_id"],
+                                                      retain=source.append if source else None)
+                    await asyncio.to_thread(_check_peer, current_client, record["environment_id"])
+                    if source:
+                        source.seal(original)
+                        if not source.body:
+                            pending.pop(index)
+                else:
+                    original = {"status": "unverified", "environment_id": record["environment_id"]}
+                originals.append(original)
 
-    def _commit(self, record, outputs, originals, details, load):
+            # Cancellation can abandon a running SQLite call. Send only active
+            # indices, never bytes, and offer nothing until commit is confirmed.
+            captured = tuple(i for i, source in pending.items() if source.body)
+            misses = sources.misses if sources else 0
+            progress, refs = await self.attempts.requests._call(
+                self._commit, record, outputs, originals, details, load, captured)
+            if sources and sources is self.history.preview_sources:
+                for index, reference in refs.items():
+                    sources.offer(pending[index], reference, misses)
+            return progress
+        finally:
+            for source in pending.values():
+                if source.reference is None:
+                    source.release()
+
+    def _commit(self, record, outputs, originals, details, load, captured):
         self.history.ensure_writable()
         attempt_id = record["attempt_id"]
         batch_id = record["batch_id"]
@@ -198,11 +223,12 @@ class BatchOutputs:
                 raise BatchConflict("输出归属已变化，请重新核对")
             if current["status"] == "completed":
                 _bind_outputs(db, record, outputs, details, load, repeated=True)
-                return counts(db, batch_id)
+                return counts(db, batch_id), {}
             if current["status"] not in ("submitted", "unknown"):
                 raise BatchConflict("派发状态已变化，请重新核对")
 
-            for output, original in zip(outputs, originals, strict=True):
+            selected = {}
+            for index, (output, original) in enumerate(zip(outputs, originals, strict=True)):
                 image_id = self.history._insert_image(
                     batch_id=batch_id, sequence=record["sequence"], prompt_id=record["prompt_id"],
                     sample_seed=record["sample_seed"], prompt_seed=record["prompt_seed"],
@@ -213,6 +239,8 @@ class BatchOutputs:
                         (attempt_id, output.node_id, output.position, output.receipt_digest,
                          image_id, batch_id, record["sequence"])).rowcount:
                     raise BatchConflict("正式输出关联保存失败，未写入作品")
+                if index in captured and current["status"] == "submitted":
+                    selected[image_id] = index
             _bind_outputs(db, record, outputs, details, load, repeated=False)
             db.execute("""UPDATE batch_attempts SET status='completed', error='',updated_at=CURRENT_TIMESTAMP
                           WHERE attempt_id=?""", (attempt_id,))
@@ -226,5 +254,12 @@ class BatchOutputs:
                     WHERE id=:batch_id AND :completed BETWEEN completed AND total""",
                     {**progress, "batch_id": batch_id}).rowcount:
                 raise BatchConflict("批次完成进度已变化，未写入作品")
+            refs = {}
+            if selected:
+                placeholders = ",".join("?" for _ in selected)
+                for row in db.execute(f"""SELECT id,batch_id,prompt_id,filename,subfolder,file_type,work_id,original_json
+                        FROM images WHERE id IN ({placeholders})""", tuple(selected)):
+                    work = attach_artwork_identity(dict(row), self.history.library_id)
+                    refs[selected[row["id"]]] = work["artwork_ref"]
             self.history.check_identity()
-        return progress
+        return progress, refs
