@@ -1880,8 +1880,9 @@ def _configure_workbench(
     async def cancel_prompt_job(request: web.Request) -> web.Response:
         return web.json_response(await manager.cancel_prompt_preview(request.match_info["job_id"]))
 
-    async def current_batch(_: web.Request) -> web.Response:
+    async def current_batch(_: web.Request, *, checked: dict | None = None) -> web.Response:
         return web.json_response({"batch": manager.snapshot(), "queue": manager.queue_snapshot(),
+                                  **({"checked": checked} if checked is not None else {}),
                                   "recovery": manager.recovery, "ai_busy": manager.ai_queue.busy(),
                                   "instance_id": instance_id, "library_id": history.library_id,
                                   **manager.switch.describe(export_busy=exports.busy())})
@@ -1891,14 +1892,14 @@ def _configure_workbench(
             request.match_info["batch_id"],
             clear_queue=_query_bool(request, "clearQueue", True),
         )
-        return web.json_response({"batch": state, "queue": manager.queue_snapshot()})
+        return web.json_response({"batch": state, "queue": manager.queue_snapshot(), "recovery": manager.recovery})
 
     async def recover_batch(request: web.Request) -> web.Response:
         action = request.match_info["action"]
         batch_id = request.match_info["batch_id"]
         if action == "check":
-            await manager.resume_service.check(batch_id)
-            return await current_batch(request)
+            checked = await manager.resume_service.check(batch_id)
+            return await current_batch(request, checked=checked)
         body = await _json_body(request)
         replacement = body.get("attempt_id") if action == "replace" else None
         if action == "replace" and (not isinstance(replacement, str) or not replacement):
@@ -1914,7 +1915,7 @@ def _configure_workbench(
             return web.json_response({"queue": manager.queue_snapshot()})
         if not await manager.remove_queued(request.match_info["queue_id"]):
             raise KeyError(request.match_info["queue_id"])
-        return web.json_response({"queue": manager.queue_snapshot()})
+        return web.json_response({"queue": manager.queue_snapshot(), "recovery": manager.recovery})
 
     async def batch_preview(request: web.Request) -> web.Response:
         preview = manager.preview

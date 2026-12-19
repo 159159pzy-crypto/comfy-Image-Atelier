@@ -1296,6 +1296,8 @@ class BatchManager:
                         await self.requests.remove([entry["id"]])
                         self.queue.remove(entry)
                         self._wake_prompt_cache()
+                        if "continuation" in entry:
+                            await self.resume_service.refresh()
 
                     await finish_mutation(remove())
                     return True
@@ -1321,6 +1323,7 @@ class BatchManager:
                                    or self.state.get("generation_phase") == "saving"):
                 return self.snapshot()
             pending = self.queue if clear_queue else []
+            removed_continuation = any("continuation" in item for item in pending)
             await self.requests.remove(
                 [item["id"] for item in pending if item["kind"] == "generation"],
                 previews=[item["job_id"] for item in pending if item["kind"] == "prompt_preview"],
@@ -1337,6 +1340,8 @@ class BatchManager:
                     self.state.update(memory_release="pending", memory_release_message="任务停止后将清缓存与垃圾回收")
         if stopping and self.state.get("prompt_id") and self.state.get("attempt_status") != "completed":
             await self._interrupt_current(wait=not switch_attempt)
+        if removed_continuation:
+            await self.resume_service.refresh()
         return self.snapshot()
 
     async def wait(self) -> dict[str, Any] | None:
@@ -1438,6 +1443,9 @@ class BatchManager:
         try:
             if replacement:
                 settings, seeds, regeneration = replacement_settings(replacement)
+                # The draw cursor has already moved past this slot. Replay its
+                # recorded card recipe just as we replay its encoder text.
+                cast_sources = None
                 binding_snapshot = None
             catalog = BatchCatalog(candidates) if candidates is not None else self.catalog
             prompt_settings = settings
@@ -1654,7 +1662,12 @@ class BatchManager:
                         kinds = {item["kind"] for item in checked.get("resources", [])
                                  if item.get("kind") in ("models", "loras") and item.get("fingerprint")}
                         resource_versions = {kind: get_version(kind) for kind in kinds}
-                    frozen_files = {"resources": [item for item in (resource_resolution or {}).get("resources", [])
+                    previous_files = (resource_resolution or {}).get("resources", [])
+                    if replacement:
+                        # Automatic LoRAs first become known at dispatch. Keep
+                        # their original file evidence across a supplement.
+                        previous_files = [*previous_files, *replacement["evidence"].get("resources", [])]
+                    frozen_files = {"resources": [item for item in previous_files
                                                   if item.get("fingerprint") or item.get("verified_sha256")]}
                     frozen_files["resources"].extend(bindings.files)
                     changes = await compare_frozen_resources(self.comfy, frozen_files, checked)
@@ -1790,7 +1803,9 @@ class BatchManager:
             status = "unknown" if attempt is not None and not definite else "error"
             if status == "unknown":
                 error_text = "远端结果待核对，未重新派发：" + error_text
-            await self._finish_batch(batch_id, status, error_text, attempt)
+            blocked = (replacing is not None and not self.state.get("attempt_id")
+                       and isinstance(error, (WorkflowError, ComfyError)))
+            await self._finish_batch(batch_id, status, error_text, attempt, supplement_blocked=blocked)
         finally:
             try:
                 if not replacement and self.draw_store and draw_session and (updates := draw_session.recent_updates()):
@@ -1798,15 +1813,18 @@ class BatchManager:
             finally:
                 await self._advance_queue()
 
-    async def _finish_batch(self, batch_id: str, status: str, error: str = "", attempt: Attempt | None = None) -> None:
+    async def _finish_batch(self, batch_id: str, status: str, error: str = "", attempt: Attempt | None = None,
+                            *, supplement_blocked: bool = False) -> None:
         async with self._dispatch_lock:
-            if status == "completed" and self.stop_requested:
+            if (status == "completed" or supplement_blocked) and self.stop_requested:
                 status = "stopped"
             elif (status == "error" and attempt is None and not self.stop_requested
                   and self._run_epoch != self.switch.epoch and self.state["completed"] < self.state["total"]):
                 # Review may fail as the old peer disappears. Keep that
                 # diagnostic and retain the unsent positions for a fresh review.
                 status, error = "paused", error or PAUSE_REASON
+            elif supplement_blocked and self.state["unknown_count"]:
+                status, error = "unknown", f"补图未派发，原序号仍待核对。{error}。修正后请手动继续或补图。"
             elif status == "completed" and self.state["unknown_count"]:
                 status, error = "unknown", "仍有先前派发的序号待核对，未重新派发"
             elif status == "completed" and self.state["completed"] < self.state["total"]:
@@ -1831,7 +1849,7 @@ class BatchManager:
         await self.history.update_batch(batch_id, completed=self.state["completed"], status=status, error=error)
         if status == "completed":
             await self.requests.release_completed(batch_id)
-        if status in ("unknown", "interrupted", "paused"):
+        if status in ("unknown", "interrupted", "paused") or self.state["unknown_count"]:
             await self.resume_service.refresh()
 
     async def _advance_queue(self) -> None:

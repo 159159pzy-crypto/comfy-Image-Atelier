@@ -187,16 +187,24 @@ def supported(db: sqlite3.Connection) -> bool:
     return _protocol(db) == 4
 
 
+# Cancelling a continuation or failing a later slot retires future grants.
+# Earlier unresolved sends still need their source references and a check action.
+_TERMINAL_UNKNOWN = """(b.status IN ('stopped','cancelled','error') AND EXISTS(
+    SELECT 1 FROM batch_attempts a WHERE a.batch_id=b.id AND a.status='unknown'))"""
+
+
 def active_asset_ids(db: sqlite3.Connection) -> set[str]:
     """Read only the compact reference list, never parse the whole frozen corpus."""
     if not supported(db):
         raise WorkflowError("批次回执不完整，已保留反推缓存")
     ids = set()
-    for version, raw, expected, status in db.execute("""SELECT r.input_version,r.asset_refs_json,r.refs_digest,b.status
+    for version, raw, expected, status in db.execute(f"""SELECT r.input_version,r.asset_refs_json,r.refs_digest,b.status
             FROM batches b LEFT JOIN batch_requests r ON b.id=r.batch_id AND b.request_key=r.request_id
             WHERE b.status IN ('queued','paused') OR (b.status NOT IN ('completed','error','cancelled','stopped')
-                AND (b.request_key IS NOT NULL OR EXISTS(SELECT 1 FROM batch_requests rr WHERE rr.batch_id=b.id)))"""):
-        if version not in (1, *RESUMABLE_VERSIONS) or status not in ("queued", "running", "stopping", "paused", "interrupted", "unknown"):
+                AND (b.request_key IS NOT NULL OR EXISTS(SELECT 1 FROM batch_requests rr WHERE rr.batch_id=b.id)))
+                OR {_TERMINAL_UNKNOWN}"""):
+        if version not in (1, *RESUMABLE_VERSIONS) or status not in (
+                "queued", "running", "stopping", "paused", "interrupted", "unknown", "stopped", "cancelled", "error"):
             raise WorkflowError("批次等待记录格式不明，已保留反推缓存")
         if _checksum(raw) != expected:
             raise WorkflowError("批次参考图关联发生变化，已保留缓存")
@@ -529,12 +537,13 @@ class BatchRequests:
     def _recovery(self, batch_id: str | None = None):
         return [{**dict(row), "kind": "generation", "can_resume": False,
                  **({"error": "旧批次缺少抽取进度，无法可靠续抽"} if row["input_version"] not in RESUMABLE_VERSIONS else {})}
-                for row in self.history.connection.execute("""SELECT b.id,b.status,b.total,b.completed,b.error,
+                for row in self.history.connection.execute(f"""SELECT b.id,b.status,b.total,b.completed,b.error,
                     r.request_id,r.queue_id,r.admission_order,r.environment_id,r.input_version,
                     (SELECT COUNT(*) FROM attempt_outputs o JOIN batch_attempts a ON a.attempt_id=o.attempt_id
                         WHERE a.batch_id=b.id) AS output_count,
                     (SELECT COUNT(DISTINCT a.sequence) FROM batch_attempts a
                         WHERE a.batch_id=b.id AND a.status IN ('sending','submitted','unknown')) AS unknown_count
                     FROM batches b JOIN batch_requests r ON b.id=r.batch_id AND b.request_key=r.request_id
-                    WHERE b.status IN ('paused','interrupted','unknown') AND (? IS NULL OR b.id=?)
+                    WHERE (b.status IN ('paused','interrupted','unknown') OR {_TERMINAL_UNKNOWN})
+                        AND (? IS NULL OR b.id=?)
                     ORDER BY r.admission_order""", (batch_id, batch_id))]

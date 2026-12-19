@@ -2580,12 +2580,17 @@ async function runRecoveryAction(entry, action, attempt = null) {
     });
     if (action === "check") {
       const after = result.recovery?.find(row => row.id === entry.id);
-      if (!after || after.output_count !== entry.output_count) {
+      const checked = result.checked?.id === entry.id ? result.checked : null;
+      if (checked?.new_outputs > 0 || !after || after.output_count !== entry.output_count) {
         invalidateHistoryView();
         await loadHistory(historyPage);
-        toast("已找回作品");
+      }
+      if (checked?.new_outputs > 0) {
+        toast("已找回 " + checked.new_outputs + " 张作品" + (checked.warning ? "。" + checked.warning : ""));
+      } else if (after?.unknown_count) {
+        toast(after.restriction || "仍有未确认的派发，未自动重发");
       } else {
-        toast(after.restriction || (after.unknown_count ? "仍有未确认的派发，未自动重发" : "已核对原环境"));
+        toast(checked ? "核对完成，本次没有找回新作品" : "核对完成");
       }
     }
   } catch (error) {
@@ -2665,7 +2670,8 @@ function renderQueue(queue) {
         remove.addEventListener("click", async () => {
           try {
             const payload = await request(`/api/batches/queue/${row.dataset.queueId}`, { method: "DELETE" });
-            renderQueue([...(payload.queue || []), ...currentQueue.filter(item => typeof item.can_resume === "boolean")]);
+            const recovery = payload.recovery ?? currentQueue.filter(item => typeof item.can_resume === "boolean");
+            renderQueue([...(payload.queue || []), ...recovery]);
           } catch (error) { toast(error.message); }
         });
         row.append(label, remove);

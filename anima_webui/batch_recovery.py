@@ -89,6 +89,8 @@ class BatchRecovery:
         reason = ""
         position = None
         try:
+            if row["status"] not in ("paused", "interrupted", "unknown"):
+                raise BatchConflict("批次已结束，仅核对原环境的未决派发，不再继续或补图")
             if self.manager.switch.id:
                 raise BatchConflict("切换中，请在原环境重新核对后继续")
             if row["input_version"] not in RESUMABLE_VERSIONS:
@@ -112,7 +114,7 @@ class BatchRecovery:
         for item in items:
             item["can_replace"] = bool(item.pop("eligible") and not reason)
         can_resume = not reason and position is not None and position < row["total"]
-        revision = digest([row["status"], batch_id, row["completed"], row["total"], position, reason, items])
+        revision = digest([row["status"], batch_id, row["completed"], row["total"], position, row["error"], reason, items])
         return {**row, "revision": revision, "attempts": items, "can_resume": can_resume,
                 "next_sequence": position + 1 if position is not None and position < row["total"] else None,
                 "restriction": reason}
@@ -228,11 +230,20 @@ class BatchRecovery:
 
     async def _check(self, batch_id, *, replacing=None):
         attempts = await self.requests._call(self._pending, batch_id)
+        conflict = None
         for item in attempts:
             if replacing and item["attempt_id"] != replacing:
                 continue
-            await self.check_attempt(item["attempt_id"], replacing=bool(replacing))
+            try:
+                await self.check_attempt(item["attempt_id"], replacing=bool(replacing))
+            except BatchConflict as error:
+                # Each receipt is independent. Preserve the conflict for the
+                # caller without hiding verified results in subsequent slots.
+                if conflict is None:
+                    conflict = error
         await self._sync(batch_id)
+        if conflict is not None:
+            raise conflict
 
     async def _sync(self, batch_id):
         manager = self.manager
@@ -241,17 +252,32 @@ class BatchRecovery:
             manager.state.update({key: saved[key] for key in ("status", "completed", "output_count", "unknown_count", "error")})
             manager.state["generation_phase"] = saved["status"]
 
+    def _require_inactive(self, batch_id):
+        # A queued continuation owns a progress snapshot. A stale command from
+        # another window must not advance that snapshot behind the runner.
+        if (self.manager.active() and (self.manager.state or {}).get("id") == batch_id
+                or any(row.get("id") == batch_id for row in self.manager.queue)):
+            raise BatchConflict("该批次正在执行或等待执行，请在本次派发结束后核对")
+
     async def check(self, batch_id):
         async with self.lock:
-            if self.manager.active() and (self.manager.state or {}).get("id") == batch_id:
-                raise BatchConflict("该批次正在执行，请在本次派发结束后核对")
+            self._require_inactive(batch_id)
             environment_id = await self.requests.verification_environment(batch_id)
+            before = await self.requests._call(counts, self.history.connection, batch_id)
+            conflict = None
             try:
                 await self.manager._verify_environment(environment_id)
                 await self._check(batch_id)
+            except BatchConflict as error:
+                conflict = error
             finally:
                 await self.refresh()
-            return await self.history.get_batch(batch_id)
+            saved = await self.history.get_batch(batch_id)
+            new_outputs = saved["output_count"] - before["output_count"]
+            if conflict and not new_outputs:
+                raise conflict
+            return {"id": batch_id, "status": saved["status"], "unknown_count": saved["unknown_count"],
+                    "new_outputs": new_outputs, **({"warning": str(conflict)} if conflict else {})}
 
     def _claim(self, entry, revision, queued, replacement, folder, cursor):
         batch_id = entry["id"]
@@ -285,6 +311,7 @@ class BatchRecovery:
         epoch = manager._queue_epoch
         async with self.lock, manager._preflight_lock:
             manager._ensure_accepting()
+            self._require_inactive(batch_id)
             entry = await self.requests.resume_input(batch_id)
             await manager._verify_environment(entry["environment_id"])
             try:

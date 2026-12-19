@@ -407,6 +407,24 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests.count(("POST", f"/api/batches/{receipt['id']}/replace")), 1)
         await self.expect(self.page.locator("#progressCount")).to_have_text("2 / 2")
 
+        # The original attempt can fail even though its replacement succeeded.
+        # Removing its last pending row must not claim the earlier works were just recovered.
+        async def late_failure(prompt_id):
+            first = self.comfy.submissions[0]
+            return {"prompt": [1, prompt_id, first["prompt"], first["extra_data"]],
+                    "status": {"status_str": "error", "completed": False}}
+
+        self.comfy.history_receipt = late_failure
+        if not await row.is_visible():
+            await self.page.locator("#queueBadge").click()
+        await self.expect(row).to_contain_text("输出 2 张")
+        async with self.page.expect_response(lambda r: r.url.endswith("/check")) as response:
+            await check_button.click()
+        self.assertEqual((await response.value).status, 200)
+        await self.expect(self.page.locator("#toast")).to_contain_text("本次没有找回新作品")
+        await self.expect(row).to_have_count(0)
+        self.assertEqual(len(self.comfy.submissions), 3)
+
     async def test_multiple_outputs_complete_one_sequence_in_the_workbench(self):
         await self.configure_geometry()
         entered, release = asyncio.Event(), asyncio.Event()
