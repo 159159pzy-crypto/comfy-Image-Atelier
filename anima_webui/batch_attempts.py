@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import re
 import uuid
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +18,48 @@ from .model_load import executable_graph
 
 
 _REMOTE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+_MIN_SETTINGS = 4 * 1024
+_MAX_SETTINGS = 2 * 1024 * 1024
+_MIN_SAVING = 1024
+
+
+def _json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _encode_evidence(evidence: dict) -> str:
+    # Settings can change on each draw. Keep them inside this attempt, even
+    # when identical to the batch. Only their on-disk representation changes.
+    details = evidence["details"]
+    if isinstance(details.get("settings"), dict):
+        raw = _json(details["settings"]).encode("utf-8")
+        if _MIN_SETTINGS <= len(raw) <= _MAX_SETTINGS:
+            packed = {"bytes": len(raw), "zlib_b64": base64.b64encode(zlib.compress(raw, 1)).decode("ascii")}
+            if len(_json(packed)) + _MIN_SAVING <= len(raw):
+                evidence = {**evidence, "version": 2, "details": {**details, "settings": packed}}
+    return _json(evidence)
+
+
+def _unpack_settings(value) -> dict:
+    if not isinstance(value, dict) or value.keys() != {"bytes", "zlib_b64"}:
+        raise ValueError("无效的派发设置")
+    size, text = value["bytes"], value["zlib_b64"]
+    if (type(size) is not int or not _MIN_SETTINGS <= size <= _MAX_SETTINGS
+            or not isinstance(text, str) or len(text) > size - _MIN_SAVING):
+        raise ValueError("派发设置长度不符")
+    compressed = base64.b64decode(text, validate=True)
+    if base64.b64encode(compressed).decode("ascii") != text:
+        raise ValueError("派发设置编码不符")
+    # Do not flush an untrusted stream without a bound. One spare byte detects overruns.
+    stream = zlib.decompressobj()
+    raw = stream.decompress(compressed, size + 1)
+    if len(raw) != size or not stream.eof or stream.unconsumed_tail or stream.unused_data:
+        raise ValueError("派发设置未完整读取")
+    settings = json.loads(raw.decode("utf-8"))
+    # Reject duplicate keys and non-finite values instead of silently changing settings.
+    if not isinstance(settings, dict) or _json(settings).encode("utf-8") != raw:
+        raise ValueError("派发设置内容不符")
+    return settings
 
 
 def valid_prompt_id(value: Any) -> bool:
@@ -68,7 +112,7 @@ class Attempt:
         }
         if attempt_id:
             evidence["checked_graph_digest"] = digest(executable_graph(payload["prompt"]))
-        raw = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        raw = _encode_evidence(evidence)
         plan = ((details.get("bound_resources") or {}).get("resource_resolution") or {}).get("model_load") or {}
         return cls(key, batch_id, sequence, environment_id, input_digest, sample_seed, prompt_seed,
                    raw, _checksum(raw), plan if plan.get("original") else None)
@@ -111,14 +155,27 @@ def intact_evidence(row) -> bool:
     return encoded is not None and hashlib.sha256(encoded).hexdigest() == row["evidence_digest"]
 
 
+def _unique_fields(pairs) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("派发依据中有重复字段")
+    return fields
+
+
 def _details(row: dict) -> dict:
     if not intact_evidence(row):
         raise BatchConflict("尝试依据已变化，无法核对远端结果")
     try:
-        evidence = json.loads(row.pop("evidence_json"))
-    except (ValueError, RecursionError) as error:
+        evidence = json.loads(row.pop("evidence_json"), object_pairs_hook=_unique_fields)
+        version = evidence.get("version") if isinstance(evidence, dict) else None
+        if type(version) is not int or version not in (1, 2):
+            raise ValueError("未知派发依据版本")
+        if version == 2:
+            details = evidence["details"]
+            details["settings"] = _unpack_settings(details["settings"])
+    except (KeyError, TypeError, ValueError, RecursionError, zlib.error) as error:
         raise BatchConflict("尝试依据无法读取，无法核对远端结果") from error
-    if not isinstance(evidence, dict) or evidence.get("version") != 1 or any(evidence.get(key) != row[key] for key in
+    if any(evidence.get(key) != row[key] for key in
             ("attempt_id", "batch_id", "sequence", "environment_id", "input_digest", "sample_seed", "prompt_seed")):
         raise BatchConflict("尝试依据与批次不符，无法核对远端结果")
     return {**row, "evidence": evidence}
