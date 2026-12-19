@@ -72,14 +72,17 @@ def verified_file(path: Path, record: dict, *, deleting: bool = False) -> Iterat
 
 
 def delete_open_file(path: Path, stream: BinaryIO) -> None:
+    pinned = os.fstat(stream.fileno())
+    if not os.path.samestat(pinned, path.stat()):
+        raise ImageLocationError("核对期间原图已更换", code="image_location_changed")
+    if pinned.st_nlink != 1:
+        raise ImageLocationError("原图还有其他文件链接，未删除原图或记录", code="file_shared")
     if os.name == "nt":
         disposition = wintypes.BOOLEAN(1)
         if not _set_info(msvcrt.get_osfhandle(stream.fileno()), 4, ctypes.byref(disposition), ctypes.sizeof(disposition)):
             raise ctypes.WinError(ctypes.get_last_error())
     else:
         # The product exposes physical deletion only on local Windows.
-        if not os.path.samestat(os.fstat(stream.fileno()), path.stat()):
-            raise ImageLocationError("核对期间原图已更换", code="image_location_changed")
         path.unlink()
 
 

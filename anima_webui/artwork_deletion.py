@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import dataclass
 import errno
 import logging
 import os
 from pathlib import Path
 import sqlite3
 import stat
-from typing import Any
+from typing import Any, BinaryIO
 
 from .history import HistoryStore
 from .artwork_files import delete_open_file, verified_file
@@ -21,6 +23,14 @@ from .workflow import WorkflowError
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _PinnedOriginal:
+    path: Path
+    references: tuple[sqlite3.Row, ...]
+    stream: BinaryIO | None
+    shared_ids: tuple[int, ...] = ()
 
 
 def deletion_image_path(directory: Path, record: dict[str, Any]) -> Path:
@@ -146,14 +156,33 @@ class ArtworkDeletionService:
             return _result(image_id, code="already_missing")
         try:
             require_reference(record, reference)
-            if mode == "file":
-                image_location._record_parts(record)
-                await verify_environment(self.client, require_original(record)["environment_id"])
+            if mode == "record":
+                return await self.history._call(self._delete, image_id, mode, stats, reference)
+            image_location._record_parts(record)
+            await verify_environment(self.client, require_original(record)["environment_id"])
+            if self.exporting and self.exporting(image_id, record["artwork_ref"]):
+                raise ImageLocationError("作品正在导出，完成或取消后再删除原图", code="original_in_use")
+            others = await self.history._call(self._references, image_id)
+            # Hashing and directory walks may take seconds. Keep the history
+            # worker free and the verified handle pinned until the commit.
+            with ExitStack() as handles:
+                original = await asyncio.to_thread(self._pin, handles, record, stats, others)
+                if original.shared_ids:
+                    return _result(image_id, code="file_shared", shared_ids=list(original.shared_ids),
+                                   error="原文件仍被其他历史记录引用，未删除原文件或记录")
                 if self.exporting and self.exporting(image_id, record["artwork_ref"]):
                     raise ImageLocationError("作品正在导出，完成或取消后再删除原图", code="original_in_use")
-            return await self.history._call(self._delete, image_id, mode, stats, reference)
+                result = await self.history._call(self._delete, image_id, mode, stats, reference, original)
+            if result["file_deleted"] and result["record_deleted"]:
+                warning = await asyncio.to_thread(_remove_empty_image_folder, original.path.parent, stats,
+                                                  record.get("file_type") or "output")
+                if warning:
+                    result["warning"] = warning
+            return result
         except ImageLocationError as error:
             return _result(image_id, code=error.code, error=str(error))
+        except OSError:
+            return _result(image_id, code="image_delete_failed", error="无法删除原文件，请检查文件占用或目录权限")
 
     async def _run(self, image_id: int, mode: str, stats: dict[str, Any], comfy_url: str,
                    reference: str | None) -> dict[str, Any]:
@@ -215,7 +244,47 @@ class ArtworkDeletionService:
         directory = image_location.comfy_image_directory(stats, record.get("file_type") or "output")
         return deletion_image_path(Path(directory), record)
 
-    def _delete(self, image_id: int, mode: str, stats: dict[str, Any], reference: str) -> dict[str, Any]:
+    def _references(self, image_id: int) -> tuple[sqlite3.Row, ...]:
+        return tuple(self.history.connection.execute(
+            "SELECT id, work_id, filename, subfolder, file_type FROM images WHERE id != ? ORDER BY id", (image_id,)
+        ))
+
+    @staticmethod
+    def _reject_redirect(path: Path, record: dict, stats: dict) -> None:
+        root = image_location.comfy_image_directory(stats, record.get("file_type") or "output")
+        expected = Path(root).resolve(strict=True).joinpath(*image_location._record_parts(record))
+        if path != expected:
+            raise ImageLocationError("原图路径包含重定向，未删除文件或记录", code="image_location_changed")
+
+    def _pin(self, handles: ExitStack, record: dict, stats: dict, others: tuple[sqlite3.Row, ...]) -> _PinnedOriginal:
+        path = self._path(record, stats)
+        shared = []
+        for row in others:
+            try:
+                candidate = self._path(dict(row), stats)
+            except ImageLocationError as error:
+                # Legacy spellings such as "./file.png" can alias a valid
+                # output even though they themselves cannot be opened.
+                raise ImageLocationError(f"无法核实作品 #{row['id']} 对原图的引用，未删除文件或记录",
+                                         code="file_references_unavailable") from error
+            if os.path.normcase(str(candidate)) == os.path.normcase(str(path)):
+                shared.append(row["id"])
+        if shared:
+            return _PinnedOriginal(path, others, None, tuple(shared))
+        self._reject_redirect(path, record, stats)
+        try:
+            source = handles.enter_context(verified_file(path, record, deleting=True))
+        except FileNotFoundError:
+            if image_location.verified_legacy_output(record, stats) is not None:
+                raise ImageLocationError(
+                    "原图位于只读的旧输出目录，已保留文件和记录。可选择「只删除记录」。",
+                    code="legacy_output_read_only",
+                ) from None
+            source = None
+        return _PinnedOriginal(path, others, source)
+
+    def _delete(self, image_id: int, mode: str, stats: dict[str, Any], reference: str,
+                original: _PinnedOriginal | None = None) -> dict[str, Any]:
         self.history.ensure_writable()
         connection = self.history.connection
         if mode == "record":
@@ -235,69 +304,40 @@ class ArtworkDeletionService:
                 self._rollback()
                 return _result(image_id, code="database_error", error="历史记录写入失败，记录未删除")
 
-        try:
-            record = self.history._get_image_file(image_id)
-            require_reference(record, reference)
-            path = self._path(record, stats)
-        except KeyError:
-            return _result(image_id, code="already_missing")
-        except ImageLocationError as error:
-            return _result(image_id, code=error.code, error=str(error))
-        key = os.path.normcase(str(path))
+        if original is None:
+            raise ImageLocationError("未取得原件核对结果", code="original_unverified")
         deleted_file = missing_file = False
         try:
-            self.history.ensure_writable()
             connection.execute("BEGIN IMMEDIATE")
-            # Re-read the record under the write lock before using its file.
+            # Check the locator and the complete reference snapshot again.
+            # Do not rescan other directories under SQLite's write lock.
             try:
                 record = self.history._get_image_file(image_id)
             except KeyError:
                 self._rollback()
                 return _result(image_id, code="already_missing")
-            if record["artwork_ref"] != reference or os.path.normcase(str(self._path(record, stats))) != key:
-                self._rollback()
-                return _result(image_id, code="record_changed", error="作品记录已变化，请刷新后重试")
-            # A different record may reference the same original through a
-            # filename alias or directory junction. Resolve every reference.
-            shared = []
-            for row in connection.execute("SELECT id, filename, subfolder, file_type FROM images WHERE id != ?", (image_id,)):
-                try:
-                    candidate = self._path(dict(row), stats)
-                except ImageLocationError as error:
-                    # Legacy spellings such as "./file.png" can alias a valid
-                    # output even though they themselves cannot be opened.
-                    raise ImageLocationError("无法核实其他作品对原图的引用，未删除文件或记录",
-                                             code="file_references_unavailable") from error
-                if os.path.normcase(str(candidate)) == key:
-                    shared.append(row["id"])
-            if shared:
-                self._rollback()
-                return _result(image_id, code="file_shared", shared_ids=sorted(shared),
-                               error="原文件仍被其他历史记录引用，未删除原文件或记录")
+            if record["artwork_ref"] != reference or self._path(record, stats) != original.path:
+                raise ImageLocationError("作品记录已变化，请刷新后重试", code="record_changed")
+            if self._references(image_id) != original.references:
+                raise ImageLocationError("原图引用已变化，请刷新后重试", code="file_references_changed")
             connection.execute("DELETE FROM images WHERE id = ?", (image_id,))
             # Reject a junction changed after either earlier resolution.
             confirmed = self._path(record, stats)
-            if os.path.normcase(str(confirmed)) != key:
+            if confirmed != original.path:
                 raise ImageLocationError("原图路径已变化，请刷新后重试", code="image_location_changed")
-            root = image_location.comfy_image_directory(stats, record.get("file_type") or "output")
-            expected = Path(root).resolve(strict=True).joinpath(*image_location._record_parts(record))
-            if confirmed != expected:
-                raise ImageLocationError("原图路径包含重定向，未删除文件或记录", code="image_location_changed")
-            try:
-                with verified_file(confirmed, record, deleting=True) as stream:
-                    check_local_owner(self.client, record)
-                    self.history.check_identity()
-                    delete_open_file(confirmed, stream)
+            self._reject_redirect(confirmed, record, stats)
+            check_local_owner(self.client, record)
+            self.history.check_identity()
+            if original.stream is not None:
+                delete_open_file(confirmed, original.stream)
                 deleted_file = True
-            except FileNotFoundError:
-                check_local_owner(self.client, record)
-                if image_location.verified_legacy_output(record, stats) is not None:
-                    raise ImageLocationError(
-                        "原图位于只读的旧输出目录，已保留文件和记录。可选择「只删除记录」。",
-                        code="legacy_output_read_only",
-                    )
-                missing_file = True
-                self.history.check_identity()
+            else:
+                try:
+                    confirmed.stat()
+                except FileNotFoundError:
+                    missing_file = True
+                else:
+                    raise ImageLocationError("原图路径中出现了文件，已停止删除", code="image_location_changed")
             connection.commit()
         except ImageLocationError as error:
             self._rollback()
@@ -311,10 +351,5 @@ class ArtworkDeletionService:
             self._rollback()
             return _result(image_id, code="image_delete_failed", error="无法删除原文件，请检查文件占用或目录权限")
 
-        result = _result(image_id, record_deleted=True, file_deleted=deleted_file,
-                         file_missing=missing_file, code="deleted")
-        if deleted_file:
-            warning = _remove_empty_image_folder(confirmed.parent, stats, record.get("file_type") or "output")
-            if warning:
-                result["warning"] = warning
-        return result
+        return _result(image_id, record_deleted=True, file_deleted=deleted_file,
+                       file_missing=missing_file, code="deleted")

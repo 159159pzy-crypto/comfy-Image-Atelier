@@ -15,7 +15,7 @@ from unittest import mock
 
 from anima_webui.artwork_deletion import ArtworkDeletionService, deletion_image_path
 from anima_webui.history import HistoryStore
-from anima_webui.artwork_files import delete_open_file
+from anima_webui.artwork_files import delete_open_file, verified_file
 from anima_webui.artwork_originals import original_receipt
 from anima_webui.image_location import ImageLocationError
 from anima_webui.workflow import WorkflowError
@@ -151,9 +151,11 @@ class ArtworkDeletionTests(unittest.IsolatedAsyncioTestCase):
         image_id = await self.image()
         other = self.directory / "same.png"
         other.write_bytes(b"original")
-        with mock.patch.object(self.service, "_path", return_value=other):
+        with (mock.patch.object(self.service, "_path", return_value=other),
+              mock.patch("anima_webui.artwork_deletion.verified_file") as opened):
             blocked = await self.delete_current(image_id, "file")
         self.assertEqual(blocked["results"][0]["code"], "image_location_changed")
+        opened.assert_not_called()
         self.assertEqual(other.read_bytes(), b"original")
         self.assertEqual(await self.membership_count(), 1)
 
@@ -457,6 +459,28 @@ class ArtworkDeletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.directory / "shared.png").read_bytes(), b"original")
         self.assertEqual((await self.store.list_images())["total"], 2)
         self.assertEqual((await self.store.get_image_file(alias["id"]))["filename"], "./shared.png")
+
+    async def test_pinning_a_large_original_does_not_block_history_and_new_references_are_rechecked(self):
+        image_id = await self.image("shared.png")
+        entered, release = threading.Event(), threading.Event()
+        def slow_check(*args, **kwargs):
+            entered.set()
+            if not release.wait(8):
+                raise TimeoutError("release")
+            return verified_file(*args, **kwargs)
+        with mock.patch("anima_webui.artwork_deletion.verified_file", side_effect=slow_check):
+            deleting = asyncio.create_task(self.delete_current(image_id, "file"))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 4))
+                self.assertFalse(await asyncio.wait_for(self.store._call(
+                    lambda: self.store.connection.in_transaction), 2))
+                await asyncio.wait_for(self.image("shared.png", create=False), 3)
+            finally:
+                release.set()
+                result = await deleting
+        self.assertEqual(result["results"][0]["code"], "file_references_changed")
+        self.assertEqual((self.directory / "shared.png").read_bytes(), b"original")
+        self.assertEqual((await self.store.list_images())["total"], 2)
 
     async def test_read_only_legacy_original_preserves_record_and_favorites(self):
         image_id = await self.image(create=False)
