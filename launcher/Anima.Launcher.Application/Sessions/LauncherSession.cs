@@ -1012,7 +1012,8 @@ internal partial class LauncherSession : IDisposable
     public async Task TestGenerationAsync(CancellationToken ct, string? mossVariant = null)
     {
         TestImageUrl = null;
-        TestImageUrl = await WorkbenchTestGeneration.RunAsync(Config, SetStatus, ct, mossVariant);
+        TestImageUrl = await WorkbenchTestGeneration.RunAsync(Config, SetStatus, ct, mossVariant,
+            message => interaction.ConfirmAsync("主模型加载无法留证", message, "仍然试生成", "取消"));
         SetStatus("试生成成功，已保存一张 512 × 512 图片。");
         if (!SetupActive) OpenWorkbenchInBrowser(TestImageUrl.ToString());
     }

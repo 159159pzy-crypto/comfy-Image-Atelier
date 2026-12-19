@@ -187,6 +187,10 @@ internal static class SetupCompletionTests
         var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reference = new string('a', 32) + "." + new string('b', 32) + "." + new string('c', 64);
         var completed = false;
+        var token = new string('a', 64);
+        var instance = "first";
+        var challenge = false;
+        var accepted = 0;
         var artworks = new Dictionary<string, string>();
         app.Use(async (context, next) =>
         {
@@ -194,9 +198,16 @@ internal static class SetupCompletionTests
             await next();
         });
         app.MapGet("/api/launcher-health", () => Results.Json(new {
-            app_dir = config.AppRoot, data_dir = config.DataDir, comfy_url = config.ComfyUrl
+            app_dir = config.AppRoot, data_dir = config.DataDir, comfy_url = config.ComfyUrl, instance_id = instance
         }));
-        app.MapPost("/api/launcher-test-generation", () => Results.Json(new { id = "mine" }));
+        app.MapPost("/api/launcher-test-generation", (HttpRequest request) =>
+        {
+            if (challenge && request.Headers["X-Atelier-Confirm-Model"] != token)
+                return Results.Json(new { code = "model_confirmation_required", error = "未核实模型", confirmation = token },
+                    statusCode: 409);
+            if (challenge) accepted++;
+            return Results.Json(new { id = "mine" });
+        });
         app.MapGet("/api/batches/mine", () =>
         {
             if (completed)
@@ -234,5 +245,22 @@ internal static class SetupCompletionTests
         var output = await WorkbenchTestGeneration.RunAsync(config, _ => { }, deadline.Token);
         if (output.PathAndQuery != "/api/images/19?artwork=" + reference)
             throw new Exception("Returned a preview link to a different artwork.");
+        challenge = true;
+        try
+        {
+            await WorkbenchTestGeneration.RunAsync(config, _ => { }, deadline.Token, confirmModel: _ => Task.FromResult(false));
+            throw new Exception("Declining the risk must not submit a test image.");
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("已取消")) { }
+        try
+        {
+            await WorkbenchTestGeneration.RunAsync(config, _ => { }, deadline.Token,
+                confirmModel: _ => { instance = "restarted"; return Task.FromResult(true); });
+            throw new Exception("Sent a confirmation to a different workbench.");
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("已变化")) { }
+        await WorkbenchTestGeneration.RunAsync(config, _ => { }, deadline.Token,
+            confirmModel: message => Task.FromResult(message == "未核实模型"));
+        if (accepted != 1) throw new Exception("Expected exactly one explicitly accepted test image.");
     }
 }
