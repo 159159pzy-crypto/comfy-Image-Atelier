@@ -12,7 +12,7 @@ from .comfy_extension.atelier_resources.model_protocol import CHECK, LOADER
 from .model_profiles import base_resource_roles, get_model_profile
 from .native_v2_workflow import visible_graph
 from .pipeline_v3 import _link, attached_nodes, editable_graph, selected_properties, workflow_widgets
-from .resource_resolution import capability_issue
+from .resource_resolution import FACE_RESIZERS, capability_issue, face_upscaler_problem
 from .sampling import node_input_issues
 from .single_workbench import active_lora_pipelines
 from .workflow import WorkflowError
@@ -163,11 +163,20 @@ def _resource_issues(graph: Graph, settings: dict, inventory: dict) -> list[Issu
             pixel = settings["hires"] if legacy else settings["upscalers"]["pixel_hires"]
             file("pixel_hires", "hires.model_name" if legacy else "upscalers.pixel_hires.model_name", "upscale_models",
                  "upscale", pixel["model_name"], values.get("model_name"))
-        elif kind == "ForbiddenVisionFaceProcessorIntegrated" and values.get("enable_pre_upscale"):
-            name = values.get("upscaler_model", "")
-            if not name.startswith("Fast "):
-                file("face_refine", "upscalers.face_refine.upscaler_model", "upscale_models", "upscale",
-                     settings["upscalers"]["face_refine"]["upscaler_model"], name)
+        elif kind == "ForbiddenVisionFaceProcessorIntegrated":
+            face = settings["upscalers"]["face_refine"]
+            field = "upscalers.face_refine.upscaler_model"
+            name = values.get("upscaler_model")
+            if not face["enabled"] or values.get("enable_pre_upscale") is not face["enable_pre_upscale"]:
+                problems.append(_issue("face_refine", field, "wrong_resource", "工作流的脸部预放大开关与设置不一致"))
+            elif face["enable_pre_upscale"]:
+                if problem := face_upscaler_problem(name):
+                    problems.append(_issue("face_refine", field, "invalid_choice", problem))
+                elif name in FACE_RESIZERS:
+                    if name != face["upscaler_model"]:
+                        problems.append(_issue("face_refine", field, "wrong_resource", "工作流的脸部预放大方式与设置不一致"))
+                else:
+                    file("face_refine", field, "upscale_models", "upscale", face["upscaler_model"], name)
     return problems
 
 

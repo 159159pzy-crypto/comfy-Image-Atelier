@@ -16,6 +16,16 @@ _RESOURCE_KINDS = {
     "upscalers.seedvr2.model_name": "models", "upscalers.seedvr2.vae_name": "vaes",
 }
 RESOURCE_FIELDS = frozenset(_RESOURCE_KINDS)
+FACE_RESIZERS = frozenset({"Fast 4x (Bicubic AA)", "Fast 4x (Lanczos)", "Fast 2x (Bicubic AA)", "Fast 2x (Lanczos)"})
+
+
+def face_upscaler_problem(name: object) -> str | None:
+    """Forbidden Vision lists literal filenames but decodes %20 before opening a model."""
+    if not isinstance(name, str) or not name or (name.startswith("Fast ") and name not in FACE_RESIZERS):
+        return f"当前人脸节点不支持预放大选项：{name}"
+    if "%20" in name:
+        return "脸部细化节点会把路径中的 %20 替换为空格，无法确认实际加载文件。请选择其他预放大方式或关闭预放大。"
+    return None
 
 
 def dispatch_files(settings: dict) -> dict[str, list[str]]:
@@ -29,7 +39,7 @@ def dispatch_files(settings: dict) -> dict[str, list[str]]:
             config = settings["upscalers"][stage]
             if not config["enabled"] or (stage == "pixel_hires" and settings["pipeline_version"] < 3):
                 continue
-            if stage == "face_refine" and (not config["enable_pre_upscale"] or config["upscaler_model"].startswith("Fast ")):
+            if stage == "face_refine" and (not config["enable_pre_upscale"] or config["upscaler_model"] in FACE_RESIZERS):
                 continue
         value = _get(settings, field)
         if value and value not in selected.get(kind, ()):
@@ -365,13 +375,13 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
         if face_model and not face_model.startswith("Fast "):
             choose("face_refine", "upscalers.face_refine.upscaler_model", "upscale_models", "upscale", profile["pixel_hires_model"])
         face_schema = (inventory.get("node_inputs") or {}).get("ForbiddenVisionFaceProcessorIntegrated", {}).get("upscaler_model")
-        fast_choices = {"Fast 4x (Bicubic AA)", "Fast 4x (Lanczos)", "Fast 2x (Bicubic AA)", "Fast 2x (Lanczos)"}
         face_choices = None
         if isinstance(face_schema, list) and face_schema:
             face_choices = face_schema[0] if isinstance(face_schema[0], list) else (face_schema[1].get("options") if len(face_schema) > 1 and isinstance(face_schema[1], dict) else None)
         resolved_face = _get(effective, "upscalers.face_refine.upscaler_model", "")
-        if (face_choices is not None and resolved_face not in face_choices
-                or str(resolved_face).startswith("Fast ") and resolved_face not in fast_choices):
+        if problem := face_upscaler_problem(resolved_face):
+            issue("face_refine", "upscalers.face_refine.upscaler_model", "invalid_choice", problem)
+        elif face_choices is not None and resolved_face not in face_choices:
             issue("face_refine", "upscalers.face_refine.upscaler_model", "invalid_choice", f"当前人脸节点不支持预放大选项：{resolved_face}")
 
     node_types = inventory.get("node_types")

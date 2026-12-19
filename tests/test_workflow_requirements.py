@@ -31,6 +31,29 @@ def classes(graph):
 
 
 class VersionedGraphTests(unittest.TestCase):
+    def test_face_pre_upscale_rechecks_graph_filename_and_algorithm(self):
+        from anima_webui.workflow_requirements import graph_issues
+        templates = WorkflowTemplates.load(APP_DIR / "templates")
+        for version in (2, 5):
+            raw = settings_for("anima", "random")
+            raw["pipeline_version"] = version
+            raw["upscalers"]["face_refine"].update(
+                enabled=True, enable_pre_upscale=True, upscaler_model="sub%20dir/model.pth")
+            settings = validate_settings(raw)
+            graph = templates.submission(settings, 42, 23, "test", "test", 1, resolved_prompt_full="apple",
+                                         execution_nonce=11, resolved_resources=True)["prompt"]
+            face = next(node["inputs"] for node in graph.values()
+                        if node["class_type"] == "ForbiddenVisionFaceProcessorIntegrated")
+            for name in ("sub%20dir/model.pth", "Fast 4x (Lanczos)", ["1", 0], None):
+                with self.subTest(version=version, name=name):
+                    face["upscaler_model"] = name
+                    issues = graph_issues(graph, settings, {})
+                    self.assertTrue(any(i["field"] == "upscalers.face_refine.upscaler_model"
+                                        for i in issues), issues)
+            face.update(enable_pre_upscale=False, upscaler_model="Fast 4x (Lanczos)")
+            issues = graph_issues(graph, settings, {})
+            self.assertTrue(any(i["field"] == "upscalers.face_refine.upscaler_model" for i in issues), issues)
+
     def test_all_supported_renderers_agree_with_their_attachments_and_main_model(self):
         from anima_webui.workflow_requirements import main_model_loader, submission_issues
         templates = WorkflowTemplates.load(APP_DIR / "templates")

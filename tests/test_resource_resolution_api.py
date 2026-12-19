@@ -603,6 +603,33 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.manager.snapshot()["status"], "error")
                 self.assertIn("资源已变化", self.manager.snapshot()["error"])
 
+    async def test_pre_upscale_filename_decoded_by_face_node_never_dispatches(self):
+        literal = "sky%20blue.pth"
+        spaced = "sky blue.pth"
+        self.comfy.inventory["upscale_models"] = [literal, spaced]
+        self.comfy.inventory["node_inputs"] = {"ForbiddenVisionFaceProcessorIntegrated": {
+            "upscaler_model": [[literal, spaced]]}}
+        settings = self.settings()
+        face = settings["upscalers"]["face_refine"]
+        face.update(enabled=True, enable_pre_upscale=True, upscaler_model=literal, enable_segmentation=False)
+        result = await self.resolve(settings)
+        self.assertFalse(result["ready"], result["issues"])
+        self.assertTrue(any(issue["field"] == "upscalers.face_refine.upscaler_model"
+                            and "%20" in issue["message"] for issue in result["issues"]), result["issues"])
+        response = await self.client.post("/api/batches", json=settings)
+        self.assertEqual(response.status, 400, await response.text())
+        self.assertIn("%20", await response.text())
+        self.assertFalse(self.comfy.submissions)
+        face["upscaler_model"] = spaced
+        result = await self.resolve(settings)
+        self.assertTrue(result["ready"], result["issues"])
+        self.assertIn(spaced, [item["name"] for item in result["resources"]])
+        face.update(upscaler_model=literal, enable_pre_upscale=False)
+        settings["upscalers"]["pixel_hires"].update(enabled=True, model_name=literal)
+        result = await self.resolve(settings)
+        self.assertTrue(result["ready"], result["issues"])
+        self.assertIn(literal, [item["name"] for item in result["resources"]])
+
     async def test_face_uses_its_own_sampler_choices_and_builtin_upscale(self):
         self.comfy.inventory["node_inputs"] = {"ForbiddenVisionFaceProcessorIntegrated": {
             "sampler": [["face-only"]], "scheduler": [["face-schedule"]], "upscaler_model": [["Fast 4x (Lanczos)"]]}}
