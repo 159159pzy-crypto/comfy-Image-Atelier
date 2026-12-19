@@ -51,20 +51,7 @@ public static class ToolInstallation
         return await Task.Run(() =>
         {
             var target = DirectoryFor(runtime, tool);
-            var staging = target + ".extracting";
-            var parent = Path.GetDirectoryName(target)!;
-            Directory.CreateDirectory(parent);
-            if (Directory.Exists(staging))
-            {
-                // This fixed child of the hash-specific tool folder is solely our
-                // extraction scratch area. Never follow links while resetting it.
-                if (!Path.GetDirectoryName(Path.GetFullPath(staging))!.Equals(Path.GetFullPath(parent), StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("工具解压暂存目录超出预期位置。");
-                RequireRegularTree(staging);
-                Directory.Delete(staging, true);
-            }
-            ct.ThrowIfCancellationRequested();
-            Installer.ExtractZip(archive, staging, ct);
+            var staging = Installer.ExtractToNewStaging(archive, target, ct);
             if (!File.Exists(Safety.Under(staging, tool.Executable))) throw new IOException($"{tool.Id} 压缩包不包含预期程序。");
             RequireRegularTree(staging);
             var files = Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories).Select(path =>

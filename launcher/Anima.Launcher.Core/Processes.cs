@@ -477,6 +477,26 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         return args;
     }
 
+    internal async Task<(List<string> Args, Dictionary<string, string> Environment)> UpdateWorkbenchLaunchAsync(
+        LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var supportsLocal = SupportsLocalWorkbench(config);
+        // A standalone workbench need not have a configured generation root.
+        // Do not resolve nodes relative to the launcher or probe an unrelated port.
+        if (supportsLocal && !Directory.Exists(config.ComfyRoot))
+            return (LocalWorkbenchArguments(config), IsolatedWorkbenchEnvironment());
+        var nodes = Inventory.ResolveNodeDirectories(config.ComfyRoot, manifest);
+        var args = WebUiArguments(config, ExternalWorkbench.ResourceBindingsFile(stateDir, config), nodes);
+        if (supportsLocal)
+        {
+            if ((await InspectComfyReuseAsync(config, ct))?.Listener is { } listener)
+                AddEnvironmentArguments(args, config, listener);
+            else args.Add("--local-only");
+        }
+        return (args, WorkbenchEnvironment(config));
+    }
+
     /// <summary>
     /// Restore only the workbench during an update. ComfyUI's existing running or
     /// stopped state is preserved. A failed or cancelled startup retains the child
@@ -492,18 +512,11 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         if (!await PortOpen(config.WebPort, ct))
         {
             var interpreter = await WorkbenchInterpreterAsync(config, manifest, ct);
-            var nodes = Inventory.ResolveNodeDirectories(config.ComfyRoot, manifest);
+            var (args, environment) = await UpdateWorkbenchLaunchAsync(config, manifest, ct);
             var token = SupportsShutdownEndpoint(config.AppRoot) ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant() : null;
-            var args = WebUiArguments(config, ExternalWorkbench.ResourceBindingsFile(stateDir, config), nodes);
-            if (SupportsLocalWorkbench(config))
-            {
-                if ((await InspectComfyReuseAsync(config, ct))?.Listener is { } listener)
-                    AddEnvironmentArguments(args, config, listener);
-                else args.Add("--local-only");
-            }
             if (token is not null) { args.Add("--shutdown-token"); args.Add(token); }
             var started = await StartProcess(interpreter.Python, args, config.AppRoot, "WebUI", ct,
-                WorkbenchEnvironment(config), token, preserveOnFailure: true);
+                environment, token, preserveOnFailure: true);
             await Ready(config.WebUrl + "/api/launcher-health", started.Process, ct, "WebUI", started.Log.Path);
         }
         var health = await Json(config.WebUrl + "/api/launcher-health", ct);
@@ -694,7 +707,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         var path = Path.Combine(stateDir, "processes.json");
         if (!File.Exists(path)) return;
         OwnedProcess[] saved;
-        try { saved = JsonFile.Read<OwnedProcess[]>(path); }
+        try { saved = JsonFile.ReadStrict<OwnedProcess[]>(path); }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
         {
             // A damaged ownership file must never make the launcher unusable or
@@ -704,11 +717,25 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             catch { log("进程恢复记录不可读取，已跳过所有权恢复：" + path); }
             return;
         }
-        foreach (var record in saved)
+        // A PID can be reused. For one incarnation, never let row order
+        // decide whether a busy workbench is eligible for a backend kill.
+        var instances = saved.Where(r => r is { Pid: > 0, StartTimeUtcTicks: > 0 })
+            .GroupBy(r => (r.Pid, r.StartTimeUtcTicks));
+        foreach (var instance in instances)
         {
+            var record = instance.First();
+            if (records.Any(r => r.Pid == record.Pid)) continue;
+            // Compare repeated bindings by value, including the launch argument array.
+            if (instance.Count() > 1 && instance.DistinctBy(r => JsonSerializer.Serialize(r, JsonFile.Options)).Skip(1).Any()
+                || record.Role is not ("ComfyUI" or "WebUI") || string.IsNullOrWhiteSpace(record.Executable)
+                || record.Role == "ComfyUI" && !string.IsNullOrEmpty(record.ShutdownToken)
+                || record.Role == "WebUI" && record.LaunchOnly is not null)
+            {
+                log($"进程 {record.Pid} 的恢复记录无效或存在冲突，未接管该进程。请核对正在运行的服务。");
+                continue;
+            }
             try
             {
-                if (record is null || record.Pid <= 0 || record.StartTimeUtcTicks <= 0 || record.Role is not ("ComfyUI" or "WebUI") || string.IsNullOrWhiteSpace(record.Executable) || records.Any(r => r.Pid == record.Pid)) continue;
                 var process = Process.GetProcessById(record.Pid);
                 if (process.StartTime.ToUniversalTime().Ticks == record.StartTimeUtcTicks && string.Equals(process.MainModule?.FileName, record.Executable, StringComparison.OrdinalIgnoreCase)) { owned.Add(process); records.Add(record); }
                 else process.Dispose();

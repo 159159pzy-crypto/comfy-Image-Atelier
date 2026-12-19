@@ -115,6 +115,13 @@ public sealed partial class ServiceManager
             control && capabilities.GetProperty("idle_shutdown").GetBoolean()) { HasShutdownControl = control };
     }
 
+    private static List<string> LocalWorkbenchArguments(LauncherConfig config)
+    {
+        var args = WebUiArguments(config, null, new Dictionary<string, string>());
+        args.Add("--local-only");
+        return args;
+    }
+
     /// <summary>Never launches or provisions ComfyUI and never requires a generation grant.</summary>
     public async Task<WorkbenchAccess> StartLocalWorkbenchAsync(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
     {
@@ -132,9 +139,9 @@ public sealed partial class ServiceManager
             if (await PortOpen(config.WebPort, ct))
                 return await InspectWorkbenchAsync(config, manifest, ct);
             var python = await ExternalWorkbench.LocalPythonAsync(config, manifest, stateDir, ct);
-            var args = WebUiArguments(config, null, new Dictionary<string, string>());
+            var args = LocalWorkbenchArguments(config);
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-            args.AddRange(["--local-only", "--shutdown-token", token]);
+            args.AddRange(["--shutdown-token", token]);
             var started = await StartProcess(python, args, config.AppRoot, "WebUI", ct, IsolatedWorkbenchEnvironment(), token,
                 preserveOnFailure: true);
             await Ready(config.WebUrl + "/api/launcher-health", started.Process, ct, "WebUI", started.Log.Path);

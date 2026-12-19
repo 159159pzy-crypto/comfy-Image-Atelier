@@ -66,6 +66,22 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         environment["GIT_CONFIG_KEY_1"] = "url." + source + ".insteadOf";
         environment["GIT_CONFIG_VALUE_1"] = "https://github.com/";
     }
+    // Publish by a same-volume rename. A sibling left by another run may
+    // contain unrelated files, even if it has the old ".extracting" suffix.
+    internal static string ExtractToNewStaging(string zip, string target, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(target)))
+            ?? throw new IOException("解压目标缺少上级目录。");
+        var path = Path.Combine(parent, ".extracting-" + Guid.NewGuid().ToString("N"));
+        if (Path.Exists(path)) throw new IOException("解压暂存目录已存在，已保留原位置。");
+        var staging = Directory.CreateDirectory(path);
+        if (staging.Attributes.HasFlag(FileAttributes.ReparsePoint) || staging.EnumerateFileSystemInfos().Any())
+            throw new IOException("解压暂存目录已变化，已保留原位置。");
+        ExtractZip(zip, path, ct);
+        return path;
+    }
+
     public static void ExtractZip(string zip, string destination, CancellationToken ct = default)
     {
         Directory.CreateDirectory(destination);

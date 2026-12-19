@@ -42,6 +42,13 @@ public static class BundledResourceRepair
 
     public static void EnsureWorkbench(string archive, string destination, string backupDirectory, Action<string> log)
     {
+        if (!Directory.Exists(destination))
+        {
+            LauncherUpdateStore.RequireNoLinks(destination);
+            var staging = Installer.ExtractToNewStaging(archive, destination);
+            Directory.Move(staging, destination);
+            return;
+        }
         using var zip = ZipFile.OpenRead(archive);
         foreach (var entry in zip.Entries.Where(item => item.Name.Length > 0))
         {

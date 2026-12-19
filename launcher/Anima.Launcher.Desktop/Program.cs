@@ -552,18 +552,7 @@ internal static class Program
             using var input = File.OpenRead(zip);
             var identity = Convert.ToHexString(SHA256.HashData(input))[..16].ToLowerInvariant();
             var bundled = Path.Combine(Assets, "app-" + identity);
-            if (!Directory.Exists(bundled))
-            {
-                var staging = bundled + ".extracting";
-                if (Directory.Exists(staging))
-                {
-                    if (!Path.GetDirectoryName(Path.GetFullPath(staging))!.Equals(Path.GetFullPath(Assets), StringComparison.OrdinalIgnoreCase)) throw new IOException("临时资源目录超出版本目录。");
-                    Directory.Delete(staging, true);
-                }
-                Installer.ExtractZip(zip, staging);
-                Directory.Move(staging, bundled);
-            }
-            else if (repairSnapshot) RepairMissingWorkbench(zip, bundled);
+            if (repairSnapshot && Directory.Exists(bundled)) RepairMissingWorkbench(zip, bundled);
             else BundledResourceRepair.EnsureWorkbench(zip, bundled, repairBackup, Log);
             AppRoot = bundled;
         }

@@ -152,6 +152,21 @@ var testArtifacts = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_TEST_ROOT
 var work = Path.Combine(string.IsNullOrWhiteSpace(testArtifacts) ? Path.Combine(root, "output", "launcher-tests") : Path.GetFullPath(testArtifacts), Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(work);
 var count = 0;
+if (args is ["--process-recovery-only"])
+{
+    Console.WriteLine($"{ProcessRecoveryTests.Run(work)} process recovery checks passed; artifacts: {work}");
+    return;
+}
+if (args is ["--staging-recovery-only"])
+{
+    Console.WriteLine($"{await StagingRecoveryTests.Run(work)} staging recovery checks passed; artifacts: {work}");
+    return;
+}
+if (args is ["--offline-update-arguments-only"])
+{
+    Console.WriteLine($"{await OfflineUpdateTests.Run(work, manifest)} offline update argument checks passed; artifacts: {work}");
+    return;
+}
 var fixtureGroup = args is ["--fixture-group", var selectedGroup] ? selectedGroup : null;
 if (fixtureGroup is not null) args = [];
 if (fixtureGroup is null or "core") count += PromptEditorTests.Run(work);
@@ -1075,6 +1090,9 @@ using (var cancelledStop = new CancellationTokenSource())
     Check(!Directory.Exists(cancelledState), "cancelled empty stop never writes ownership state");
 }
 
+count += ProcessRecoveryTests.Run(work);
+count += await StagingRecoveryTests.Run(work);
+count += await OfflineUpdateTests.Run(work, manifest);
 var damagedState = Path.Combine(work, "damaged-process-state");
 Directory.CreateDirectory(damagedState);
 File.WriteAllText(Path.Combine(damagedState, "processes.json"), "{damaged");
