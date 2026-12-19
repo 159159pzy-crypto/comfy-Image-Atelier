@@ -18,7 +18,14 @@ def test_python_distribution_declares_runtime_resources():
                 for folder, patterns in config["data-files"].items()
                 for pattern in patterns for p in root.glob(pattern)}
     assert frontend <= included
-    assert "pool_defaults/*.json" in config["package-data"]["anima_webui"]
+    patterns = config["package-data"]["anima_webui"]
+    assert "pool_defaults/*.json" in patterns
+    package = root / "anima_webui"
+    resources = {p for pattern in patterns for p in package.glob(pattern)}
+    # New lookup tables must reach the installed wheel, even when missing
+    # translations or defaults would merely degrade the UI instead of crashing.
+    assert {p for p in package.rglob("*.json") if p.is_file()} <= resources
+    assert (files("anima_webui") / "zh_names.json").is_file()
     packaged = files("anima_webui") / "pool_defaults"
     assert (packaged / "pose.json").is_file()
     assert (packaged / "expression.json").is_file()
