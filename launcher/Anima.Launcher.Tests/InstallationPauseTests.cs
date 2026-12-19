@@ -23,7 +23,8 @@ internal static class InstallationPauseTests
         var bytes = archive.ToArray();
         var sha = Convert.ToHexString(SHA256.HashData(bytes));
         var tool = new Artifact("uv", "https://qa.invalid/uv.zip", bytes.Length, sha, "uv.exe");
-        var manifest = shipped with { Tools = [tool], Nodes = [], TorchWheels = [] };
+        // Fresh-install preflight validates the shipped GPU pins before any tool runs.
+        var manifest = shipped with { Tools = [tool], Nodes = [] };
         var plan = new InstallationPlan(JsonSerializer.Serialize(config, JsonFile.Options), config.ComfyRoot, runtime,
             "anima", true, 0, 0, 0, []) { ResolvedRuntime = manifest };
         var file = ArtifactCache.PathFor(runtime, tool);
