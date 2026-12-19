@@ -5,7 +5,8 @@ import itertools
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 import pytest
 
 from anima_webui.model_profiles import profile_public
@@ -113,7 +114,7 @@ def test_http_defaults_and_submissions_keep_new_values_and_old_values_separate(t
     async def run():
         app = create_app(data_dir=tmp_path / "data", comfy=ParameterComfy(),
                          anima_tools_dir=_write_fake_tools(tmp_path), resource_paths=mapping)
-        async with TestClient(TestServer(app)) as client:
+        async with ConfirmingClient(TestServer(app)) as client:
             config = await (await client.get("/api/config")).json()
             assert config["defaults"] == default_settings_for_profile()
             assert config["defaults"]["cfg"] == DEFAULT_SETTINGS["cfg"] == 4
@@ -154,7 +155,7 @@ def test_count_conflict_blocks_only_submission_not_the_offline_normalizer_or_oth
     async def run():
         comfy = ParameterComfy()
         app = create_app(data_dir=tmp_path / "data", comfy=comfy, anima_tools_dir=_write_fake_tools(tmp_path))
-        async with TestClient(TestServer(app)) as client:
+        async with ConfirmingClient(TestServer(app)) as client:
             manager = app[MANAGER_KEY]
             manager.start = AsyncMock(return_value={"id":"captured", "status":"queued"})
             original = {**default_settings_for_profile(), "female_count":1, "male_count":0,

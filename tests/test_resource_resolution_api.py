@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 from anima_webui.comfy import ComfyError
@@ -61,7 +62,7 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
         self.comfy = InspectedComfy()
         self.app = create_app(app_dir=APP_DIR, data_dir=root / "data", comfy=self.comfy,
                               anima_tools_dir=_write_fake_tools(root))
-        self.client = TestClient(TestServer(self.app))
+        self.client = ConfirmingClient(TestServer(self.app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.manager = self.app[MANAGER_KEY]

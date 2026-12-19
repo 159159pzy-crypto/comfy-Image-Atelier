@@ -1,6 +1,7 @@
 """A formal receipt belongs to one dispatch. Commit all its output slots together."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 from .artwork_originals import capture_original
@@ -9,6 +10,7 @@ from .batch_requests import BatchConflict, _checksum
 from .comfy import extract_positive_prompt
 from .entry_identity import digest
 from .image_location import ImageLocationError, _record_parts
+from .submission_models import execution_evidence, save_load
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,10 @@ class BatchOutputs:
                 or status.get("status_str", "success") != "success"):
             raise BatchConflict("远端任务未确认成功，无法归档输出")
         evidence = record["evidence"]
+        try:
+            load = await asyncio.to_thread(execution_evidence, record, entry)
+        except ValueError as error:
+            raise BatchConflict(str(error)) from error
         actual = extract_positive_prompt(entry) if evidence["use_history_positive"] else None
         outputs = _outputs(entry, actual)
         # Never hash a file found by name long after dispatch and certify it as the old original.
@@ -88,9 +94,9 @@ class BatchOutputs:
         details = evidence["details"]
         if actual is not None:
             details.update(positive_prompt=actual, resolved_prompt=actual or details["resolved_prompt"])
-        return await self.attempts.requests._call(self._commit, record, outputs, originals, details)
+        return await self.attempts.requests._call(self._commit, record, outputs, originals, details, load)
 
-    def _commit(self, record, outputs, originals, details):
+    def _commit(self, record, outputs, originals, details, load):
         self.history.ensure_writable()
         attempt_id = record["attempt_id"]
         batch_id = record["batch_id"]
@@ -102,6 +108,12 @@ class BatchOutputs:
             if (_checksum(current["evidence_json"]) != record["evidence_digest"]
                     or any(current[k] != record[k] for k in columns)):
                 raise BatchConflict("输出归属已变化，请重新核对")
+            try:
+                # Keep dispatch metadata byte-for-byte consistent with the PNG.
+                # The post-execution fact belongs to the attempt, linked by each output slot.
+                save_load(db, load, repeated=current["status"] == "completed")
+            except ValueError as error:
+                raise BatchConflict(str(error)) from error
             if current["status"] == "completed":
                 stored = {tuple(row) for row in db.execute("""SELECT node_id,position,receipt_digest
                             FROM attempt_outputs WHERE attempt_id=?""", (attempt_id,))}

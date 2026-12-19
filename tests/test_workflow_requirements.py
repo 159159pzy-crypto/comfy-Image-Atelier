@@ -6,7 +6,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from aiohttp import FormData
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient, approved_fixture_models
 
 from anima_webui.model_profiles import MODEL_PROFILE_IDS
 from anima_webui.server import MANAGER_KEY, create_app
@@ -67,7 +68,7 @@ class WorkflowRequirementsTests(unittest.IsolatedAsyncioTestCase):
         app = create_app(app_dir=APP_DIR, data_dir=root / "data", comfy=self.comfy,
                          anima_tools_dir=_write_fake_tools(root))
         self.manager = app[MANAGER_KEY]
-        self.client = TestClient(TestServer(app))
+        self.client = ConfirmingClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
@@ -265,6 +266,9 @@ class WorkflowRequirementsTests(unittest.IsolatedAsyncioTestCase):
         schemas["EmptyLatentImage"] = {"required": {"width": ["BOOLEAN"]}}
         await self.blocked(settings, "width")
         schemas["EmptyLatentImage"] = {"required": {"width": ["INT", {"max": settings["width"]}]}}
+        await approved_fixture_models(self.client.server.app, fingerprints={
+            item["name"]: item["fingerprint"] for item in self.comfy.probes if item["kind"] == "models"
+        })
         # Admission sees the node; final confirmation sees the same peer after
         # an extension change. No renderer modification is needed to trigger it.
         late = {name: data for name, data in schemas.items() if name != "VAEDecodeTiled"}

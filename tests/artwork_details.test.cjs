@@ -2,6 +2,16 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 let artworkFacts;
+test("only a recovered load receipt is displayed as proof, independent of saved model selection", () => {
+  const record = { settings: { model_name: "same-name" },
+    bound_resources: { model_load: { status: "verified", receipt: { sha256: "not-proof" } } } };
+  const details = model_load => new Map(artworkFacts({ ...record, model_load }).basic);
+  assert.equal(details(undefined).has("加载凭据"), false);
+  assert.match(details({ status: "unverified" }).get("加载凭据"), /无法直接重生成/);
+  const checked = details({ status: "verified", version: 1, sha256: "a".repeat(64) });
+  assert.equal(checked.get("模型 SHA-256"), "a".repeat(64));
+  assert.match(checked.get("加载凭据"), /已核实.*v1/);
+});
 test.before(async () => {
   ({ artworkFacts } = await import("../static/modules/artwork-details.mjs"));
 });

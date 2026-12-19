@@ -31,6 +31,7 @@ from .prompt_rules import PromptRuleStore
 from .model_profiles import get_model_profile, uses_moss_tag_pool
 from .resource_resolution import merge_resource_replacements, resources_changed
 from .resource_service import compare_frozen_resources
+from .submission_models import ModelConsent, model_attempt, recheck_model
 from .lora_binding import (append_trigger_words, binding_policy, manual_settings,
                            resolve_character_loras, runtime_snapshot, validate_frozen_resources)
 from .prompt_jobs import PromptJobStore
@@ -130,6 +131,7 @@ class BatchManager:
         self._starting_reverse: set[str] = set()
         self.prompt_tagger = PromptTagger(comfy)
         self.requests = BatchRequests(history)
+        self.model_consent = ModelConsent(self.requests)
         self.attempts = BatchAttempts(self.requests)
         self.outputs = BatchOutputs(self.attempts)
         self.resume_service = BatchRecovery(self)
@@ -912,6 +914,7 @@ class BatchManager:
         only_if_idle: bool = False,
         request: BatchRequest | None = None,
         trigger_revision: int | None = None,
+        model_confirmation: str = "",
     ) -> dict[str, Any]:
         self._ensure_accepting()
         if request is None:
@@ -979,7 +982,8 @@ class BatchManager:
                 settings = migrate_settings(settings)
             if self.resource_resolver is not None:
                 frozen = (regeneration or {}).get("frozen_spectrum")
-                resolved = await self.resource_resolver(settings, refresh=True, **({"frozen_spectrum": frozen} if frozen is not None else {}))
+                resolved = await self.resource_resolver(settings, refresh=True, prepare_model=not regeneration,
+                                                       **({"frozen_spectrum": frozen} if frozen is not None else {}))
                 if settings["model_profile"] == "moss_image" and (regeneration or {}).get("mode") in {"replay", "prompt_variant"}:
                     resolved["issues"].extend(await compare_frozen_resources(self.comfy, resource_resolution or {}, resolved))
                 if resolved["issues"]:
@@ -990,6 +994,8 @@ class BatchManager:
                                        "resources": copy.deepcopy(resolved.get("resources", []))}
                 if "spectrum_inputs" in resolved:
                     resource_resolution["spectrum_inputs"] = copy.deepcopy(resolved["spectrum_inputs"])
+                if not regeneration:
+                    resource_resolution["model_load"] = resolved["model_load"]
             if native_five and "manual_artist" in overrides:
                 settings["manual_artist"] = overrides["manual_artist"].strip()
             seeds = validate_seeds(seeds)
@@ -1087,6 +1093,9 @@ class BatchManager:
                 "binding_snapshot": binding_snapshot, "cast_sources": cast_sources, "rules": rules,
                 "kind": "generation", "resource_resolution": resource_resolution, "environment_id": environment_id,
             }
+            if self.resource_resolver is not None and not regeneration:
+                await self.model_consent.check(resource_resolution["model_load"], environment_id,
+                                               request.content_digest, model_confirmation)
             encoded = await self.requests.encode_input(request, entry)
             async with self._start_lock:
                 self._ensure_accepting()
@@ -1516,6 +1525,8 @@ class BatchManager:
                 # profiles.  Krea 2 deliberately has no Anima catalog, so
                 # gating these arguments on ``self.catalog`` would silently
                 # discard its natural-language pool selection.
+                plan = (resource_resolution or {}).get("model_load")
+                protected = model_attempt(plan, uuid.uuid4().hex) if plan else None
                 payload = self.templates.submission(
                     *submission_args,
                     resolved_prompt=resolved["composer_prompt"],
@@ -1531,6 +1542,7 @@ class BatchManager:
                     **({"execution_nonce": execution_context["execution_nonce"]} if execution_context is not None else {}),
                     **({"spectrum_inputs": spectrum_inputs} if spectrum_inputs is not None else {}),
                     **({"resolved_resources": True} if self.resource_resolver is not None else {}),
+                    **({"model_load": protected} if protected else {}),
                 )
                 assembly = copy.deepcopy(resolved.get("assembly") or {})
                 encoders = encoder_prompt_inputs(payload.get("prompt", {}))
@@ -1574,6 +1586,7 @@ class BatchManager:
                 if self.resource_resolver is not None:
                     checked = await self.resource_resolver(
                         effective_settings, refresh=True, submission=payload,
+                        **({"model_load": protected} if protected else {}),
                         frozen_spectrum=spectrum_inputs if spectrum_inputs is not None else frozen,
                     )
                     if get_version:
@@ -1586,6 +1599,8 @@ class BatchManager:
                     if checked["issues"] or checked["replacements"] or changes:
                         detail = "；".join(item["message"] for item in checked["issues"] + changes)
                         raise WorkflowError("入队后资源已变化，请重新提交任务：" + (detail or "已冻结的模型不可用或文件已变化"))
+                    if plan:
+                        await recheck_model(self.comfy, plan, checked, environment_id)
                 frozen_positive = (regeneration or {}).get("frozen_positive_prompt", "")
                 active_pipeline = "primary"
                 if single_runtime:
@@ -1619,6 +1634,7 @@ class BatchManager:
                     input_digest=input_digest, sample_seed=sample_seed, prompt_seed=prompt_seed,
                     prefix=prefix, payload=payload, details=details, use_history_positive=history_positive,
                     resources=checked.get("resources", []), replacement_for=replacing,
+                    attempt_id=protected.attempt_id if protected else None,
                 )
                 if self.stop_requested:
                     break
@@ -1732,9 +1748,12 @@ class BatchManager:
                 if result == "unknown":
                     self.state.update(**await self.requests._call(counts, self.history.connection, batch_id))
             self.state.update(status=status, generation_phase=status, error=error)
-            await self.history.update_batch(batch_id, completed=self.state["completed"], status=status, error=error)
-            if status in ("unknown", "interrupted"):
-                await self.resume_service.refresh()
+        # The terminal decision excludes further grants and interrupts. A late
+        # stop can still clear waiting jobs while storage acknowledges it. This
+        # task remains active until the write completes and _advance_queue runs.
+        await self.history.update_batch(batch_id, completed=self.state["completed"], status=status, error=error)
+        if status in ("unknown", "interrupted"):
+            await self.resume_service.refresh()
 
     async def _advance_queue(self) -> None:
         """Only a still-present queue head can start after a slow restore or environment check."""

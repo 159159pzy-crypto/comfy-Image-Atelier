@@ -157,6 +157,13 @@ export function artworkFacts(value, profiles) {
   if (original.status === "unverified") add("原图归属", text(original.reason) || "未知");
   add("模型档案", label);
   add("主模型", text(bound.unet) || text(settings.model_name));
+  const proof = fields(record.model_load);
+  if (proof.status === "verified") {
+    add("加载凭据", "已核实本次采样的主模型 · v" + proof.version);
+    add("模型 SHA-256", text(proof.sha256));
+  } else if (proof.status === "unverified") {
+    add("加载凭据", "未核实主模型，无法直接重生成");
+  }
   if (present(settings.pipeline_version)) add("工作流版本", "v" + settings.pipeline_version);
   add("生成方式", settings.generation_mode === "img2img" ? "图生图" : settings.generation_mode === "txt2img" ? "文生图" : undefined);
   add("底图模式", settings.base_mode === "dual_sampler" ? "双采样" : settings.base_mode === "normal" ? "普通采样" : undefined);

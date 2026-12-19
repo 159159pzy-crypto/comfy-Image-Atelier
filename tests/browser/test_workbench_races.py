@@ -26,6 +26,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_server import APP_DIR, FakeComfy, _write_fake_tools  # noqa: E402
+from generation_client import approved_fixture_models  # noqa: E402
 from anima_webui.comfy import ComfyAborted, ComfyResultUnavailable  # noqa: E402
 from anima_webui.server import CATALOG_KEY, CUSTOM_PROMPTS_KEY, MANAGER_KEY, PROMPT_RULES_KEY, STYLE_PRESETS_KEY, create_app  # noqa: E402
 
@@ -51,6 +52,11 @@ class BrowserComfy(FakeComfy):
 
 def empty_motif_fixture(test):
     test.empty_motif_library = True
+    return test
+
+
+def first_model_use(test):
+    test.first_model_use = True
     return test
 
 
@@ -85,6 +91,8 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         with motif_pack:
             self.app = create_app(app_dir=APP_DIR, comfy=self.comfy, data_dir=self.root / "data",
                                   anima_tools_dir=_write_fake_tools(self.root))
+        if not getattr(test_method, "first_model_use", False):
+            await approved_fixture_models(self.app)
 
         @web.middleware
         async def gate_responses(request, handler):
@@ -474,6 +482,48 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(seen, ["prompt-id"])
         finally:
             cancelled.set()
+
+    @first_model_use
+    async def test_model_warning_review_uses_one_request_identity_and_does_not_repeat_for_same_selection(self):
+        await self.configure_geometry()
+        dialogs, posts = [], []
+        self.page.on("request", lambda r: posts.append(r) if r.url == self.origin + "/api/batches" else None)
+
+        async def answer(dialog):
+            dialogs.append(dialog.message)
+            if len(dialogs) == 1:
+                await dialog.dismiss()
+            else:
+                await dialog.accept()
+
+        self.page.on("dialog", answer)
+        button = self.page.locator("#startButton")
+        await button.click()
+        await self.expect(self.page.locator("#toast")).to_contain_text("本次没有入队")
+        self.expected_batch_requests = 1
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(self.comfy.submissions, [])
+        self.assertIn("无法直接重生成", dialogs[0])
+        await self.page.wait_for_function("!submitInFlight")
+        async with self.page.expect_response(lambda r: r.url.endswith("/api/batches") and r.status == 201):
+            await button.click()
+        self.expected_batch_requests = 3
+        self.expected_fake_submissions = 1
+        await self.app[MANAGER_KEY].wait()
+        self.assertEqual(posts[1].post_data, posts[2].post_data)
+        self.assertNotEqual(posts[0].post_data_json["request_id"], posts[2].post_data_json["request_id"])
+        self.assertNotIn("x-atelier-confirm-model", posts[1].headers)
+        self.assertRegex(posts[2].headers["x-atelier-confirm-model"], "^[a-f0-9]{64}$")
+        await self.expect(self.page.locator("#batchModelWarning")).to_contain_text("可能无法直接重生成")
+        await self.page.wait_for_function("!submitInFlight")
+        async with self.page.expect_response(lambda r: r.url.endswith("/api/batches") and r.status == 201):
+            await button.click()
+        self.expected_batch_requests = 4
+        self.expected_fake_submissions = 2
+        await self.app[MANAGER_KEY].wait()
+        self.assertEqual(len(dialogs), 2)
+        self.assertNotIn("x-atelier-confirm-model", posts[3].headers)
+        await self.expect(self.page.locator("#batchModelWarning")).to_be_visible()
 
     async def test_lost_admission_reply_and_explicit_retry_submit_once(self):
         await self.configure_geometry()

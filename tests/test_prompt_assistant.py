@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 
 from anima_webui.prompt_assistant import pool_output_template
 from anima_webui.prompt_processing import OUTPUT_NODE
@@ -26,7 +27,7 @@ class PromptAssistantTests(unittest.IsolatedAsyncioTestCase):
         await self.provider.start()
         self.app = create_app(app_dir=APP_DIR, data_dir=root / "data", comfy=self.comfy,
                               anima_tools_dir=_write_fake_tools(root))
-        self.client = TestClient(TestServer(self.app))
+        self.client = ConfirmingClient(TestServer(self.app))
         await self.client.start_server()
         self.manager = self.app[MANAGER_KEY]
 

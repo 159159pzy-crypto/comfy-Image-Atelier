@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from aiohttp import FormData
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 
 from anima_webui.asset_files import move_exclusive
 from anima_webui.creative import replace_asset_references
@@ -37,7 +38,7 @@ class CreativeAssetTests(unittest.IsolatedAsyncioTestCase):
 
     async def start(self):
         self.app = create_app(data_dir=self.directory, comfy=FakeComfy(), anima_tools_dir=self.tools)
-        self.client = TestClient(TestServer(self.app))
+        self.client = ConfirmingClient(TestServer(self.app))
         await self.client.start_server()
         self.images = self.app[IMPORTED_IMAGES_KEY]
         self.history = self.app[HISTORY_KEY]

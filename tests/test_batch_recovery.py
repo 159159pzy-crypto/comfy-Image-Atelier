@@ -10,6 +10,7 @@ import sqlite3
 from unittest.mock import AsyncMock
 
 from aiohttp.test_utils import TestClient, TestServer
+from generation_client import approved_fixture_models
 
 from anima_webui.comfy import ComfyResultUnavailable, ComfyTransportError
 from anima_webui.data_pair import paired_directory
@@ -55,6 +56,7 @@ class BatchRecoveryTests(BatchFixture):
                          witness_root=self.state_root)
         self.manager = app[MANAGER_KEY]
         self.history = app[HISTORY_KEY]
+        await approved_fixture_models(app)
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
 

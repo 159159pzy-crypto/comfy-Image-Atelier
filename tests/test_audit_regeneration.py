@@ -51,8 +51,16 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
         settings = self.fixture.settings()
         settings['count'] = 4
         response = await self.client.post('/api/batches', json=settings)
+        self.assertEqual(response.status, 400, await response.text())
+        self.assertIn('1 张', (await response.json())['error'])
+        self.assertFalse(self.fixture.comfy.submissions)
+        settings['count'] = 1
+        response = await self.client.post('/api/batches', json=settings)
+        self.assertEqual(response.status, 201, await response.text())
         self.assertEqual((await response.json())['total'], 1)
         await self.manager.wait()
+        self.assertEqual(len(self.fixture.comfy.submissions), 1)
+        self.assertEqual(len((await self.history.list_images())['items']), 1)
 
     @pytest.mark.builtin_pools
     async def test_packaged_pose_survives_content_redraw(self):

@@ -10,6 +10,7 @@ from typing import Any
 
 from .batch_requests import BatchConflict, BatchRequests, INPUT_VERSION, _checksum
 from .entry_identity import digest
+from .model_load import executable_graph
 
 
 _REMOTE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
@@ -50,9 +51,10 @@ class Attempt:
     @classmethod
     def prepare(cls, *, batch_id: str, sequence: int, environment_id: str, input_digest: str,
                 sample_seed: int, prompt_seed: int, prefix: str, payload: dict, details: dict,
-                use_history_positive: bool, resources: list, replacement_for: str | None = None) -> Attempt:
+                use_history_positive: bool, resources: list, replacement_for: str | None = None,
+                attempt_id: str | None = None) -> Attempt:
         # Do not retain a copy of the graph, credentials or the client's private configuration.
-        key = uuid.uuid4().hex
+        key = attempt_id or uuid.uuid4().hex
         evidence = {
             "version": 1, "attempt_id": key, "batch_id": batch_id, "sequence": sequence,
             "input_digest": input_digest, "environment_id": environment_id, "output_prefix": prefix,
@@ -61,6 +63,8 @@ class Attempt:
             "details": details, "use_history_positive": use_history_positive,
             **({"replacement_for": replacement_for} if replacement_for else {}),
         }
+        if attempt_id:
+            evidence["checked_graph_digest"] = digest(executable_graph(payload["prompt"]))
         raw = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         return cls(key, batch_id, sequence, environment_id, input_digest, sample_seed, prompt_seed, raw, _checksum(raw))
 

@@ -90,6 +90,7 @@ from .model_profiles import (
 )
 from .launcher import configure_resources, read_resource_mapping
 from .resource_service import ResourceService, compare_frozen_resources
+from .submission_models import ConfirmationRequired, model_attempt, plan_model
 from .resource_resolution import RESOURCE_FIELDS, resources_changed
 from .resource_usage import ResourceUsageStore
 
@@ -288,6 +289,8 @@ async def error_middleware(request: web.Request, handler: Any) -> web.StreamResp
                                       "path": str(error.path), "source_committed": False,
                                       "recovery_required": False}, status=503)
     except ArtworkCollectionConflict as error:
+        response = web.json_response(error.payload, status=409)
+    except ConfirmationRequired as error:
         response = web.json_response(error.payload, status=409)
     except (WorkflowError, ModelProfileError) as error:
         reason = error if isinstance(error, ModelProfileError) else error.__cause__
@@ -1420,7 +1423,8 @@ def _configure_workbench(
     async def resolve_generation_settings(raw: dict[str, Any], *, refresh: bool = False,
                                           frozen_spectrum: dict | None = None,
                                           default_fields: frozenset[str] = frozenset(),
-                                          submission: dict[str, Any] | None = None) -> dict[str, Any]:
+                                          submission: dict[str, Any] | None = None,
+                                          prepare_model: bool = False, model_load=None) -> dict[str, Any]:
         settings = validate_settings(raw)
         if raw.get("model_name"):
             settings["model_name"] = raw["model_name"]
@@ -1439,7 +1443,11 @@ def _configure_workbench(
             await validate_resource_ownership(effective, validate_model=False, refresh=refresh)
         except (WorkflowError, ComfyError) as error:
             issues.append({"module": "loras", "field": "loras", "code": "lora_unavailable", "message": str(error)})
-        await resource_service.verify_workflow(templates, resolution, inventory, submission=submission)
+        if prepare_model and not issues:
+            plan = await plan_model(client, resolution, inventory["environment_id"])
+            resolution["model_load"] = plan
+            model_load = model_attempt(plan, "admission")
+        await resource_service.verify_workflow(templates, resolution, inventory, submission=submission, model_load=model_load)
         try:
             legacy_issues = await manager.resource_issues(effective, inventory=inventory)
         except ComfyError as error:
@@ -1578,7 +1586,7 @@ def _configure_workbench(
             if existing is not None:
                 return web.json_response({**existing, "recalled": True}, status=201)
             submitted.validate(catalog)
-            return await submit_batch(body, submitted=submitted)
+            return await submit_batch(body, submitted=submitted, confirmation=request.headers.get("X-Atelier-Confirm-Model", ""))
 
     async def launcher_test_generation(request: web.Request) -> web.Response:
         history.ensure_writable()
@@ -1594,12 +1602,12 @@ def _configure_workbench(
             "pipeline_version": startup_defaults["pipeline_version"],
             "single": {"positive_prompt": "A red apple on a wooden table"},
             "upscalers": {key: {"enabled": False} for key in startup_defaults["upscalers"]},
-        }, only_if_idle=True)
+        }, only_if_idle=True, confirmation=request.headers.get("X-Atelier-Confirm-Model", ""))
 
     async def batch_result(request: web.Request) -> web.Response:
         return web.json_response(await history.batch_result(request.match_info["batch_id"]))
 
-    async def submit_batch(body: dict[str, Any], *, only_if_idle: bool = False,
+    async def submit_batch(body: dict[str, Any], *, only_if_idle: bool = False, confirmation: str = "",
                            submitted: BatchRequest | None = None) -> web.Response:
         if local_only_reason:
             raise ComfyError(local_only_reason)
@@ -1664,7 +1672,8 @@ def _configure_workbench(
             body["model_name"] = requested_model_name
         trigger_revision = await hydrate_single_triggers(body)
         state = await manager.start(body, seeds=seeds, resource_resolution={"replacements": valid_replacements},
-                                    only_if_idle=only_if_idle, request=submitted, trigger_revision=trigger_revision)
+                                    only_if_idle=only_if_idle, request=submitted, trigger_revision=trigger_revision,
+                                    model_confirmation=confirmation)
         return web.json_response(state, status=201)
 
     async def read_uploaded_fields(request: web.Request, *, allow_crop: bool = False) -> tuple[bytes, str, Any]:

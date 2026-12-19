@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 
 from anima_webui.server import CUSTOM_PROMPTS_KEY, HISTORY_KEY, MANAGER_KEY, create_app
 from anima_webui.workflow import DEFAULT_SETTINGS
@@ -25,7 +26,7 @@ class CharacterClassificationApiTests(unittest.IsolatedAsyncioTestCase):
         self.comfy = FakeComfy()
         self.app = create_app(app_dir=APP_DIR, data_dir=self.root / "data",
                               comfy=self.comfy, anima_tools_dir=tools)
-        self.client = TestClient(TestServer(self.app))
+        self.client = ConfirmingClient(TestServer(self.app))
         await self.client.start_server()
         self.manager = self.app[MANAGER_KEY]
         self.store = self.app[CUSTOM_PROMPTS_KEY]

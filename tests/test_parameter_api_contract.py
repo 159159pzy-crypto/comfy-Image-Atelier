@@ -2,7 +2,8 @@
 import asyncio
 from unittest.mock import AsyncMock
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 import pytest
 
 from anima_webui.model_profiles import MODEL_PROFILES
@@ -25,7 +26,7 @@ def test_launcher_submission_keeps_legacy_values_and_mode_defaults(tmp_path, map
             data_dir=tmp_path / "data", comfy=ParameterComfy(),
             anima_tools_dir=_write_fake_tools(tmp_path), resource_paths=mapping,
         )
-        async with TestClient(TestServer(app)) as client:
+        async with ConfirmingClient(TestServer(app)) as client:
             manager = app[MANAGER_KEY]
             manager.start = AsyncMock(return_value={"id": "captured", "status": "queued"})
             cases = [

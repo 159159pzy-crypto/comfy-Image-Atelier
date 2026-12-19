@@ -3,7 +3,8 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient, approved_fixture_models
 
 from anima_webui.prompt_processing import OUTPUT_NODE
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, create_app
@@ -18,9 +19,10 @@ async def studio(tmp_path, comfy=None):
     comfy = comfy or SingleComfy()
     app = create_app(app_dir=APP_DIR, data_dir=tmp_path / "data", comfy=comfy,
                      anima_tools_dir=_write_fake_tools(tmp_path))
-    client = TestClient(TestServer(app))
+    client = ConfirmingClient(TestServer(app))
     await client.start_server()
     try:
+        await approved_fixture_models(app)
         yield app, client, comfy
     finally:
         await client.close()
@@ -49,14 +51,19 @@ def test_late_stop_preserves_completion_and_honors_queue_choice(tmp_path, kind, 
                 return result
 
             setattr(store, method, delayed_update)
+            stopping = None
             try:
                 first = await (manager.start(settings()) if kind == "generation"
                                else manager.start_prompt_preview(settings()))
                 await asyncio.wait_for(entered.wait(), 2)
                 pending = await manager.start_prompt_preview(settings())
-                await manager.request_stop(first["id"], clear_queue=clear_queue)
+                stopping = asyncio.create_task(manager.request_stop(first["id"], clear_queue=clear_queue))
+                done, _ = await asyncio.wait({stopping}, timeout=4)
+                assert stopping in done, "a late stop cannot depend on acknowledgement of a completed write"
             finally:
                 release.set()
+                if stopping is not None:
+                    await stopping
                 await manager.wait()
             assert manager.snapshot()["status"] == "completed"
             persisted = await (history.get_batch(first["id"]) if kind == "generation"

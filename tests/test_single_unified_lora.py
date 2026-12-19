@@ -8,7 +8,8 @@ import copy
 
 import pytest
 from aiohttp import FormData
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, create_app
 from anima_webui.style_presets import PRESET_SETTING_KEYS, StylePresetStore, preset_settings
@@ -162,7 +163,7 @@ def test_real_upload_generation_and_replay_keep_unified_triggers(tmp_path, base,
         ]
         app = create_app(app_dir=APP_DIR, data_dir=tmp_path / "data", comfy=comfy,
                          anima_tools_dir=_write_fake_tools(tmp_path))
-        client = TestClient(TestServer(app))
+        client = ConfirmingClient(TestServer(app))
         await client.start_server()
         try:
             settings = single_settings(base=base, mode=mode)

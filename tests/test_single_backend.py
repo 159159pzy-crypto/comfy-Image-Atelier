@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from aiohttp import FormData, web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient, approved_fixture_models
 from PIL import Image
 
 from anima_webui.comfy import ComfyAborted, ComfyClient, ComfyError
@@ -140,8 +141,9 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         self.comfy = SingleComfy()
         self.app = create_app(app_dir=APP_DIR, data_dir=self.root / "data", comfy=self.comfy,
                               anima_tools_dir=_write_fake_tools(self.root))
-        self.client = TestClient(TestServer(self.app))
+        self.client = ConfirmingClient(TestServer(self.app))
         await self.client.start_server()
+        await approved_fixture_models(self.app)
         self.manager = self.app[MANAGER_KEY]
 
     async def asyncTearDown(self):

@@ -9,7 +9,8 @@ from unittest import mock
 from pathlib import Path
 import sys
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -180,7 +181,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             prompt_replacements_path=Path(self.temp.name) / "prompt_replacements.json",
             anima_tools_dir=_write_fake_tools(Path(self.temp.name)),
         )
-        self.client = TestClient(TestServer(app))
+        self.client = ConfirmingClient(TestServer(app))
         await self.client.start_server()
 
     async def asyncTearDown(self):
@@ -1311,7 +1312,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             anima_tools_dir=Path(self.temp.name) / "tools",
             trusted_hostnames={trusted_host},
         )
-        trusted_client = TestClient(TestServer(trusted_app))
+        trusted_client = ConfirmingClient(TestServer(trusted_app))
         await trusted_client.start_server()
         try:
             trusted = await trusted_client.get(
@@ -1508,7 +1509,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         client.resource_inventory = inventory
         app = create_app(app_dir=APP_DIR, data_dir=Path(self.temp.name) / "launcher-data", comfy=client,
                          anima_tools_dir=Path(self.temp.name) / "tools", resource_paths={})
-        launched = TestClient(TestServer(app))
+        launched = ConfirmingClient(TestServer(app))
         await launched.start_server()
         try:
             response = await launched.post("/api/batches", json={"model_profile": "krea2", "pipeline_version": 3, "count": 1})
@@ -1667,7 +1668,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             anima_tools_dir=Path(self.temp.name) / "tools",
             shutdown_token="secret-token",
         )
-        client = TestClient(TestServer(app))
+        client = ConfirmingClient(TestServer(app))
         await client.start_server()
         try:
             self.assertEqual(

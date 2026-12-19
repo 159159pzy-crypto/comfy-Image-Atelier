@@ -56,6 +56,11 @@ def bind_submission(payload: dict, template: dict, attempt: ModelAttempt) -> Non
     refresh_submission_workflow(payload, template)
 
 
+def executable_graph(graph: dict) -> dict:
+    """Comfy adds is_changed and metadata. Preserve the exact types of wire inputs."""
+    return {key: {"class_type": node["class_type"], "inputs": node["inputs"]} for key, node in graph.items()}
+
+
 def model_load_receipt(payload: dict, history: dict, prompt_id: str) -> ModelReceipt:
     """Accept only the live check output for this submitted graph and remote job.
 
@@ -69,8 +74,7 @@ def model_load_receipt(payload: dict, history: dict, prompt_id: str) -> ModelRec
         # Comfy may add runtime-only is_changed values and _meta annotations.
         # Python equality treats a boolean as the integer 0 or 1. They are
         # distinct values on Comfy's wire, including in node port references.
-        fields = {key: (node["class_type"], node["inputs"]) for key, node in graph.items()}
-        return json.dumps(fields, sort_keys=True, allow_nan=False, separators=(",", ":"))
+        return json.dumps(executable_graph(graph), sort_keys=True, allow_nan=False, separators=(",", ":"))
 
     try:
         expected = payload["prompt"]

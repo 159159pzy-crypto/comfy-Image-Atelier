@@ -42,6 +42,7 @@ const ui = Object.fromEntries(
     "batchState",
     "progressCount",
     "batchOutputs",
+    "batchModelWarning",
     "progressFill",
     "batchError",
     "sampleProgress",
@@ -612,21 +613,34 @@ async function request(path, options = {}) {
     path += `${path.includes("?") ? "&" : "?"}model_profile=${encodeURIComponent(currentProfile(favoriteSection))}`;
   }
   const favoriteProfile = favoriteSection ? new URLSearchParams(path.split("?")[1]).get("model_profile") : null;
-  let response;
-  try {
-    response = await fetch(path, {
-      headers: options.body ? { "Content-Type": "application/json" } : undefined,
-      ...options,
-    });
-  } catch (error) {
-    if (batchReceipt) throw new Error("未收到入队回执。再次提交相同内容时会先核对原批次。");
-    throw error;
+  async function exchange(confirmation) {
+    let response;
+    try {
+      const headers = confirmation
+        ? { "Content-Type": "application/json", ...options.headers, "X-Atelier-Confirm-Model": confirmation }
+        : options.headers ?? (options.body ? { "Content-Type": "application/json" } : undefined);
+      response = await fetch(path, { ...options, headers });
+    } catch (error) {
+      if (batchReceipt) throw new Error("未收到入队回执。再次提交相同内容时会先核对原批次。");
+      throw error;
+    }
+    let payload;
+    try { payload = await response.json(); }
+    catch { payload = {}; }
+    return { response, payload };
   }
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = {};
+  let { response, payload } = await exchange();
+  if (batchReceipt && path === "/api/batches" && response.status === 409
+      && payload?.code === "model_confirmation_required" && /^[0-9a-f]{64}$/.test(payload.confirmation)) {
+    if (!confirm(payload.error + "\n\n仍使用这个模型生成新作？")) {
+      batchReceipt.settle();
+      throw new Error("已取消，本次没有入队。");
+    }
+    // Send exactly the reviewed settings and request id. A changed selection
+    // requires a fresh user action, never a second automatic retry.
+    ({ response, payload } = await exchange(payload.confirmation));
+    if (response.status === 409 && payload?.code === "model_confirmation_required")
+      payload.error = "确认期间环境或主模型已变化，请核对后重新提交。";
   }
   if (batchReceipt) {
     if (response.ok && !(payload?.id && payload.request_id === batchReceipt.id)) {
@@ -2753,6 +2767,12 @@ function renderBatch(batch, queue = currentQueue) {
     }
     ui.batchOutputs.hidden = !counts.length;
     ui.batchOutputs.textContent = counts.join(" · ");
+  }
+  if (ui.batchModelWarning) {
+    const warning = batch?.resource_resolution?.model_load?.warning;
+    ui.batchModelWarning.hidden = !warning;
+    ui.batchModelWarning.textContent = warning ? "主模型未留证，可能无法直接重生成" : "";
+    ui.batchModelWarning.title = warning || "";
   }
   setProgressValue(ui.progressFill, total ? completed / total : 0, active, batch?.id || "");
   // 单张采样进度(来自 ComfyUI websocket,尽力而为;旧版页面缺控件时跳过)
@@ -7735,9 +7755,10 @@ async function submitBatch(settings, seeds = null) {
     const state = await request("/api/batches", { method: "POST", body: JSON.stringify(body) });
     if (typeof acceptSubmittedResourceResolution === "function") acceptSubmittedResourceResolution(state, settings, submittedResourceKey);
     else if (typeof notifyResourceReplacements === "function") notifyResourceReplacements(state.resource_resolution?.replacements || [], settings);
-    if (state.recalled) toast("已核对原批次 " + state.id + "，未重复提交");
-    else if (state.status === "queued") toast(`已加入队列,第 ${state.position} 位`);
-    else toast("批次已开始");
+    const warning = state.resource_resolution?.model_load?.warning;
+    const message = state.recalled ? "已核对原批次 " + state.id + "，未重复提交"
+      : state.status === "queued" ? `已加入队列，第 ${state.position} 位` : "批次已开始";
+    toast(warning ? message + " · " + warning : message);
     return true;
   } catch (error) {
     toast(error.message);

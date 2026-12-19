@@ -11,7 +11,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
-from . import batch_inputs
+from . import batch_inputs, submission_models
 from .batch_witness import Discontinuous, DispatchWitness
 from .draw import DrawSession
 from .entry_identity import digest, revision
@@ -322,6 +322,7 @@ class BatchRequests:
                 request.request_id, request.content_digest, request.origin, batch_id, queue_id,
                 entry["environment_id"], INPUT_VERSION, encoded, checksum, refs, _checksum(refs), folder))
             db.execute("INSERT INTO batch_progress(batch_id) VALUES(?)", (batch_id,))
+            submission_models.accept_selection(db, entry)
             if self.witness:
                 self.witness.register(db, batch_id)
             history.check_identity()

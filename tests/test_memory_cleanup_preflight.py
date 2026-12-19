@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 
 from anima_webui.server import MANAGER_KEY, create_app
 from anima_webui.workflow import DEFAULT_SETTINGS
@@ -21,7 +22,7 @@ class MemoryCleanupPreflightTests(unittest.IsolatedAsyncioTestCase):
         app = create_app(app_dir=APP_DIR, data_dir=root / "data", comfy=self.comfy,
                          anima_tools_dir=_write_fake_tools(root))
         self.manager = app[MANAGER_KEY]
-        self.client = TestClient(TestServer(app))
+        self.client = ConfirmingClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 

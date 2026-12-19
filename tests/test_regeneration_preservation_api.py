@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
+from generation_client import ConfirmingClient
 
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, PROMPT_RULES_KEY, create_app
@@ -20,7 +21,7 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
             app_dir=APP_DIR, data_dir=root / "data", comfy=self.comfy,
             anima_tools_dir=_write_fake_tools(root),
         )
-        self.client = TestClient(TestServer(app))
+        self.client = ConfirmingClient(TestServer(app))
         await self.client.start_server()
         self.history = app[HISTORY_KEY]
         self.manager = app[MANAGER_KEY]

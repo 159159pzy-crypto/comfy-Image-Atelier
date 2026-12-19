@@ -1,0 +1,190 @@
+"""A selection permits a new run. Only a matching execution receipt proves a load."""
+from __future__ import annotations
+
+from dataclasses import asdict
+import hmac
+import json
+import secrets
+
+from .comfy import ComfyError
+from .comfy_extension.atelier_resources.model_protocol import (
+    FORMATS, VERSION, ModelAttempt, ModelReceipt, ModelTarget,
+)
+from .entry_identity import digest
+from .model_load import executable_graph, model_load_receipt
+from .workflow import WorkflowError
+
+
+def initialize(db) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS model_approvals (
+        environment_id TEXT NOT NULL, model_name TEXT NOT NULL, selection_digest TEXT NOT NULL,
+        PRIMARY KEY(environment_id, model_name)
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS attempt_model_load (
+        attempt_id TEXT PRIMARY KEY REFERENCES batch_attempts(attempt_id),
+        proof_json TEXT NOT NULL, proof_digest TEXT NOT NULL
+    )""")
+
+
+class ConfirmationRequired(WorkflowError):
+    def __init__(self, plan: dict, token: str):
+        super().__init__(plan["warning"])
+        self.payload = {"code": "model_confirmation_required", "error": str(self), "confirmation": token}
+
+
+def _selection(resolution: dict, environment_id: str) -> dict:
+    name = resolution["effective_settings"]["model_name"]
+    rows = [r for r in resolution["resources"] if r["field"] == "model_name"]
+    if len(rows) != 1 or rows[0]["kind"] != "models" or rows[0]["name"] != name:
+        raise WorkflowError("主模型缺少唯一的加载器选项，请刷新资源")
+    return {"environment_id": environment_id, "unet_name": name,
+            "fingerprint": rows[0].get("fingerprint", ""),
+            "inspected_sha256": rows[0].get("verified_sha256", "")}
+
+
+async def _supported(client, selection: dict) -> bool:
+    negotiate = getattr(client, "model_load_capability", None)
+    return bool(negotiate and selection["unet_name"].lower().endswith(FORMATS)
+                and (await negotiate()).get("supported") is True)
+
+
+async def plan_model(client, resolution: dict, environment_id: str, *,
+                     original: ModelReceipt | None = None) -> dict:
+    selection = _selection(resolution, environment_id)
+    name = selection["unet_name"]
+    plan = {"version": VERSION, "selection": selection}
+    if not await _supported(client, selection):
+        if original is not None:
+            raise WorkflowError("当前环境不能在采样前核实原主模型，不能直接重生成")
+        return {**plan, "status": "unverified", "warning":
+                f"当前环境无法核实主模型「{name}」的实际加载来源。这次能生成新作，但作品可能无法直接重生成。"}
+    # Once a protected path is advertised, failures are not a compatibility fallback.
+    target = await client.prepare_model_load(name, selection["fingerprint"], original=original)
+    if (not isinstance(target, ModelTarget) or target.unet_name != name
+            or target.fingerprint != selection["fingerprint"]
+            or selection["inspected_sha256"] and target.sha256 != selection["inspected_sha256"]
+            or original and original.attempt.target.sha256 != target.sha256):
+        raise ComfyError("核验的主模型与选定文件不一致")
+    return {**plan, "status": "required", "target": asdict(target)}
+
+
+def model_attempt(plan: dict, attempt_id: str) -> ModelAttempt | None:
+    if plan["status"] == "unverified":
+        return None
+    if plan["status"] != "required" or plan["version"] != VERSION:
+        raise WorkflowError("未知的主模型核验要求")
+    return ModelTarget(**plan["target"]).for_attempt(attempt_id)
+
+
+async def recheck_model(client, plan: dict, current: dict, environment_id: str) -> None:
+    if _selection(current, environment_id) != plan["selection"]:
+        raise WorkflowError("主模型选择或文件身份已变化，请重新提交")
+    if plan["status"] == "unverified":
+        if not plan.get("confirmed") or await _supported(client, plan["selection"]):
+            raise WorkflowError("主模型核验条件已变化，请重新提交")
+
+
+def _approved(db, selection: dict) -> bool:
+    row = db.execute("""SELECT selection_digest FROM model_approvals
+        WHERE environment_id=? AND model_name=?""", (selection["environment_id"], selection["unet_name"])).fetchone()
+    return row is not None and row[0] == digest(selection)
+
+
+class ModelConsent:
+    """A challenge is local to the current server, selection and submitted contents."""
+    def __init__(self, requests):
+        self._requests = requests
+        self._key = secrets.token_bytes(32)
+
+    async def check(self, plan: dict, environment_id: str, contents: str, confirmation: str) -> None:
+        selection = plan["selection"]
+        if not environment_id or environment_id != selection["environment_id"]:
+            raise ComfyError("核对主模型期间生成环境已变化，请刷新资源")
+        if plan["status"] == "required":
+            if confirmation:
+                raise WorkflowError("主模型核验条件已变化，请刷新后重新提交")
+            return
+        token = hmac.digest(self._key, digest([selection, contents]).encode(), "sha256").hex()
+        if confirmation:
+            allowed = hmac.compare_digest(confirmation.encode(), token.encode())
+        else:
+            allowed = await self._requests._call(_approved, self._requests.history.connection, selection)
+        if not allowed:
+            raise ConfirmationRequired(plan, token)
+        plan["confirmed"] = True
+
+
+def accept_selection(db, entry: dict) -> None:
+    """Persist consent only in the transaction that actually accepts this batch."""
+    plan = (entry.get("resource_resolution") or {}).get("model_load")
+    if not plan:
+        return
+    selection = plan["selection"]
+    key = (selection["environment_id"], selection["unet_name"])
+    if plan["status"] == "unverified" and plan.get("confirmed") is True:
+        db.execute("INSERT OR REPLACE INTO model_approvals VALUES (?,?,?)", (*key, digest(selection)))
+    else:
+        db.execute("DELETE FROM model_approvals WHERE environment_id=? AND model_name=?", key)
+
+
+def execution_evidence(record: dict, entry: dict) -> dict | None:
+    """The immutable attempt digest stands in for the original graph after a restart."""
+    evidence = record["evidence"]
+    bound = evidence["details"].get("bound_resources") or {}
+    plan = (bound.get("resource_resolution") or {}).get("model_load")
+    if not plan:
+        return None
+    identity = {"attempt_id": record["attempt_id"], "prompt_id": record["prompt_id"],
+                "environment_id": record["environment_id"], "version": VERSION, "selection": plan["selection"]}
+    expected = model_attempt(plan, record["attempt_id"])
+    if expected is None:
+        return {**identity, "status": "unverified", "warning": plan["warning"]}
+    try:
+        graph = executable_graph(entry["prompt"][2])
+        if digest(graph) != evidence["checked_graph_digest"]:
+            raise ValueError("远端图与派发依据不符")
+        load = model_load_receipt({"prompt": graph}, entry, record["prompt_id"])
+        if load.attempt != expected:
+            raise ValueError("主模型核验对象不符")
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError) as error:
+        raise WorkflowError("无法核对本次实际加载凭据：" + str(error)) from error
+    return {**identity, "status": "verified", "receipt": expected.evidence(load.weight_dtype, load.source_id)}
+
+
+def save_load(db, info: dict | None, *, repeated: bool) -> None:
+    if not info:
+        return
+    key = info["attempt_id"]
+    if repeated:
+        row = db.execute("SELECT proof_json, proof_digest FROM attempt_model_load WHERE attempt_id=?", (key,)).fetchone()
+        if not row or row[1] != digest(info) or digest(json.loads(row[0])) != row[1]:
+            raise WorkflowError("重复回执的主模型加载依据与已保存记录不符")
+    else:
+        db.execute("INSERT INTO attempt_model_load VALUES(?,?,?)",
+                   (key, json.dumps(info, ensure_ascii=False, separators=(",", ":")), digest(info)))
+
+
+def stored_receipt(item: dict, row) -> ModelReceipt | None:
+    """Never infer proof from PNG metadata or a matching name in an old image row."""
+    try:
+        if (not row or not row["proof_json"] or row["status"] != "completed"
+                or row["work_id"] != item["work_id"] or row["image_id"] != item["id"]
+                or any(row[field] != item[field] for field in ("batch_id", "sequence", "prompt_id"))):
+            return None
+        bound = item["bound_resources"]
+        proof = json.loads(row["proof_json"])
+        if (proof.get("status") != "verified" or type(proof["version"]) is not int or proof["version"] != VERSION
+                or digest(proof) != row["proof_digest"]
+                or any(row[key] != proof[key] for key in ("attempt_id", "prompt_id", "environment_id"))):
+            return None
+        plan = bound["resource_resolution"]["model_load"]
+        attempt = model_attempt(plan, row["attempt_id"])
+        if (not attempt or proof["selection"] != plan["selection"]
+                or proof["selection"]["environment_id"] != row["environment_id"]
+                or attempt.target.unet_name != item["settings"]["model_name"]
+                or attempt.target.unet_name != bound["unet"]):
+            return None
+        evidence = proof["receipt"]
+        return ModelReceipt.verified(attempt, evidence["weight_dtype"], {"atelier_model_load": [evidence]})
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError):
+        return None

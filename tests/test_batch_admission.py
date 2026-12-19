@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 from aiohttp import FormData
 from aiohttp.test_utils import TestClient, TestServer
+from generation_client import approved_fixture_models
 
 from anima_webui.comfy import ComfyError
 from anima_webui.entry_identity import revision
@@ -47,6 +48,7 @@ class BatchFixture(unittest.IsolatedAsyncioTestCase):
         app = create_app(data_dir=self.data, comfy=self.comfy, anima_tools_dir=self.tools)
         self.manager = app[MANAGER_KEY]
         self.history = app[HISTORY_KEY]
+        await approved_fixture_models(app)
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
 
