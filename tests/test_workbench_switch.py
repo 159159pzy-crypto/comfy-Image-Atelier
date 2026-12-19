@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sqlite3
 import uuid
 from contextlib import closing
@@ -14,6 +15,7 @@ from anima_webui.batch_requests import BatchConflict
 from anima_webui.comfy import ComfyAborted, ComfyTransportError
 from anima_webui.server import create_app, HISTORY_KEY, MANAGER_KEY
 from test_batch_admission import BatchFixture, GatedComfy
+from tests.test_data_pair import _switch
 
 
 class WorkbenchSwitchTests(BatchFixture):
@@ -309,6 +311,56 @@ class WorkbenchSwitchTests(BatchFixture):
         self.comfy.cancel_prompt.assert_not_awaited()
         self.assertFalse(self.comfy.submissions)
         self.assertTrue(self.manager.recovery[0]["attempts"])
+
+    async def test_lost_receipt_reopens_in_the_real_pair_but_cannot_dispatch_in_an_earlier_copy(self):
+        await self.close()
+        current = _switch(self.data)
+        backup = shutil.copytree(self.data, self.root / "earlier")
+        await self.start()
+        self.assertEqual(self.history.path.parent, current)
+        library = self.history.library_id
+        original = {"X-Atelier-Workbench": self.instance + ".0"}
+        body = {"count": 1, "request_id": "lost-at-migration"}
+        await self.submit("current")
+        await asyncio.wait_for(self.comfy.entered.wait(), 8)
+        response = await self.client.post("/api/batches", headers=original, json=body)
+        self.assertEqual(response.status, 201, await response.text())
+        first = await response.json()
+        self.assertEqual(first["status"], "queued")
+        self.assertEqual((await self.switch())["status"], "waiting")
+        self.comfy.release.set()
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        self.assertEqual((await self.history.get_batch(first["id"]))["status"], "paused")
+        self.assertEqual(len(self.comfy.submissions), 1)
+        await self.close()
+
+        for restored in (False, True):
+            if restored:
+                self.data = backup
+            await self.start()
+            self.assertEqual(self.history.library_id, library)
+            for header in (original, {"X-Atelier-Workbench": "receipt-only"}):
+                response = await self.client.post("/api/batches", headers=header, json=body)
+                if restored:
+                    self.assertEqual(response.status, 409, await response.text())
+                    self.assertFalse(self.records())
+                else:
+                    self.assertEqual(response.status, 201, await response.text())
+                    state = await response.json()
+                    self.assertEqual((state["id"], state["recalled"], state["status"]),
+                                     (first["id"], True, "paused"))
+            self.assertFalse(self.comfy.submissions)
+            self.assertFalse(self.manager.queue)
+            if not restored:
+                saved, = self.manager.recovery
+                self.assertTrue(saved["can_resume"])
+                self.comfy.release.set()
+                response = await self.client.post(f"/api/batches/{first['id']}/resume",
+                                                  json={"revision": saved["revision"]})
+                self.assertEqual(response.status, 201, await response.text())
+                self.assertEqual((await self.manager.wait())["status"], "completed")
+                self.assertEqual(len(self.comfy.submissions), 1)
+            await self.close()
 
     async def test_previous_window_cannot_send_a_stale_preflight_to_a_reopened_workspace(self):
         old_owner = {"X-Atelier-Workbench": self.instance + ".0"}

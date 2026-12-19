@@ -399,7 +399,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(latest["negative_prompt"], texts)
         self.assertEqual(await self.app[HISTORY_KEY].get_image(item["id"]), item)
 
-    async def test_reroll_requires_every_auxiliary_change_and_refreshes_after_a_second_swap(self):
+    async def auxiliary_change_source(self):
         from anima_webui.workflow import DEFAULT_SETTINGS
 
         inventory = await self.comfy.resource_inventory()
@@ -425,6 +425,9 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         self.cards["source"] = self.page.locator(f'#gallery .image-card[data-record-id="{item["id"]}"]')
         for row in rows:
             row["fingerprint"] = "v2:" + "2" * 64
+        return item, rows
+
+    async def review_reroll(self):
         await self.show_gallery()
         await self.open_card("source")
         await self.dialog.locator("#variantButton").click()
@@ -444,6 +447,65 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await checks.nth(1).check()
         await self.expect(confirm).to_be_enabled()
         await self.dialog.locator("#variantDrawerCount").fill("1")
+        return review, checks, confirm
+
+    @fixture.launcher_owned
+    async def test_lost_reroll_reply_after_switch_and_reload_recalls_only_the_original(self):
+        item, _ = await self.auxiliary_change_source()
+        _, _, confirm = await self.review_reroll()
+        path = f"/api/history/{item['id']}/regenerate"
+        lost = asyncio.Event()
+        sent = []
+
+        async def lose_reply(route):
+            response = await route.fetch()
+            sent.append((response.status, await response.json(), route.request.post_data_json))
+            await route.abort()
+            lost.set()
+
+        await self.page.route(self.origin + path, lose_reply, times=1)
+        await confirm.click()
+        await asyncio.wait_for(lost.wait(), 12)
+        status, first, wire = sent[0]
+        self.assertEqual(status, 201, first)
+        self.expected_fake_submissions = 2
+        self.assertEqual((await self.app[MANAGER_KEY].wait())["status"], "completed")
+        await self.page.wait_for_function("!submitInFlight")
+        stored = await self.page.evaluate("""() => Object.entries(sessionStorage)
+            .filter(([key]) => key.startsWith('atelier-batch-v1:'))""")
+        self.assertEqual(len(stored), 1)
+        self.assertNotIn(wire["resource_confirmation"], str(stored))
+        owner = await (await self.context.request.get(self.origin + "/api/launcher-health")).json()
+        for action in ("wait", "cancel"):
+            response = await self.context.request.post(self.origin + "/api/launcher-switch", data={
+                "token": self.switch_token, "instance_id": owner["instance_id"], "switch_id": "a" * 32,
+                "action": action,
+            })
+            self.assertEqual(response.status, 200, await response.text())
+
+        await self.page.reload()
+        await self.page.wait_for_function("initialized && refreshConnection.session?.switch_epoch === 2")
+        self.assertEqual(self.requests.count(("POST", path)), 1)
+        _, _, confirm = await self.review_reroll()
+        async with self.page.expect_response(self.origin + path) as pending:
+            await confirm.click()
+        reply = await pending.value
+        self.assertEqual(reply.status, 201, await reply.text())
+        receipt, retry = await reply.json(), reply.request.post_data_json
+        self.assertNotEqual(wire["resource_confirmation"], retry["resource_confirmation"])
+        self.assertEqual(reply.request.headers["x-atelier-workbench"], "receipt-only")
+        self.assertEqual(wire["request_id"], retry["request_id"])
+        self.assertEqual((receipt["id"], receipt["recalled"], receipt["status"]), (first["id"], True, "completed"))
+        self.assertEqual(self.requests.count(("POST", path)), 2)
+        self.assertEqual(len(self.comfy.submissions), 2)
+        await self.expect(self.dialog).not_to_be_visible()
+        self.assertFalse(await self.page.evaluate("""() => Object.keys(sessionStorage)
+            .some(key => key.startsWith('atelier-batch-v1:'))"""))
+
+    async def test_reroll_requires_every_auxiliary_change_and_refreshes_after_a_second_swap(self):
+        item, rows = await self.auxiliary_change_source()
+        manager = self.app[MANAGER_KEY]
+        review, checks, confirm = await self.review_reroll()
 
         path = f"/api/history/{item['id']}/regenerate"
         rows[0]["fingerprint"] = "v2:" + "3" * 64

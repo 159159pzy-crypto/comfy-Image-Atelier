@@ -1,6 +1,108 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 
+test("history retries survive a rotated confirmation and keep the admitting workbench, never the credential", async () => {
+  const records = new Map();
+  globalThis.sessionStorage = {
+    getItem(key) { return records.get(key) ?? null; },
+    setItem(key, value) { records.set(key, value); },
+    removeItem(key) { records.delete(key); },
+  };
+  try {
+    const prior = "a".repeat(32) + ".0", current = "b".repeat(32) + ".2";
+    const token = "5".repeat(64), replacement = "6".repeat(64);
+    const path = "/api/history/9/regenerate";
+    const initial = await import("../static/modules/batch-receipts.mjs?original");
+    const later = await import("../static/modules/batch-receipts.mjs?changed");
+    const raw = {mode: "settings_reroll", artwork: "current-version", count: 2, resource_confirmation: token};
+    const first = await initial.prepareBatch(path, JSON.stringify(raw), "library", new Map(), new Map(), prior);
+    assert.ok(!JSON.stringify([...records]).includes(token));
+    const refreshed = {count: 2, artwork: raw.artwork, mode: raw.mode, resource_confirmation: replacement};
+    const send = (item, owner = current) =>
+      later.prepareBatch(path, JSON.stringify(item), "library", new Map(), new Map(), owner);
+    const retry = await send(refreshed);
+    assert.equal(retry.id, first.id);
+    assert.equal(retry.recallOnly, true);
+    assert.equal(retry.workbench, prior);
+    assert.equal(JSON.parse(retry.body).resource_confirmation, replacement);
+    assert.ok(!JSON.stringify([...records]).includes(replacement));
+    const noChallenge = await send({...refreshed, resource_confirmation: undefined});
+    assert.equal(noChallenge.id, first.id);
+    assert.equal(noChallenge.recallOnly, true);
+    for (const change of [{artwork: "other"}, {count: 1}, {mode: "prompt_variant"}, {input_revision: {}}]) {
+      const distinct = await send({...refreshed, ...change});
+      assert.notEqual(distinct.id, first.id);
+      assert.equal(distinct.recallOnly, false);
+      distinct.settle();
+    }
+    retry.settle();
+    assert.equal(records.size, 0);
+    const next = await send(refreshed);
+    assert.notEqual(next.id, first.id);
+    assert.equal(next.workbench, current);
+    next.settle();
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});
+
+test("an exact older pending key is for receipt lookup only and cannot claim other inputs", async () => {
+  const {createHash} = require("node:crypto");
+  const raw = JSON.stringify({mode: "settings_reroll", count: 1, artwork: "ref", resource_confirmation: "old"});
+  const path = "/api/history/9/regenerate", owner = "3".repeat(32) + ".0";
+  const old = "atelier-batch-v1:" + createHash("sha256").update(JSON.stringify(["library", path, raw])).digest("hex");
+  const records = new Map([[old, JSON.stringify({request_id: "a".repeat(32), entries: {}})]]);
+  globalThis.sessionStorage = {
+    getItem(key) { return records.get(key) ?? null; },
+    setItem(key, value) { records.set(key, value); },
+    removeItem(key) { records.delete(key); },
+  };
+  try {
+    const {prepareBatch} = await import("../static/modules/batch-receipts.mjs?legacy");
+    const unrelated = await prepareBatch(path, raw, "different", new Map(), new Map(), owner);
+    assert.equal(unrelated.recallOnly, false);
+    unrelated.settle();
+    assert.ok(records.has(old));
+    const exact = await prepareBatch(path, raw, "library", new Map(), new Map(), owner);
+    assert.equal(exact.id, "a".repeat(32));
+    assert.equal(exact.recallOnly, true);
+    assert.equal(records.size, 1);
+    exact.settle();
+    assert.equal(records.size, 0);
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});
+
+test("key order is irrelevant but endpoint, arrays, revisions and non-history fields are not", async () => {
+  const {prepareBatch} = await import("../static/modules/batch-receipts.mjs?order");
+  const origin = "1".repeat(32) + ".0";
+  const send = (path, value, owner = origin) =>
+    prepareBatch(path, JSON.stringify(value), "scope", new Map(), new Map(), owner);
+  const bodies = [
+    {mode: "replay", artwork: "a"},
+    {mode: "prompt_variant", artwork: "a", count: 2},
+    {mode: "content_redraw", artwork: "a", count: 2, sections: ["pose", "artist"]},
+    {mode: "settings_reroll", artwork: "a", count: 2},
+    {single: {positive_prompt: "p", negative_prompt: "n"}, seeds: {sample_seed: 0, prompt_seed: 12}},
+  ];
+  const ids = new Set();
+  for (const value of bodies) {
+    const path = value.mode ? "/api/history/10/regenerate" : "/api/batches";
+    const first = await send(path, value);
+    ids.add(first.id);
+    const copy = value.mode ? Object.fromEntries(Object.entries(value).reverse())
+      : {seeds: {prompt_seed: 12, sample_seed: 0}, single: {negative_prompt: "n", positive_prompt: "p"}};
+    const retry = await send(path, copy, "1".repeat(32) + ".2");
+    assert.equal(retry.id, first.id);
+    assert.equal(retry.recallOnly, true);
+    assert.equal(retry.workbench, origin);
+    if (!value.mode) assert.notEqual((await send(path, {...value, resource_confirmation: "t"})).id, first.id);
+    if (value.sections) assert.notEqual((await send(path, {...value, sections: [...value.sections].reverse()})).id, first.id);
+  }
+  assert.equal(ids.size, bodies.length);
+});
+
 test("retry across a page reload is scoped to library, workbench input and endpoint", async () => {
   const records = new Map();
   globalThis.sessionStorage = {

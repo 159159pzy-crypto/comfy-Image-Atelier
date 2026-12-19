@@ -618,7 +618,14 @@ async function request(path, options = {}) {
     const motifs = new Map((typeof kreaCastView === "undefined" ? [] : kreaCastView.library?.items ?? [])
       .map(item => [item.id, item.entry_revision]));
     const { prepareBatch } = await import("./modules/batch-receipts.mjs");
-    batchReceipt = await prepareBatch(path, options.body, config.library_id, entries, motifs);
+    batchReceipt = await prepareBatch(path, options.body, config.library_id, entries, motifs,
+      options.headers?.["X-Atelier-Workbench"]);
+    // A different process may hold an older copy of the same library. The
+    // sentinel can recall a receipt but cannot grant admission on any process.
+    if (batchReceipt.recallOnly) {
+      if (!guarded) throw new Error("当前工作台无法核对原入队回执，请先刷新并检查批次记录。");
+      options.headers["X-Atelier-Workbench"] = "receipt-only";
+    }
     options = { ...options, body: batchReceipt.body };
   }
   const favoriteSection = path.match(/^\/api\/favorites\/([^/?]+)/)?.[1];
@@ -645,7 +652,7 @@ async function request(path, options = {}) {
     return { response, payload };
   }
   let { response, payload } = await exchange();
-  if (batchReceipt && path === "/api/batches" && response.status === 409
+  if (batchReceipt && !batchReceipt.recallOnly && path === "/api/batches" && response.status === 409
       && payload?.code === "model_confirmation_required" && /^[0-9a-f]{64}$/.test(payload.confirmation)) {
     if (!confirm(payload.error + "\n\n仍使用这个模型生成新作？")) {
       batchReceipt.settle();
@@ -658,10 +665,14 @@ async function request(path, options = {}) {
       payload.error = "确认期间环境或主模型已变化，请核对后重新提交。";
   }
   if (batchReceipt) {
-    if (response.ok && !(payload?.id && payload.request_id === batchReceipt.id)) {
+    if (response.ok && !(payload?.id && payload.request_id === batchReceipt.id
+        && (!batchReceipt.recallOnly || payload.recalled === true))) {
       throw new Error("入队回执不完整。再次提交相同内容时会先核对原批次。");
     }
     if (response.ok || [400, 404, 409].includes(response.status)) batchReceipt.settle();
+    if (batchReceipt.recallOnly && response.status === 409) {
+      throw new Error("本次只核对入队回执，未能认回原批次。请先检查原资料和批次记录，再决定是否重新生成。");
+    }
   }
   if (guarded && !batchReceipt && owner !== refreshConnection.session) {
     throw new Error("工作台或生成环境已变化，请重新核对");

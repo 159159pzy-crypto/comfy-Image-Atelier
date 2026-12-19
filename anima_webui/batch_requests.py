@@ -43,6 +43,7 @@ class BatchRequest:
     origin: str
     entries: dict[str, str]
     motifs: dict[str, str]
+    previous_digest: str | None = None
 
     @classmethod
     def take(cls, body: dict, origin: str) -> BatchRequest:
@@ -50,7 +51,14 @@ class BatchRequest:
         key = body.pop("request_id", uuid.uuid4().hex)
         if not isinstance(key, str) or not _REQUEST_ID.fullmatch(key):
             raise WorkflowError("request_id 必须是 1–128 个字母、数字或 ._:-")
+        # A server restart or a cancelled switch rotates the auxiliary-file
+        # approval. It authorizes a new draw, but cannot change an accepted one.
+        # Keep the original body intact for require_confirmation at admission.
+        previous = None
         content = digest([origin, body])
+        if origin.startswith("regenerate:") and "resource_confirmation" in body:
+            previous = content  # Earlier receipts included the exact approval.
+            content = digest([origin, {k: v for k, v in body.items() if k != "resource_confirmation"}])
         expected = body.pop("input_revision", {})
         if not isinstance(expected, dict) or set(expected) - {"entries", "motifs"}:
             raise WorkflowError("input_revision 必须包含有效的词条修订")
@@ -59,7 +67,7 @@ class BatchRequest:
                     not isinstance(k, str) or not k or len(k) > 512 or
                     not isinstance(v, str) or not _SHA256.fullmatch(v) for k, v in records.items()):
                 raise WorkflowError("请求中的词条修订无效")
-        return cls(key, content, origin, dict(expected.get("entries", {})), dict(expected.get("motifs", {})))
+        return cls(key, content, origin, dict(expected.get("entries", {})), dict(expected.get("motifs", {})), previous)
 
     def validate(self, catalog, motifs=None) -> None:
         for key, expected in self.entries.items():
@@ -313,7 +321,8 @@ class BatchRequests:
         receipt = dict(row)
         if receipt["id"] is None:
             raise BatchUnavailable("原批次缺失，请核对完整历史库")
-        if receipt.pop("content_digest") != request.content_digest:
+        stored = receipt.pop("content_digest")
+        if stored != request.content_digest and (request.previous_digest is None or stored != request.previous_digest):
             raise BatchConflict("此请求标识已用于另一份内容，请先核对原批次")
         return {**receipt, "kind": "generation", "count": receipt["total"]}
 

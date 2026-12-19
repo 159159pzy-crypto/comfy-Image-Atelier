@@ -549,6 +549,57 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("x-atelier-confirm-model", posts[3].headers)
         await self.expect(self.page.locator("#batchModelWarning")).to_be_visible()
 
+    @first_model_use
+    async def test_lost_model_confirmation_reply_survives_reload_without_reusing_the_confirmation(self):
+        await self.configure_geometry()
+        path = self.origin + "/api/batches"
+        sent, dialogs = [], []
+        lost = asyncio.Event()
+
+        async def approve(dialog):
+            dialogs.append(dialog.message)
+            await dialog.accept()
+
+        async def intercept(route):
+            if "x-atelier-confirm-model" not in route.request.headers:
+                await route.continue_()
+                return
+            response = await route.fetch()
+            sent.append((response.status, await response.json(), route.request))
+            await route.abort()
+            lost.set()
+
+        self.page.on("dialog", approve)
+        await self.page.route(path, intercept, times=2)
+        button = self.page.locator("#startButton")
+        await button.click()
+        await asyncio.wait_for(lost.wait(), 12)
+        status, first, confirmation = sent[0]
+        self.assertEqual(status, 201, first)
+        self.expected_batch_requests = 2
+        self.expected_fake_submissions = 1
+        self.assertEqual((await self.app[MANAGER_KEY].wait())["status"], "completed")
+        await self.page.wait_for_function("!submitInFlight")
+        stored = await self.page.evaluate("""() => Object.entries(sessionStorage)
+            .filter(([name]) => name.startsWith('atelier-batch-v1:'))""")
+        self.assertEqual(len(stored), 1)
+        self.assertNotIn(confirmation.headers["x-atelier-confirm-model"], str(stored))
+        await self.page.reload()
+        await self.page.wait_for_function("initialized && resourceResolutionState.result !== null")
+        await self.expect(self.page.locator("#extra_prompt")).to_have_value("blue cube on gray stone")
+        self.assertEqual(self.requests.count(("POST", "/api/batches")), 2)
+        async with self.page.expect_response(path) as pending:
+            await button.click()
+        reply = await pending.value
+        self.expected_batch_requests = 3
+        self.assertEqual(reply.status, 201, await reply.text())
+        self.assertNotIn("x-atelier-confirm-model", reply.request.headers)
+        self.assertEqual(reply.request.post_data_json, confirmation.post_data_json)
+        receipt = await reply.json()
+        self.assertTrue(receipt["recalled"])
+        self.assertEqual(receipt["id"], first["id"])
+        self.assertEqual(len(dialogs), 1)
+
     async def test_lost_admission_reply_and_explicit_retry_submit_once(self):
         await self.configure_geometry()
         first = []

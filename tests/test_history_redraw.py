@@ -1,9 +1,14 @@
 """Only a reviewed compatible auxiliary change can be accepted for a new random draw."""
 import asyncio
 import json
+from dataclasses import replace
+from unittest.mock import patch
 
+from anima_webui.batch_requests import BatchRequest
+from anima_webui.entry_identity import digest
 from history_peer import archived_image
 from test_history_protection import HistoryFixture, MODEL, VAE
+from tests.test_data_pair import _switch
 
 
 class HistoryRedrawTests(HistoryFixture):
@@ -29,6 +34,77 @@ class HistoryRedrawTests(HistoryFixture):
         self.assertRegex(challenge["token"], "^[a-f0-9]{64}$")
         self.assertEqual(challenge["changes"], reroll["replacements"])
         return challenge
+
+    async def test_lost_reroll_reply_survives_switch_then_restart_of_a_paired_library(self):
+        await self.random_work()
+        await self.close()
+        current = _switch(self.data)
+        await self.start()
+        self.assertEqual(self.history.path.parent, current)
+        self.comfy.vae = (VAE, "v2:" + "6" * 64)
+        original = await self.challenge()
+        status = await (await self.client.get("/api/batches/current")).json()
+        owner = {"X-Atelier-Workbench": f"{status['instance_id']}.{status['switch_epoch']}"}
+        path = self.base + "/regenerate"
+        body = {"mode": "settings_reroll", "artwork": self.ref, "count": 1,
+                "request_id": "lost-confirmed", "resource_confirmation": original["token"]}
+        first = await self.client.post(path, headers=owner, json=body)
+        self.assertEqual(first.status, 201, await first.text())
+        batch_id = (await first.json())["id"]
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        self.assertEqual(len(self.comfy.submissions), 1)
+        for action in ("wait", "cancel"):
+            await self.manager.switch.act("a" * 32, action, lambda: False)
+        changed = await self.challenge()
+        self.assertEqual(original["changes"], changed["changes"])
+        self.assertNotEqual(original["token"], changed["token"])
+        retry = {**body, "resource_confirmation": changed["token"]}
+
+        async def recalled():
+            reply = await self.client.post(path, headers=owner, json=retry)
+            self.assertEqual(reply.status, 201, await reply.text())
+            received = await reply.json()
+            self.assertTrue(received["recalled"])
+            self.assertEqual((received["id"], received["status"]), (batch_id, "completed"))
+
+        await recalled()
+        for fields in ({"mode": "prompt_variant"}, {"count": 2}, {"artwork": self.other["artwork_ref"]},
+                       {"sections": ["pose"]}, {"input_revision": {"motifs": {"item": "1" * 64}}}):
+            response = await self.client.post(path, json={**retry, **fields})
+            self.assertEqual(response.status, 409, await response.text())
+            self.assertIn("另一份内容", (await response.json())["error"])
+        invalid = await self.client.post(path, json={**body, "request_id": "new-intent"})
+        self.assertEqual(invalid.status, 400, await invalid.text())
+        self.assertEqual(len(self.comfy.submissions), 1)
+        await self.previews.idle()
+        await self.close()
+        await self.start()
+        self.assertEqual(self.history.path.parent, current)
+        await recalled()
+        self.assertFalse(self.comfy.submissions)
+        self.assertEqual(len(self.records()), 2)
+
+    async def test_earlier_receipt_including_confirmation_only_matches_exact_original(self):
+        await self.random_work()
+        self.comfy.vae = (VAE, "v2:" + "6" * 64)
+        token = (await self.challenge())["token"]
+        args = dict(count=1, request_id="earlier-receipt", resource_confirmation=token)
+        take = BatchRequest.take
+
+        def original_digest(body, origin):
+            original = {k: v for k, v in body.items() if k != "request_id"}
+            return replace(take(body, origin), content_digest=digest([origin, original]))
+
+        with patch.object(BatchRequest, "take", side_effect=original_digest):
+            first = await self.action("settings_reroll", **args)
+        self.assertEqual(first.status, 201, await first.text())
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        response = await self.action("settings_reroll", **args)
+        self.assertTrue((await response.json())["recalled"])
+        args["resource_confirmation"] = "b" * 64
+        incompatible = await self.action("settings_reroll", **args)
+        self.assertEqual(incompatible.status, 409)
+        self.assertEqual(len(self.comfy.submissions), 2)
 
     async def test_same_name_change_is_visible_and_unconfirmed_clients_can_only_read(self):
         await self.random_work()
