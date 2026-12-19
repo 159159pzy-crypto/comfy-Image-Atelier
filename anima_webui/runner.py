@@ -32,7 +32,7 @@ from .prompt_rules import PromptRuleStore
 from .model_profiles import get_model_profile, uses_moss_tag_pool
 from .resource_resolution import merge_resource_replacements, resources_changed
 from .resource_service import compare_frozen_resources
-from .submission_models import ModelConsent, model_attempt, recheck_model
+from .submission_models import model_attempt, recheck_model
 from .lora_binding import (append_trigger_words, binding_policy, manual_settings,
                            resolve_character_loras, runtime_snapshot, validate_frozen_resources)
 from .prompt_jobs import PromptJobStore
@@ -132,7 +132,6 @@ class BatchManager:
         self._starting_reverse: set[str] = set()
         self.prompt_tagger = PromptTagger(comfy)
         self.requests = BatchRequests(history)
-        self.model_consent = ModelConsent(self.requests)
         self.attempts = BatchAttempts(self.requests)
         self.outputs = BatchOutputs(self.attempts)
         self.switch = WorkbenchSwitch(self)
@@ -1114,8 +1113,8 @@ class BatchManager:
                 "kind": "generation", "resource_resolution": resource_resolution, "environment_id": environment_id,
             }
             if self.resource_resolver is not None and not regeneration:
-                await self.model_consent.check(resource_resolution["model_load"], environment_id,
-                                               request.content_digest, model_confirmation)
+                await self.requests.model_consent.check(resource_resolution["model_load"], environment_id,
+                                                        request.content_digest, model_confirmation)
             encoded = await self.requests.encode_input(request, entry)
             async with self._start_lock:
                 self._ensure_accepting()

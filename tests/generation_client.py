@@ -5,9 +5,8 @@ import re
 
 from aiohttp.test_utils import TestClient
 
-from anima_webui.entry_identity import digest
 from anima_webui.model_profiles import get_model_profile
-from anima_webui.server import COMFY_KEY, HISTORY_KEY
+from anima_webui.server import COMFY_KEY, HISTORY_KEY, MANAGER_KEY
 
 
 class ConfirmingClient(TestClient):
@@ -35,6 +34,7 @@ async def approved_fixture_models(app, *, fingerprints=None):
     """A returning user of the synthetic loader in count- and ordering-sensitive tests."""
     history = app[HISTORY_KEY]
     environment = app[COMFY_KEY].environment_id
+    consent = app[MANAGER_KEY].requests.model_consent
 
     def seed():
         with history.connection as db:
@@ -42,6 +42,7 @@ async def approved_fixture_models(app, *, fingerprints=None):
                 name = get_model_profile(profile)["model_name"]
                 selection = {"environment_id": environment, "unet_name": name,
                              "fingerprint": (fingerprints or {}).get(name, ""), "inspected_sha256": ""}
-                db.execute("INSERT OR IGNORE INTO model_approvals VALUES(?,?,?)", (environment, name, digest(selection)))
+                db.execute("INSERT OR REPLACE INTO model_approvals VALUES(?,?,?)",
+                           (environment, name, consent.approval_id(selection)))
 
     await history._call(seed)

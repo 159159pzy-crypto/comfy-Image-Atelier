@@ -84,10 +84,10 @@ async def recheck_model(client, plan: dict, current: dict, environment_id: str) 
             raise WorkflowError("主模型核验条件已变化，请重新提交")
 
 
-def _approved(db, selection: dict) -> bool:
+def _approved(db, selection: dict, approval_id: str) -> bool:
     row = db.execute("""SELECT selection_digest FROM model_approvals
         WHERE environment_id=? AND model_name=?""", (selection["environment_id"], selection["unet_name"])).fetchone()
-    return row is not None and row[0] == digest(selection)
+    return row is not None and row[0] == approval_id
 
 
 class ModelConsent:
@@ -95,6 +95,14 @@ class ModelConsent:
     def __init__(self, requests):
         self._requests = requests
         self._key = secrets.token_bytes(32)
+
+    def approval_id(self, selection: dict) -> str:
+        identity = digest(selection)
+        if selection["fingerprint"] or selection["inspected_sha256"]:
+            return identity
+        # A native peer may only expose a file name. Do not treat that name
+        # alone as recognition of the same object after the writer restarts.
+        return hmac.digest(self._key, b"session:" + identity.encode(), "sha256").hex()
 
     async def check(self, plan: dict, environment_id: str, contents: str, confirmation: str) -> None:
         selection = plan["selection"]
@@ -108,23 +116,24 @@ class ModelConsent:
         if confirmation:
             allowed = hmac.compare_digest(confirmation.encode(), token.encode())
         else:
-            allowed = await self._requests._call(_approved, self._requests.history.connection, selection)
+            allowed = await self._requests._call(_approved, self._requests.history.connection, selection,
+                                                 self.approval_id(selection))
         if not allowed:
             raise ConfirmationRequired(plan, token)
         plan["confirmed"] = True
 
 
-def accept_selection(db, entry: dict) -> None:
-    """Persist consent only in the transaction that actually accepts this batch."""
-    plan = (entry.get("resource_resolution") or {}).get("model_load")
-    if not plan:
-        return
-    selection = plan["selection"]
-    key = (selection["environment_id"], selection["unet_name"])
-    if plan["status"] == "unverified" and plan.get("confirmed") is True:
-        db.execute("INSERT OR REPLACE INTO model_approvals VALUES (?,?,?)", (*key, digest(selection)))
-    else:
-        db.execute("DELETE FROM model_approvals WHERE environment_id=? AND model_name=?", key)
+    def accept_selection(self, db, entry: dict) -> None:
+        """Persist consent only in the transaction that actually accepts this batch."""
+        plan = (entry.get("resource_resolution") or {}).get("model_load")
+        if not plan:
+            return
+        selection = plan["selection"]
+        key = (selection["environment_id"], selection["unet_name"])
+        if plan["status"] == "unverified" and plan.get("confirmed") is True:
+            db.execute("INSERT OR REPLACE INTO model_approvals VALUES (?,?,?)", (*key, self.approval_id(selection)))
+        else:
+            db.execute("DELETE FROM model_approvals WHERE environment_id=? AND model_name=?", key)
 
 
 def execution_evidence(record: dict, entry: dict) -> dict | None:

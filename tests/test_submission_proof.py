@@ -139,6 +139,22 @@ class SubmissionProofTests(unittest.IsolatedAsyncioTestCase):
         self.comfy.environment_id = "new-environment"
         await self.challenge("changed", single=True, token=replacement)
 
+    async def test_name_only_approval_expires_when_the_workbench_reopens(self):
+        self.comfy.fingerprint = ""
+        token = await self.challenge("unidentified")
+        response = await self.client.post("/api/batches", json={"count": 1, "request_id": "unidentified"},
+                                          headers=[("X-Atelier-Confirm-Model", token)] * 2)
+        self.assertEqual(response.status, 400)
+        self.assertFalse(self.comfy.submissions)
+        await self.submit("unidentified", 201, token=token)
+        await self.manager.wait()
+        await self.submit("same-session", 201, single=True)
+        await self.close()
+        self.comfy.sha256 = "d" * 64
+        await self.open()
+        await self.challenge("new-session")
+        self.assertEqual(2, len(self.comfy.submissions))
+
     async def test_supported_loader_binds_dispatch_and_both_outputs_to_unique_checked_attempts(self):
         self.comfy.protected = True
         expected = ModelTarget(DEFAULT_SETTINGS["model_name"], self.comfy.fingerprint, self.comfy.sha256)

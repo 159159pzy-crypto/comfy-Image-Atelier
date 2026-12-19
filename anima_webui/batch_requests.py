@@ -240,6 +240,7 @@ class BatchRequests:
     def __init__(self, history):
         self.history = history
         self.admission = asyncio.Lock()
+        self.model_consent = submission_models.ModelConsent(self)
         self.witness: DispatchWitness | None = None
 
     @contextmanager
@@ -322,7 +323,7 @@ class BatchRequests:
                 request.request_id, request.content_digest, request.origin, batch_id, queue_id,
                 entry["environment_id"], INPUT_VERSION, encoded, checksum, refs, _checksum(refs), folder))
             db.execute("INSERT INTO batch_progress(batch_id) VALUES(?)", (batch_id,))
-            submission_models.accept_selection(db, entry)
+            self.model_consent.accept_selection(db, entry)
             if self.witness:
                 self.witness.register(db, batch_id)
             history.check_identity()
