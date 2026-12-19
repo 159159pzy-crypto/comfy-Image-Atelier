@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from pathlib import Path
 
 from .async_utils import serialized_mutation
 from .catalog import CatalogError, PromptCatalog
+from .creative_pools import PoolDocuments
+from .entry_identity import require_revision
 from .krea_cast import INTERNAL, UNSUITABLE
-from .persistence import StorageProtection, atomic_write_bytes
+from .persistence import StorageProtection, StorageReadOnlyError, atomic_write_bytes
 
 
 def normalize_natural_text(value: object) -> str:
@@ -28,26 +31,39 @@ def normalize_natural_text(value: object) -> str:
 class CatalogNaturalTextStore(StorageProtection):
     store_name = "catalog_natural_text"
 
-    def __init__(self, path: Path, catalog: PromptCatalog):
+    def __init__(self, path: Path, catalog: PromptCatalog, *, documents: PoolDocuments | None = None):
         self.path = path
         self.catalog = catalog
+        self.documents = documents
         self.values: dict[str, str] = {}
+        self.epochs: dict[str, str] = {}
         self.load_warnings: list[str] = []
         self._lock = asyncio.Lock()
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            stored = documents.read("adaptations") if documents else None
+            if stored is None:
+                stored = path.read_text(encoding="utf-8") if path.is_file() else '{"version":1,"items":{}}'
+            payload = json.loads(stored)
             if (not isinstance(payload, dict) or type(payload.get("version")) is not int
                     or payload["version"] != 1 or not isinstance(payload.get("items"), dict)):
                 raise ValueError("适配正文存储格式无效")
             self.values = {key: normalize_natural_text(value) for key, value in payload["items"].items()}
-            catalog.apply_natural_overrides(self.values)
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError) as exc:
+            if documents and "adaptations" in documents.documents:
+                epochs = payload.get("revisions", {})
+                if not isinstance(epochs, dict) or any(
+                    not isinstance(value, str) or uuid.UUID(hex=value).hex != value for value in epochs.values()
+                ):
+                    raise ValueError("适配正文修订标识无效")
+                self.epochs = epochs
+            if documents and "adaptations" not in documents.documents:
+                kept = [item for key in self.values if (item := catalog.get(key)) is not None]
+                documents.seed({"adaptations": stored}, keep=kept)
+            catalog.apply_natural_overrides(self.values, self.epochs)
+        except (OSError, ValueError, TypeError, StorageReadOnlyError) as exc:
             self._protect_storage(f"适配正文读取失败（{exc}）")
 
     @serialized_mutation
-    async def update(self, item_id: str, text: object) -> dict:
+    async def update(self, item_id: str, text: object, *, expected_revision: str | None = None) -> dict:
         self.ensure_writable()
         item = self.catalog.get(item_id)
         if item is None:
@@ -55,13 +71,23 @@ class CatalogNaturalTextStore(StorageProtection):
         if not item.get("builtin") or item["section"] not in {"character", "clothing"}:
             raise CatalogError("此入口只编辑内置人物或服装的适配正文")
         value = normalize_natural_text(text)
+        if expected_revision is not None:
+            require_revision(item, expected_revision)
         values = dict(self.values)
         if value:
             values[item_id] = value
         else:
             values.pop(item_id, None)
-        body = json.dumps({"version": 1, "items": values}, ensure_ascii=False, indent=2) + "\n"
-        await asyncio.to_thread(atomic_write_bytes, self.path, body.encode("utf-8"))
+        epochs = self.epochs
+        if self.documents and self.values != values:
+            epochs = {**epochs, item_id: uuid.uuid4().hex}
+        body = json.dumps({"version": 1, "items": values, **({"revisions": epochs} if epochs else {})},
+                          ensure_ascii=False, indent=2) + "\n"
+        if self.documents:
+            await self.documents.save({"adaptations": body}, keep=[item])
+        else:
+            await asyncio.to_thread(atomic_write_bytes, self.path, body.encode("utf-8"))
         self.values = values
-        self.catalog.apply_natural_overrides(values)
+        self.epochs = epochs
+        self.catalog.apply_natural_overrides(values, epochs)
         return self.catalog.public_item(self.catalog.get(item_id))

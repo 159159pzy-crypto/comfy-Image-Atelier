@@ -9,8 +9,9 @@ from unittest.mock import patch
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from anima_webui.comfy import ComfyError
 from anima_webui.favorites import FavoritesExtensionStore
+from anima_webui.local_pools import LocalPools
+from anima_webui.pool_lifecycle import PoolLifecycleError
 from anima_webui.server import CUSTOM_PROMPTS_KEY, create_app
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 
@@ -58,19 +59,26 @@ class ProfileFavoritesApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_anima_lost_reply_is_confirmed_and_repeated_save_deduplicates(self):
         body = {"title": "Saved word", "text": "standing in rain"}
-        original_save = self.comfy.save_favorites
+        original_save = LocalPools.save_text
 
-        async def commit_then_timeout(payload):
-            await original_save(payload)
-            raise ComfyError("reply lost")
+        async def commit_then_timeout(lifecycle, *args):
+            await original_save(lifecycle, *args)
+            raise PoolLifecycleError("reply lost", source_committed=True)
 
-        with patch.object(self.comfy, "save_favorites", side_effect=commit_then_timeout):
+        with patch.object(LocalPools, "save_text", commit_then_timeout), \
+             patch.object(self.comfy, "save_favorites", side_effect=AssertionError("external write")):
             response = await self.client.post("/api/favorites/pose/text", json=body)
+        self.assertEqual(response.status, 503)
+        self.assertTrue((await response.json())["source_committed"])
+        saved = await (await self.client.get("/api/favorites/pose")).json()
+        self.assertEqual(len(saved["items"]), 1)
+        response = await self.client.post("/api/favorites/pose/text", json=body)
         confirmed = await response.json()
         self.assertEqual(response.status, 200, confirmed)
         self.assertEqual(confirmed["favoritesSync"]["state"], "complete")
         self.assertEqual(len(self.app[CUSTOM_PROMPTS_KEY].list("pose")), 1)
-        self.assertEqual(len(self.comfy.favorites_data["pose"]["items"]), 1)
+        self.assertEqual(confirmed["item_id"], saved["items"][0]["id"])
+        self.assertEqual(self.comfy.favorites_data["pose"]["items"], [])
         response = await self.client.post("/api/favorites/pose/text", json=body)
         result = await response.json()
         self.assertEqual(response.status, 200)

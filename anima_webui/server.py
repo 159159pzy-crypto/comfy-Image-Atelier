@@ -31,8 +31,10 @@ from .catalog import CatalogError, CharacterReviewRequired, PromptCatalog, SECTI
 from .persistence import StorageReadOnlyError
 from .custom_prompts import CustomPromptStore
 from .catalog_natural_text import CatalogNaturalTextStore
-from .favorites import FavoriteSavePendingError, FavoritesService, FavoritesExtensionStore, favorite_key
-from .pool_lifecycle import PoolLifecycleError, PoolLifecycleService
+from .favorites import FavoriteSavePendingError, FavoritesService, favorite_key
+from .pool_lifecycle import PoolLifecycleError
+from .creative_pools import PoolDocuments
+from .local_pools import LocalFavorites, LocalPools
 from .input_images import InputImageStore, MAX_IMAGE_BYTES
 from .moss_layout import canvas_size, export_layout, import_layout
 from .image_location import ImageLocationError, reveal_image
@@ -41,6 +43,7 @@ from .single_workbench import SINGLE_DEFAULTS, active_lora_pipelines
 from .history import ArtworkCollectionConflict, HistoryStore
 from .creative import CreativeStore
 from .single_drafts import register_single_drafts
+from .entry_identity import EntryConflict
 from .workbench_directory import WorkbenchBusy, directory_writer
 from .data_pair import PAIRS, DataPair, PairError, check_root, paired_directory
 from .history_filters import HistoryFilterError, HistoryFilterService, parse_content_filters, validate_query
@@ -262,6 +265,8 @@ async def error_middleware(request: web.Request, handler: Any) -> web.StreamResp
         response = await handler(request)
     except HistoryFilterError as error:
         response = web.json_response(error.payload, status=error.status)
+    except EntryConflict as error:
+        response = web.json_response(error.payload, status=409)
     except PoolLifecycleError as error:
         response = web.json_response(error.payload, status=503)
     except FavoriteSavePendingError as error:
@@ -456,12 +461,13 @@ def _configure_workbench(
     local_only_reason = getattr(client, "local_only_reason", None)
     thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history)
     catalog = PromptCatalog(root, anima_tools_dir, builtin_pools=builtin_pools)
-    natural_texts = CatalogNaturalTextStore(storage / "catalog_natural_text.json", catalog)
+    documents = PoolDocuments(creative, catalog)
+    natural_texts = CatalogNaturalTextStore(storage / "catalog_natural_text.json", catalog, documents=documents)
     custom_prompts = CustomPromptStore(
         custom_prompts_path or storage / "custom_prompts.json", catalog,
-        migration_journal_path=storage / "favorites-lifecycle-anima.json",
+        migration_journal_path=storage / "favorites-lifecycle-anima.json", documents=documents,
     )
-    favorite_extensions = FavoritesExtensionStore(storage / "favorite_extensions.json")
+    favorite_extensions = LocalFavorites(storage / "favorite_extensions.json", documents)
     favorites = FavoritesService(client, catalog, expression_store=favorite_extensions)
     profile_favorites = {"anima": favorites}
     input_images = InputImageStore(storage / "input-images")
@@ -481,7 +487,7 @@ def _configure_workbench(
     )
     style_preset_covers = StylePresetCoverStore(storage / "style-preset-covers", style_presets)
     krea_motifs = KreaMotifStore(storage / "krea_motifs.json")
-    pool_lifecycle = PoolLifecycleService(storage, custom_prompts, profile_favorites)
+    pool_lifecycle = LocalPools(storage, custom_prompts, profile_favorites)
     history_filters = HistoryFilterService(history, catalog, pool_lifecycle)
     # Deprecated argument retained for embedded callers. The legacy ownership
     # file is intentionally never opened, migrated, repaired, or overwritten.
@@ -602,6 +608,7 @@ def _configure_workbench(
                     "path": str(catalog.tools_dir or ""),
                     "counts": {section: catalog.count(section) for section in SECTIONS},
                     "discovery": catalog.discovery,
+                    "ambiguous_ids": sorted(catalog.ambiguous_ids),
                 },
                 "storage_status": {
                     store.store_name: {**store.storage_status(), "path": str(store.path)}
@@ -729,6 +736,11 @@ def _configure_workbench(
         service = request_favorites(request)
         return web.json_response(await pool_lifecycle.reconcile(service.model_profile, request.match_info["section"]))
 
+    async def import_favorites(request: web.Request) -> web.Response:
+        request_favorites(request)
+        return web.json_response(await pool_lifecycle.import_favorites(
+            request.match_info["section"], await _json_body(request)))
+
     async def update_favorite(request: web.Request) -> web.Response:
         return web.json_response(
             await pool_lifecycle.favorite(request_favorites(request).model_profile,
@@ -806,32 +818,49 @@ def _configure_workbench(
     async def list_custom_prompts(request: web.Request) -> web.Response:
         await pool_lifecycle.ensure_ready("anima")
         section = request.query.get("section") or None
-        return web.json_response({"items": custom_prompts.list(section)})
+        return web.json_response({"items": [pool_lifecycle.with_identity(v) for v in custom_prompts.list(section)]})
+
+    def entry_revision(request, body=None) -> str:
+        value = request.headers.get("If-Match")
+        expected = (body or {}).get("entry_revision", "")
+        if value is not None:
+            value = value.strip('"')
+            if expected and expected != value:
+                raise EntryConflict()
+            expected = value
+        return expected if isinstance(expected, str) else ""
 
     async def update_natural_text(request: web.Request) -> web.Response:
         body = await _json_body(request)
-        if set(body) != {"id", "natural_text"} or not isinstance(body["id"], str):
+        if set(body) - {"id", "natural_text", "entry_revision"} or not isinstance(body.get("id"), str) or "natural_text" not in body:
             raise CatalogError("请提供词条 ID 和适配正文")
-        return web.json_response({"item": await natural_texts.update(body["id"], body["natural_text"])})
+        return web.json_response({"item": await natural_texts.update(
+            body["id"], body["natural_text"], expected_revision=entry_revision(request, body))})
 
     async def create_custom_prompt(request: web.Request) -> web.Response:
         body = await _json_body(request)
-        return web.json_response(await pool_lifecycle.source("anima", body.get("section", ""), "create", body), status=201)
+        result = await pool_lifecycle.source("anima", body.get("section", ""), "create", body)
+        return web.json_response(result, status=201)
 
     async def update_custom_prompt(request: web.Request) -> web.Response:
         custom_prompts.ensure_writable()
         item = catalog.get(request.match_info["item_id"])
         if item is None:
             raise KeyError(request.match_info["item_id"])
-        return web.json_response(await pool_lifecycle.source("anima", item["section"], "update",
-                                                            request.match_info["item_id"], await _json_body(request)))
+        body = await _json_body(request)
+        if body.get("section", item["section"]) != item["section"]:
+            raise CatalogError("不能将已有词条改为其他分类")
+        result = await pool_lifecycle.source("anima", item["section"], "update", item["id"], body,
+                                             expected_revision=entry_revision(request, body))
+        return web.json_response(result)
 
     async def delete_custom_prompt(request: web.Request) -> web.Response:
         custom_prompts.ensure_writable()
         item = catalog.get(request.match_info["item_id"])
         if item is None:
             raise KeyError(request.match_info["item_id"])
-        return web.json_response(await pool_lifecycle.source("anima", item["section"], "delete", request.match_info["item_id"]))
+        return web.json_response(await pool_lifecycle.source("anima", item["section"], "delete", item["id"],
+                                                            expected_revision=entry_revision(request)))
 
     async def list_custom_groups(request: web.Request) -> web.Response:
         await pool_lifecycle.ensure_ready("anima")
@@ -2310,6 +2339,7 @@ def _configure_workbench(
     app.router.add_post("/api/prompts/normalize", normalize_prompts)
     app.router.add_get("/api/favorites/{section}", get_favorites)
     app.router.add_post("/api/favorites/{section}/reconcile", reconcile_favorites)
+    app.router.add_post("/api/favorites/{section}/legacy-import", import_favorites)
     app.router.add_put("/api/favorites/{section}/item", update_favorite)
     app.router.add_post("/api/favorites/{section}/text", save_favorite_text)
     app.router.add_post("/api/favorites/{section}/selection", update_favorite_selection)
@@ -2391,6 +2421,7 @@ def _configure_workbench(
         await thumbnails.start()
         recovery_failures = await pool_lifecycle.recover_pending()
         for profile, failure in recovery_failures.items():
+            startup_warnings.append(failure["error"])
             logger.warning("%s 收藏一致性恢复尚未完成: %s", profile, failure["error"])
         await imported_images.start(manager)
         style_preset_covers.start()

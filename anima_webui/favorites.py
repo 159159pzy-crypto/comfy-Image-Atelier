@@ -234,7 +234,7 @@ class FavoritesExtensionStore(StorageProtection):
 
     store_name = "favorite_extensions"
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, migrate_file: bool = True):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.load_warnings: list[str] = []
@@ -279,7 +279,7 @@ class FavoritesExtensionStore(StorageProtection):
                     except OSError as backup_error:
                         self._protect_storage(f"收藏文件无效({error})，备份失败({backup_error})，原文件未改动")
                 return
-            if version < FAVORITES_EXTENSION_VERSION:
+            if version < FAVORITES_EXTENSION_VERSION and migrate_file:
                 try:
                     backup = backup_for_migration(self.path, FAVORITES_EXTENSION_VERSION)
                     self._write_text(self._serialize(self.profiles))
@@ -349,15 +349,19 @@ class FavoritesService:
         return section
 
     async def _read_payload(self, section: str) -> dict[str, Any]:
-        if section == "expression" and self.expression_store is not None:
+        if self._local(section):
             return {section: self.expression_store.get(self.model_profile, section)}
         return await self.comfy.favorites()
 
     async def _save_section(self, section: str, value: dict[str, Any]) -> None:
-        if section == "expression" and self.expression_store is not None:
+        if self._local(section):
             await self.expression_store.save(value, self.model_profile, section)
         else:
             await self.comfy.save_favorites({section: value})
+
+    def _local(self, section: str) -> bool:
+        return self.expression_store is not None and (
+            section == "expression" or section in getattr(self.expression_store, "sections", ()))
 
     async def get(self, section: str) -> dict[str, Any]:
         section = self._section(section)

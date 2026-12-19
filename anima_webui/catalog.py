@@ -12,6 +12,7 @@ from . import builtin_pool_loader
 from .builtin_pool_loader import POSE_TIERS
 from .character_clothing_tags import is_character_clothing_tag
 from .draw import DrawSession
+from .entry_identity import revision
 from .prompt_lex import split_tags
 from .five_pool_tags import MOSS_PERSON_TAGS as MOSS_PERSON_TAGS, PERSON_TAGS
 from .character_classification import CHARACTER_FIELDS, CharacterClassifier, CharacterClassificationError
@@ -362,6 +363,8 @@ class PromptCatalog:
         self.load_warnings: list[str] = []
         self._items: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
         self._by_id: dict[str, dict[str, Any]] = {}
+        self.plugin_source_id = ""
+        self.ambiguous_ids: set[str] = set()
         self._official: dict[str, Any] = {}
         self._natural_overrides: dict[str, str] = {}
         self._load_builtin_pools = bool(builtin_pools)
@@ -410,6 +413,10 @@ class PromptCatalog:
                 self.load_warnings.append(f"提示词数据文件无法读取: {js_dir / filename}: {error}")
                 source = []
             entries = [self._to_entry(section, item) for item in source]
+            for raw, entry in zip(source, entries):
+                if entry:
+                    entry["origin"] = "plugin"
+                    entry["_native_id"] = bool(raw.get("id"))
             entries = [item for item in entries if item]
             if section == "pose":
                 entries = self._merge_packaged_entries("pose", entries, packaged["pose"])
@@ -463,13 +470,19 @@ class PromptCatalog:
             for item in self._items[section]
         }
 
-    def apply_natural_overrides(self, values: dict[str, str]) -> None:
+    def apply_natural_overrides(self, values: dict[str, str], epochs: dict[str, str] | None = None) -> None:
         """Replace catalog records so a queued batch keeps its original sources."""
+        if epochs is not None:
+            self._natural_epochs = epochs
+        epochs = getattr(self, "_natural_epochs", {})
         for key in ("character", "clothing"):
             updated = []
             for item in self._items[key]:
-                if item.get("builtin") and item.get("natural_text", "") != values.get(item["id"], ""):
-                    item = {**item, "natural_text": values.get(item["id"], "")}
+                value = values.get(item["id"], "")
+                epoch = epochs.get(item["id"], "")
+                if item.get("builtin") and (item.get("natural_text", "") != value
+                                             or item.get("_entry_epoch", "") != epoch):
+                    item = {**item, "natural_text": value, "_entry_epoch": epoch}
                     self._by_id[item["id"]] = item
                 updated.append(item)
             self._items[key] = updated
@@ -493,6 +506,7 @@ class PromptCatalog:
             subtitle_zh = SERIES_ZH.get(copyright_name.casefold(), "")
             return {
                 "id": item_id,
+                "origin": "builtin", "source_id": "atelier",
                 "raw_id": raw_name,
                 "favorite_key": raw_name,
                 "section": section,
@@ -517,6 +531,7 @@ class PromptCatalog:
         traits = [str(value) for value in item.get("traits") or [] if str(value).strip()]
         entry = {
             "id": _simple_key(section, item),
+            "origin": "builtin", "source_id": "atelier", "_native_id": bool(item.get("id")),
             "raw_id": raw_id,
             "favorite_key": raw_id,
             "section": section,
@@ -557,6 +572,8 @@ class PromptCatalog:
         traits = [str(value) for value in item.get("traits") or [] if str(value).strip()]
         entry = {
             "id": str(item.get("id") or ""),
+            "origin": "custom", "source_id": "local",
+            **({"_entry_epoch": item["_entry_epoch"]} if "_entry_epoch" in item else {}),
             "raw_id": str(item.get("id") or ""),
             "favorite_key": str(item.get("id") or ""),
             "section": section,
@@ -906,9 +923,10 @@ class PromptCatalog:
             "prompt", "gender",
             "hair", "eye", "copyright", "post_count", "preview", "categories", "traits",
             "conflict_slots", "tier", "source", "builtin",
-            "group_ids",
+            "group_ids", "origin", "source_id", "retained",
         )
         result = {key: item.get(key) for key in keys}
+        result["entry_revision"] = revision(item)
         result["tags"] = item.get("tags") or []
         result["trigger"] = item.get("trigger") or []
         if item.get("section") in {"character", "clothing"}:

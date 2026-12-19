@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .async_utils import serialized_mutation
+from .entry_identity import require_revision
 from .catalog import CatalogError, SECTIONS
 from .comfy import ComfyError
 from .favorites import FAVORITES_EXTENSION_VERSION, _extension_section, favorite_key, sync_source_fields
@@ -47,6 +48,8 @@ def _copy_store(store: Any) -> Any:
         if hasattr(store, name):
             setattr(planned, name, copy.deepcopy(getattr(store, name)))
     planned._write_text = lambda text: None
+    if hasattr(planned, "documents"):
+        planned.documents = None
     if hasattr(store, "catalog"):
         planned.catalog = copy.copy(store.catalog)
         planned.catalog._items = {key: list(items) for key, items in store.catalog._items.items()}
@@ -343,7 +346,7 @@ class PoolLifecycleService:
             for entry in value["items"]:
                 key = favorite_key(section, entry)
                 owned = entry.get("isCustom") and str(key).startswith("custom:")
-                if not owned:
+                if not owned or (getattr(self, "local", False) and key not in old):
                     retained.append(entry)
                     continue
                 item = new.get(key)
@@ -369,12 +372,15 @@ class PoolLifecycleService:
         return await service.save_text(section, payload, planned)
 
     @serialized_mutation
-    async def source(self, profile: str, section: str, method: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    async def source(self, profile: str, section: str, method: str, *args: Any,
+                     expected_revision: str | None = None, **kwargs: Any) -> dict[str, Any]:
         profile = self._validate(profile, section)
         async with self._participants():
             await self._recover(profile)
             source = self.custom
             self._trusted(source)
+            if expected_revision is not None:
+                require_revision(source.catalog.get(args[0]), expected_revision)
             planned = _copy_store(source)
             await self._check_completeness(profile, section, source, planned)
             result = await getattr(planned, method)(*args, **kwargs)
@@ -391,6 +397,8 @@ class PoolLifecycleService:
             after = copy.deepcopy(before)
             self._sync(source, planned, after)
             meta = await self._commit(profile, planned, before, after)
+            if method in {"create", "update"} and getattr(self, "local", False):
+                result = self.with_identity(result)
             return {**result, "model_profile": profile, "section": section, **meta}
 
     @serialized_mutation

@@ -137,6 +137,12 @@ const ui = Object.fromEntries(
     "favoriteSelection",
     "addCustom",
     "importCustom",
+    "importLegacyFavorites",
+    "legacyFavoritesDialog",
+    "legacyFavoritesStatus",
+    "legacyFavoritesRows",
+    "legacyFavoritesTitle",
+    "applyLegacyFavorites",
     "poolSidebar",
     "poolGrid",
     "poolEmpty",
@@ -611,12 +617,13 @@ async function request(path, options = {}) {
     error.payload = payload;
     throw error;
   }
-  if (typeof historyFiltersCatalogChanged === "function" && options.method && !["GET", "HEAD"].includes(options.method)
+  const previewFavorites = favoriteSection && path.includes("/legacy-import") && options.preview;
+  if (!previewFavorites && typeof historyFiltersCatalogChanged === "function" && options.method && !["GET", "HEAD"].includes(options.method)
     && /^\/api\/(?:favorites|custom-prompts|custom-groups)(?:\/|\?|$)/.test(path)
     && !/\/(?:query|preview|character-analysis|reconcile)(?:\?|$)/.test(path)) {
     historyFiltersCatalogChanged();
   }
-  if (path.startsWith("/api/favorites/") && !path.split("?")[0].endsWith("/reconcile") && options.method && options.method !== "GET") {
+  if (!previewFavorites && path.startsWith("/api/favorites/") && !path.split("?")[0].endsWith("/reconcile") && options.method && options.method !== "GET") {
     if (typeof singleWorkbenchFavoritesChanged === "function") singleWorkbenchFavoritesChanged({
       model_profile: favoriteProfile, section: favoriteSection,
       ...Object.fromEntries(["updatedItemIds", "deletedItemIds", "favoritesSync"].filter(key => payload[key] !== undefined).map(key => [key, payload[key]])),
@@ -4683,6 +4690,7 @@ async function openPool(section, { immediate = false, focusTarget = ui.poolSearc
   const revision = poolContextRevision;
   activeSection = section;
   ui.poolDrawer.dataset.section = section;
+  ui.importLegacyFavorites.hidden = section === "artist" || poolBrowserProfile() !== "anima";
   if (single) {
     poolItems = []; poolFacets = {}; customGroups = [];
     favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false;
@@ -5390,6 +5398,10 @@ function categoryDisplay(value) {
 }
 function itemBadges(item) {
   const values = [];
+  if (item.retained) values.push("本机保留");
+  else if (item.origin === "plugin") values.push("插件");
+  else if (item.origin === "custom") values.push("自定义");
+  else if (item.origin === "builtin") values.push("内置");
   if (activeSection === "character") {
     if (item.character_status === "needs_review") values.push("角色标签待确认");
     values.push(item.gender === "1girl" ? "女性" : item.gender === "1boy" ? "男性" : "未标注");
@@ -5410,6 +5422,10 @@ function renderPoolItems() {
     ...poolItems.map((item) => {
       const article = document.createElement("article");
       article.dataset.itemId = item.id;
+      if (item.entry_revision) {
+        article.dataset.revision = item.entry_revision;
+        article.title = [displayTitle(item), item.id, "来源 " + item.source_id, "修订 " + item.entry_revision].join("\n");
+      }
       const selected = selectionHas(activeSection, item.id);
       const savedFavorite = favMap.get(favoriteKey(item));
       const favorite = Boolean(savedFavorite?.groupIds?.length);
@@ -6108,12 +6124,13 @@ async function saveCustom(event) {
   event.preventDefault();
   if (customWriteBusy) return;
   const context = { model_profile: currentProfile(activeSection), section: activeSection }, session = customEditorSession, previousId = editingCustom?.id;
+  const revision = editingCustom?.entry_revision;
   const single = Boolean(globalThis.SinglePoolUI?.active());
   customWriteBusy = true;
   try {
     if (editingCustom?.builtin) {
       const { item } = await request("/api/catalog/natural-text", {
-        method: "PUT", body: JSON.stringify({ id: previousId, natural_text: ui.customNaturalText.value }),
+        method: "PUT", body: JSON.stringify({ id: previousId, entry_revision: revision, natural_text: ui.customNaturalText.value }),
       });
       if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, updatedItemIds: [item.id] });
       if (session === customEditorSession && context.section === activeSection && context.model_profile === currentProfile(activeSection)) {
@@ -6151,7 +6168,7 @@ async function saveCustom(event) {
     if (sharedEntry) payload.natural_text = ui.customNaturalText.value;
     if (classified) Object.assign(payload, CharacterClassification.fields(classified));
     const item = previousId
-      ? await request(`/api/custom-prompts/${previousId}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "PUT", body: JSON.stringify(payload) })
+      ? await request(`/api/custom-prompts/${encodeURIComponent(previousId)}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "PUT", body: JSON.stringify({ ...payload, entry_revision: revision }) })
       : await request("/api/custom-prompts", { method: "POST", body: JSON.stringify(payload) });
     if ((!previousId || !sharedEntry) && !single && !globalThis.SinglePoolUI?.active() && session === customEditorSession && context.model_profile === currentProfile(activeSection) && context.section === activeSection && !selectionHas(activeSection, item.id)) toggleSelection(activeSection, item.id, true);
     if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, ...item, updatedItemIds: item.updatedItemIds || [item.id] });
@@ -6171,11 +6188,11 @@ async function saveCustom(event) {
   }
 }
 async function deleteCustomItem() {
-  if (customWriteBusy || !editingCustom || editingCustom.builtin || !confirm("删除这个自定义项，并同步移除关联收藏？收藏分组会保留。")) return;
+  if (customWriteBusy || !editingCustom || editingCustom.builtin || !confirm(`删除「${editingCustom.title}」和关联收藏？分组、已接收的批次和历史作品会保留。草稿中对该词条的引用将失效。`)) return;
   const context = { model_profile: currentProfile(activeSection), section: activeSection }, id = editingCustom.id, session = customEditorSession;
   customWriteBusy = true;
   try {
-    const result = await request(`/api/custom-prompts/${id}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "DELETE" });
+    const result = await request(`/api/custom-prompts/${encodeURIComponent(id)}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "DELETE", headers: { "If-Match": `"${editingCustom.entry_revision}"` } });
     if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, ...result, deletedItemIds: result.deletedItemIds || [id] });
     if (session !== customEditorSession || context.model_profile !== currentProfile(activeSection) || context.section !== activeSection) return;
     motionDialog(ui.customDialog, false);
@@ -6266,6 +6283,52 @@ function customImportCurrent(context) {
   return context.owner.current() && context.model_profile === currentProfile(activeSection) && context.section === activeSection
     && context.file === ui.importFile.files?.[0] && ui.importDialog.open;
 }
+let legacyImportEpoch = 0;
+async function openLegacyFavorites() {
+  const section = activeSection, epoch = ++legacyImportEpoch, owner = importViewEpoch.capture();
+  const profile = currentProfile();
+  const dialog = ui.legacyFavoritesDialog, apply = ui.applyLegacyFavorites;
+  const attached = () => epoch === legacyImportEpoch && owner.current() &&
+    profile === currentProfile() && activeSection === section;
+  const current = () => attached() && dialog.open;
+  const path = `/api/favorites/${section}/legacy-import?model_profile=anima`;
+  const send = (data) => request(path, { method: "POST", preview: data.action === "preview", body: JSON.stringify(data) });
+  ui.legacyFavoritesTitle.textContent = `导入${SECTION_META[section].label}池旧收藏`;
+  ui.legacyFavoritesRows.replaceChildren();
+  ui.legacyFavoritesStatus.textContent = "正在核对当前来源…";
+  apply.disabled = true;
+  apply.onclick = null;
+  motionDialog(dialog, true);
+  try {
+    const value = await send({ action: "preview" });
+    if (!current()) return;
+    ui.legacyFavoritesStatus.textContent =
+      `来源 ${value.source.slice(0, 12)} · 新增 ${value.add_count} 项和 ${value.group_count} 个分组 · 跳过 ${value.skipped} 项 · 待核对 ${value.unresolved.length} 项`;
+    const rows = [...value.unresolved.map(row => `待核对 · ${row.key} · ${row.reason}`),
+      ...value.targets.map(row => `新增 · ${row.title} · ${row.id}`)];
+    ui.legacyFavoritesRows.textContent = rows.join("\n");
+    ui.legacyFavoritesRows.style.whiteSpace = "pre-wrap";
+    apply.disabled = !value.add_count && !value.group_count && !value.unresolved.length;
+    apply.onclick = async () => {
+      if (apply.disabled || !current()) return;
+      apply.disabled = true;
+      try {
+        const saved = await send({ action: "apply", token: value.token });
+        if (!attached()) return;
+        if (dialog.open) motionDialog(dialog, false);
+        toast(`本机已新增 ${saved.add_count} 项收藏和 ${saved.group_count} 个分组`);
+        await loadFavorites(section);
+        if (attached()) await loadPool();
+      } catch (error) {
+        if (current()) ui.legacyFavoritesStatus.textContent = error.message;
+        else toast(error.message);
+      }
+    };
+  } catch (error) {
+    if (current()) ui.legacyFavoritesStatus.textContent = error.message;
+  }
+}
+
 function openImportDialog() {
   invalidateCustomImport();
   const label = SECTION_META[activeSection].label;
@@ -7652,6 +7715,7 @@ ui.closeFavoriteSelection.addEventListener("click", () => motionDialog(ui.favori
 ui.cancelFavoriteSelection.addEventListener("click", () => motionDialog(ui.favoriteSelectionDialog, false));
 ui.addCustom.addEventListener("click", () => openCustom());
 ui.importCustom.addEventListener("click", openImportDialog);
+ui.importLegacyFavorites.addEventListener("click", openLegacyFavorites);
 ui.customForm.addEventListener("submit", saveCustom);
 for (const input of [ui.customTitle, ui.customSubtitle, ui.customSeries, ui.customPrompt]) input.addEventListener("input", customCharacterInputChanged);
 ui.customDialog.addEventListener("close", () => { disposeCustomCharacter(); restoreCustomEditFocus(); });

@@ -17,6 +17,7 @@ from typing import Any
 
 from .async_utils import serialized_mutation
 from .catalog import SECTIONS, CatalogError, PromptCatalog, normalize_text
+from .creative_pools import PoolDocuments
 from .persistence import StorageProtection, StorageReadOnlyError, backup_for_migration
 
 
@@ -96,9 +97,10 @@ class CustomPromptStore(StorageProtection):
     store_name = "custom_prompts"
 
     def __init__(self, path: str | Path, catalog: PromptCatalog, *,
-                 migration_journal_path: str | Path | None = None):
+                 migration_journal_path: str | Path | None = None, documents: PoolDocuments | None = None):
         self.path = Path(path)
         self.catalog = catalog
+        self.documents = documents
         self.migration_journal_path = (Path(migration_journal_path) if migration_journal_path is not None
                                        else self.path.parent / "favorites-lifecycle-anima.json")
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -107,6 +109,11 @@ class CustomPromptStore(StorageProtection):
         self.load_warnings: list[str] = []
         self._lock = asyncio.Lock()
         self.reload()
+        if self.documents and self.load_trusted:
+            try:
+                self.documents.seed({"custom": self._serialize(self.groups, self.items, self.source_completeness)})
+            except StorageReadOnlyError as error:
+                self._protect_storage(str(error))
 
     def reload(self) -> None:
         self.load_warnings = []
@@ -116,14 +123,15 @@ class CustomPromptStore(StorageProtection):
         self.disk_digest = None
         self.source_completeness = "unverified"
         self._pending_migration_version: int | None = None
-        if not self.path.is_file():
-            self.items = []
-            self.groups = {section: [] for section in SECTIONS}
-            self.catalog.set_custom_items([])
-            self.load_trusted = True
-            return
         try:
-            source_bytes = self.path.read_bytes()
+            stored = self.documents.read("custom") if self.documents else None
+            if stored is None and not self.path.is_file():
+                self.items = []
+                self.groups = {section: [] for section in SECTIONS}
+                self.catalog.set_custom_items([])
+                self.load_trusted = True
+                return
+            source_bytes = stored.encode("utf8") if stored is not None else self.path.read_bytes()
             self.disk_digest = hashlib.sha256(source_bytes).hexdigest()
             payload = json.loads(source_bytes.decode("utf-8"))
             if not isinstance(payload, dict):
@@ -144,6 +152,13 @@ class CustomPromptStore(StorageProtection):
                 for section in SECTIONS
             }
             items = [self._normalize(item) for item in raw_items]
+            if stored is not None:
+                for item, raw in zip(items, raw_items, strict=True):
+                    if "_entry_epoch" in raw:
+                        epoch = raw["_entry_epoch"]
+                        if not isinstance(epoch, str) or uuid.UUID(hex=epoch).hex != epoch:
+                            raise CatalogError("自定义词条修订标识无效")
+                        item["_entry_epoch"] = epoch
             if version < GROUP_TREE_VERSION:
                 groups, items = self._migrate_legacy_tree(groups, items)
             if version < CUSTOM_DATA_VERSION:
@@ -153,16 +168,16 @@ class CustomPromptStore(StorageProtection):
             self.catalog.set_custom_items(self.items)
             self.load_trusted = True
             self.load_state = "loaded"
-            if version < CUSTOM_DATA_VERSION:
+            if version < CUSTOM_DATA_VERSION and not self.documents:
                 self._pending_migration_version = version
                 if self.migration_journal_path.exists():
                     self.load_warnings.append("自定义角色已在内存识别；等待未完成的收藏事务恢复后再升级保存。")
                 else:
                     self.complete_pending_migration()
-        except (OSError, UnicodeError, json.JSONDecodeError, CatalogError, ValueError, TypeError) as error:
+        except (OSError, UnicodeError, json.JSONDecodeError, CatalogError, ValueError, TypeError, StorageReadOnlyError) as error:
             self.load_trusted = False
             self.load_state = "unreadable" if isinstance(error, OSError) else "invalid"
-            if not isinstance(error, OSError):
+            if not self.documents and not isinstance(error, OSError):
                 try:
                     backup_for_migration(self.path, CUSTOM_DATA_VERSION)
                 except OSError as backup_error:
@@ -179,6 +194,8 @@ class CustomPromptStore(StorageProtection):
 
     def ensure_writable(self, *, allow_pending_migration: bool = False) -> None:
         super().ensure_writable()
+        if self.documents:
+            self.documents.ensure_writable()
         if not allow_pending_migration and self.migration_pending and self.migration_journal_path.exists():
             raise StorageReadOnlyError(self.path, self.store_name, "未完成的收藏事务尚未恢复，暂不写入或升级角色词库")
 
@@ -292,7 +309,7 @@ class CustomPromptStore(StorageProtection):
         if group_id:
             group_ids = self.group_filter_ids(section or "", group_id)
             values = [item for item in values if group_ids.intersection(item.get("groupIds", []))]
-        return [copy.deepcopy(item) for item in values]
+        return [copy.deepcopy({k: v for k, v in item.items() if k != "_entry_epoch"}) for item in values]
 
     def group_filter_ids(self, section: str, group_id: str) -> set[str]:
         """把父项展开为叶子分组；未知旧筛选值保持返回零结果的兼容行为。"""
@@ -987,7 +1004,10 @@ class CustomPromptStore(StorageProtection):
     async def _write(self, groups: dict[str, list[dict[str, Any]]], items: list[dict[str, Any]]) -> None:
         # 快照序列化在事件循环线程完成(状态一致),fsync 等慢速 I/O 移入工作线程。
         payload = self._serialize(groups, items, self.source_completeness)
-        await asyncio.to_thread(self._write_text, payload)
+        if self.documents:
+            await self.documents.save({"custom": payload})
+        else:
+            await asyncio.to_thread(self._write_text, payload)
 
     @staticmethod
     def _serialize(groups: dict[str, list[dict[str, Any]]], items: list[dict[str, Any]], source_completeness: str = "complete") -> str:

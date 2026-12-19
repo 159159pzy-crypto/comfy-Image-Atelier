@@ -8,10 +8,11 @@ import importlib
 import io
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import patch
@@ -1072,6 +1073,38 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["manual_roles"])
         self.assertEqual(result["roles"], vae["roles"])
 
+    async def test_one_way_legacy_import_previews_the_source_and_rechecks_on_apply(self):
+        row = {"id": "stand", "groupIds": ["default"], "nickname": "原备注"}
+        self.comfy.favorites_data["pose"]["items"] = [row]
+        initial = self.hold("POST", "/api/favorites/pose/reconcile")
+        await self.page.locator('[data-manage="pose"]').click()
+        await self.entered(initial)
+        preview = self.page.locator("#importLegacyFavorites")
+        status = self.page.locator("#legacyFavoritesStatus")
+        apply = self.page.locator("#applyLegacyFavorites")
+        dialog = self.page.locator("#legacyFavoritesDialog")
+        await preview.click()
+        await self.expect(status).to_contain_text("新增 1 项")
+        await self.expect(self.page.locator("#legacyFavoritesRows")).to_contain_text("pose:stand")
+        await self.release(initial)
+        star = self.page.locator('[data-item-id="pose:stand"] .favorite-toggle')
+        await self.expect(star).to_have_attribute("title", "加入收藏")
+        row["nickname"] = "新备注"
+        await apply.click()
+        await self.expect(status).to_contain_text("重新预览")
+        await self.expect(star).to_have_attribute("title", "加入收藏")
+        await dialog.get_by_role("button", name="取消").click()
+        await self.expect(dialog).not_to_be_visible()
+        await preview.click()
+        await self.expect(apply).to_be_enabled()
+        await apply.click()
+        await self.expect(dialog).not_to_be_visible()
+        await self.expect(star).to_have_attribute("title", "取消收藏")
+        await self.expect(self.page.locator('[data-item-id="pose:stand"] small')).to_have_text("新备注")
+        await preview.click()
+        await self.expect(status).to_contain_text("新增 0 项")
+        await self.expect(apply).to_be_disabled()
+
     async def test_import_change_disables_previous_rows_and_keeps_editable_destination(self):
         await self.open_import()
         await self.choose_file("A")
@@ -1089,7 +1122,9 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         async with self.page.expect_response(lambda response: response.url.endswith("/api/custom-prompts/import")):
             await self.page.locator("#commitImport").click()
         self.assertEqual([item["title"] for item in self.app[CUSTOM_PROMPTS_KEY].list("pose")], ["B"])
-        saved = json.loads((self.root / "data" / "custom_prompts.json").read_text(encoding="utf-8"))
+        with closing(sqlite3.connect(self.root / "data" / "creative.sqlite3")) as db:
+            saved = json.loads(db.execute("SELECT content FROM pool_documents WHERE name='custom'").fetchone()[0])
+        self.assertFalse((self.root / "data" / "custom_prompts.json").exists())
         self.assertIn("Renamed B", json.dumps(saved))
         await self.expect(self.page.locator("#poolGrid").get_by_text("B", exact=True)).to_be_visible()
 

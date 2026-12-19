@@ -1,4 +1,4 @@
-"""Restart recovery runs before serving dependent pool and favorite reads."""
+"""Old journals are recovered into an explicit local import, never replayed to the plugin."""
 import asyncio
 import copy
 import hashlib
@@ -15,7 +15,7 @@ from anima_webui.comfy import ComfyError
 from anima_webui.custom_prompts import CHARACTER_FIELDS, CUSTOM_DATA_VERSION, CustomPromptStore
 from anima_webui.favorites import FavoritesExtensionStore, FavoritesService, favorite_key
 from anima_webui.pool_lifecycle import PoolLifecycleService
-from anima_webui.persistence import StorageReadOnlyError
+from anima_webui.history import HistoryStore
 from anima_webui.server import CUSTOM_PROMPTS_KEY, FAVORITES_KEY, create_app
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 
@@ -42,6 +42,7 @@ class SwitchableComfy(FakeComfy):
 
 
 def prepare(root: Path):
+    HistoryStore(root / "history.sqlite3", recover=False).close_unstarted()
     tools = _write_fake_tools(root)
     catalog = PromptCatalog(APP_DIR, tools)
     custom = CustomPromptStore(root / "custom_prompts.json", catalog)
@@ -78,18 +79,35 @@ async def leave_pending(world, section="pose"):
     return SimpleNamespace(saved=saved, before=before, source=source, source_bytes=source_bytes, journal=journal)
 
 
+async def import_snapshot(client, section, status=200):
+    url = f"/api/favorites/{section}/legacy-import"
+    response = await client.post(url, json={"action": "preview"})
+    data = await response.json()
+    assert response.status == status, data
+    if status == 200:
+        response = await client.post(url, json={"action": "apply", "token": data["token"]})
+        assert response.status == 200, await response.text()
+        return (await (await client.get(f"/api/favorites/{section}")).json())["items"]
+    return data
+
+
 @pytest.mark.parametrize("section", ["pose", "expression"])
-def test_startup_recovers_existing_journal_before_any_http_request(tmp_path, section):
+def test_old_journal_is_reconciled_only_inside_the_confirmed_import(tmp_path, section):
     async def run():
         world = prepare(tmp_path)
         pending = await leave_pending(world, section)
+        original = pending.journal.read_bytes()
+        plugin = copy.deepcopy(world.comfy.favorites_data)
         app = create_app(app_dir=APP_DIR, comfy=world.comfy, data_dir=tmp_path, anima_tools_dir=world.tools)
-        async with TestClient(TestServer(app)):
-            assert not pending.journal.exists()
-            assert pending.source.path.read_bytes() == pending.source_bytes
-            restored = (world.comfy.favorites_data["pose"] if section == "pose" else
-                        app[FAVORITES_KEY].expression_store.get("anima", "expression"))
-            assert restored == pending.before
+        with patch.object(world.comfy, "save_favorites", wraps=world.comfy.save_favorites) as write:
+            async with TestClient(TestServer(app)) as client:
+                assert not app[FAVORITES_KEY].expression_store.get("anima", section)["items"]
+                assert await import_snapshot(client, section) == pending.before["items"]
+                assert await import_snapshot(client, section) == pending.before["items"]
+                assert pending.journal.read_bytes() == original
+                assert pending.source.path.read_bytes() == pending.source_bytes
+                assert world.comfy.favorites_data == plugin
+                write.assert_not_awaited()
     asyncio.run(run())
 
 
@@ -109,10 +127,10 @@ def test_unproven_journal_is_isolated_even_at_same_comfy_address(tmp_path, sourc
             app = create_app(app_dir=APP_DIR, comfy=world.comfy, data_dir=tmp_path, anima_tools_dir=world.tools)
             async with TestClient(TestServer(app)) as client:
                 assert (await client.get("/api/config")).status == 200
-                response = await client.get("/api/custom-prompts?section=pose")
-                payload = await response.json()
-                assert response.status == 503 and payload["recovery_required"]
-                assert "环境" in payload["error"]
+                assert (await client.get("/api/custom-prompts?section=pose")).status == 200
+                payload = await import_snapshot(client, "pose", status=503)
+                assert payload["recovery_required"] and "环境" in payload["error"]
+                assert (await (await client.get("/api/favorites/pose")).json())["items"] == []
                 assert pending.journal.read_bytes() == raw
                 assert pending.source.path.read_bytes() == pending.source_bytes
                 read.assert_not_awaited()
@@ -162,22 +180,19 @@ def test_offline_recovery_does_not_block_motifs_or_config(tmp_path, caplog):
         app = create_app(app_dir=APP_DIR, comfy=world.comfy, data_dir=tmp_path, anima_tools_dir=world.tools)
         async with TestClient(TestServer(app)) as client:
             assert anima.journal.exists()
-            assert "anima" in caplog.text and "temporarily offline" in caplog.text
-            assert (await client.get("/api/config")).status == 200
+            assert "anima" in caplog.text and "隔离" in caplog.text
+            config = await (await client.get("/api/config")).json()
+            assert any("隔离" in warning for warning in config["warnings"])
             assert (await client.get("/api/krea-motifs")).status == 200
             for endpoint in ("/api/favorites/pose", "/api/pools/pose?collection=__all__",
                              "/api/custom-prompts?section=pose", "/api/custom-groups/pose"):
-                response = await client.get(endpoint)
-                payload = await response.json()
-                assert response.status == 503, (endpoint, payload)
-                assert payload["recovery_required"] is True
-                assert payload["code"] == "favorite_sync_recovery_required"
+                assert (await client.get(endpoint)).status == 200
+            assert "temporarily offline" in (await import_snapshot(client, "pose", status=503))["error"]
             assert anima.source.path.read_bytes() == anima.source_bytes
             world.comfy.offline = False
-            response = await client.get("/api/pools/pose?collection=__all__")
-            assert response.status == 200, await response.text()
-            assert not anima.journal.exists()
-            assert world.comfy.favorites_data["pose"] == anima.before
+            assert await import_snapshot(client, "pose") == anima.before["items"]
+            assert anima.journal.exists()
+            assert world.comfy.favorites_data["pose"] != anima.before
     asyncio.run(run())
 
 
@@ -239,38 +254,42 @@ async def leave_v4_character_journal(world, committed):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_v4_source_migration_waits_for_both_journal_recovery_endpoints(tmp_path, committed):
+def test_v4_migration_recovers_both_journal_endpoints_without_rewriting_source(tmp_path, committed):
     async def run():
         world = prepare(tmp_path)
         pending = await leave_v4_character_journal(world, committed)
         app = create_app(app_dir=APP_DIR, comfy=world.comfy, data_dir=tmp_path, anima_tools_dir=world.tools)
         store = app[CUSTOM_PROMPTS_KEY]
-        assert store.migration_pending and store.storage_status()["read_only"]
-        assert store.path.read_bytes() == pending.source_bytes
-        with pytest.raises(StorageReadOnlyError):
-            store.ensure_writable()
-        async with TestClient(TestServer(app)):
-            assert not pending.journal.exists()
+        raw = pending.journal.read_bytes()
+        original = copy.deepcopy(world.comfy.favorites_data)
+        async with TestClient(TestServer(app)) as client:
+            assert (await import_snapshot(client, "character")) == (pending.after if committed else pending.before)["items"]
+            assert pending.journal.read_bytes() == raw and store.path.read_bytes() == pending.source_bytes
+            assert world.comfy.favorites_data == original
             assert not store.migration_pending and not store.storage_status()["read_only"]
-            assert world.comfy.favorites_data["character"] == (pending.after if committed else pending.before)
-            migrated = json.loads(store.path.read_text(encoding="utf-8"))
+            migrated = json.loads(store.documents.read("custom"))
             assert migrated["version"] == CUSTOM_DATA_VERSION
             assert migrated["items"][0]["character_status"] == "ready"
             assert migrated["items"][0]["prompt"] == ("series, alpha, white shirt" if committed else "alpha, series")
-            assert store.path.with_name("custom_prompts.json.pre-v5.bak").read_bytes() == pending.source_bytes
+            assert store.path.read_bytes() == pending.source_bytes
             # A later explicit edit and reload must retain the post-recovery v5
             # classification instead of falling back to journal-era metadata.
             item = store.items[0]
             parts = copy.deepcopy(item["character_parts"])
             for part in parts:
                 part["source"] = "manual"
-            edited = await store.update(item["id"], {"title": "Reviewed", "character_parts": parts})
+            (view,) = (await (await client.get("/api/custom-prompts?section=character")).json())["items"]
+            edited = await client.put("/api/custom-prompts/" + item["id"], json={
+                "title": "Reviewed", "character_parts": parts, "entry_revision": view["entry_revision"]})
+            assert edited.status == 200, await edited.text()
             store.reload()
-            assert store.load_trusted and store.items[0] == edited
+            assert store.load_trusted and store.items[0]["title"] == "Reviewed"
+            assert all(part["source"] == "manual" for part in store.items[0]["character_parts"])
+            assert store.path.read_bytes() == pending.source_bytes
     asyncio.run(run())
 
 
-def test_failed_v4_journal_recovery_keeps_original_bytes_and_defers_migration(tmp_path):
+def test_failed_v4_import_preserves_source_and_does_not_block_local_reads(tmp_path):
     async def run():
         world = prepare(tmp_path)
         pending = await leave_v4_character_journal(world, False)
@@ -279,18 +298,15 @@ def test_failed_v4_journal_recovery_keeps_original_bytes_and_defers_migration(tm
         store = app[CUSTOM_PROMPTS_KEY]
         async with TestClient(TestServer(app)) as client:
             assert pending.journal.exists()
-            assert store.migration_pending and store.storage_status()["read_only"]
             assert store.path.read_bytes() == pending.source_bytes
             assert not list(tmp_path.glob("custom_prompts.json.pre-v5*.bak"))
-            with pytest.raises(StorageReadOnlyError):
-                await store.update(store.items[0]["id"], {"title": "Must not write"})
-            response = await client.get("/api/custom-prompts?section=character")
-            assert response.status == 503
+            assert (await client.get("/api/custom-prompts?section=character")).status == 200
+            await import_snapshot(client, "character", status=503)
             assert store.path.read_bytes() == pending.source_bytes
+            assert (await (await client.get("/api/favorites/character")).json())["items"] == []
             world.comfy.offline = False
-            response = await client.get("/api/custom-prompts?section=character")
-            assert response.status == 200, await response.text()
-            assert not pending.journal.exists() and not store.migration_pending
-            assert world.comfy.favorites_data["character"] == pending.before
-            assert json.loads(store.path.read_text(encoding="utf-8"))["version"] == CUSTOM_DATA_VERSION
+            assert await import_snapshot(client, "character") == pending.before["items"]
+            assert pending.journal.exists() and not store.migration_pending
+            assert store.path.read_bytes() == pending.source_bytes
+            assert json.loads(store.documents.read("custom"))["version"] == CUSTOM_DATA_VERSION
     asyncio.run(run())

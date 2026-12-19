@@ -129,6 +129,7 @@ class CharacterClassificationApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(image["resolved_selection"]["character"][0]["prompt"].lower(), expected)
 
         response = await self.client.put(f"/api/custom-prompts/{item['id']}", json={
+            "entry_revision": item["entry_revision"],
             "prompt": "new unknown identity, white shirt",
         })
         self.assertEqual(response.status, 200, await response.text())

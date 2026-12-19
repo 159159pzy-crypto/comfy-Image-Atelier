@@ -423,6 +423,7 @@
       <button id="favoriteSelection" class="button ghost" type="button" disabled>收藏本次选择</button>
       </div>
       <div class="pool-content-actions" role="group" aria-label="管理词条">
+      <button id="importLegacyFavorites" class="button ghost compact" type="button">导入旧收藏</button>
       <button id="importCustom" class="button ghost compact" type="button">批量导入</button>
       <button id="addCustom" class="button primary compact" type="button"><span aria-hidden="true">+</span> 自定义</button>
       <button id="reviewPoolCharacters" class="button ghost compact" type="button" hidden>待确认角色</button>
@@ -692,6 +693,20 @@
       <div id="importSummary" class="import-summary" hidden></div>
       <div id="importRows" class="import-rows"></div>
       <div class="dialog-actions"><span></span><span></span><button id="cancelImport" class="button ghost" type="button">取消</button><button id="commitImport" class="button primary" type="button" disabled>确认导入</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="legacyFavoritesDialog" class="compact-dialog" aria-labelledby="legacyFavoritesTitle">
+    <form method="dialog">
+      <div class="dialog-heading"><h2 id="legacyFavoritesTitle">导入旧收藏</h2>
+        <button class="icon-button dark" type="submit" aria-label="关闭">×</button></div>
+      <p class="import-hint">只把能核对的条目加入本机，保留已有备注和分组。原插件和旧文件保持不变。</p>
+      <p id="legacyFavoritesStatus" role="status" aria-live="polite"></p>
+      <div id="legacyFavoritesRows" class="import-rows"></div>
+      <div class="dialog-actions"><span></span><span></span>
+        <button type="submit" class="button ghost">取消</button>
+        <button id="applyLegacyFavorites" type="button" class="button primary" disabled>确认导入</button>
+      </div>
     </form>
   </dialog>
 

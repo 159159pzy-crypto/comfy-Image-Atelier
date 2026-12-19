@@ -23,10 +23,15 @@ def test_builtin_editor_updates_both_profiles_and_survives_restart(tmp_path):
             app = create_app(app_dir=APP_DIR, data_dir=tmp_path / "data", comfy=FakeComfy(), anima_tools_dir=tools)
             async with TestClient(TestServer(app)) as client:
                 if initial:
+                    current = (await (await client.get("/api/pools/clothing")).json())["items"][0]
                     response = await client.put("/api/catalog/natural-text", json={
-                        "id": "clothing:coat", "natural_text": "A fitted denim jacket."})
+                        "id": "clothing:coat", "natural_text": "A fitted denim jacket.",
+                        "entry_revision": current["entry_revision"]})
                     assert response.status == 200, await response.text()
                     assert (await response.json())["item"]["prompt"] == "red coat"
+                    stale = await client.put("/api/catalog/natural-text", json={
+                        "id": "clothing:coat", "natural_text": "Stale.", "entry_revision": current["entry_revision"]})
+                    assert stale.status == 409
                 # Krea's picker requests the shared Anima catalog explicitly.
                 for profile in ("anima", "moss_image"):
                     response = await client.post("/api/pools/clothing/query", json={"model_profile": profile, "krea_cast": True})
@@ -36,7 +41,7 @@ def test_builtin_editor_updates_both_profiles_and_survives_restart(tmp_path):
                     assert item["id"] == "clothing:coat" and item["tags"] == ["red coat"]
                 if not initial:
                     response = await client.put("/api/catalog/natural-text", json={
-                        "id": "clothing:coat", "natural_text": ""})
+                        "id": "clothing:coat", "natural_text": "", "entry_revision": item["entry_revision"]})
                     assert (await response.json())["item"]["natural_text"] == ""
                     response = await client.put("/api/catalog/natural-text", json={
                         "id": "pose:stand", "natural_text": "A pose."})

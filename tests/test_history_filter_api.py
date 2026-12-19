@@ -35,11 +35,12 @@ class HistoryFilterApiTests(unittest.IsolatedAsyncioTestCase):
         self.filters = self.app[HISTORY_FILTERS_KEY]
         await self.history.create_batch("filter", 4, {"model_profile": "anima"})
         self.character = self.catalog.all_items("character")[0]
-        self.comfy.favorites_data["pose"] = {
+        self.local_pose = {
             "groups": [{"id": "parent", "name": "All poses"},
                        {"id": "child", "name": "Seated", "parentId": "parent"}],
             "items": [{"id": "stand", "groupIds": ["parent"]}, {"id": "sit", "groupIds": ["child"]}],
         }
+        await self.save_local_pose()
         self.ids = []
         for index, selection in enumerate([
             {"character": [self.character], "pose": [self.catalog.get("pose:stand")]},
@@ -58,6 +59,9 @@ class HistoryFilterApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.close()
         self.temp.cleanup()
+
+    async def save_local_pose(self):
+        await self.filters.lifecycle.extension.save(copy.deepcopy(self.local_pose), "anima", "pose")
 
     async def read(self, path="/api/history", *, filters=None, status=200, **params):
         if filters is not None:
@@ -111,26 +115,30 @@ class HistoryFilterApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_revision_detects_member_rename_and_deletion_without_cached_stale_results(self):
         original = await self.read("/api/history/filter-catalog")
         query = {"include": [token("pose", "favorite_group", "parent")]}
-        self.comfy.favorites_data["pose"]["items"] = [{"id": "sit", "groupIds": ["child"]}]
+        self.local_pose["items"] = [{"id": "sit", "groupIds": ["child"]}]
+        await self.save_local_pose()
         stale = await self.read(filters=query, group_revision=original["group_revision"], status=409)
         self.assertEqual(stale["code"], "history_filter_catalog_changed")
         current = await self.read(filters=query, group_revision=stale["group_revision"])
         self.assertEqual([item["id"] for item in current["items"]], self.ids[1:2])
-        self.comfy.favorites_data["pose"]["groups"][0]["name"] = "Renamed"
+        self.local_pose["groups"][0]["name"] = "Renamed"
+        await self.save_local_pose()
         renamed = await self.read("/api/history/filter-catalog")
         self.assertNotEqual(renamed["group_revision"], stale["group_revision"])
-        self.comfy.favorites_data["pose"] = {"groups": [], "items": []}
+        self.local_pose = {"groups": [], "items": []}
+        await self.save_local_pose()
         self.assertEqual((await self.read(filters=query))["total"], 0)
 
     async def test_keyword_item_and_property_reads_remain_local_offline(self):
-        with patch.object(self.comfy, "favorites", AsyncMock(side_effect=ComfyError("offline"))):
+        with patch.object(self.comfy, "favorites", AsyncMock(side_effect=ComfyError("offline"))) as remote:
             self.assertEqual((await self.read(q="sunlight"))["total"], 1)
             self.assertEqual((await self.read(filters={"include": [token("character", "hair", "gold")]}))["total"], 1)
             self.assertEqual((await self.read(filters={"exclude": [token("pose", "item", "pose:stand")]}))["total"], 3)
             await self.read("/api/history/filter-options", section="character", group_kind="hair")
-            failed = await self.read("/api/history/filter-catalog", status=503)
-            self.assertEqual(failed["code"], "history_filter_catalog_unavailable")
-            await self.read(filters={"include": [token("pose", "favorite_group", "parent")]}, status=503)
+            await self.read("/api/history/filter-catalog")
+            result = await self.read(filters={"include": [token("pose", "favorite_group", "parent")]})
+            self.assertEqual(result["total"], 2)
+            remote.assert_not_awaited()
 
     async def test_character_attributes_bind_to_one_saved_person_and_exclusions_apply_to_whole_work(self):
         record = await self.history.add_image(
@@ -155,7 +163,7 @@ class HistoryFilterApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_compiled_snapshot_cache_checks_every_read_and_invalidates_without_a_ttl(self):
         service = self.filters
         with patch.object(service, "_build_snapshot", wraps=service._build_snapshot) as build, \
-             patch.object(self.comfy, "favorites", wraps=self.comfy.favorites) as fetch:
+             patch.object(service.lifecycle, "history_favorites", wraps=service.lifecycle.history_favorites) as fetch:
             initial = await service.snapshot()
             self.assertIs(await service.snapshot(), initial)
             self.assertEqual(build.call_count, 1)
@@ -175,16 +183,18 @@ class HistoryFilterApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(build.call_count, 4)
             self.assertIs(await service.snapshot(), changed)
             self.assertEqual(build.call_count, 4)
-        with patch.object(self.comfy, "favorites", AsyncMock(side_effect=ComfyError("offline"))):
-            await self.read("/api/history/filter-catalog", status=503)
+        with patch.object(service.lifecycle, "history_favorites", AsyncMock(side_effect=OSError("offline"))):
+            failed = await self.read("/api/history/filter-catalog", status=503)
+            self.assertEqual(failed["code"], "history_filter_catalog_unavailable")
+            await self.read(filters={"include": [token("pose", "favorite_group", "parent")]}, status=503)
 
     async def test_concurrent_reads_share_work_and_one_cancelled_waiter_does_not_cancel_others(self):
         started, release = asyncio.Event(), asyncio.Event()
-        async def read_remote():
+        async def read_local():
             started.set()
             await release.wait()
-            return copy.deepcopy(self.comfy.favorites_data)
-        with patch.object(self.comfy, "favorites", AsyncMock(side_effect=read_remote)) as fetch:
+            return copy.deepcopy(self.filters.lifecycle.extension.profiles["anima"])
+        with patch.object(self.filters.lifecycle, "history_favorites", AsyncMock(side_effect=read_local)) as fetch:
             waiters = [asyncio.create_task(self.filters.snapshot()) for _ in range(6)]
             await started.wait()
             waiters[0].cancel()
@@ -202,7 +212,7 @@ class HistoryFilterApiTests(unittest.IsolatedAsyncioTestCase):
         async def unavailable():
             await never.wait()
         timeout = asyncio.timeout
-        with patch.object(self.comfy, "favorites", AsyncMock(side_effect=unavailable)) as fetch, \
+        with patch.object(self.filters.lifecycle, "history_favorites", AsyncMock(side_effect=unavailable)) as fetch, \
              patch("anima_webui.history_filters.asyncio.timeout", side_effect=lambda _: timeout(.05)):
             results = await asyncio.gather(*(self.filters.snapshot() for _ in range(5)), return_exceptions=True)
             self.assertEqual(fetch.call_count, 1)
@@ -239,7 +249,7 @@ class HistoryFilterApiTests(unittest.IsolatedAsyncioTestCase):
 
 
 class HistoryFilterSnapshotTests(unittest.TestCase):
-    def test_favorite_keys_map_to_every_full_id_and_native_facets_are_not_truncated(self):
+    def test_ambiguous_names_bind_to_nobody_and_explicit_large_groups_are_not_truncated(self):
         sections = ("character", "clothing", "pose", "background", "expression")
         items = {section: [] for section in sections}
         items["character"] = [{"id": f"character:a||series-{i}", "favorite_key": "a", "title": "A", "copyright": f"series-{i}"}
@@ -250,6 +260,11 @@ class HistoryFilterSnapshotTests(unittest.TestCase):
         custom["pose"] = [{"id": "parent", "name": "Parent"}, {"id": "leaf", "name": "Leaf", "parentId": "parent"}]
         favorites = {section: {"groups": [], "items": []} for section in sections}
         favorites["character"] = {"groups": [{"id": "g", "name": "A favorites"}], "items": [{"name": "a", "groupIds": ["g"]}]}
+        snapshot = HistoryFilterService._build_snapshot(items, custom, favorites)
+        self.assertEqual(snapshot.ids("character", "favorite_group", "g"), set())
+        for entry in items["character"]:
+            entry["favorite_key"] = entry["id"]
+        favorites["character"]["items"] = [{"name": entry["id"], "groupIds": ["g"]} for entry in items["character"]]
         snapshot = HistoryFilterService._build_snapshot(items, custom, favorites)
         self.assertEqual(len(snapshot.ids("character", "favorite_group", "g")), 125)
         self.assertEqual(snapshot.ids("pose", "custom_group", "parent"), {"pose:x"})

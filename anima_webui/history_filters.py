@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .catalog import ANIMA_CATEGORY_ORDER, SECTIONS, anima_category_label_zh, anima_category_value, normalize_text
-from .comfy import ComfyError
+from .persistence import StorageReadOnlyError
 from .favorites import _extension_section, favorite_key
 from .http_security import strict_json_loads
 from .history_search import normalize as normalize_history_value
@@ -185,7 +185,7 @@ class HistoryFilterService:
             async with self._snapshot_lock:
                 async with self.lifecycle._lock:
                     async with self.lifecycle._participants():
-                        if self.lifecycle._journal("anima").exists():
+                        if self.lifecycle.has_unresolved_changes():
                             raise HistoryFilterError("词池有尚未完成的同步，请先在词池管理中处理后重试")
                         self._check_sources()
                         # reload/set_custom_items replace every affected list;
@@ -193,11 +193,9 @@ class HistoryFilterService:
                         lists = tuple(self.catalog._items[section] for section in SECTIONS)
                         same_catalog = bool(self._catalog_lists) and all(a is b for a, b in zip(lists, self._catalog_lists))
                         async with asyncio.timeout(5):
-                            remote = await self.lifecycle.favorites["anima"].comfy.favorites()
-                        if not isinstance(remote, dict):
+                            raw_favorites = await self.lifecycle.history_favorites()
+                        if not isinstance(raw_favorites, dict) or not set(SECTIONS).issubset(raw_favorites):
                             raise ValueError("收藏格式无效")
-                        raw_favorites = {section: self.lifecycle.extension.get("anima", "expression") if section == "expression"
-                                         else remote.get(section, {"groups": [], "items": []}) for section in SECTIONS}
                         groups = self.lifecycle.custom.groups
                         if (self._cached_snapshot is not None and same_catalog and groups == self._cached_groups
                                 and raw_favorites == self._cached_favorites):
@@ -215,7 +213,7 @@ class HistoryFilterService:
                         return snapshot
         except HistoryFilterError:
             raise
-        except (ComfyError, TimeoutError, OSError, ValueError, TypeError) as error:
+        except (StorageReadOnlyError, TimeoutError, OSError, ValueError, TypeError) as error:
             raise HistoryFilterError("暂时无法读取词池分组，请重试；原筛选条件已保留") from error
 
     @staticmethod
@@ -251,6 +249,8 @@ class HistoryFilterService:
             direct_favorites: dict[str, set[str]] = {}
             for item in saved["items"]:
                 ids = favorite_ids.get(favorite_key(section, item), set())
+                if len(ids) != 1:
+                    continue
                 for group in item.get("groupIds") or []:
                     direct_favorites.setdefault(str(group), set()).update(ids)
             for kind, values, direct in (("favorite_group", saved["groups"], direct_favorites),
