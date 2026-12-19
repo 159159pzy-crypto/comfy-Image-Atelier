@@ -50,7 +50,8 @@ public static class WorkbenchDependencies
 
     private static async Task<T> Probe<T>(LauncherConfig config, string mode, object request, CancellationToken ct)
     {
-        var result = await Commands.Run(config.Python, ["-B", "-c", Script(), PrivateParser(), mode, JsonSerializer.Serialize(request, JsonFile.Options)],
+        var flags = ExternalWorkbench.UsesIsolatedRuntime(config) ? new[] { "-I", "-B" } : ["-B"];
+        var result = await Commands.Run(config.Python, [.. flags, "-c", Script(), PrivateParser(), mode, JsonSerializer.Serialize(request, JsonFile.Options)],
             config.ComfyRoot, null, ct, timeout: TimeSpan.FromSeconds(30));
         return JsonSerializer.Deserialize<T>(result, JsonFile.Options) ?? throw new InvalidDataException("依赖检查未返回有效结果。");
     }

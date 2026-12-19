@@ -217,10 +217,11 @@ internal static class ReleaseRecoveryTests
         var configA = new LauncherConfig { AppRoot = Path.Combine(versions, "a"), DataDir = Path.Combine(servicesState, "data-a"), ComfyPort = 18181 };
         var configB = new LauncherConfig { AppRoot = Path.Combine(versions, "b"), DataDir = Path.Combine(servicesState, "data-b"), ComfyPort = 18182 };
         using var endpointA = await StartFixture(configA);
-        using var endpointB = await StartFixture(configB);
+        using var endpointB = await StartFixture(configB, "idle");
         try
         {
-            JsonFile.Write(Path.Combine(servicesState, "processes.json"), new[] { Record(endpointA), Record(endpointB) });
+            JsonFile.Write(Path.Combine(servicesState, "processes.json"), new[] {
+                Record(endpointA), Record(endpointB) with { ShutdownToken = "fixture-idle-token" } });
             var manager = new ServiceManager(servicesState, _ => { });
             manager.RecoverOwned();
             var stopped = await manager.TryStopWebUiAsync(configB, versions);
@@ -228,6 +229,8 @@ internal static class ReleaseRecoveryTests
             Check(!endpointA.HasExited && await ServiceManager.PortOpen(configA.WebPort), "version transition preserves another owned workbench on a different port");
             Check(JsonFile.Read<OwnedProcess[]>(Path.Combine(servicesState, "processes.json")).Select(p => p.Pid).SequenceEqual([endpointA.Id]),
                 "targeted shutdown retains other environments' persisted ownership records");
+            Check(!await manager.TryStopWebUiAsync(configA, versions) && !endpointA.HasExited,
+                "ordinary shutdown preserves a legacy listener without proof of idle shutdown");
             foreach (var wrongContext in new[]
             {
                 new LauncherConfig { AppRoot = configA.AppRoot, DataDir = configB.DataDir, ComfyPort = configA.ComfyPort, WebPort = configA.WebPort },
@@ -291,6 +294,9 @@ internal static class ReleaseRecoveryTests
                     + (result == scenario.Result ? "" : $"; actual={result}; exited={endpoint.HasExited}; diagnostics={string.Join(" | ", diagnostics)}"));
                 Check(scenario.Result == IdleShutdownResult.Stopped ? endpoint.HasExited : !endpoint.HasExited,
                     $"idle-only shutdown never force-kills a refused or unconfirmed {scenario.Mode} process");
+                if (scenario.Mode is "busy" or "legacy-unsafe" or "unsupported")
+                    Check(!await manager.TryStopWebUiAsync(config, idleVersions) && !endpoint.HasExited,
+                        $"ordinary shutdown also preserves a refused or unconfirmed {scenario.Mode} process");
             }
             finally { await EndFixture(endpoint); }
         }

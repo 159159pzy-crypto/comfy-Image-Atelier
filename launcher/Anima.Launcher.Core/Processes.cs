@@ -80,10 +80,10 @@ public enum IdleShutdownResult { Stopped, Busy, Unsupported, MissingToken, Ident
 
 public sealed class IdleShutdownException(IdleShutdownResult result) : IOException(result switch
 {
-    IdleShutdownResult.Busy => "工作台正在处理或等待任务，请完成任务后重试更新。",
-    IdleShutdownResult.Unsupported => "当前工作台不支持安全更新停机，请正常停止工作台后重试。",
-    IdleShutdownResult.MissingToken => "无法取得当前工作台的停机凭据，请正常停止工作台后重试。",
-    IdleShutdownResult.IdentityMismatch => "工作台进程或运行目录已变化，现有服务保持运行，请重试更新。",
+    IdleShutdownResult.Busy => "工作台正在处理请求、任务或导出。请等待完成后重试。",
+    IdleShutdownResult.Unsupported => "当前工作台无法确认安全停机能力。请在原版本中正常停止后重试。",
+    IdleShutdownResult.MissingToken => "无法取得当前工作台的停机凭据。请用启动它的原程序正常停止后重试。",
+    IdleShutdownResult.IdentityMismatch => "工作台进程或运行目录已变化，现有服务保持运行。请核对原实例后重试。",
     _ => "无法确认工作台已安全停止，未强制结束任何进程，请检查服务后重试。",
 })
 {
@@ -142,10 +142,13 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             if (!value.TryGetProperty("app_dir", out var app) || app.ValueKind != JsonValueKind.String || app.GetString() is not { Length: > 0 } appDir) return false;
             if (!value.TryGetProperty("data_dir", out var data) || data.ValueKind != JsonValueKind.String || data.GetString() is not { Length: > 0 } dataDir) return false;
             if (!value.TryGetProperty("comfy_url", out var comfy) || comfy.ValueKind != JsonValueKind.String || comfy.GetString() is not { Length: > 0 } comfyUrl) return false;
-            return Path.GetFullPath(appDir).Equals(Path.GetFullPath(config.AppRoot), StringComparison.OrdinalIgnoreCase)
+            return Path.IsPathFullyQualified(appDir) && Path.IsPathFullyQualified(dataDir)
+                && Path.IsPathFullyQualified(config.AppRoot) && Path.IsPathFullyQualified(config.DataDir)
+                && Path.GetFullPath(appDir).Equals(Path.GetFullPath(config.AppRoot), StringComparison.OrdinalIgnoreCase)
                 && Path.GetFullPath(dataDir).Equals(Path.GetFullPath(config.DataDir), StringComparison.OrdinalIgnoreCase)
                 && comfyUrl.TrimEnd('/') == config.ComfyUrl
-                && WorkbenchDataPair.Matches(value, config);
+                && WorkbenchDataPair.Matches(value, config)
+                && (!SupportsLocalWorkbench(config) || HasWorkbenchCapabilities(value));
         }
         catch { return false; }
     }
@@ -197,7 +200,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             return new(true, false, "运行中的 ComfyUI 未使用所选 Python，或无法确认监听进程身份；需要停止对应服务后重试。启动器没有停止现有进程。\n期望 Python："
                 + config.Python + "\n实际 Python：" + (after.Launcher?.Executable ?? after.Process?.Executable ?? "无法确认"));
         }
-        return comparison;
+        return comparison with { Listener = after.Process };
     }
 
     public static bool ComfyProcessIdentityMatches(LauncherConfig config, OwnedProcess? before, OwnedProcess? after,
@@ -325,7 +328,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     /// <summary>Ensure ComfyUI then start (or reuse) the Anima WebUI and verify it reports online.</summary>
     private async Task<LauncherConfig> WorkbenchInterpreterAsync(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
     {
-        if (!config.HasIsolatedWorkbench)
+        if (!ExternalWorkbench.UsesIsolatedRuntime(config))
         {
             await WorkbenchDependencies.ValidateAsync(config, ct);
             return config;
@@ -337,6 +340,11 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
 
     private async Task VerifyWorkbenchBindingAsync(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
     {
+        if (SupportsLocalWorkbench(config))
+        {
+            await InspectWorkbenchAsync(config, manifest, ct);
+            return;
+        }
         if (!config.HasIsolatedWorkbench) return;
         var expected = config.Clone();
         expected.Python = ExternalWorkbench.ExpectedPython(config, manifest, stateDir);
@@ -352,8 +360,12 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         config.Validate();
         ExternalWorkbench.ValidateDataDirectory(config);
         RuntimePolicies.ValidateWorkbenchDirectory(config.AppRoot);
+        var supportsLocal = SupportsLocalWorkbench(config);
+        var existing = supportsLocal && await PortOpen(config.WebPort, ct)
+            ? await InspectWorkbenchAsync(config, manifest, ct) : null;
         var nodeDirectories = Inventory.ResolveNodeDirectories(config.ComfyRoot, SetupFeatures.SelectRuntime(manifest, []));
         var before = owned.Count;
+        var keepWorkbench = false;
         try
         {
             if (config.ReadOnlyConnection) await StartComfy(config, manifest, ct);
@@ -361,6 +373,21 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             if (!config.ReadOnlyConnection) await StartComfy(config, manifest, ct);
             if (!config.ReadOnlyConnection) await ModelMetadata.SynchronizePendingAsync(config, ct, log);
             var resourceFile = ExternalWorkbench.ResourceBindingsFile(stateDir, config);
+            var source = supportsLocal ? (await InspectComfyReuseAsync(config, ct))?.Listener
+                ?? throw new IOException("无法确认所选生成环境，已保留本机工作台。") : null;
+            if (existing is { Online: false })
+            {
+                // Keep the local writer available until its replacement backend
+                // has been proved. A busy, unknown or independently owned writer
+                // must never be forcibly replaced to enable generation.
+                var current = await InspectWorkbenchAsync(config, manifest, ct);
+                if (current.InstanceId != existing.InstanceId) throw new IdleShutdownException(IdleShutdownResult.IdentityMismatch);
+                if (!current.Online)
+                {
+                    var stopped = await StopWorkbenchWhenIdleAsync(config, ct);
+                    if (stopped != IdleShutdownResult.Stopped) throw new IdleShutdownException(stopped);
+                }
+            }
             if (await PortOpen(config.WebPort, ct))
             {
                 var current = await Json(config.WebUrl + "/api/launcher-health", ct);
@@ -378,27 +405,41 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 var supportsShutdown = SupportsShutdownEndpoint(config.AppRoot);
                 var shutdownToken = supportsShutdown ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant() : null;
                 var argv = WebUiArguments(config, resourceFile, nodeDirectories);
+                if (source is not null) AddEnvironmentArguments(argv, config, source);
                 if (shutdownToken is not null) { argv.Add("--shutdown-token"); argv.Add(shutdownToken); }
-                var started = await StartProcess(interpreter.Python, argv, config.AppRoot, "WebUI", ct, WorkbenchEnvironment(config), shutdownToken);
+                // A legacy listener may already have accepted work before its readiness check fails.
+                keepWorkbench = true;
+                var started = await StartProcess(interpreter.Python, argv, config.AppRoot, "WebUI", ct, WorkbenchEnvironment(config), shutdownToken,
+                    preserveOnFailure: true);
                 await Ready(config.WebUrl + "/api/launcher-health", started.Process, ct, "WebUI", started.Log.Path);
             }
             await VerifyWorkbenchBindingAsync(config, manifest, ct);
             var status = await Json(config.WebUrl + "/api/status", ct);
-            if (status is null || !status.Value.TryGetProperty("online", out var online) || !online.GetBoolean()) throw new IOException("工作台已启动，但尚未连接 ComfyUI，请查看日志。");
+            if (status is null || !status.Value.TryGetProperty("online", out var online) || !online.GetBoolean())
+                throw new IOException("工作台已启动，但尚未连接 ComfyUI。可打开本机工作台继续浏览，或核对目录和启动器映射。");
+            var canGenerate = true;
+            if (supportsLocal)
+            {
+                var access = await InspectWorkbenchAsync(config, manifest, ct);
+                if (!access.Online || access.InstanceId != status.Value.GetProperty("instance_id").GetString())
+                    throw new IOException("工作台实例或生成环境已变化，未启动生成。请核对现有服务。");
+                canGenerate = access.CanGenerate;
+            }
             if (!config.ReadOnlyConnection) await ModelMetadata.ConfirmPendingAsync(config, ct, log);
-            log("ComfyUI 与工作台已就绪。");
+            log(canGenerate ? "ComfyUI 与工作台已就绪。" : "本机工作台已连接，生成资源或存储仍需检查。");
         }
         catch
         {
-            RollbackStarted(before);
+            if (!keepWorkbench) RollbackStarted(before);
             throw;
         }
     }
 
-    public static List<string> WebUiArguments(LauncherConfig config, string resourceFile, IReadOnlyDictionary<string, string> nodeDirectories)
+    public static List<string> WebUiArguments(LauncherConfig config, string? resourceFile, IReadOnlyDictionary<string, string> nodeDirectories)
     {
         WorkbenchDataPair.ValidateLaunch(config);
-        var args = new List<string> { Path.Combine(config.AppRoot, "run.py"), "--host", "127.0.0.1", "--port", config.WebPort.ToString(), "--comfy-url", config.ComfyUrl, "--data-dir", config.DataDir, "--resource-paths", resourceFile, "--no-browser" };
+        var args = new List<string> { Path.Combine(config.AppRoot, "run.py"), "--host", "127.0.0.1", "--port", config.WebPort.ToString(), "--comfy-url", config.ComfyUrl, "--data-dir", config.DataDir, "--no-browser" };
+        if (resourceFile is not null) args.AddRange(["--resource-paths", resourceFile]);
         if (nodeDirectories.TryGetValue(AnimaToolsDiscovery.NodeId, out var tools) && Directory.Exists(tools))
         {
             args.Add("--anima-tools-dir");
@@ -424,6 +465,12 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             var nodes = Inventory.ResolveNodeDirectories(config.ComfyRoot, manifest);
             var token = SupportsShutdownEndpoint(config.AppRoot) ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant() : null;
             var args = WebUiArguments(config, ExternalWorkbench.ResourceBindingsFile(stateDir, config), nodes);
+            if (SupportsLocalWorkbench(config))
+            {
+                if ((await InspectComfyReuseAsync(config, ct))?.Listener is { } listener)
+                    AddEnvironmentArguments(args, config, listener);
+                else args.Add("--local-only");
+            }
             if (token is not null) { args.Add("--shutdown-token"); args.Add(token); }
             var started = await StartProcess(interpreter.Python, args, config.AppRoot, "WebUI", ct,
                 WorkbenchEnvironment(config), token, preserveOnFailure: true);
@@ -470,9 +517,11 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         return env;
     }
 
+    private static Dictionary<string, string> IsolatedWorkbenchEnvironment() =>
+        new() { ["PYTHONHOME"] = "", ["PYTHONPATH"] = "", ["PYTHONNOUSERSITE"] = "1", ["PYTHONDONTWRITEBYTECODE"] = "1" };
+
     private static Dictionary<string, string> WorkbenchEnvironment(LauncherConfig config) =>
-        config.HasIsolatedWorkbench ? new() { ["PYTHONHOME"] = "", ["PYTHONPATH"] = "", ["PYTHONNOUSERSITE"] = "1",
-            ["PYTHONDONTWRITEBYTECODE"] = "1" } : PrepareRuntimeEnvironment(config);
+        ExternalWorkbench.UsesIsolatedRuntime(config) ? IsolatedWorkbenchEnvironment() : PrepareRuntimeEnvironment(config);
 
     private static Dictionary<string, string> PrepareRuntimeEnvironment(LauncherConfig config)
     {
@@ -484,18 +533,9 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         return env;
     }
 
-    /// <summary>Start ComfyUI and the WebUI together; rolls back everything started during this call on failure.</summary>
-    public async Task Start(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
-    {
-        config.Validate();
-        var before = owned.Count;
-        try { await StartWebUI(config, manifest, ct); }
-        catch
-        {
-            RollbackStarted(before);
-            throw;
-        }
-    }
+    /// <summary>Startup rollback is coordinated by StartWebUI, preserving a usable local writer.</summary>
+    public Task Start(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct) =>
+        StartWebUI(config, manifest, ct);
     public static Dictionary<string, string> ResourceBindings(JsonElement nodes)
     {
         var bindings = new Dictionary<string, string>();
@@ -681,12 +721,19 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     public OwnedProcess[] RunningOwned() => records.Where(record =>
         owned.Any(process => process.Id == record.Pid && !process.HasExited)).ToArray();
 
-    public void StopStartedServices(IEnumerable<OwnedProcess> started)
+    public async Task StopStartedServicesAsync(LauncherConfig config, IEnumerable<OwnedProcess> started)
     {
         var selected = started.ToHashSet();
+        var web = RunningOwned().Where(record => record.Role == "WebUI" && selected.Contains(record)).ToArray();
+        if (web.Length > 0)
+        {
+            var result = await RequestIdleShutdownAsync(config, null, CancellationToken.None, null, null, web);
+            if (result != IdleShutdownResult.Stopped) throw new IdleShutdownException(result);
+            if (web.Any(ProcessStillMatches)) throw new IdleShutdownException(IdleShutdownResult.IdentityMismatch);
+        }
         foreach (var record in RunningOwned().Where(r => r.LaunchOnly is not null && selected.Contains(r)))
-            Task.Run(() => CheckLaunchOnlyStopAsync(record, default)).GetAwaiter().GetResult();
-        foreach (var record in records.Where(selected.Contains).Reverse().ToArray())
+            await CheckLaunchOnlyStopAsync(record, default);
+        foreach (var record in records.Where(r => r.Role == "ComfyUI" && selected.Contains(r)).Reverse().ToArray())
         {
             var process = owned.FirstOrDefault(item => item.Id == record.Pid && !item.HasExited
                 && item.StartTime.ToUniversalTime().Ticks == record.StartTimeUtcTicks);
@@ -732,12 +779,31 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     /// missing credentials, unsupported old servers and network failures never
     /// authorize terminating the process. Optional deadlines support bounded callers.
     /// </summary>
-    public async Task<IdleShutdownResult> TryStopWebUiWhenIdleAsync(LauncherConfig config, string versionsRoot,
-        CancellationToken ct = default, TimeSpan? requestTimeout = null, TimeSpan? exitTimeout = null)
+    public Task<IdleShutdownResult> TryStopWebUiWhenIdleAsync(LauncherConfig config, string versionsRoot,
+        CancellationToken ct = default, TimeSpan? requestTimeout = null, TimeSpan? exitTimeout = null) =>
+        RequestIdleShutdownAsync(config, versionsRoot, ct, requestTimeout, exitTimeout);
+
+    public Task<IdleShutdownResult> StopWorkbenchWhenIdleAsync(LauncherConfig config, CancellationToken ct) =>
+        RequestIdleShutdownAsync(config, null, ct, null, null);
+
+    /// <summary>A failed transition can undo only the writer it started. Never select another data pair while that process is alive.</summary>
+    public async Task<IdleShutdownResult> StopNewWorkbenchWhenIdleAsync(LauncherConfig candidate, string versionsRoot,
+        IReadOnlyList<OwnedProcess> previousOwners, CancellationToken ct)
+    {
+        var created = RunningOwned().Where(record => record.Role == "WebUI"
+            && !previousOwners.Any(previous => SameProcessIdentity(record, previous))).ToArray();
+        var result = await RequestIdleShutdownAsync(candidate, versionsRoot, ct, null, null, created);
+        if (result == IdleShutdownResult.Stopped && created.Any(ProcessStillMatches))
+            return IdleShutdownResult.Failed;
+        return result;
+    }
+
+    private async Task<IdleShutdownResult> RequestIdleShutdownAsync(LauncherConfig config, string? versionsRoot,
+        CancellationToken ct, TimeSpan? requestTimeout, TimeSpan? exitTimeout, OwnedProcess[]? expected = null)
     {
         ct.ThrowIfCancellationRequested();
         if (!await PortOpen(config.WebPort, ct)) return IdleShutdownResult.Stopped;
-        if (!PathUnder(versionsRoot, config.AppRoot)) return IdleShutdownResult.IdentityMismatch;
+        if (versionsRoot is not null && !PathUnder(versionsRoot, config.AppRoot)) return IdleShutdownResult.IdentityMismatch;
         var health = await Json(config.WebUrl + "/api/launcher-health", ct);
         if (!IsWorkbenchHealth(health) || !IsOurWebUi(health, config)) return IdleShutdownResult.IdentityMismatch;
         var pid = await FindPortOwner(config.WebPort, ct);
@@ -752,10 +818,12 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             var ownership = await FindWebUiOwnerAsync(identity, ct);
             var record = ownership?.Record;
             if (string.IsNullOrEmpty(record?.ShutdownToken)) return IdleShutdownResult.MissingToken;
+            if (expected is not null && !expected.Contains(record)) return IdleShutdownResult.IdentityMismatch;
             if (!SupportsIdleShutdown(health, config.AppRoot)) return IdleShutdownResult.Unsupported;
             var latest = await Json(config.WebUrl + "/api/launcher-health", ct);
             if (!IsWorkbenchHealth(latest) || !IsOurWebUi(latest, config)
                 || !SupportsIdleShutdown(latest, config.AppRoot)
+                || SupportsLocalWorkbench(config) && !SameWorkbenchInstance(health!.Value, latest!.Value, pid)
                 || await FindPortOwner(config.WebPort, ct) != pid || !await WebUiOwnerStillMatchesAsync(ownership!, ct))
                 return IdleShutdownResult.IdentityMismatch;
             ct.ThrowIfCancellationRequested();
@@ -844,64 +912,9 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         await StartWebUIForSoftwareUpdateAsync(target, manifest, ct);
     }
 
-    /// <summary>
-    /// Free the WebUI port when it is held by an instance of our own workbench.
-    /// Bind the endpoint's OS port owner to its process identity and full workbench
-    /// context. Other owned WebUI processes may belong to another environment.
-    /// Unowned old snapshots also require a matching run.py command line.
-    /// Returns false when the port is held by something we must not stop.
-    /// </summary>
-    public async Task<bool> TryStopWebUiAsync(LauncherConfig config, string versionsRoot, CancellationToken ct = default)
-    {
-        if (!await PortOpen(config.WebPort, ct)) return true;
-        var health = await Json(config.WebUrl + "/api/launcher-health", ct);
-        if (!IsWorkbenchHealth(health) || !IsOurWebUi(health, config)) return false;
-        var pid = await FindPortOwner(config.WebPort, ct);
-        if (pid <= 0) return !await PortOpen(config.WebPort, ct);
-        try
-        {
-            using var process = Process.GetProcessById(pid);
-            var identity = new OwnedProcess(pid, process.StartTime.ToUniversalTime().Ticks, process.MainModule!.FileName!, "WebUI");
-            var ownership = await FindWebUiOwnerAsync(identity, ct);
-            var record = ownership?.Record;
-            if (record is null)
-            {
-                if (!PathUnder(versionsRoot, config.AppRoot)) { log("端口上的工作台不在快照目录内，不接管。"); return false; }
-                if (!await ProcessCommandLineMatchesAsync(pid, config.AppRoot, ct)) { log($"PID {pid} 的命令行不属于旧快照，不接管。"); return false; }
-            }
-            // Recheck after command-line/port inspection, before either sending a
-            // token or terminating a process. A reused PID never inherits ownership.
-            var latest = await Json(config.WebUrl + "/api/launcher-health", ct);
-            if (!IsWorkbenchHealth(latest) || !IsOurWebUi(latest, config)
-                || await FindPortOwner(config.WebPort, ct) != pid || !ProcessStillMatches(identity)
-                || ownership is not null && !await WebUiOwnerStillMatchesAsync(ownership, ct)) return false;
-            ct.ThrowIfCancellationRequested();
-            if (!string.IsNullOrEmpty(record?.ShutdownToken) && await ShutdownRemote(config.WebUrl, record.ShutdownToken, ct))
-            {
-                log($"已请求工作台进程 {pid} 的停机端点。");
-                var closed = await WaitPortClosed(config.WebPort, ct);
-                if (closed)
-                {
-                    // Closing the socket can precede Python/venv redirector exit.
-                    try { await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(2), ct); }
-                    catch (TimeoutException) { }
-                }
-                if (process.HasExited) await ForgetExitedWebUiOwnerAsync(ownership!, ct);
-                return closed;
-            }
-            if (!ProcessStillMatches(identity) || await FindPortOwner(config.WebPort, ct) != pid
-                || ownership is not null && !await WebUiOwnerStillMatchesAsync(ownership, ct)) return false;
-            ct.ThrowIfCancellationRequested();
-            process.Kill(true);
-            await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-            if (ownership is not null) await ForgetExitedWebUiOwnerAsync(ownership, ct);
-            else ForgetOwned(pid);
-            log($"已结束目标工作台进程 {pid}；其他环境的工作台保持运行。");
-            return await WaitPortClosed(config.WebPort, ct);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch { return await WaitPortClosed(config.WebPort, ct); }
-    }
+    /// <summary>Ordinary shutdown observes the same owner, token and idle guard as upgrades.</summary>
+    public async Task<bool> TryStopWebUiAsync(LauncherConfig config, string versionsRoot, CancellationToken ct = default) =>
+        await TryStopWebUiWhenIdleAsync(config, versionsRoot, ct) == IdleShutdownResult.Stopped;
 
     public static bool SameProcessIdentity(OwnedProcess recorded, OwnedProcess current) =>
         recorded.Pid > 0 && recorded.Pid == current.Pid && recorded.StartTimeUtcTicks > 0
@@ -994,30 +1007,6 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             return Path.GetFullPath(path).StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
         }
         catch { return false; }
-    }
-
-    private static async Task<bool> ShutdownRemote(string webUrl, string token, CancellationToken ct)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        try
-        {
-            using var body = new StringContent(JsonSerializer.Serialize(new { token }), Encoding.UTF8, "application/json");
-            using var response = await Http.PostAsync(webUrl + "/api/launcher-shutdown", body, deadline.Token);
-            return response.IsSuccessStatusCode;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch { return false; }
-    }
-
-    private static async Task<bool> WaitPortClosed(int port, CancellationToken ct)
-    {
-        for (var i = 0; i < 40; i++)
-        {
-            if (!await PortOpen(port, ct)) return true;
-            await Task.Delay(250, ct);
-        }
-        return false;
     }
 
     /// <summary>True when PID's command line launches run.py from the given app dir (any interpreter).</summary>

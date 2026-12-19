@@ -82,8 +82,11 @@ internal static class WorkbenchDataPair
         }
         if (!File.Exists(Pointer(config))) return false;
         var actual = response.GetProperty("active_data_dir").GetString();
+        var active = ActiveDirectory(config);
+        if (response.TryGetProperty("library_id", out var library) && library.ValueKind != JsonValueKind.Null
+            && File.ReadAllText(Path.Combine(active, ".history.sqlite3.atelier")) != "v1:" + library.GetString()) return false;
         return response.GetProperty("data_format").GetInt32() == 1 && Path.IsPathFullyQualified(actual!)
-            && string.Equals(ExternalWorkbench.ResolveDirectory(actual!), ActiveDirectory(config), StringComparison.OrdinalIgnoreCase);
+            && string.Equals(ExternalWorkbench.ResolveDirectory(actual!), active, StringComparison.OrdinalIgnoreCase);
     }
 }
 

@@ -23,6 +23,13 @@ from test_server import APP_DIR, FakeComfy, _write_fake_tools
 class SwitchableComfy(FakeComfy):
     offline = False
 
+    async def verify_environment(self, expected=None):
+        if self.offline:
+            raise ComfyError("temporarily offline")
+        if not self.environment_id or self.environment_id != expected:
+            raise ComfyError("无法核实原环境")
+        return self.environment_id
+
     async def favorites(self):
         if self.offline:
             raise ComfyError("temporarily offline")
@@ -110,6 +117,19 @@ def test_unproven_journal_is_isolated_even_at_same_comfy_address(tmp_path, sourc
                 assert pending.source.path.read_bytes() == pending.source_bytes
                 read.assert_not_awaited()
                 write.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_recovery_requires_live_proof_even_when_the_cached_identity_matches(tmp_path):
+    async def run():
+        world = prepare(tmp_path)
+        pending = await leave_pending(world)
+        with patch.object(world.comfy, "verify_environment", side_effect=ComfyError("身份已变化")) as verify, \
+                patch.object(world.comfy, "favorites", wraps=world.comfy.favorites) as read:
+            result = await world.lifecycle.recover_pending()
+            verify.assert_awaited_once_with(world.comfy.environment_id)
+            read.assert_not_awaited()
+            assert result["anima"]["recovery_required"] and pending.journal.exists()
     asyncio.run(run())
 
 

@@ -7,11 +7,13 @@ internal partial class LauncherSession
     private readonly HashSet<OwnedProcess> setupStartedServices = [];
     public bool SetupServicesReached { get; private set; }
     public bool SetupCanStopStarted => setupStartedServices.Overlaps(Services.RunningOwned());
-    public void StopSetupStartedServices()
+    public async Task StopSetupStartedServicesAsync()
     {
         if (Busy) return;
-        Services.StopStartedServices(setupStartedServices);
-        setupStartedServices.Clear();
+        var started = setupStartedServices.ToArray();
+        await Services.StopStartedServicesAsync(Config.Clone(), started);
+        setupStartedServices.ExceptWith(started);
+        if (SetupCanStopStarted) return;
         SetupServicesReached = false;
         Setup.MarkRuntimeCheckStale();
         SetupNotice = "本次启动的服务已停止。";

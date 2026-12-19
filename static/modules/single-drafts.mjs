@@ -1,0 +1,279 @@
+/**
+ * The editor owns its displayed inputs. Only an explicit adoption moves the
+ * displayed base past someone else's edits. A late reply cannot move it back.
+ * @typedef {Record<string,unknown>} Fields
+ * @typedef {Fields & {settings: Fields}} Entry
+ * @typedef {{key:string, version:1, savedAt?:string}} Origin
+ * @typedef {{draft: Entry, groups:string[], source:string, reason:string,
+ *   operation:string, base:number, revision:number, origin?:Origin}} Candidate
+ * @typedef {{operation:string, outcome:string, revision:number, sequence:number}} Receipt
+ * @typedef {{database_id:string, draft:Entry|null, operation:string, revision:number,
+ *   receipt: Receipt|null, candidates:Candidate[]}} Head
+ * @typedef {"edit"|"replace"|"import"|"restore"|"dismiss"|"clear"} Action
+ * @typedef {{action:Action, database_id:string, window:string, sequence:number, operation:string, base:number,
+ *   before?:Entry, draft?:Entry, candidate?:string, origin?:Origin}} Command
+ * @typedef {(url:string, options:RequestInit) => Promise<Head>} Request
+ * @typedef {{profile:string, request:Request, change:()=>void, storage:()=>Storage}} Dependencies
+ */
+
+/** @param {unknown} error */
+function reason(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** @param {unknown} error */
+function status(error) {
+  return error && typeof error === "object" && "status" in error ? error.status : undefined;
+}
+
+/** Omit browser-only positions and the random editor's nested copies.
+ * @param {Entry} input @returns {Entry}
+ */
+export function singleDraftValue(input) {
+  const {profileDrafts, favoriteSource, ...value} = input;
+  const result = structuredClone(value);
+  for (const key of ["poolText", "manualPromptPreviews"]) {
+    const data = result[key];
+    if (data && typeof data === "object" && !Object.keys(data).length) delete result[key];
+  }
+  return result;
+}
+
+/** Property order is incidental: SQLite returns canonical JSON.
+ * @param {unknown} value
+ */
+function comparable(value) {
+  return JSON.stringify(value, (_, part) => part && typeof part === "object" && !Array.isArray(part)
+    ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : part);
+}
+
+/** @param {Dependencies} dependencies */
+export function createSingleDraft({profile, request, change, storage}) {
+  const url = "/api/drafts/single/" + encodeURIComponent(profile);
+  const source = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
+  /** @type {Head|null} */
+  let head = null;
+  /** @type {Entry|null} */
+  let displayed = null;
+  let base = 0, sequence = 0, problem = "", backupWarning = "";
+  let localConflict = false;
+  let rejected = false;
+  /** @type {Command[]} */
+  const pending = [];
+  /** @type {Promise<void>|null} */
+  let saving = null;
+
+  /** @param {string} [window] */
+  async function read(window = source) {
+    const result = await request(url + "?window=" + encodeURIComponent(window), {signal: AbortSignal.timeout(8000)});
+    if (!result.database_id || !Number.isSafeInteger(result.revision) || !Array.isArray(result.candidates))
+      throw new Error("单图草稿响应无效");
+    if (head && head.database_id !== result.database_id) throw new Error("创作库已更换，请保留当前输入并重新打开。");
+    return result;
+  }
+
+  /** @param {Head} result */
+  function remember(result) {
+    if (head && head.database_id !== result.database_id) throw new Error("保存时创作库已更换。");
+    if (!head || result.revision >= head.revision) head = result;
+  }
+
+  /** @param {Action} action @param {Partial<Command>} details @returns {Command} */
+  function command(action, details) {
+    if (!head) throw new Error("尚未读到单图草稿，未覆盖本机资料。");
+    sequence++;
+    return {database_id: head.database_id, window: source, sequence, operation: source + ":" + sequence,
+      base, action, ...details};
+  }
+
+  /** After a lost response, check the committed cursor before retrying. Do
+   * not turn network retries or page exits into new editing operations.
+   * @param {Command} item
+   */
+  async function send(item) {
+    const body = JSON.stringify(item);
+    try {
+      const result = await request(url, {method: "POST", body, signal: AbortSignal.timeout(8000),
+        keepalive: new Blob([body]).size < 60000});
+      if (result.receipt?.operation !== item.operation) throw new Error("保存回执不匹配。");
+      return result;
+    } catch (error) {
+      if (status(error) === 409) throw error;
+      const actual = await read(item.window).catch(() => null);
+      if (actual?.receipt?.operation === item.operation) return actual;
+      throw error;
+    }
+  }
+
+  function prefix() {
+    return "atelier:pending:single:v1:" + head?.database_id + ":" + profile + ":";
+  }
+
+  function cache() {
+    try {
+      const db = storage(), key = prefix() + source;
+      if (pending.length) db.setItem(key, JSON.stringify(pending));
+      else db.removeItem(key);
+      backupWarning = "";
+    } catch {
+      backupWarning = pending.length ? "浏览器未能暂存，保存完成前请勿关闭页面。" : "";
+    }
+  }
+
+  async function resume() {
+    let db, keys;
+    try {
+      db = storage();
+      keys = Object.keys(db).filter(key => key.startsWith(prefix()));
+    } catch { return; }
+    for (const key of keys) {
+      const raw = db.getItem(key);
+      if (!raw) continue;
+      /** @type {Command[]} */
+      const queue = JSON.parse(raw);
+      if (!Array.isArray(queue) || !queue.every(item => item?.database_id === head?.database_id
+        && key === prefix() + item.window && ["edit", "replace"].includes(item.action)))
+        throw new Error("未确认的单图稿格式异常，已保留浏览器原内容。");
+      const actual = await read(key.slice(prefix().length));
+      remember(actual);
+      for (const item of queue) {
+        if ((actual.receipt?.sequence ?? 0) < item.sequence) remember(await send(item));
+      }
+      if (db.getItem(key) === raw) db.removeItem(key);
+    }
+  }
+
+  /** A partially damaged browser envelope stays byte-for-byte intact. Give
+   * the valid slot a stable import identity so its receipt can be checked on
+   * the next visit, even if we cannot write a migration marker locally.
+   * @param {Entry} legacy @param {Origin} origin
+   */
+  async function importLegacy(legacy, origin) {
+    const draft = singleDraftValue(legacy);
+    const item = command("import", {draft, origin});
+    if (crypto.subtle) {
+      const bytes = new TextEncoder().encode(comparable({draft, origin}));
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      item.window = Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
+      item.operation = item.window + ":1";
+      item.sequence = 1;
+      const result = await read(item.window);
+      remember(result);
+      if (result.receipt?.operation === item.operation) return;
+    }
+    remember(await send(item));
+  }
+
+  /** @param {Entry|undefined} legacy @param {Origin} origin */
+  async function open(legacy, origin) {
+    try {
+      head = await read();
+      await resume();
+      if (legacy) await importLegacy(legacy, origin);
+      base = head.revision;
+      return head.draft;
+    } catch (error) {
+      problem = reason(error);
+      throw error;
+    }
+  }
+
+  /** @param {Entry} input */
+  function baseline(input) {
+    displayed = singleDraftValue(input);
+  }
+
+  async function drain() {
+    if (saving) return saving;
+    problem = "";
+    saving = (async () => {
+      while (pending.length) {
+        const item = pending[0];
+        let result;
+        try {
+          result = await send(item);
+        } catch (error) {
+          // Only an explicit input rejection (checked against the receipt)
+          // lets a correction replace the rejected item. Network uncertainty
+          // keeps the original identity and ordering.
+          rejected = status(error) === 400 || status(error) === 413;
+          if (!rejected || pending.length === 1) throw error;
+          pending.shift();
+          pending[0].before = item.before;
+          if (item.action === "replace") pending[0].action = "replace";
+          cache();
+          continue;
+        }
+        rejected = false;
+        remember(result);
+        if (result.receipt?.outcome === "conflict") localConflict = true;
+        if (result.revision === head?.revision && !localConflict && comparable(result.draft) === comparable(item.draft))
+          base = result.revision;
+        pending.shift();
+        cache();
+      }
+    })().catch(error => { problem = reason(error); }).finally(() => {
+      saving = null;
+      change();
+    });
+    change();
+    return saving;
+  }
+
+  /** @param {Entry} input @param {boolean} [replace] */
+  function edit(input, replace = false) {
+    const value = singleDraftValue(input);
+    if (!displayed || !head || (!replace && comparable(displayed) === comparable(value))) return;
+    // There is at most one in-flight command and one unsent, coalesced edit.
+    const next = pending.length > 1 || (rejected && !saving) ? pending.pop() : null;
+    rejected = false;
+    pending.push(command(replace || next?.action === "replace" ? "replace" : "edit",
+      {before: next?.before ?? displayed, draft: value}));
+    displayed = value;
+    cache();
+    void drain();
+  }
+
+  async function refresh() {
+    try {
+      const actual = await read();
+      remember(actual);
+      if (!pending.length) problem = "";
+    } catch (error) { problem = reason(error); }
+    change();
+  }
+
+  function adopt() {
+    if (!head || problem || pending.length) throw new Error("请先核对单图稿保存结果。");
+    base = head.revision;
+    displayed = null;
+    localConflict = false;
+    return head.draft;
+  }
+
+  /** @param {"restore"|"dismiss"|"clear"} action @param {string} [candidate] @param {number} [reviewed] */
+  async function resolve(action, candidate, reviewed) {
+    if (saving) await saving;
+    if (!head || pending.length || problem) throw new Error("请先保存当前输入。");
+    if (reviewed !== undefined && reviewed !== head.revision) throw new Error("草稿已更新，请重新核对。");
+    const item = command(action, {candidate, base: action === "clear" ? base : head.revision});
+    try {
+      remember(await send(item));
+      if (action === "dismiss" && candidate && candidate.startsWith(source + ":")) localConflict = false;
+    } catch (error) {
+      await refresh();
+      throw error;
+    }
+    change();
+  }
+
+  return {open, baseline, edit, refresh, resolve, adopt, settled: async () => { if (saving) await saving; },
+    retry: () => pending.length ? drain() : refresh(),
+    get head() { return head; },
+    get problem() { return problem; },
+    get warning() { return backupWarning; },
+    get pending() { return pending.length > 0; },
+    get changed() { return Boolean(head && head.revision > base); },
+    get conflict() { return localConflict; },
+  };
+}

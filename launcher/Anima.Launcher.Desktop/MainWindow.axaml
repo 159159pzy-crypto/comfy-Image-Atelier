@@ -75,7 +75,7 @@
                             <MenuFlyout>
                                 <MenuItem Header="查看全部下载" Click="Downloads_Click" />
                                 <Separator />
-                                <MenuItem Header="打开工作台" Click="OpenWebUI_Click" />
+                                <MenuItem Header="打开本机工作台" Click="OpenWebUI_Click" />
                                 <MenuItem Header="打开 ComfyUI" Click="OpenComfy_Click" />
                                 <MenuItem Header="停止本程序服务" Click="Stop_Click" />
                                 <Separator />

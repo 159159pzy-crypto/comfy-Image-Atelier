@@ -20,6 +20,14 @@ Linux / macOS 使用 `.venv/bin/python`。质量检查还需要 Node.js 22 或�
 
 浏览器直接加载 `static/modules/` 下的原生 `.mjs` 模块。新模块以 JSDoc 描述输入、输出和跨模块数据，用 `npm run check:js` 和 CI 共用的固定版 TypeScript 做严格类型检查，不生成文件。保持顶层脚本与 CommonJS 测试入口可用。普通用户启动工作台无需安装 Node 或执行构建。
 
+### 单图草稿
+
+每个模型档案通过 `/api/drafts/single/{profile}` 独立读取、保存。浏览器的 `single-drafts.mjs` 保存当前已显示的基础修订，提交编辑前后的值、创作库标识、窗口与操作顺序。渲染控件只设定对照值。收到较新的其他窗口修订时，先保留光标下的内容，核对后再接续。回执丢失时先查询对应窗口的已提交序号，未确认的编辑按原操作标识重试。
+
+`anima_webui/single_drafts.py` 按用户一次要共同修改的内容决定合并范围。新增关联字段时同步检查分组、恢复副本以及同事务内的图片引用。历史载入将提示词、设置、种子和适用的参考图一次提交。浏览器旧键只用作迁移来源及本地暂存，重开时以当前资料目录的创作库为准。回归入口为 `tests/test_single_drafts.py`、`tests/single_drafts.test.cjs` 和 `tests/browser/test_single_drafts_browser.py`。
+
+### 针对性检查
+
 针对单个问题可先运行
 
 ```powershell

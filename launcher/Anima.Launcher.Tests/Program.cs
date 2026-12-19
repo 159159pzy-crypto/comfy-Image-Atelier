@@ -248,6 +248,7 @@ if (args.Contains("--command-process-lifetime-only"))
 if (args.Contains("--data-pair-only"))
 {
     count += await SoftwareUpdateServiceTests.DataPair(root, work, manifest);
+    count += await LocalWorkbenchTests.Run(root, work, manifest);
     Console.WriteLine($"{count} workbench data checks passed."); return;
 }
 if (args.Contains("--software-update-service-only"))

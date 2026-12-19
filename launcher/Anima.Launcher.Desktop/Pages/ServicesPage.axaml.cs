@@ -85,7 +85,7 @@ public sealed partial class ServicesPage : LauncherPage
             await Task.WhenAll(comfyTask, studioTask);
             comfy = await comfyTask;
             studio = await studioTask;
-            if (studio.Running && comfy.Status == "needs_restart")
+            if (studio.Running && studio.Access?.Online != false && comfy.Status == "needs_restart")
             {
                 studio.Status = "needs_restart";
                 studio.Detail = comfy.Detail;
@@ -126,7 +126,7 @@ public sealed partial class ServicesPage : LauncherPage
         Grid.SetRow(WelcomeActions, narrow ? 1 : 0);
         Grid.SetColumn(WelcomeActions, narrow ? 0 : 1);
         WelcomeActions.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
-        WelcomeActions.Orientation = narrow && e.NewSize.Width >= 435 ? Orientation.Horizontal : Orientation.Vertical;
+        WelcomeActions.Orientation = narrow && e.NewSize.Width >= 610 ? Orientation.Horizontal : Orientation.Vertical;
         WelcomeGrid.RowSpacing = narrow ? 16 : 0;
     }
 
@@ -171,7 +171,12 @@ public sealed partial class ServicesPage : LauncherPage
         await Refresh();
     }
     private void ComfyOpen_Click(object? sender, RoutedEventArgs e) => Program.Open(comfy.Url);
-    private void StudioOpen_Click(object? sender, RoutedEventArgs e) => Program.Open(studio.Url);
+    private async void StudioOpen_Click(object? sender, RoutedEventArgs e)
+    {
+        if (State.Busy) return;
+        await State.OpenLocalWorkbenchAsync();
+        await Refresh();
+    }
 
     private async void StartAll_Click(object? sender, RoutedEventArgs e)
     {

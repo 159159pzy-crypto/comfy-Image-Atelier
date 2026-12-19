@@ -18,8 +18,9 @@ internal sealed partial class ServicesViewModel : ObservableObject
         var path = draft?.ComfyRoot ?? state.Config.ComfyRoot;
         var fresh = draft?.Fresh ?? (state.FreshInstallRequested || state.Config.InstallPending);
         var configured = !string.IsNullOrWhiteSpace(path) && !fresh;
+        var local = studio is { Running: true, Access.Online: false };
         var ready = configured && draft is null && state.PendingSettingsFields is null
-            && comfy.ArgumentsMatch && studio.Running && (studio.Ours || studio.Managed);
+            && comfy.ArgumentsMatch && studio.Running && !local && (studio.Ours || studio.Managed);
         var connectOnly = configured && state.Config.ReadOnlyConnection && !canLaunch;
         var conflict = comfy.Status == "conflict" || studio.Status == "conflict";
         var starting = comfy.Status == "starting" || studio.Status == "starting";
@@ -27,19 +28,20 @@ internal sealed partial class ServicesViewModel : ObservableObject
         var failed = comfy.Status == "error" || studio.Status == "error";
         var checkedEnvironment = ready && state.Setup.RuntimeVerified &&
             string.Equals(state.Setup.Draft.ComfyRoot, state.Config.ComfyRoot, StringComparison.OrdinalIgnoreCase);
-        var missingResources = checkedEnvironment && state.Setup.ConfigurationIssues.Length != 0;
+        var missingResources = checkedEnvironment && state.Setup.ConfigurationIssues.Length != 0
+            || studio.Access is { Online: true, CanGenerate: false };
         EnvironmentLabel = configured && state.Config.ReadOnlyConnection
             ? canLaunch ? "已有环境  ·  仅允许启动" : "已有环境  ·  仅连接"
             : "";
         Available = !state.Busy;
-        Title = conflict ? "端口已被占用" : needsRestart ? "启动配置已更改" : starting ? "正在启动服务" :
+        Title = local ? "本机工作台可用" : conflict ? "端口已被占用" : needsRestart ? "启动配置已更改" : starting ? "正在启动服务" :
             failed ? "服务需要检查" : missingResources ? "工作台已连接，资源待配置" :
             ready ? "工作台已就绪" : configured ? "准备开始创作" : "准备创作环境";
-        Description = conflict ? "当前端口对应其他服务。请核对环境目录，或在设置中更换端口。" :
+        Description = local ? studio.Detail : conflict ? "当前端口对应其他服务。请核对环境目录，或在设置中更换端口。" :
             needsRestart ? "请在服务卡中核对启动参数。外部服务需用原启动器重启。" :
             starting ? "正在核对服务身份和 HTTP 响应，请稍候。" :
             failed ? "在下方查看服务详情。可从安装环境页检查依赖和启动配置。" :
-            missingResources ? "上次检查发现缺少生成资源。打开工作台选择可用模型，或在模型资源页核对。" :
+            missingResources ? (studio.Access?.CanGenerate == false ? studio.Detail : "上次检查发现缺少生成资源。打开工作台选择可用模型，或在模型资源页核对。") :
             ready ? "服务运行正常，打开工作台继续创作。"
             : connectOnly && !comfy.Running ? "可在下一步授权工坊启动 ComfyUI，也可以先用原启动器运行，再连接工作台。"
             : connectOnly ? "已连接现有 ComfyUI。打开工作台即可开始创作，原环境保持只读。"

@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import os
+import secrets
 import socket
 import sys
 import webbrowser
@@ -39,6 +40,7 @@ from .prompt_images import PromptImageStore
 from .single_workbench import SINGLE_DEFAULTS, active_lora_pipelines
 from .history import ArtworkCollectionConflict, HistoryStore
 from .creative import CreativeStore
+from .single_drafts import register_single_drafts
 from .workbench_directory import WorkbenchBusy, directory_writer
 from .data_pair import PAIRS, DataPair, PairError, check_root, paired_directory
 from .history_filters import HistoryFilterError, HistoryFilterService, parse_content_filters, validate_query
@@ -75,7 +77,7 @@ from .model_profiles import (
     recorded_profile,
     profile_public,
 )
-from .launcher import configure_resources
+from .launcher import configure_resources, read_resource_mapping
 from .resource_service import ResourceService, compare_frozen_resources
 from .resource_resolution import resources_changed
 from .resource_usage import ResourceUsageStore
@@ -448,6 +450,10 @@ def _configure_workbench(
     templates = WorkflowTemplates.load(root / "templates")
     startup_defaults = configure_resources(templates, resource_paths)
     client = comfy or ComfyClient()
+    if comfy is None:
+        client.bind_environment()
+    instance_id = secrets.token_hex(16)
+    local_only_reason = getattr(client, "local_only_reason", None)
     thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history)
     catalog = PromptCatalog(root, anima_tools_dir, builtin_pools=builtin_pools)
     natural_texts = CatalogNaturalTextStore(storage / "catalog_natural_text.json", catalog)
@@ -493,6 +499,7 @@ def _configure_workbench(
     exports = ArtworkExportService(storage, history, client, manager)
 
     startup_warnings = [
+        *([local_only_reason] if local_only_reason else []),
         *catalog.load_warnings,
         *history.load_warnings,
         *creative.load_warnings,
@@ -527,6 +534,7 @@ def _configure_workbench(
     register_krea_motif_routes(app, krea_motifs, _json_body)
     register_prompt_editor_routes(app, storage, _json_body, _query_bool)
     register_export_routes(app, exports, _json_body)
+    register_single_drafts(app, creative, _json_body)
     normalized_trusted_hostnames = {
         hostname
         for value in trusted_hostnames or set()
@@ -899,20 +907,45 @@ def _configure_workbench(
             )
         )
 
+    def capabilities(online: bool) -> dict[str, bool]:
+        writable = history.available and not history.read_only_reason and not manager.shutting_down
+        return {
+            "local_read": history.available,
+            "local_write": writable,
+            "creative_read": creative.available,
+            "creative_write": creative.available and not creative.read_only_reason and not manager.shutting_down,
+            "environment_reachable": online,
+            "generate": writable and online and not local_only_reason and getattr(client, "generation_capable", True),
+            "idle_shutdown": shutdown_token is not None,
+        }
+
     async def status(_: web.Request) -> web.Response:
         try:
             stats = await client.status()
             system = stats.get("system") or {}
             devices = stats.get("devices") or []
+            problem = None
+            if isinstance(client, ComfyClient):
+                try:
+                    await client.check_generation()
+                except ComfyError as error:
+                    if not client.environment_id:
+                        raise
+                    problem = str(error)
             return web.json_response(
                 {
                     "online": True,
+                    "generation_error": problem,
+                    "capabilities": capabilities(True),
+                    "environment_id": getattr(client, "environment_id", None),
+                    "instance_id": instance_id,
                     "version": system.get("comfyui_version", ""),
-                    "device": devices[0].get("name", "") if devices else "",
+                    "device": devices[0].get("name", "") if isinstance(devices, list) and devices and isinstance(devices[0], dict) else "",
                 }
             )
         except ComfyError as error:
-            return web.json_response({"online": False, "error": str(error)})
+            return web.json_response({"online": False, "error": str(error), "capabilities": capabilities(False),
+                                      "environment_id": None, "instance_id": instance_id})
 
     async def _lora_inventory_item(filename: Any) -> tuple[dict[str, Any], str]:
         target = str(filename or "")
@@ -1441,6 +1474,8 @@ def _configure_workbench(
         return web.json_response(await history.batch_result(request.match_info["batch_id"]))
 
     async def submit_batch(body: dict[str, Any], *, only_if_idle: bool = False) -> web.Response:
+        if local_only_reason:
+            raise ComfyError(local_only_reason)
         if "model_profile" in body:
             body["model_profile"] = normalize_model_profile(body["model_profile"])
         editor_replacements = body.pop("resource_replacements", [])
@@ -2185,8 +2220,16 @@ def _configure_workbench(
         return web.Response(status=204)
 
     async def launcher_health(_: web.Request) -> web.Response:
+        proof = await client.environment_health() if isinstance(client, ComfyClient) else {}
+        environment_id = getattr(client, "environment_id", None)
         return web.json_response({
             "app": "anima-random-studio",
+            **proof,
+            "instance_id": instance_id,
+            "pid": os.getpid(),
+            "environment_id": environment_id,
+            "local_only": bool(local_only_reason),
+            "capabilities": capabilities(bool(environment_id)),
             "app_dir": str(root.resolve()),
             "python_executable": sys.executable,
             "data_dir": str(pair.root if pair else storage.resolve()),
@@ -2424,6 +2467,10 @@ def main() -> None:
     parser.add_argument("--data-dir", default=None, help="用户数据目录；源码运行默认使用项目 data，wheel 使用用户数据目录")
     parser.add_argument("--select-data", choices=("current", "legacy"), help="停写后验证并选择配套资料，完成后退出")
     parser.add_argument("--resource-paths", default=None, help="启动器解析的模型相对路径映射 JSON")
+    parser.add_argument("--local-only", action="store_true", help="仅打开本机工作台，不连接生成环境")
+    parser.add_argument("--comfy-root", help=argparse.SUPPRESS)
+    parser.add_argument("--comfy-pid", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--comfy-started", type=int, help=argparse.SUPPRESS)
     parser.add_argument(
         "--trusted-host",
         action="append",
@@ -2455,10 +2502,21 @@ def main() -> None:
         except (OSError, WorkbenchBusy, PairError) as exc:
             raise SystemExit(f"无法启动工作台：{exc}") from exc
         _setup_logging(APP_DIR, storage)
+        mapping = None
+        local_only_reason = "仅打开本机工作台，未连接生成环境。" if args.local_only else None
+        if args.resource_paths is not None and not args.local_only:
+            try:
+                mapping = read_resource_mapping(args.resource_paths)
+            except (OSError, ValueError, RecursionError) as exc:
+                logger.warning("启动器模型映射不可用: %s", exc)
+                local_only_reason = "启动器模型映射缺失或损坏，已保留本地浏览和编辑。请从启动器重新连接生成环境。"
+        client = ComfyClient(args.comfy_url, local_only_reason=local_only_reason)
+        if not local_only_reason:
+            client.bind_environment(root=args.comfy_root, pid=args.comfy_pid, started=args.comfy_started)
         app = _build_workbench(
-            APP_DIR, storage, pair=pair, comfy=ComfyClient(args.comfy_url),
+            APP_DIR, storage, pair=pair, comfy=client,
             anima_tools_dir=args.anima_tools_dir, trusted_hostnames=set(args.trusted_host),
-            resource_paths=json.loads(Path(args.resource_paths).read_text(encoding="utf-8")) if args.resource_paths else None,
+            resource_paths=mapping,
             shutdown_token=args.shutdown_token,
         )
         address = f"http://{'[::1]' if host == '::1' else host}:{listener.getsockname()[1]}"

@@ -213,6 +213,12 @@ class PoolLifecycleService:
             journal = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(journal, dict) or journal.get("version") != 1 or journal.get("profile") != profile:
                 raise ValueError("恢复记录格式无效")
+            expected = journal.get("environment_id")
+            if not isinstance(expected, str) or not expected.strip():
+                raise ValueError("恢复记录缺少原生成环境，已隔离")
+            verify = getattr(self.favorites[profile].comfy, "verify_environment", None)
+            if verify is not None and not expected.startswith("session:"):
+                await verify(expected)
             self._check_environment(profile, journal)
             current_hash = _digest(_read(source.path))
             if current_hash == journal["before_hash"]:

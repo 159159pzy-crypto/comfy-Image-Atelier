@@ -542,7 +542,8 @@ internal partial class LauncherSession
         }
         catch
         {
-            Services.StopStartedServices(Services.RunningOwned().Except(previousOwned).ToArray());
+            try { await Services.StopStartedServicesAsync(candidate, Services.RunningOwned().Except(previousOwned)); }
+            catch (Exception cleanup) { AppendLog("未能确认本次启动的服务空闲，保留进程：" + cleanup.Message); }
             throw;
         }
         setupStartedServices.UnionWith(Services.RunningOwned().Except(previousOwned));

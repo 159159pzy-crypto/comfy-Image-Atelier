@@ -1112,7 +1112,14 @@ public sealed partial class SetupPage : LauncherPage
         catch (Exception ex) { ShowLocalError(ex); }
     }
 
-    private void StopSetupServices_Click(object? sender, RoutedEventArgs e) => RunUi(State.StopSetupStartedServices);
+    private async void StopSetupServices_Click(object? sender, RoutedEventArgs e)
+    {
+        localError = "";
+        StopSetupServicesButton.IsEnabled = false;
+        try { await State.StopSetupStartedServicesAsync(); }
+        catch (Exception ex) { ShowLocalError(ex); }
+        finally { StopSetupServicesButton.IsEnabled = !State.Busy; }
+    }
     private void ManualOpenDone_Click(object? sender, RoutedEventArgs e) => RunUi(State.FinishSetupAfterManualOpen);
     private void OpenLogDirectory_Click(object? sender, RoutedEventArgs e) => State.OpenLogDirectories();
     private void RepairSetup_Click(object? sender, RoutedEventArgs e) => RunUi(() => State.MoveSetupTo(SetupStep.Location));

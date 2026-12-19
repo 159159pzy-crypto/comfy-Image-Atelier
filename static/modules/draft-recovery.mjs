@@ -5,7 +5,7 @@
  * @typedef {Record<string, unknown>} Fields
  * @typedef {Fields & {settings: Fields}} Draft
  * @typedef {Record<Workbench, Record<string, Draft>>} Drafts
- * @typedef {{mode: Workbench, profile: string, drafts: Fields, savedAt?: string}} Saved
+ * @typedef {{mode: Workbench, profile: string, drafts: Fields, savedAt?: string, singleDatabase?: string}} Saved
  * @typedef {{read: () => string|null, write: (value: string) => void, remove: () => void}} DraftIO
  */
 
@@ -46,6 +46,7 @@ export function openDraftSource(io) {
         profile: typeof data.profile === "string" ? data.profile : "",
         drafts: data.drafts,
         savedAt: typeof data.savedAt === "string" ? data.savedAt : undefined,
+        ...(typeof data.singleDatabase === "string" ? {singleDatabase: data.singleDatabase} : {}),
       };
     }
   } catch (error) {

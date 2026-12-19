@@ -252,6 +252,13 @@ internal partial class LauncherSession : IDisposable
         try
         {
             using var cacheUse = await LauncherCache.AcquireUseAsync(hostRuntime.StateDir, task.Token);
+            // Opening local data neither needs an environment lock beside an
+            // absent installation nor pauses independent model downloads.
+            if (action == OpenLocalWorkbenchCoreAsync)
+            {
+                await queue.RunAsync("workbench", action, task.Token);
+                return;
+            }
             // A candidate external binding belongs to its onboarding record until both services have verified it.
             var stagedConnection = setupOperation && resumeConfig?.ReadOnlyConnection == true;
             if (resumeConfig is not null && !stagedConnection)
@@ -321,7 +328,7 @@ internal partial class LauncherSession : IDisposable
         {
             if (stagedRepair is { Published: false } unverified)
             {
-                try { Services.StopStartedServices(Services.RunningOwned().Except(previousServices).ToArray()); }
+                try { await Services.StopStartedServicesAsync(Config, Services.RunningOwned().Except(previousServices)); }
                 catch (Exception error) { AppendLog("清理本次验证启动的服务失败：" + error.Message); }
                 Config = unverified.Previous;
                 savedDownloadSettings = Config.Clone();
@@ -345,6 +352,7 @@ internal partial class LauncherSession : IDisposable
     // Environment tasks resume their reviewed snapshot. A software download
     // does not own settings and must retain edits made while it was paused.
     public Task ResumeTaskAsync() => !CanRetry ? Task.CompletedTask
+        : retryAction == (Func<CancellationToken, Task>)OpenLocalWorkbenchCoreAsync ? OpenLocalWorkbenchAsync()
         : retryAction == (Func<CancellationToken, Task>)DownloadSoftwareUpdateCoreAsync ? DownloadSoftwareUpdateAsync()
         : Run(retryAction!, retryConfig is null, retryConfig, retryFresh, cancellationMessage: retryCancellationMessage, allowRetry: retryAllowed);
 
@@ -678,7 +686,7 @@ internal partial class LauncherSession : IDisposable
     /// <summary>Only a user-initiated start can offer a new grant. Background starts still require one.</summary>
     public Task RunInteractiveStartAsync(Func<CancellationToken, Task> start) => Run(async ct =>
     {
-        if (Config.ReadOnlyConnection && !FreshInstallRequested && !Config.InstallPending)
+        if (Config.ReadOnlyConnection && !FreshInstallRequested && !Config.InstallPending && Directory.Exists(Config.ComfyRoot))
         {
             ResolvePaths();
             if (await Services.PendingLaunchRequestAsync(Config, ct) is { } request)
@@ -720,6 +728,21 @@ internal partial class LauncherSession : IDisposable
         Config.SetupComplete = true;
         Save();
         SetStatus("服务已就绪：" + Config.WebUrl);
+    }
+
+    /// <summary>Use the saved workbench and data paths, independently of generation settings or a pending draft.</summary>
+    public Task OpenLocalWorkbenchAsync() => Run(OpenLocalWorkbenchCoreAsync, applyDrafts: false);
+
+    private async Task OpenLocalWorkbenchCoreAsync(CancellationToken ct)
+    {
+        var snapshot = Config.Clone();
+        RuntimePolicies.EnsureWorkbenchDefaults(snapshot, hostRuntime.AppRoot, Path.Combine(hostRuntime.StateDir, "data"));
+        var access = await Services.StartLocalWorkbenchAsync(snapshot, hostRuntime.Runtime, ct);
+        BrowserOpenPending = !OpenWorkbenchInBrowser(snapshot.WebUrl);
+        if (!BrowserOpenPending)
+            SetStatus(!access.LocalRead ? "工作台已打开，历史资料读取受限。"
+                : !access.LocalWrite ? "工作台已打开，历史资料为只读。"
+                : access.CanGenerate ? "已打开工作台。" : "本机工作台已打开，可浏览和编辑。生成尚未就绪。");
     }
 
     private void RequireCompletedInstallation()
@@ -805,7 +828,8 @@ internal partial class LauncherSession : IDisposable
         ResolvePaths();
         // A pending Comfy argument change must fail before stopping the current workbench.
         await ServiceManager.CheckComfyReuseAsync(Config, ct);
-        var previous = Config.Clone();
+        var selected = Config;
+        var previous = selected.Clone();
         var wasRunning = await ServiceManager.PortOpen(Config.WebPort, ct);
         if (wasRunning)
         {
@@ -825,12 +849,11 @@ internal partial class LauncherSession : IDisposable
         Config = previous.Clone();
         Config.AppRoot = target;
         Config.PinnedAppRoot = pin;
-        var newStarted = false;
+        var previousOwners = Services.RunningOwned();
         try
         {
             await Services.SelectWorkbenchDataAsync(previous, Config, hostRuntime.Runtime, ct);
             await Services.Start(Config, hostRuntime.Runtime, ct);
-            newStarted = true;
             // Publish the new pointer only after both services are healthy.
             JsonFile.Write(Path.Combine(hostRuntime.StateDir, "launcher.previous.json"), previous);
             Save();
@@ -838,19 +861,28 @@ internal partial class LauncherSession : IDisposable
             Reloaded();
             ScheduleCacheMaintenance();
         }
-        catch
+        catch (Exception failure)
         {
-            if (newStarted)
-            {
-                try { await Services.StopOwnedAsync("WebUI"); }
-                catch (Exception ex) { AppendLog("新版服务清理失败：" + ex.Message); }
-            }
             try
             {
                 using var recoveryData = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+                var stopped = await Services.StopNewWorkbenchWhenIdleAsync(Config, Path.Combine(hostRuntime.StateDir, "versions"),
+                    previousOwners, recoveryData.Token);
+                if (stopped != IdleShutdownResult.Stopped) throw new IdleShutdownException(stopped);
                 await Services.SelectWorkbenchDataAsync(Config, previous, hostRuntime.Runtime, recoveryData.Token);
             }
-            catch (Exception ex) { AppendLog("原版本资料尚未核对，禁止混用目录：" + ex.Message); }
+            catch (Exception recovery)
+            {
+                // Keep the last selection in memory too. A later save or retry
+                // must never publish the candidate before its pair is verified.
+                Config = selected;
+                UpgradePending = true;
+                Reloaded();
+                AppendLog("版本切换未完成：" + failure.Message);
+                throw new WorkbenchRecoveryException(
+                    $"未能确认原版本与资料已配对，未强制停机。请保留完整资料，确认工作台空闲后从版本管理重试。\n{recovery.Message}",
+                    new AggregateException(failure, recovery));
+            }
             Config = previous;
             try { Save(); }
             catch (Exception ex) { AppendLog("原版本配置恢复写入失败：" + ex.Message); }
@@ -877,7 +909,22 @@ internal partial class LauncherSession : IDisposable
         }
         // A second conflict is common when both ports are taken, or a freed port is raced;
         // offer auto-assign up to three times instead of failing on the second conflict.
-        await WithPortRecoveryAsync(async () => { await EnsureCurrentVersionAsync(ct); await StartWebUIAsync(ct); }, ct);
+        try
+        {
+            await WithPortRecoveryAsync(async () => { await EnsureCurrentVersionAsync(ct); await StartWebUIAsync(ct); }, ct);
+        }
+        catch (Exception ex) when (ExternalWorkbench.UsesIsolatedRuntime(Config) && ServiceManager.SupportsLocalWorkbench(Config)
+            && ex is IOException or InvalidOperationException or TimeoutException && ex is not (IdleShutdownException or WorkbenchRecoveryException))
+        {
+            ct.ThrowIfCancellationRequested();
+            AppendLog("生成环境未就绪：" + ex.Message);
+            try { await OpenLocalWorkbenchCoreAsync(ct); }
+            catch (Exception local) when (local is not OperationCanceledException)
+            {
+                throw new IOException($"{ex.Message}\n本机工作台也未能打开：{local.Message}", local);
+            }
+            return;
+        }
         OpenReadyWorkbench();
     }
 
@@ -898,6 +945,9 @@ internal partial class LauncherSession : IDisposable
             try { await start(); break; }
             catch (PortConflictException ex) when (attempt < 2)
             {
+                if (ex.Port == Config.WebPort && ServiceManager.IsWorkbenchHealth(
+                        await ServiceManager.Json(Config.WebUrl + "/api/launcher-health", ct, TimeSpan.FromSeconds(2))))
+                    throw new WorkbenchRecoveryException("已有工作台占用该端口，未能核对资料或实例能力。请从原启动程序打开或安全停止工作台，暂不另开同一份资料。");
                 showWindow();
                 if (!SetupActive) GoTo(4); // 向导内保留完成页，冲突对话框仍可分配端口。
                 var x = interaction;
@@ -920,22 +970,30 @@ internal partial class LauncherSession : IDisposable
         if (x is null) return;
         var label = role == "ComfyUI" ? "ComfyUI" : "工作台";
         var message = role == "ComfyUI" && webUiRunning
-            ? "停止本程序拥有的 ComfyUI？工作台将失去后端而不可用，正在执行的生成会中断。"
+            ? "停止本程序拥有的 ComfyUI？本机工作台仍可浏览和编辑，正在执行的生成会中断。"
+            : role == "WebUI" ? "确认工作台空闲后停止？正在处理的任务或导出会阻止停机。"
             : $"停止本程序拥有的{label}？正在执行的任务会中断。";
         if (!await x.ConfirmChangeAsync("停止" + label, message, "停止", DialogKind.Destructive)) return;
         await Run(async ct =>
         {
-            await Services.StopOwnedAsync(role, ct);
+            if (role == "WebUI") await StopWorkbenchAsync(ct);
+            else await Services.StopOwnedAsync(role, ct);
             SetStatus($"已停止启动器拥有的{label}；外部服务保持运行。");
         }, applyDrafts: false);
     }
 
     /// <summary>Reachability and ownership are separate; a live PID is not ready.</summary>
     public Task<ServiceInfo> ProbeComfyAsync(CancellationToken ct = default) =>
-        new ServiceReadinessProbe(Config.Clone(), Services, startingRole).ProbeComfyAsync(ct);
+        new ServiceReadinessProbe(Config.Clone(), Services, hostRuntime.Runtime, startingRole).ProbeComfyAsync(ct);
 
     public Task<ServiceInfo> ProbeWebUIAsync(CancellationToken ct = default) =>
-        new ServiceReadinessProbe(Config.Clone(), Services, startingRole).ProbeWebUIAsync(ct);
+        new ServiceReadinessProbe(Config.Clone(), Services, hostRuntime.Runtime, startingRole).ProbeWebUIAsync(ct);
+
+    private async Task StopWorkbenchAsync(CancellationToken ct)
+    {
+        var result = await Services.StopWorkbenchWhenIdleAsync(Config, ct);
+        if (result != IdleShutdownResult.Stopped) throw new IdleShutdownException(result);
+    }
 
     public async Task StopServicesAsync()
     {
@@ -944,7 +1002,7 @@ internal partial class LauncherSession : IDisposable
         if (x is null || !await x.ConfirmChangeAsync("停止服务", "停止启动器拥有的服务？正在执行的生成会中断。", "停止服务", DialogKind.Destructive)) return;
         await Run(async ct =>
         {
-            await Services.StopOwnedAsync(ct: ct);
+            await Services.StopOwnedServicesWhenIdleAsync(Config, ct);
             SetStatus("已停止启动器拥有的服务。");
         }, applyDrafts: false);
     }
@@ -1042,7 +1100,7 @@ internal partial class LauncherSession : IDisposable
 
     public async Task ApplyBundledVersionAsync(CancellationToken ct)
     {
-        if (SamePath(Config.AppRoot, hostRuntime.AppRoot))
+        if (!UpgradePending && SamePath(Config.AppRoot, hostRuntime.AppRoot))
         {
             Config.PinnedAppRoot = "";
             Save();

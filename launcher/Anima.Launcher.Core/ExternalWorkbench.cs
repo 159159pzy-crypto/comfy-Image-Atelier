@@ -45,6 +45,11 @@ public sealed class ExternalRepairBinding
 /// <summary>Owns only the launcher's Python and package cache. The ComfyUI interpreter is its service identity.</summary>
 public static class ExternalWorkbench
 {
+    // Legacy managed snapshots keep their installation and rollback contracts.
+    // Current payloads also run outside the managed ComfyUI .venv.
+    public static bool UsesIsolatedRuntime(LauncherConfig config) =>
+        config.HasIsolatedWorkbench || config.ManagedComfy && ServiceManager.SupportsLocalWorkbench(config);
+
     public static (string Id, string Title)[] ConnectionStages() =>
         [("external-service", "确认已有 ComfyUI 服务身份"), ("workbench", "准备并验证独立工作台"), ("verify", "检查可用功能")];
     public static async Task<SetupRuntimeReadinessReport> VerifyAndSaveConnectionAsync(LauncherConfig candidate, string configurationFile,
@@ -152,7 +157,7 @@ public static class ExternalWorkbench
         };
     }
 
-    private static string EnvironmentIdentity(LauncherConfig config, RuntimeManifest manifest)
+    internal static string EnvironmentIdentity(LauncherConfig config, RuntimeManifest manifest)
     {
         var runtime = PythonRuntimeInstallation.Resolve(manifest);
         var project = File.ReadAllBytes(Path.Combine(config.AppRoot, "pyproject.toml"));
@@ -163,10 +168,35 @@ public static class ExternalWorkbench
     internal static string ExpectedPython(LauncherConfig config, RuntimeManifest manifest, string stateDirectory) =>
         Path.Combine(RuntimeRoot(stateDirectory, config.ComfyRoot), "envs", EnvironmentIdentity(config, manifest)[..20], "Scripts", "python.exe");
 
+    // Local access must not provision packages, start an external interpreter or
+    // use the missing ComfyUI installation as the dependency probe's working directory.
+    internal static async Task<string> LocalPythonAsync(LauncherConfig config, RuntimeManifest manifest, string stateDirectory,
+        CancellationToken ct)
+    {
+        var probe = config.Clone();
+        if (UsesIsolatedRuntime(config))
+        {
+            probe.Python = ExpectedPython(config, manifest, stateDirectory);
+            probe.ComfyRoot = Path.GetDirectoryName(Path.GetDirectoryName(probe.Python))!;
+            var receipt = Path.Combine(probe.ComfyRoot, ".workbench-ready");
+            if (!File.Exists(receipt) || await File.ReadAllTextAsync(receipt, ct) != EnvironmentIdentity(config, manifest))
+                throw new IOException("尚未准备此版本的独立工作台。请先在安装向导中完成运行时准备。");
+        }
+        else
+        {
+            probe.ComfyRoot = config.AppRoot;
+            if (!Path.IsPathFullyQualified(config.Python) || InsideEnvironment(config.Python, config.ComfyRoot))
+                throw new IOException("未找到独立工作台运行时。请先准备独立运行时，或从已有 Python 环境使用 --local-only。");
+        }
+        if (!File.Exists(probe.Python)) throw new IOException("本机工作台 Python 缺失，请从安装向导检查独立运行时。");
+        await WorkbenchDependencies.ValidateAsync(probe, ct);
+        return probe.Python;
+    }
+
     public static async Task<LauncherConfig> PrepareAsync(LauncherConfig config, RuntimeManifest manifest, string stateDirectory,
         Downloads downloads, Action<string> log, CancellationToken ct)
     {
-        if (!config.HasIsolatedWorkbench) return config;
+        if (!UsesIsolatedRuntime(config)) return config;
         var root = RuntimeRoot(stateDirectory, config.ComfyRoot);
         using var lease = await EnvironmentOperationLease.AcquireAsync(root, true, ct);
         var runtime = PythonRuntimeInstallation.Resolve(manifest);
@@ -185,16 +215,26 @@ public static class ExternalWorkbench
 
         log("正在准备启动器独立工作台 Python：" + directory);
         Directory.CreateDirectory(root);
+        // A managed installation already has a verified base Python and uv in
+        // the launcher runtime. Never borrow packages or the ComfyUI venv.
+        var toolsRoot = root;
+        if (config.ManagedComfy && !config.HasIsolatedWorkbench)
+        {
+            var managed = InstallationPlanner.ResolveRuntimeRoot(config, stateDirectory);
+            if (!InsideEnvironment(managed, config.ComfyRoot) && PythonRuntimeInstallation.IsReady(managed, runtime))
+                toolsRoot = managed;
+        }
+        target.RuntimeRoot = toolsRoot;
         var manager = new Installer(stateDirectory, manifest, downloads, log, null);
         var uv = await manager.Tool("uv", target, ct);
         var env = new Dictionary<string, string> { ["PYTHONHOME"] = "", ["PYTHONPATH"] = "", ["PYTHONNOUSERSITE"] = "1",
             ["PIP_CONSTRAINT"] = "", ["UV_NO_CONFIG"] = "1", ["UV_CACHE_DIR"] = Path.Combine(root, "cache", "uv") };
         NetworkPolicySnapshot.Capture(config).AddEnvironment(env);
-        var python = PythonRuntimeInstallation.ExecutablePath(root, runtime);
-        if (!PythonRuntimeInstallation.IsReady(root, runtime))
+        var python = PythonRuntimeInstallation.ExecutablePath(toolsRoot, runtime);
+        if (!PythonRuntimeInstallation.IsReady(toolsRoot, runtime))
         {
-            var archive = await ArtifactCache.FetchAsync(root, runtime.Artifact, config, downloads, null, ct);
-            python = await PythonRuntimeInstallation.InstallAsync(uv, root, runtime, archive, log, ct, env);
+            var archive = await ArtifactCache.FetchAsync(toolsRoot, runtime.Artifact, config, downloads, null, ct);
+            python = await PythonRuntimeInstallation.InstallAsync(uv, toolsRoot, runtime, archive, log, ct, env);
         }
         if (!File.Exists(target.Python))
             await Commands.Run(python, ["-I", "-m", "venv", directory], root, log, ct, env);

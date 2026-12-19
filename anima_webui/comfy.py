@@ -17,6 +17,7 @@ from . import image_location
 from .comfy_extension.atelier_resources.model_protocol import (
     CHECK, LOADER, VERSION as LOAD_VERSION, ModelReceipt, ModelTarget, validate_selection,
 )
+from .generation_environment import EnvironmentUnavailable, GenerationEnvironment
 from .resource_classification import classify_resources, merge_inspected_loras
 from .workflow import WorkflowError, normalize_lora_path
 
@@ -118,9 +119,26 @@ def validate_comfy_url(value: str) -> str:
     return value.rstrip("/")
 
 
+def _choices(nodes: dict[str, Any], node_name: str, input_name: str) -> list[str]:
+    node = nodes.get(node_name)
+    inputs = node.get("input") if isinstance(node, dict) else None
+    required = inputs.get("required") if isinstance(inputs, dict) else None
+    value = required.get(input_name) if isinstance(required, dict) else None
+    if isinstance(value, list) and value and isinstance(value[0], list):
+        return [str(item) for item in value[0]]
+    if (isinstance(value, list) and len(value) > 1 and isinstance(value[1], dict)
+            and isinstance(value[1].get("options"), list)):
+        return [str(item) for item in value[1]["options"]]
+    return []
+
+
 class ComfyClient:
-    def __init__(self, base_url: str = "http://127.0.0.1:8188", poll_interval: float = 0.75):
+    def __init__(self, base_url: str = "http://127.0.0.1:8188", poll_interval: float = 0.75,
+                 *, local_only_reason: str | None = None):
         self.base_url = validate_comfy_url(base_url)
+        self.local_only_reason = local_only_reason
+        self.environment_id: str | None = None
+        self.environment: GenerationEnvironment | None = None
         self.poll_interval = poll_interval
         self.session: aiohttp.ClientSession | None = None
         self._object_info_cache: tuple[float, dict[str, Any] | None] = (0.0, None)
@@ -134,10 +152,64 @@ class ComfyClient:
         self._inspection_cache: dict[tuple[str, ...], tuple[float, dict[str, Any]]] = {}
         self._inspection_lock = asyncio.Lock()
 
-    async def _get_session(self) -> aiohttp.ClientSession:
+    def bind_environment(self, *, root: str | None = None, pid: int | None = None, started: int | None = None) -> None:
+        if self.environment is not None:
+            raise ComfyError("当前工作台已指定生成环境。")
+        try:
+            self.environment = GenerationEnvironment(self.base_url, root=root, pid=pid, started=started)
+        except (EnvironmentUnavailable, image_location.ImageLocationError, ValueError) as error:
+            self.local_only_reason = f"生成环境身份不可用，已保留本机工作台。{error}"
+
+    async def verify_environment(self, expected: str | None = None) -> str:
+        if self.environment is None:
+            self.bind_environment()
+        await self.status()
+        if not self.environment_id or expected is not None and self.environment_id != expected:
+            raise ComfyError("无法确认原生成环境，已拒绝跨环境操作。")
+        return self.environment_id
+
+    async def environment_health(self) -> dict[str, Any]:
+        # Health checks must not initiate a backend connection or leave a
+        # previously successful process claim visible after disconnection.
+        if self.environment_id and self.environment:
+            try:
+                await asyncio.to_thread(self.environment.check_request, probe=False)
+            except EnvironmentUnavailable:
+                self.environment_id = None
+            else:
+                listener = self.environment.listener
+                if listener:
+                    return {"environment_root": str(self.environment.roots[0]),
+                            "environment_pid": listener.pid, "environment_started": listener.started}
+        return {}
+
+    async def _get_session(self, *, probe: bool = False) -> aiohttp.ClientSession:
+        if self.local_only_reason:
+            raise ComfyError(self.local_only_reason)
+        if self.environment is not None and not probe and self.environment_id is None:
+            await self.verify_environment()
         if self.session is None or self.session.closed:
             timeout = aiohttp.ClientTimeout(total=20, sock_read=20)
-            self.session = aiohttp.ClientSession(timeout=timeout)
+            owner = self
+
+            class BoundRequest(aiohttp.ClientRequest):
+                # Check after connecting, before sending data. This also covers a
+                # keep-alive retry, uploads, direct image reads and WebSockets.
+                async def send(self, conn: Any) -> aiohttp.ClientResponse:
+                    binding = owner.environment
+                    if binding is not None:
+                        peer = conn.transport.get_extra_info("peername") if conn.transport else None
+                        if not peer or peer[0] not in {"127.0.0.1", "::1"} or peer[1] != binding.port:
+                            raise ComfyError("不允许重定向到其他生成环境。")
+                        try:
+                            await asyncio.to_thread(binding.check_request,
+                                                    probe=self.method == "GET" and self.url.path == "/system_stats")
+                        except EnvironmentUnavailable as error:
+                            owner.environment_id = None
+                            raise ComfyError(str(error)) from error
+                    return await super().send(conn)
+
+            self.session = aiohttp.ClientSession(timeout=timeout, request_class=BoundRequest)
         return self.session
 
     async def close(self) -> None:
@@ -150,8 +222,9 @@ class ComfyClient:
             await self.session.close()
 
     async def _json(self, method: str, path: str, *, expected_type: type = dict, **kwargs: Any) -> Any:
-        session = await self._get_session()
+        session = await self._get_session(probe=method == "GET" and path == "/system_stats")
         try:
+            kwargs.setdefault("allow_redirects", False)
             async with session.request(method, f"{self.base_url}{path}", **kwargs) as response:
                 raw = await response.text()
                 try:
@@ -170,7 +243,34 @@ class ComfyClient:
             raise ComfyTransportError(f"无法连接 ComfyUI: {error}") from error
 
     async def status(self) -> dict[str, Any]:
-        return await self._json("GET", "/system_stats")
+        try:
+            stats = await self._json("GET", "/system_stats")
+            if self.environment is not None:
+                self.environment_id = await asyncio.to_thread(self.environment.confirm, stats)
+            return stats
+        except EnvironmentUnavailable as error:
+            self.environment_id = None
+            raise ComfyError(str(error)) from error
+        except ComfyError:
+            self.environment_id = None
+            raise
+
+    @property
+    def generation_capable(self) -> bool:
+        nodes = self._object_info_cache[1]
+        if not nodes or not {"KSamplerAdvanced", "VAEDecodeTiled", "EmptyLatentImage"} <= nodes.keys():
+            return False
+        return all(_choices(nodes, name, field) for name, field in (
+            ("UNETLoader", "unet_name"), ("CLIPLoader", "clip_name"), ("VAELoader", "vae_name"),
+            ("KSampler", "sampler_name"), ("KSampler", "scheduler"),
+        ))
+
+    async def check_generation(self) -> None:
+        # Inspect the same cached loader inventory as the resources route. A
+        # reachable process may have no models. Individual requests still need
+        # the complete, profile-specific validation before admission.
+        if self._object_info_cache[1] is None:
+            await self.object_info()
 
     async def object_info(self) -> dict[str, Any]:
         # /object_info 返回可达数 MB;批次启动会连续用到两次(LoRA 清单 + 模型校验),
@@ -506,19 +606,7 @@ class ComfyClient:
         object_info = await self.object_info()
 
         def choices(node_name: str, input_name: str) -> list[str]:
-            node = object_info.get(node_name) or {}
-            required = ((node.get("input") or {}).get("required") or {})
-            value = required.get(input_name)
-            if isinstance(value, list) and value and isinstance(value[0], list):
-                return [str(item) for item in value[0]]
-            if (
-                isinstance(value, list)
-                and len(value) > 1
-                and isinstance(value[1], dict)
-                and isinstance(value[1].get("options"), list)
-            ):
-                return [str(item) for item in value[1]["options"]]
-            return []
+            return _choices(object_info, node_name, input_name)
 
         models = choices("UNETLoader", "unet_name")
         clips = choices("CLIPLoader", "clip_name")

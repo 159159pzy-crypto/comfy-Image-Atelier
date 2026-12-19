@@ -4,7 +4,7 @@ using Anima.Launcher.Core;
 namespace Anima.Launcher;
 
 /// <summary>A probe sees a fixed environment even if settings change while HTTP requests are pending.</summary>
-internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManager services, string? startingRole)
+internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManager services, RuntimeManifest manifest, string? startingRole)
 {
     public async Task<ServiceInfo> ProbeComfyAsync(CancellationToken ct = default)
     {
@@ -38,7 +38,8 @@ internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManage
     public async Task<ServiceInfo> ProbeWebUIAsync(CancellationToken ct = default)
     {
         var info = new ServiceInfo { Url = config.WebUrl };
-        if (string.IsNullOrWhiteSpace(config.ComfyRoot)) return info;
+        if (string.IsNullOrWhiteSpace(config.DataDir) || string.IsNullOrWhiteSpace(config.AppRoot)
+            || !config.SetupComplete && string.IsNullOrWhiteSpace(config.ComfyRoot)) return info;
         info.Configured = true;
         info.Managed = services.IsOwnedRunning("WebUI");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -47,6 +48,20 @@ internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManage
         {
             if (await ServiceManager.PortOpen(config.WebPort, timeout.Token))
             {
+                if (ServiceManager.SupportsLocalWorkbench(config))
+                {
+                    info.Managed = false;
+                    var access = await services.InspectWorkbenchAsync(config, manifest, timeout.Token);
+                    info.Access = access;
+                    info.Ours = info.Running = true;
+                    info.Managed = access.CanShutdown;
+                    info.Status = !access.Online ? "local" : !access.CanGenerate ? "limited" : info.Managed ? "ready" : "external";
+                    info.Detail = !access.LocalRead ? "历史资料无法读取，仍可打开工作台检查其他可用数据。"
+                        : !access.LocalWrite ? "历史资料已受保护，暂时只能读取。"
+                        : !access.Online ? "本地浏览和编辑可用。连接生成环境后可继续生图。"
+                        : !access.CanGenerate ? "生成资源未就绪，请核对模型与节点。" : "";
+                    return info;
+                }
                 var health = await ServiceManager.Json(config.WebUrl + "/api/launcher-health", timeout.Token);
                 info.Ours = ServiceManager.IsOurWebUi(health, config);
                 if (info.Ours)
@@ -60,6 +75,7 @@ internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManage
             else info.Status = startingRole == "WebUI" ? "starting" : info.Managed ? "error" : "stopped";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (PortConflictException ex) { info.Status = "conflict"; info.Detail = ex.Message; }
         catch (Exception ex) { info.Status = startingRole is not null ? "starting" : "error"; info.Detail = ex.Message; }
         return info;
     }
@@ -69,6 +85,7 @@ internal sealed class ServiceReadinessProbe(LauncherConfig config, ServiceManage
 /// <summary>Reachability/ownership snapshot for one managed service.</summary>
 public sealed class ServiceInfo
 {
+    public WorkbenchAccess? Access { get; set; }
     public bool Configured { get; set; }
     public bool Running { get; set; }
     public bool Managed { get; set; }

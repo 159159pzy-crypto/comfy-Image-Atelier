@@ -102,6 +102,8 @@ public sealed partial class ServiceCard : UserControl
         var (label, color) = info.Status switch
         {
             "ready" => ("已就绪", "Success"),
+            "local" => ("本机可用", "Tertiary"),
+            "limited" => ("生成受限", "Warning"),
             "external" => ("已就绪 · 外部服务", "Success"),
             "starting" => ("正在启动…", "Warning"),
             "conflict" => ("端口被占用", "Danger"),

@@ -135,7 +135,10 @@ internal static class SoftwareUpdateServiceTests
             var owned = JsonFile.Read<OwnedProcess[]>(Path.Combine(root, "processes.json")).Single();
             Check(!string.IsNullOrWhiteSpace(owned.ShutdownToken) && !File.Exists(startedMarker),
                 "failed startup retains ownership and shutdown credentials without starting ComfyUI");
-            var failedCandidateShutdown = await services.TryStopWebUiWhenIdleAsync(failing, versions);
+            Check(await services.StopNewWorkbenchWhenIdleAsync(failing, versions, [owned], default)
+                == IdleShutdownResult.IdentityMismatch && services.IsOwnedRunning("WebUI"),
+                "rollback cannot claim a pre-existing listener even with a valid shutdown token");
+            var failedCandidateShutdown = await services.StopNewWorkbenchWhenIdleAsync(failing, versions, [], default);
             Check(failedCandidateShutdown == IdleShutdownResult.Stopped,
                 $"a failed live candidate remains recoverable through authenticated idle shutdown ({failedCandidateShutdown})");
 

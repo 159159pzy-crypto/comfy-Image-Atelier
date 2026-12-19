@@ -1,6 +1,7 @@
 export { openDraftSource, restoreDrafts, restoreEditorProfiles } from "./draft-recovery.mjs";
 export { createProfileDirectory } from "./model-profiles.mjs";
 export { artworkFacts } from "./artwork-details.mjs";
+export { createSingleDraft } from "./single-drafts.mjs";
 
 /**
  * Start each part once. A synchronous setup error must not prevent the other

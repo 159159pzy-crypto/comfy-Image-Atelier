@@ -201,6 +201,7 @@ def _process_details(process_id: int) -> dict[str, Any]:
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     kernel32.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel32.GetProcessTimes.argtypes = [ctypes.c_void_p, *([ctypes.POINTER(ctypes.c_uint64)] * 4)]
     ntdll.NtQueryInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
     ntdll.NtQueryInformationProcess.restype = ctypes.c_long
     handle = kernel32.OpenProcess(0x1000, False, process_id)  # PROCESS_QUERY_LIMITED_INFORMATION
@@ -223,7 +224,10 @@ def _process_details(process_id: int) -> dict[str, Any]:
         start = ctypes.addressof(buffer)
         if not command.buffer or command.length % 2 or not start <= command.buffer <= start + len(buffer) - command.length:
             raise ImageLocationError("本机 ComfyUI 启动参数无效，未打开文件夹")
-        return {"ProcessId": process_id, "ExecutablePath": image.value,
+        times = [ctypes.c_uint64() for _ in range(4)]
+        if not kernel32.GetProcessTimes(handle, *(ctypes.byref(value) for value in times)):
+            raise ImageLocationError("无法核实本机 ComfyUI 进程启动时间")
+        return {"ProcessId": process_id, "CreationTime": times[0].value, "ExecutablePath": image.value,
                 "CommandLine": ctypes.wstring_at(command.buffer, command.length // 2)}
     finally:
         kernel32.CloseHandle(handle)

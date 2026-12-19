@@ -22,6 +22,7 @@
                     </StackPanel>
                     <StackPanel x:Name="WelcomeActions" Grid.Column="1" Spacing="8" VerticalAlignment="Center" MinWidth="204">
                         <Button x:Name="StartAllButton" Content="{Binding PrimaryAction}" IsEnabled="{Binding Available}" AutomationProperties.AutomationId="StartAll" Click="StartAll_Click" Classes="StudioPrimaryButtonStyle" HorizontalAlignment="Stretch" />
+                        <Button Content="打开本机工作台" IsEnabled="{Binding Available}" AutomationProperties.AutomationId="OpenLocalWorkbench" Click="StudioOpen_Click" HorizontalAlignment="Stretch" ToolTip.Tip="打开本机资料，复用已核实的工作台。不会启动 ComfyUI。" />
                         <Button x:Name="ConfigureButton" Content="{Binding SecondaryAction}" IsEnabled="{Binding Available}" Click="Configure_Click" HorizontalAlignment="Stretch" />
                     </StackPanel>
                 </Grid>

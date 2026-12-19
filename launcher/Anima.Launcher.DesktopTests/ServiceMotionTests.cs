@@ -10,6 +10,71 @@ namespace Anima.Launcher.DesktopTests;
 
 public sealed partial class DesktopTests
 {
+    [Fact]
+    public Task FailedVersionRecoveryDoesNotPublishAnUnverifiedCandidateOnRetry() =>
+        desktop.RunAsync(async shell =>
+        {
+            shell.CancelSetup();
+            shell.State.SetPresentationVisible(false);
+            using var comfy = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            using var web = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            comfy.Start();
+            web.Start();
+            var settings = shell.State.Config;
+            settings.ComfyPort = ((System.Net.IPEndPoint)comfy.LocalEndpoint).Port;
+            settings.WebPort = ((System.Net.IPEndPoint)web.LocalEndpoint).Port;
+            comfy.Stop();
+            web.Stop();
+            string previous = Directory.CreateDirectory(Path.Combine(Program.StateDir, "versions", "previous")).FullName;
+            settings.AppRoot = previous;
+            settings.ComfyRoot = Directory.CreateDirectory(Path.Combine(Program.StateDir, "offline")).FullName;
+            File.WriteAllText(Path.Combine(settings.ComfyRoot, "main.py"), "");
+            File.WriteAllText(Path.Combine(settings.ComfyRoot, "folder_paths.py"), "");
+            settings.Python = Path.Combine(settings.ComfyRoot, "python.exe");
+            File.WriteAllText(settings.Python, "");
+            settings.PythonExplicit = true;
+            settings.DataDir = Path.Combine(Program.StateDir, "damaged", ".atelier-pairs", "current");
+            var entry = Path.Combine(Program.AppRoot, "run.py");
+            File.WriteAllText(entry, "");
+            try
+            {
+                for (var attempt = 0; attempt < 2; attempt++)
+                {
+                    await Assert.ThrowsAsync<Core.WorkbenchRecoveryException>(
+                        () => shell.State.ApplyBundledVersionAsync(TestContext.Current.CancellationToken));
+                    Assert.True(shell.State.UpgradePending);
+                    Assert.Equal(previous, shell.State.Config.AppRoot);
+                    Assert.False(File.Exists(Path.Combine(Program.StateDir, "launcher.previous.json")));
+                }
+            }
+            finally { File.Delete(entry); }
+        });
+
+    [Fact]
+    public Task LocalWorkbenchIsUsableWithoutGenerationOrInheritedShutdownRights() =>
+        desktop.RunAsync(async shell =>
+        {
+            shell.CancelSetup();
+            await RenderPage<ServicesPage>(shell, capture: false);
+            shell.State.SetPresentationVisible(false);
+            var page = Page<ServicesPage>(shell);
+            var studio = new ServiceInfo
+            {
+                Configured = true, Running = true, Ours = true, Status = "local", Detail = "可本地编辑",
+                Access = new("test", true, true, true, false, false, false)
+            };
+            var model = Assert.IsType<ServicesViewModel>(page.DataContext);
+            model.Refresh(shell.State, new ServiceInfo { Status = "stopped" }, studio, canLaunch: false);
+            var card = Find<ServiceCard>(page, "StudioCard");
+            card.Update(studio, busy: false, animate: false);
+            Assert.Equal("本机工作台可用", model.Title);
+            Assert.Equal(studio.Detail, model.Description);
+            Assert.True(ById<Button>(page, "OpenLocalWorkbench").IsEnabled);
+            Assert.True(Find<Button>(card, "OpenButton").IsEnabled);
+            Assert.False(Find<Button>(card, "StopButton").IsEnabled);
+            Assert.Equal("本机可用", Find<TextBlock>(card, "StatusText").Text);
+        });
+
     [Theory]
     [InlineData("dark")]
     [InlineData("light")]

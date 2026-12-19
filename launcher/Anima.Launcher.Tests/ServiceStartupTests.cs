@@ -22,6 +22,14 @@ internal static class ServiceStartupTests
         Directory.CreateDirectory(pin);
         File.WriteAllText(Path.Combine(bundle, "run.py"), "# startup fixture");
         File.WriteAllText(Path.Combine(pin, "run.py"), "# pinned fixture");
+        var unsafeIdentity = new LauncherConfig { AppRoot = bundle, DataDir = data };
+        var relative = JsonSerializer.SerializeToElement(new
+        {
+            app_dir = Path.GetRelativePath(Environment.CurrentDirectory, bundle),
+            data_dir = Path.GetRelativePath(Environment.CurrentDirectory, data), comfy_url = unsafeIdentity.ComfyUrl
+        });
+        if (!Path.IsPathFullyQualified(relative.GetProperty("app_dir").GetString()!))
+            Check(!ServiceManager.IsOurWebUi(relative, unsafeIdentity), "relative app and data paths cannot establish a workbench identity");
         // The isolated candidate and older installations legitimately persist only
         // ports/preferences before an application snapshot has been selected.
         var initial = JsonSerializer.Deserialize<LauncherConfig>("""{"schemaVersion":1,"comfyPort":19992,"webPort":19994,"startOnLaunch":false}""", JsonFile.Options)!;

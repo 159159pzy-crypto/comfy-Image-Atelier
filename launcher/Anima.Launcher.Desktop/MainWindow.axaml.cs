@@ -431,6 +431,22 @@ public sealed partial class MainWindow : Window
     {
         if (reallyClose || exiting) return;
         exiting = true;
+        if (stop)
+        {
+            try
+            {
+                if (State.Busy) throw new InvalidOperationException("启动器仍在处理任务。请等待任务结束后重试，或选择保留服务退出。");
+                await State.Services.StopOwnedServicesWhenIdleAsync(State.Config.Clone(), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                exiting = false;
+                Program.Log("服务尚未安全停止：" + ex.Message);
+                StatusText.SetStatusMessage(ex.Message, MessageTone.Warning);
+                ShowWindow();
+                return;
+            }
+        }
         try { State.FlushSetupDraft(); } catch (Exception ex) { Program.Log("保存向导草稿失败：" + ex.Message); }
         StatusText.SetStatusMessage("正在保存下载检查点并退出…");
         try
@@ -439,7 +455,6 @@ public sealed partial class MainWindow : Window
             if (offerForceExit && !downloadShutdown.IsCompleted
                 && await Dialogs.Confirm(this, "仍有任务正在停止", "立即退出将保留上次写入的检查点，重开后需重新核对未完成的任务。", "立即退出", "继续等待", kind: DialogKind.Destructive))
             {
-                if (stop) State.Services.StopOwned();
                 tray?.Dispose();
                 Environment.Exit(0);
                 return;
@@ -460,7 +475,6 @@ public sealed partial class MainWindow : Window
         {
             updateTimer.Stop();
             Program.UpdateExitRequested -= OnSoftwareUpdateExit;
-            if (stop) State.Services.StopOwned();
             try { tray?.Dispose(); } catch { }
             tray = null;
             (ContentFrame.Content as Pages.LauncherPage)?.Leave(typeof(MainWindow));
@@ -503,7 +517,7 @@ public sealed partial class MainWindow : Window
                 var item = new NativeMenuItem(text) { Command = new RelayCommand(action) };
                 menu.Items.Add(item);
             }
-            Item("打开工作台", () => Program.Open(State.Config.WebUrl));
+            Item("打开本机工作台", () => { if (!State.Busy) _ = State.OpenLocalWorkbenchAsync(); });
             Item("打开 ComfyUI", () => Program.Open(State.Config.ComfyUrl));
             Item("启动服务", () => { if (!State.Busy) { ReadPagesIntoConfig(); _ = State.RunInteractiveStartAsync(State.StartServicesAsync); } });
             Item("停止本程序服务", () => _ = State.StopServicesAsync());
@@ -569,7 +583,10 @@ public sealed partial class MainWindow : Window
         State.CancelTaskAndDownloads();
     }
 
-    private void OpenWebUI_Click(object? sender, RoutedEventArgs e) => Program.Open(State.Config.WebUrl);
+    private async void OpenWebUI_Click(object? sender, RoutedEventArgs e)
+    {
+        if (!State.Busy) await State.OpenLocalWorkbenchAsync();
+    }
     private void OpenComfy_Click(object? sender, RoutedEventArgs e) => Program.Open(State.Config.ComfyUrl);
 
     private async void Rescan_Click(object? sender, RoutedEventArgs e)

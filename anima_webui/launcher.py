@@ -1,6 +1,8 @@
 """Optional startup resource mapping supplied by the Windows launcher."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from .workflow import DEFAULT_SETTINGS, WorkflowError, WorkflowTemplates, default_settings_for_profile, normalize_lora_path
@@ -8,6 +10,29 @@ from .workflow import DEFAULT_SETTINGS, WorkflowError, WorkflowTemplates, defaul
 
 def _public_defaults() -> dict[str, Any]:
     return default_settings_for_profile()
+
+
+def _paths(mapping: Any) -> dict[str, str]:
+    if not isinstance(mapping, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in mapping.items()):
+        raise WorkflowError("启动器模型映射必须是字符串字典")
+    paths = {}
+    for key, value in mapping.items():
+        normalize_lora_path(value)
+        name = normalize_lora_path(key)
+        if name in paths:
+            raise WorkflowError("启动器模型映射包含重复项")
+        paths[name] = value.strip()
+    return paths
+
+
+def read_resource_mapping(path: str) -> dict[str, str]:
+    def unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = dict(items)
+        if len(result) != len(items):
+            raise WorkflowError("启动器模型映射包含重复项")
+        return result
+
+    return _paths(json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique))
 
 
 def configure_resources(templates: WorkflowTemplates, mapping: dict[str, str] | None) -> dict[str, Any]:
@@ -19,12 +44,7 @@ def configure_resources(templates: WorkflowTemplates, mapping: dict[str, str] | 
     templates.resource_paths = {}
     if mapping is None:
         return defaults
-    if not isinstance(mapping, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in mapping.items()):
-        raise WorkflowError("启动器模型映射必须是字符串字典")
-    paths = {}
-    for key, value in mapping.items():
-        normalize_lora_path(value)
-        paths[normalize_lora_path(key)] = value.strip()
+    paths = _paths(mapping)
     templates.resource_paths = paths
 
     def replace(value: Any) -> Any:

@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import json
 import sqlite3
@@ -5,6 +6,25 @@ from contextlib import closing
 from datetime import date, timedelta
 
 from anima_webui.prompt_editor import ASSETS, PromptEditorDictionary, Tag, insertion
+
+
+def test_paired_library_can_publish_dictionary_below_a_long_data_path(tmp_path, monkeypatch):
+    # Keep the SQLite fixture tiny. Only the cache file's digest makes the
+    # paired path exceed the traditional Windows limit.
+    source = tmp_path / "sample.sqlite"
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("CREATE TABLE test (id INTEGER)")
+    raw = source.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    (tmp_path / "manifest.json").write_text(json.dumps({"sqlite_sha256": digest, "sqlite_bytes": len(raw)}))
+    (tmp_path / "tags.sqlite.gz").write_bytes(gzip.compress(raw))
+    monkeypatch.setattr("anima_webui.prompt_editor.ASSETS", tmp_path)
+    root = tmp_path / ("a" * max(1, 133 - len(str(tmp_path)))) / ".atelier-pairs" / ("b" * 32) / "current"
+    editor = PromptEditorDictionary(root)
+    assert len(str(editor.root / "cache" / (digest + ".sqlite"))) >= 260
+    with closing(editor._open()) as db:
+        assert db.execute("SELECT count(*) FROM test").fetchone() == (0,)
+    assert editor._index_path().read_bytes() == raw
 
 
 def publish(editor, dictionaries):

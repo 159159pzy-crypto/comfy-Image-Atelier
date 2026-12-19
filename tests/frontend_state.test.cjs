@@ -283,6 +283,20 @@ test('connection polling cannot enable generation while Manager classification i
   assert.equal(ctx.ui.startButton.disabled, true);
 });
 
+test('local access, environment reachability and generation permission are independent', async () => {
+  const ctx = classificationContext();
+  ctx.document = { hidden: false };
+  ctx.request = async () => ({ online: true, capabilities: { generate: false }, generation_error: '模型未就绪' });
+  vm.runInContext(functionSource('refreshConnection'), ctx);
+  await ctx.refreshConnection();
+  assert.equal(ctx.ui.connection.classList.contains('online'), true);
+  assert.equal(ctx.ui.startButton.disabled, true);
+  assert.match(ctx.ui.startButton.title, /模型未就绪/);
+  ctx.request = async () => ({ online: true, capabilities: { generate: true } });
+  await ctx.refreshConnection();
+  assert.equal(ctx.ui.startButton.disabled, false);
+});
+
 test('trigger edits do not promote a reclassified item into the selectable inventory', () => {
   const ctx = classificationContext();
   ctx.loraInventory = [{ filename: 'saved.safetensors', model_profile: 'anima', classification_status: 'recognized' }];

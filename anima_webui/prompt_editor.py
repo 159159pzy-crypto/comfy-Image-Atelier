@@ -146,6 +146,10 @@ class PromptEditorDictionary:
         cache = self.root / "cache"
         cache.mkdir(parents=True, exist_ok=True)
         path = cache / (digest + ".sqlite")
+        if os.name == "nt" and len(str(path.absolute()).encode("utf-16-le")) >= 260 * 2:
+            # A version-paired data directory adds two levels. Keep the full
+            # content check below even when the digest cannot fit in the path.
+            path = cache / "tags.sqlite"
         valid = False
         if path.is_file() and path.stat().st_size == self.manifest["sqlite_bytes"]:
             with path.open("rb") as existing:

@@ -762,6 +762,14 @@ function withAuthoredPromptFields(validated, authored) {
   for (const key of PROMPT_FIELD_NAMES) {
     if (typeof authored[key] === "string") result[key] = authored[key];
   }
+  // The validated strings are trimmed for generation. Pool anchors in a
+  // draft use offsets in the exact text the creator typed.
+  if (authored.single && validated.single) {
+    result.single = { ...validated.single };
+    for (const key of ["prefix", "positive_prompt", "suffix"]) {
+      if (typeof authored.single[key] === "string") result.single[key] = authored.single[key];
+    }
+  }
   return result;
 }
 function applyPromptField(field, value) {
@@ -1491,8 +1499,9 @@ function formatSavedTime(timestamp) {
 }
 
 function persistNow() {
-  if (!initialized || pipelineContractState.persistenceBlocked) return;
+  if (!initialized) return;
   if (typeof singleWorkbenchPersist === "function" && singleWorkbenchPersist()) return;
+  if (pipelineContractState.persistenceBlocked) return;
   const savedAt = new Date().toISOString();
   try {
     localStorage.setItem(DRAFT_KEY, JSON.stringify({ version: 4, savedAt, settings: readSettings(), profileDrafts: clone(profileDrafts) }));
@@ -2080,6 +2089,7 @@ function updateGenerationAvailability() {
   }
   if (typeof scheduleResourceResolution === "function") scheduleResourceResolution();
   const issues = generationClassificationIssues();
+  if (typeof refreshConnection === "function" && refreshConnection.generationError) issues.unshift(refreshConnection.generationError);
   if (typeof kreaCastIssue === "function" && kreaCastActive()) { const issue = kreaCastIssue(); if (issue) issues.push(issue); }
   if (typeof currentBatch !== "undefined" && currentBatch?.memory_release === "pending") issues.push("正在清缓存与垃圾回收，请稍后再试");
   if (typeof singleWorkbenchInputBlocked === "function" && singleWorkbenchInputBlocked()) issues.push("参考图正在读取或不可用，请等待、重新添加或移除");
@@ -2662,9 +2672,14 @@ async function refreshConnection() {
     try {
       const status = await request("/api/status");
       online = Boolean(status.online);
+      refreshConnection.generationError = status.capabilities?.generate === false
+        ? status.error || status.generation_error || "生成条件尚未满足，请核对模型和本地存储" : "";
+      ui.connection.title = refreshConnection.generationError;
       ui.connection.className = `status-badge ${status.online ? "online" : "offline"}`;
       ui.connection.querySelector("span").textContent = status.online ? `ComfyUI ${status.version}` : "ComfyUI 离线";
     } catch {
+      refreshConnection.generationError = "暂时无法连接工作台";
+      ui.connection.title = refreshConnection.generationError;
       ui.connection.className = "status-badge offline";
       ui.connection.querySelector("span").textContent = "ComfyUI 离线";
     }
@@ -7800,7 +7815,11 @@ ui.resetSettings.addEventListener("click", () => {
   toast("已恢复当前模型档案默认设置");
 });
 ui.clearDraft.addEventListener("click", () => {
-  if (!confirm("清除本地草稿并恢复默认设置？收藏不会被删除。")) return;
+  if (typeof singleWorkbenchActive === "function" && singleWorkbenchActive() && singleWorkbenchState.sessions) {
+    void clearSingleDraft();
+    return;
+  }
+  if (!confirm("清除此浏览器的草稿与浏览位置？本机已保存的单图稿和收藏仍会保留。")) return;
   const restart = pipelineContractState.persistenceBlocked;
   try {
     if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.source) singleWorkbenchState.source.clear();
@@ -7814,7 +7833,11 @@ ui.clearDraft.addEventListener("click", () => {
   }
   pipelineContractState.persistenceBlocked = false;
   if (typeof promptAssistantClear === "function") promptAssistantClear();
-  if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.ready) { singleWorkbenchState.drafts = { random: {}, single: {} }; singleWorkbenchState.mode = "random"; }
+  if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.ready) {
+    singleWorkbenchState.drafts.random = {};
+    singleWorkbenchState.mode = "random";
+    singleWorkbenchState.browserIssue = "";
+  }
   if (restart) {
     // pagehide runs before reload; keep its autosave from recreating the
     // explicitly cleared draft from the partially initialized form.
@@ -7902,7 +7925,8 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
           ui.draftStatus.textContent = "使用模板默认设置";
         }
         if (typeof initializeSingleWorkbench === "function") {
-          await initializeSingleWorkbench({ legacyRestored: restored, independentProfiles, source, issues, restoreDrafts: startup.restoreDrafts });
+          await initializeSingleWorkbench({ legacyRestored: restored, independentProfiles, source, issues,
+            restoreDrafts: startup.restoreDrafts, createSingleDraft: startup.createSingleDraft });
         }
         initializeLoraManager();
         if (typeof StudioMotion !== "undefined") {

@@ -16,7 +16,7 @@
     })();
   </script>
   <link rel="icon" href="/static/atelier.svg?v=pixel-1" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261218-draft-status">
+  <link rel="stylesheet" href="/static/styles.css?v=20261218-single-drafts">
   <link rel="stylesheet" href="/static/single-layout.css?v=20261204-motif-pool">
   <link rel="stylesheet" href="/static/moss-layout.css?v=20261127-model-spacing">
   <link rel="stylesheet" href="/static/prompt-editor.css?v=20261204-dialog">
@@ -61,7 +61,11 @@
       <form id="settingsForm" inert>
         <div class="panel-title">
           <div><span class="kicker">COMPOSITION</span><h1>生成设置</h1><small id="draftStatus" class="draft-status" role="status">正在恢复草稿…</small></div>
-          <div class="draft-actions"><button id="resetSettings" class="icon-button dark" type="button" title="恢复默认设置" aria-label="恢复默认设置">↺</button><button id="clearDraft" class="icon-button dark" type="button" title="清除本地草稿" aria-label="清除本地草稿">⌫</button></div>
+          <div class="draft-actions">
+            <button id="reviewSingleDraft" class="button ghost compact" hidden type="button">核对草稿</button>
+            <button id="resetSettings" class="icon-button dark" type="button" title="恢复默认设置" aria-label="恢复默认设置">↺</button>
+            <button id="clearDraft" class="icon-button dark" type="button" title="清除本地草稿" aria-label="清除本地草稿">⌫</button>
+          </div>
 
         </div>
 
@@ -615,6 +619,17 @@
     </form>
   </dialog>
 
+  <dialog id="singleDraftDialog" class="compact-dialog" aria-labelledby="singleDraftHeading">
+    <form method="dialog">
+      <div class="dialog-heading"><h2 id="singleDraftHeading">核对单图稿</h2>
+        <button class="icon-button dark" type="submit" aria-label="关闭">×</button>
+      </div>
+      <p id="singleDraftNotice" class="field-hint" role="status"></p>
+      <div id="singleDraftVersions"></div>
+      <div class="dialog-actions"><button class="button ghost" type="submit">关闭</button></div>
+    </form>
+  </dialog>
+
   <dialog id="customDialog" class="compact-dialog" aria-labelledby="customDialogTitle">
     <form id="customForm" method="dialog">
       <p id="customMutationError" class="field-hint" role="alert" hidden></p>
@@ -1014,7 +1029,7 @@
   <script src="/static/shared-favorites.js?v=20261204-motif-pool" defer></script>
   <script src="/static/prompt-reverse.js?v=20261211-direct-ai" defer></script>
   <script src="/static/prompt-assistant.js?v=20261211-direct-ai" defer></script>
-  <script src="/static/single-workbench.js?v=20261218-saved-profiles" defer></script>
+  <script src="/static/single-workbench.js?v=20261218-single-drafts" defer></script>
   <script src="/static/single-input.js?v=20261127-moss" defer></script>
   <script src="/static/moss-workbench.js?v=20261211-moss-resume" defer></script>
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
@@ -1031,7 +1046,7 @@
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20261218-saved-profiles" defer></script>
+  <script src="/static/app.js?v=20261218-single-drafts" defer></script>
   <script src="/static/prompt-editor.js?v=20261218-moss-description" defer></script>
 </body>
 </html>

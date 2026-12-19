@@ -56,6 +56,16 @@ test('workflow normalization posts a pure settings envelope without mutating its
   assert.equal(result.manual_artist, source.manual_artist);
 });
 
+test('migrating a single draft preserves authored text and pool offsets before machine-wide storage', () => {
+  const ctx = vm.createContext({ PROMPT_FIELD_NAMES: ['negative_prompt'] });
+  install(ctx, 'withAuthoredPromptFields');
+  const original = { prefix: '  prefix', positive_prompt: '  two  two\n', suffix: 'suffix  ' };
+  const checked = { prefix: 'prefix', positive_prompt: 'two  two', suffix: 'suffix', denoise: 0.65 };
+  const result = ctx.withAuthoredPromptFields({ single: checked }, { single: original });
+  assert.deepEqual(clone(result.single), {...original, denoise: 0.65});
+  assert.equal(checked.positive_prompt, 'two  two');
+});
+
 test('startup bootstraps its random draft from applied settings and cannot save or switch during validation', async () => {
   const h = startup(); let resolve; const checked = [];
   h.ctx.canonicalizeWorkflowSettings = settings => { checked.push(clone(settings)); return new Promise(yes => { resolve = () => yes(settings); }); };

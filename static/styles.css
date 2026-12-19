@@ -410,6 +410,10 @@ body[data-workbench="single"] [data-random-only], body[data-workbench="single"] 
 .draft-status[title]:not([title=""]) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; color: var(--warning); }
 .draft-actions { display: flex; gap: 4px; }
 .draft-actions .icon-button { width: 31px; height: 31px; font-size: 14px; }
+#singleDraftVersions section { margin-top: 16px; overflow-wrap: anywhere; }
+#singleDraftVersions pre { white-space: pre-wrap; max-height: 14em; overflow: auto; font: inherit; }
+#singleDraftVersions button { margin: 8px 8px 0 0; }
+#singleDraftVersions summary { cursor: pointer; }
 .quantity-field { width: 82px; display: grid; gap: 6px; color: var(--text-secondary); font-size: 10.5px; }
 .control-section { padding: 20px 22px; border-bottom: 1px solid var(--separator); }
 .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
