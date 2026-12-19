@@ -292,7 +292,7 @@ class BatchRecovery:
                 result["warning"] = str(problem)
             return result
 
-    def _claim(self, entry, revision, queued, replacement, folder, cursor):
+    def _claim(self, entry, revision, queued, replacement, folder, cursor, confirmation):
         batch_id = entry["id"]
         with self.requests.transition([batch_id]) as db:
             row = next(iter(self.requests._recovery(batch_id)), None)
@@ -310,6 +310,7 @@ class BatchRecovery:
                 raise BatchConflict("没有尚未派发的序号")
             if queued and db.execute("SELECT COUNT(*) FROM batches WHERE status='queued'").fetchone()[0] >= MAX_QUEUE:
                 raise BatchConflict("队列已满，请稍后继续")
+            self.requests.model_consent.accept_continuation(db, entry, revision, replacement, confirmation)
             if folder is not None:
                 entry["output_folder"] = self.history._reserve_random_folder(batch_id, folder)
                 db.execute("UPDATE batch_requests SET output_folder=? WHERE batch_id=?", (entry["output_folder"], batch_id))
@@ -317,7 +318,7 @@ class BatchRecovery:
                        ("queued" if queued else "running", batch_id))
             return counts(db, batch_id)
 
-    async def resume(self, batch_id, revision, *, replacement=None):
+    async def resume(self, batch_id, revision, *, replacement=None, model_confirmation=""):
         manager = self.manager
         if not isinstance(revision, str) or not revision:
             raise BatchConflict("缺少批次版本，请刷新队列")
@@ -355,7 +356,7 @@ class BatchRecovery:
 
                 async def publish():
                     progress = await self.requests._call(
-                        self._claim, entry, revision, queued, replacement, folder, cursor,
+                        self._claim, entry, revision, queued, replacement, folder, cursor, model_confirmation,
                     )
                     entry["continuation"] = Continuation(
                         position, cursor[1:] if cursor[1] is not None else None, session, progress, source,

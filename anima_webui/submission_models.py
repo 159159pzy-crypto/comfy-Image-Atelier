@@ -113,6 +113,10 @@ class ModelConsent:
         return hmac.digest(self._key, b"session:" + identity.encode(), "sha256").hex()
 
     async def check(self, plan: dict, environment_id: str, contents: str, confirmation: str) -> None:
+        await self._requests._call(self._check, self._requests.history.connection, plan, environment_id,
+                                   contents, confirmation)
+
+    def _check(self, db, plan: dict, environment_id: str, contents: str, confirmation: str) -> None:
         selection = plan["selection"]
         if not environment_id or environment_id != selection["environment_id"]:
             raise ComfyError("核对主模型期间生成环境已变化，请刷新资源")
@@ -120,16 +124,33 @@ class ModelConsent:
             if confirmation:
                 raise WorkflowError("主模型核验条件已变化，请刷新后重新提交")
             return
+        if plan["status"] != "unverified":
+            raise WorkflowError("未知的主模型核验要求")
         token = hmac.digest(self._key, digest([selection, contents]).encode(), "sha256").hex()
         if confirmation:
             allowed = hmac.compare_digest(confirmation.encode(), token.encode())
         else:
-            allowed = await self._requests._call(_approved, self._requests.history.connection, selection,
-                                                 self.approval_id(selection))
+            allowed = _approved(db, selection, self.approval_id(selection))
         if not allowed:
             raise ConfirmationRequired(plan, token)
         plan["confirmed"] = True
 
+    def accept_continuation(self, db, entry: dict, revision: str, replacement: str | None, confirmation: str) -> None:
+        plan = (entry.get("resource_resolution") or {}).get("model_load")
+        if not plan:
+            if confirmation:
+                raise WorkflowError("原批次没有对应的主模型确认")
+            return
+        # The old snapshot's confirmed flag described admission in the old
+        # session. Only the current selection can authorize another dispatch.
+        contents = digest(["continue", entry["id"], entry["input_digest"], revision, replacement])
+        self._check(db, plan, entry["environment_id"], contents, confirmation)
+        if plan["status"] == "unverified":
+            self.accept_selection(db, entry)
+
+    def require_current(self, db, selection: dict) -> None:
+        if not _approved(db, selection, self.approval_id(selection)):
+            raise WorkflowError("主模型确认已失效，请重新核对后继续")
 
     def accept_selection(self, db, entry: dict) -> None:
         """Persist consent only in the transaction that actually accepts this batch."""

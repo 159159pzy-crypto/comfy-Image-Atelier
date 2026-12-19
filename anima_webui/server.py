@@ -1655,12 +1655,16 @@ def _configure_workbench(
     async def batch_result(request: web.Request) -> web.Response:
         return web.json_response(await history.batch_result(request.match_info["batch_id"]))
 
-    async def submit_batch(request: web.Request, body: dict[str, Any], *, only_if_idle: bool = False,
-                           submitted: BatchRequest | None = None) -> web.Response:
-        manager.switch.require_current(request[SWITCH_EPOCH])
+    def model_confirmation(request: web.Request) -> str:
         confirmations = request.headers.getall("X-Atelier-Confirm-Model", [])
         if len(confirmations) > 1:
             raise WorkflowError("只能提交一次主模型风险确认")
+        return confirmations[0] if confirmations else ""
+
+    async def submit_batch(request: web.Request, body: dict[str, Any], *, only_if_idle: bool = False,
+                           submitted: BatchRequest | None = None) -> web.Response:
+        manager.switch.require_current(request[SWITCH_EPOCH])
+        confirmation = model_confirmation(request)
         if local_only_reason:
             raise ComfyError(local_only_reason)
         if "model_profile" in body:
@@ -1726,7 +1730,7 @@ def _configure_workbench(
         manager.switch.require_current(request[SWITCH_EPOCH])
         state = await manager.start(body, seeds=seeds, resource_resolution={"replacements": valid_replacements},
                                     only_if_idle=only_if_idle, request=submitted, trigger_revision=trigger_revision,
-                                    model_confirmation=confirmations[0] if confirmations else "")
+                                    model_confirmation=confirmation)
         return web.json_response(state, status=201)
 
     async def read_uploaded_fields(request: web.Request, *, allow_crop: bool = False) -> tuple[bytes, str, Any]:
@@ -1905,7 +1909,8 @@ def _configure_workbench(
         if action == "replace" and (not isinstance(replacement, str) or not replacement):
             raise BatchConflict("请选择需要补图的原尝试")
         manager.switch.require_current(request[SWITCH_EPOCH])
-        status = await manager.resume_service.resume(batch_id, body.get("revision"), replacement=replacement)
+        status = await manager.resume_service.resume(batch_id, body.get("revision"), replacement=replacement,
+                                                     model_confirmation=model_confirmation(request))
         return web.json_response(status, status=201)
 
     async def remove_queued_batch(request: web.Request) -> web.Response:

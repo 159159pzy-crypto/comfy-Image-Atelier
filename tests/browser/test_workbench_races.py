@@ -417,6 +417,72 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.wait_for_function("historyItems.length === 4")
         self.assertEqual(checked, ["remote-1", "remote-1", "remote-2", "remote-2", "remote-2"])
 
+    async def test_native_resume_confirms_the_unchanged_action_and_cancel_sends_nothing(self):
+        await self.configure_geometry()
+        await self.page.evaluate("applySettings({...readSettings(), count: 2})")
+        wait = self.comfy.wait_for_history
+
+        async def lost(prompt_id, **kwargs):
+            if len(self.comfy.submissions) == 1:
+                raise ComfyResultUnavailable(prompt_id)
+            return await wait(prompt_id, **kwargs)
+
+        async def missing(_):
+            return None
+
+        async def not_queued(_):
+            return False
+
+        self.comfy.wait_for_history = lost
+        self.comfy.history_receipt = missing
+        self.comfy.prompt_queued = not_queued
+        async with self.page.expect_response(lambda r: r.url.endswith("/api/batches")) as sent:
+            await self.page.locator("#startButton").click()
+        batch = await (await sent.value).json()
+        self.expected_batch_requests = self.expected_fake_submissions = 1
+        manager = self.app[MANAGER_KEY]
+        self.assertEqual((await manager.wait())["status"], "unknown")
+
+        def expire():
+            with manager.history.connection as db:
+                db.execute("DELETE FROM model_approvals")
+        await manager.history._call(expire)
+        await self.page.reload()
+        await self.page.wait_for_function("typeof initialized !== 'undefined' && initialized")
+        await self.page.locator("#queueBadge").click()
+        row = self.page.locator(".queue-recovery")
+        resume = row.get_by_role("button", name="从序号 2 继续")
+        path = self.origin + "/api/batches/" + batch["id"] + "/resume"
+        sent, dialogs = [], []
+
+        async def choose(dialog):
+            dialogs.append(dialog.message)
+            if len(dialogs) == 2:
+                await dialog.accept()
+            else:
+                await dialog.dismiss()
+
+        self.page.on("dialog", choose)
+        self.page.on("request", lambda request: sent.append(request) if request.url == path else None)
+        async with self.page.expect_response(lambda r: r.url == path and r.status == 409) as denied:
+            await resume.click()
+        self.assertEqual((await (await denied.value).json())["code"], "model_confirmation_required")
+        await self.expect(resume).to_be_enabled()
+        self.assertEqual(len(dialogs), 1)
+        self.assertIn("继续原批次", dialogs[0])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(self.comfy.submissions), 1)
+        async with self.page.expect_response(lambda r: r.url == path and r.status == 201):
+            await resume.click()
+        self.expected_fake_submissions = 2
+        await manager.wait()
+        self.assertEqual(dialogs, [dialogs[0]] * 2)
+        self.assertEqual(len(sent), 3)
+        self.assertEqual([r.post_data for r in sent], [sent[0].post_data] * 3)
+        self.assertEqual(["x-atelier-confirm-model" in r.headers for r in sent], [False, False, True])
+        self.assertEqual([s["extra_data"]["extra_pnginfo"]["anima_random_webui"]["sequence"]
+                          for s in self.comfy.submissions], [1, 2])
+
     async def test_recovery_controls_check_before_resuming_and_confirm_supplements(self):
         await self.configure_geometry()
         await self.page.evaluate("applySettings({...readSettings(), count: 2})")

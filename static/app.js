@@ -652,13 +652,18 @@ async function request(path, options = {}) {
     return { response, payload };
   }
   let { response, payload } = await exchange();
-  if (batchReceipt && !batchReceipt.recallOnly && path === "/api/batches" && response.status === 409
-      && payload?.code === "model_confirmation_required" && /^[0-9a-f]{64}$/.test(payload.confirmation)) {
-    if (!confirm(payload.error + "\n\n仍使用这个模型生成新作？")) {
-      batchReceipt.settle();
+  const newBatch = batchReceipt && !batchReceipt.recallOnly && path === "/api/batches";
+  const continuation = options.method === "POST" && /^\/api\/batches\/[a-f0-9]{12}\/(resume|replace)$/.test(path);
+  if ((newBatch || continuation) && response.status === 409 && payload?.code === "model_confirmation_required"
+      && typeof payload.confirmation === "string" && /^[0-9a-f]{64}$/.test(payload.confirmation)) {
+    if (continuation && guarded && owner !== refreshConnection.session)
+      throw new Error("工作台或生成环境已变化，请重新核对");
+    const question = continuation ? "仍使用这个模型继续原批次？" : "仍使用这个模型生成新作？";
+    if (!confirm(payload.error + "\n\n" + question)) {
+      batchReceipt?.settle();
       throw new Error("已取消，本次没有入队。");
     }
-    // Send exactly the reviewed settings and request id. A changed selection
+    // Send precisely the reviewed batch or continuation. A changed selection
     // requires a fresh user action, never a second automatic retry.
     ({ response, payload } = await exchange(payload.confirmation));
     if (response.status === 409 && payload?.code === "model_confirmation_required")

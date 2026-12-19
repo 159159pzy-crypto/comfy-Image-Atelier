@@ -94,6 +94,7 @@ class Attempt:
     evidence_json: str
     evidence_digest: str
     original_plan: dict | None = None
+    unverified_selection: dict | None = None
 
     @classmethod
     def prepare(cls, *, batch_id: str, sequence: int, environment_id: str, input_digest: str,
@@ -115,7 +116,8 @@ class Attempt:
         raw = _encode_evidence(evidence)
         plan = ((details.get("bound_resources") or {}).get("resource_resolution") or {}).get("model_load") or {}
         return cls(key, batch_id, sequence, environment_id, input_digest, sample_seed, prompt_seed,
-                   raw, _checksum(raw), plan if plan.get("original") else None)
+                   raw, _checksum(raw), plan if plan.get("original") else None,
+                   plan["selection"] if plan.get("status") == "unverified" else None)
 
 
 def linked_attempts(db, keys, *, with_load=False):
@@ -205,6 +207,8 @@ class BatchAttempts:
         with self.requests.transition([attempt.batch_id]) as db:
             if attempt.original_plan:
                 require_original(self.history, attempt.original_plan)
+            if attempt.unverified_selection is not None:
+                self.requests.model_consent.require_current(db, attempt.unverified_selection)
             if replacement_for:
                 # A supplement consumes no further draw. A result arriving just before
                 # this transaction takes precedence over the replacement request.

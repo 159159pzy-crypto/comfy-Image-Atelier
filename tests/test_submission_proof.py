@@ -158,6 +158,86 @@ class SubmissionProofTests(unittest.IsolatedAsyncioTestCase):
         await self.challenge("new-session")
         self.assertEqual(2, len(self.comfy.submissions))
 
+    async def _reopen_name_only_batch(self):
+        self.comfy.fingerprint = ""
+        token = await self.challenge("interrupted", count=2)
+        wait = self.comfy.wait_for_history
+        self.comfy.wait_for_history = AsyncMock(side_effect=ComfyResultUnavailable("prompt-1"))
+        batch = await self.submit("interrupted", 201, count=2, token=token)
+        self.assertEqual((await self.manager.wait())["status"], "unknown")
+        await self.close()
+        self.comfy.sha256 = "d" * 64
+        self.comfy.wait_for_history = wait
+        self.comfy.history_receipt = AsyncMock(return_value=None)
+        self.comfy.prompt_queued = AsyncMock(return_value=False)
+        await self.open()
+        path = "/api/batches/" + batch["id"] + "/"
+        response = await self.client.post(path + "check", json={})
+        self.assertEqual(response.status, 200)
+        pending, = (await response.json())["recovery"]
+        self.assertEqual(pending["next_sequence"], 2)
+        self.assertEqual(len(self.comfy.submissions), 1)
+        return path, {"revision": pending["revision"]}, pending["attempts"][0]["attempt_id"]
+
+    async def _confirm_recovery(self, path, body, status, *, token="", copies=1):
+        headers = [("X-Atelier-Confirm-Model", token)] * copies if token else []
+        response = await self.client.post(path, json=body, headers=headers)
+        result = await response.json()
+        self.assertEqual(response.status, status, str(result)[:280])
+        if status == 409:
+            self.assertEqual(result["code"], "model_confirmation_required")
+            self.assertIn(DEFAULT_SETTINGS["model_name"], result["error"])
+            self.assertEqual(len(self.comfy.submissions), 1)
+            self.assertEqual(self.images(), [])
+            return result["confirmation"]
+
+    async def test_name_only_resume_needs_current_consent_for_the_original_draw(self):
+        path, body, attempt = await self._reopen_name_only_batch()
+        token = await self._confirm_recovery(path + "resume", body, 409)
+        await self._confirm_recovery(path + "resume", body, 400, token=token, copies=2)
+        supplement = await self._confirm_recovery(
+            path + "replace", {**body, "attempt_id": attempt}, 409, token=token)
+        self.assertNotEqual(supplement, token)
+        await self._confirm_recovery(path + "resume", body, 409, token=supplement)
+        current, = (await (await self.client.get("/api/batches/current")).json())["recovery"]
+        self.assertEqual(current["revision"], body["revision"])
+        await self._confirm_recovery(path + "resume", body, 201, token=token)
+        await self.manager.wait()
+        self.assertEqual([row["sequence"] for row in self.images()], [2, 2])
+        self.assertEqual(len(self.comfy.submissions), 2)
+        await self.submit("remembered", 201, single=True)
+
+    async def test_name_only_replacement_needs_current_consent_before_a_new_attempt(self):
+        path, body, attempt = await self._reopen_name_only_batch()
+        body["attempt_id"] = attempt
+        token = await self._confirm_recovery(path + "replace", body, 409)
+        other = await self.challenge("different-action")
+        await self._confirm_recovery(path + "replace", body, 409, token=other)
+        await self._confirm_recovery(path + "replace", body, 201, token=token)
+        await self.manager.wait()
+        self.assertEqual([row["sequence"] for row in self.images()], [1, 1])
+        self.assertEqual(len(self.comfy.submissions), 2)
+        self.assertEqual(self.history.connection.execute(
+            "SELECT status FROM batch_attempts WHERE attempt_id=?", (attempt,)).fetchone()[0], "unknown")
+
+    async def test_invalidated_approval_stops_an_already_prepared_native_draw_before_send(self):
+        token = await self.challenge("changed")
+        grant = self.manager.attempts.grant
+
+        async def invalidate(*args, **kwargs):
+            def retire():
+                with self.history.connection as db:
+                    db.execute("DELETE FROM model_approvals")
+            await self.history._call(retire)
+            await grant(*args, **kwargs)
+
+        self.manager.attempts.grant = invalidate
+        await self.submit("changed", 201, token=token)
+        state = await self.manager.wait()
+        self.assertEqual(self.comfy.submissions, [])
+        self.assertIn("主模型", state["error"])
+        self.assertEqual(self.history.connection.execute("SELECT count(*) FROM batch_attempts").fetchone()[0], 0)
+
     async def test_supported_loader_binds_dispatch_and_both_outputs_to_unique_checked_attempts(self):
         self.comfy.protected = True
         expected = ModelTarget(DEFAULT_SETTINGS["model_name"], self.comfy.fingerprint, self.comfy.sha256)
