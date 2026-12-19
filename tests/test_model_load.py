@@ -75,6 +75,7 @@ class Tensor:
 
 @pytest.fixture
 def runtime(monkeypatch, tmp_path):
+    monkeypatch.delenv("ATELIER_MODEL_SCRATCH_DIR", raising=False)
     folders = Folders(tmp_path)
     calls = []
 
@@ -435,6 +436,141 @@ def test_source_is_protected_and_read_views_are_private(runtime):
     second_view, _ = source.proof.state_dict(runtime.torch)
     assert bytes(second_view["weight"].buffer) == b"abc"
     assert folders.path.read_bytes() == tiny()
+
+
+def _private_disk(monkeypatch, path):
+    path.mkdir()
+    monkeypatch.setenv("ATELIER_MODEL_SCRATCH_DIR", str(path))
+    return path
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows private tensor storage")
+def test_disk_weights_stay_private_across_sampling_reloads_and_eviction(runtime, monkeypatch, tmp_path):
+    directory = _private_disk(monkeypatch, tmp_path / "private")
+    folders = runtime.folders
+    fields = target_fields(folders)
+    calls = count_hashes(monkeypatch)
+    source = load(fields)
+    scratch, = directory.iterdir()
+    assert scratch.stat().st_size == folders.path.stat().st_size
+    assert "main" not in scratch.name
+    for path, mode in ((scratch, "rb"), (scratch, "r+b"), (folders.path, "r+b")):
+        with pytest.raises(PermissionError):
+            with path.open(mode):
+                pytest.fail("another handle accessed a private model buffer")
+    assert check(source, fields)["result"][0] is source.model
+    assert check(source, fields, "another-attempt")["result"][0] is source.model
+    assert list(directory.iterdir()) == [scratch]
+    assert calls == ["sha256", "sha256"]  # once per protected object, never on a warm check
+    source.model.buffer[:] = b"xyz"
+    fresh, _ = source.proof.state_dict(runtime.torch)
+    assert bytes(fresh["weight"].buffer) == b"abc"
+    assert folders.path.read_bytes() == tiny()
+    assert len(list(directory.iterdir())) == 2
+    folders.path.rename(folders.path.with_name("moved.safetensors"))
+    folders.path.write_bytes(tiny(b"bad"))
+    with pytest.raises(ValueError, match="变化"):
+        check(source, fields, "new-attempt")
+    assert bytes(fresh["weight"].buffer) == b"abc"
+    fresh["weight"].buffer.release()
+    source.model.buffer.release()
+    assert not list(directory.iterdir())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows private tensor storage")
+@pytest.mark.parametrize("failure", ["relative", "absent", "full", "corrupt", "interrupted"])
+def test_bad_disk_storage_never_reaches_the_model_or_changes_the_source(runtime, monkeypatch, tmp_path, failure):
+    import shutil
+
+    directory = _private_disk(monkeypatch, tmp_path / "private")
+    decoy = directory / "keep.bin"
+    decoy.write_bytes(b"untouched")
+    original = shutil.copyfileobj
+
+    def write_bad(source, target, length=0):
+        if failure == "interrupted":
+            target.write(b"partial")
+            raise OSError("device unavailable")
+        original(source, target, length)
+        target.seek(-1, 2)
+        target.write(b"!")
+
+    if failure == "absent":
+        monkeypatch.setenv("ATELIER_MODEL_SCRATCH_DIR", str(directory / "absent"))
+    elif failure == "relative":
+        monkeypatch.setenv("ATELIER_MODEL_SCRATCH_DIR", "relative")
+    elif failure == "full":
+        monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=0))
+    else:
+        monkeypatch.setattr(shutil, "copyfileobj", write_bad)
+    with pytest.raises(ValueError, match="临时"):
+        load(target_fields(runtime.folders))
+    assert runtime.calls == []
+    assert list(directory.iterdir()) == [decoy]
+    assert decoy.read_bytes() == b"untouched"
+    assert runtime.folders.path.read_bytes() == tiny()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows private tensor storage")
+def test_invalid_layout_releases_disk_storage_even_when_traceback_is_retained(runtime, monkeypatch, tmp_path):
+    directory = _private_disk(monkeypatch, tmp_path / "private")
+    runtime.folders.path.write_bytes(tiny().replace(b'"U8"', b'"??"'))
+    hashes = count_hashes(monkeypatch)
+    with pytest.raises(ValueError, match="张量类型") as failure:
+        load(target_fields(runtime.folders))
+    assert failure.traceback and not runtime.calls
+    assert not list(directory.iterdir())
+    assert hashes == ["sha256"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows private tensor storage")
+def test_opened_scratch_file_must_still_be_in_the_requested_directory(runtime, monkeypatch, tmp_path):
+    from anima_webui.comfy_extension.atelier_resources import inspection_cache
+
+    directory = _private_disk(monkeypatch, tmp_path / "private")
+    redirected = tmp_path / "other"
+    redirected.mkdir()
+    open_file = inspection_cache._open
+    requests = []
+
+    def redirect(name, access, share, security, create, flags, template):
+        if create == 1 and share == 0:
+            requests.append(name)
+            name = str(redirected / Path(name).name)
+        return open_file(name, access, share, security, create, flags, template)
+
+    monkeypatch.setattr(inspection_cache, "_open", redirect)
+    hashes = count_hashes(monkeypatch)
+    with pytest.raises(ValueError, match="临时"):
+        load(target_fields(runtime.folders))
+    assert requests and hashes == ["sha256"]
+    assert not list(directory.iterdir()) and not list(redirected.iterdir())
+    assert not runtime.calls
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows private tensor storage")
+def test_abrupt_windows_process_exit_releases_the_disk_buffer(runtime, monkeypatch, tmp_path):
+    import subprocess
+
+    directory = _private_disk(monkeypatch, tmp_path / "private")
+    child = """
+import hashlib, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+from atelier_resources.model_source import _WeightMap
+path, directory = map(Path, sys.argv[2:])
+proof = SimpleNamespace(stream=path.open("rb"), target=SimpleNamespace(sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+view = _WeightMap(proof)
+assert len(list(directory.iterdir())) == 1
+assert view[-3:] == b"abc"
+os._exit(17)
+"""
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", child, Path(atelier_resources.__file__).parents[1],
+                             runtime.folders.path, directory], cwd=tmp_path, timeout=30)
+    assert result.returncode == 17
+    assert not list(directory.iterdir())
+    assert runtime.folders.path.read_bytes() == tiny()
 
 
 def test_concurrent_verification_hashes_once_then_releases_abandoned_reservation(runtime, monkeypatch):
