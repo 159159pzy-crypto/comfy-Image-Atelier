@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
 from anima_webui.comfy import ComfyClient, ComfyError, ComfyMetadataPendingError
+from anima_webui.lora_binding import resolve_character_loras
 from anima_webui.lora_library import LoraLibraryService, LoraLibraryStore, LoraLibraryPartialError, register_lora_routes
 from anima_webui.lora_triggers import LoraTriggerOverrideStore
 from anima_webui.persistence import StorageReadOnlyError
@@ -492,6 +493,37 @@ class LoraLibraryTests(unittest.IsolatedAsyncioTestCase):
         await self.triggers.set(first["filename"], ["later"])
         self.assertEqual(frozen["trigger_words"], ["exact_override"])
         self.assertEqual((await self.service.binding_snapshot())["bindings"]["character:hero"]["loras"][0]["trigger_words"], ["later"])
+
+    async def test_recovered_binding_uses_admission_override_including_explicit_empty(self):
+        first = await self.first()
+        await self.service.set_binding("character:hero", [{"id": first["id"]}])
+        original = copy.deepcopy(self.client.raw)
+        for pending in ("missing", "changed", "unverified", "other_profile"):
+            for words in ([], ["at_admission"]):
+                with self.subTest(pending=pending, words=words):
+                    await self.triggers.set(first["filename"], words, "anima")
+                    await self.triggers.set(first["filename"], ["other_profile_only"], "krea2")
+                    self.client.raw = copy.deepcopy(original)
+                    if pending == "missing":
+                        self.client.raw.pop(0)
+                    elif pending == "other_profile":
+                        self.client.raw[0]["base_model"] = "Krea 2"
+                    else:
+                        self.client.raw[0]["sha256"] = "f" * 64 if pending == "changed" else ""
+                        self.client.raw[0]["civitai"]["trainedWords"] = ["different_source"]
+                    snapshot = await self.service.binding_snapshot()
+                    binding = snapshot["bindings"]["character:hero"]["loras"][0]
+                    if pending == "other_profile":
+                        self.assertEqual(binding["model_profile"], "krea2")
+                    else:
+                        self.assertEqual(binding["status"], pending)
+                    self.client.raw = copy.deepcopy(original)
+                    await self.triggers.set(first["filename"], ["after_admission"])
+                    current = await self.service.available_bindings([binding])
+                    _, applied = resolve_character_loras(
+                        {"loras": []}, {"character": [{"id": "character:hero"}]}, snapshot, current)
+                    self.assertEqual(len(applied["applied"]), 1)
+                    self.assertEqual(applied["automatic_trigger_words"], words)
 
     async def test_empty_binding_snapshot_does_not_contact_plugin(self):
         self.assertEqual(await self.service.binding_snapshot(), {"revision": 0, "bindings": {}})

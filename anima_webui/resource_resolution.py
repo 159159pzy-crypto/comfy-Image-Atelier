@@ -10,10 +10,36 @@ from .comfy_extension.atelier_resources.inspector import MOSS_MODEL_DIGESTS
 from .resource_usage import RESOURCE_ROLES, ResourceUsageStore, apply_usage
 
 
-RESOURCE_FIELDS = frozenset({
-    "model_name", "clip_name", "vae_name", "upscalers.pixel_hires.model_name",
-    "upscalers.seedvr2.model_name", "upscalers.seedvr2.vae_name", "upscalers.face_refine.upscaler_model",
-})
+_RESOURCE_KINDS = {
+    "model_name": "models", "clip_name": "clips", "vae_name": "vaes",
+    "upscalers.pixel_hires.model_name": "upscale_models", "upscalers.face_refine.upscaler_model": "upscale_models",
+    "upscalers.seedvr2.model_name": "models", "upscalers.seedvr2.vae_name": "vaes",
+}
+RESOURCE_FIELDS = frozenset(_RESOURCE_KINDS)
+
+
+def dispatch_files(settings: dict) -> dict[str, list[str]]:
+    """An admitted image uses resolved names, including its own automatic adapters."""
+    from .single_workbench import active_lora_pipelines
+
+    selected: dict[str, list[str]] = {}
+    for field, kind in _RESOURCE_KINDS.items():
+        if field.startswith("upscalers."):
+            stage = field.split(".")[1]
+            config = settings["upscalers"][stage]
+            if not config["enabled"] or (stage == "pixel_hires" and settings["pipeline_version"] < 3):
+                continue
+            if stage == "face_refine" and (not config["enable_pre_upscale"] or config["upscaler_model"].startswith("Fast ")):
+                continue
+        value = _get(settings, field)
+        if value and value not in selected.get(kind, ()):
+            selected.setdefault(kind, []).append(value)
+    active = active_lora_pipelines(settings)
+    stacks = {"primary": settings["loras"], "secondary": settings["single"]["loras_secondary"]}
+    loras = sorted({row["filename"] for pipe in active for row in stacks[pipe] if row["enabled"]})
+    if loras:
+        selected["loras"] = loras
+    return selected
 
 
 def _identity(value: Any) -> str:

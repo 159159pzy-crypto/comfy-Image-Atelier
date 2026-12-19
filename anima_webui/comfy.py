@@ -8,7 +8,7 @@ import re
 from collections.abc import AsyncIterator, Callable
 from io import BytesIO
 from typing import Any, BinaryIO
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 import aiohttp
 from PIL import Image, UnidentifiedImageError
@@ -97,6 +97,39 @@ class ComfyMetadataPendingError(ComfyError):
     """The plugin acknowledged a save; only verification remains retryable."""
 
 
+async def checked_index_digest(client, kind: str, name: str, fingerprint: str,
+                               indexed: str, observed: str | None) -> str:
+    """Bind a Manager-only role to the file inspected on this peer, including inspect-v1."""
+    if not re.fullmatch("[a-f0-9]{64}", indexed):
+        raise ComfyError("插件索引缺少有效的内容摘要，请刷新索引或手动核对用途")
+    if not observed:
+        digest = getattr(client, "resource_file_sha256", None)
+        if not digest:
+            raise ComfyError("当前扩展无法核对内容摘要，请更新扩展或手动核对用途")
+        observed = await digest(kind, name, fingerprint)
+    if observed != indexed:
+        raise ComfyError("插件索引与当前文件的内容摘要不符，请刷新索引或手动核对用途")
+    return observed
+
+
+def _check_selected_item(item: dict[str, Any]) -> None:
+    """Do not silently reduce an inspector's file evidence to a name-only match."""
+    for key in ("roles", "compatible_roles", "incompatible_roles", "structural_roles", "evidence", "trigger_words"):
+        values = item.get(key, [])
+        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+            raise ComfyError("资源复核返回了无效的用途或文件依据")
+    for key in ("status", "source", "classification_status", "structural_status", "file_path", "root"):
+        if key in item and not isinstance(item[key], str):
+            raise ComfyError("资源复核返回了无效的分类信息")
+    digest = item.get("sha256", "")
+    if not isinstance(digest, str) or digest and not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ComfyError("资源复核返回了无效的内容摘要")
+    fingerprint = item.get("fingerprint")
+    if (not isinstance(fingerprint, str) or (fingerprint or item.get("status") != "invalid")
+            and not re.fullmatch("v2:[a-f0-9]{64}", fingerprint)):
+        raise ComfyError("资源复核未提供有效的文件身份")
+
+
 def _lora_preview_image_type(body: bytes) -> str:
     """Identify generic binary previews without changing their original bytes."""
     try:
@@ -169,6 +202,7 @@ class ComfyClient:
         self._node_info_supported = True
         self._inspection_cache: dict[tuple[str, ...], tuple[float, dict[str, Any]]] = {}
         self._inspection_lock = asyncio.Lock()
+        self._selection_supported = False
 
     def bind_environment(self, *, root: str | None = None, pid: int | None = None, started: int | None = None) -> None:
         if self.environment is not None:
@@ -328,7 +362,50 @@ class ComfyClient:
                 self._node_info_supported = False
         return await self.object_info()
 
-    async def _manager_inventory(self, prefix: str, *, sha256: str = "") -> list[dict[str, Any]]:
+    async def _manager_roots(self, kind: str) -> list[str]:
+        path = "/api/lm/checkpoints/unet_roots" if kind == "models" else "/api/lm/loras/roots"
+        data = await self._json("GET", path)
+        roots = data.get("roots")
+        if data.get("success") is not True or not isinstance(roots, list):
+            raise ComfyError("LoRA Manager 返回了无效的模型根目录")
+        return roots
+
+    async def selected_metadata(self, kind: str, files: list[dict]) -> tuple[list[dict], list[str]]:
+        """Refresh only classifications which cannot be derived from the local file.
+
+        A plugin edit can change a role without touching the weight. Never
+        reuse the old classification as authority, or read a side-effecting
+        metadata endpoint. The extension caches the digest by file identity.
+        """
+        status = "classification_status" if kind == "loras" else "status"
+        unknown = [row for row in files if row.get("kind") == kind and row.get(status) == "unknown"
+                   and row.get("fingerprint") and not row.get("conflict")]
+        if not unknown:
+            return [], []
+        try:
+            roots = await self._manager_roots(kind)
+        except ComfyError:
+            return [], []
+        items = []
+        checked = set()
+        for row in unknown:
+            try:
+                digest = row.get("sha256") or await self.resource_file_sha256(kind, row["name"], row["fingerprint"])
+                if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+                    raise ComfyError("无法核实资源检查扩展返回的内容摘要")
+                digest = digest.lower()
+                row["sha256"] = digest
+                if digest not in checked:
+                    checked.add(digest)
+                    items.extend(await self._manager_inventory("loras" if kind == "loras" else "checkpoints",
+                                                               sha256=digest, exact=True))
+            except ComfyError:
+                # Manual decisions remain scoped to the inspected file. A
+                # manager-only role has no authority without a fresh match.
+                continue
+        return items, roots
+
+    async def _manager_inventory(self, prefix: str, *, sha256: str = "", exact: bool = False) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         expected_pages: int | None = None
         expected_total: int | None = None
@@ -351,6 +428,8 @@ class ComfyClient:
                 or len(values) > 100
             ):
                 raise ComfyError("LoRA Manager 返回了无效的分页清单")
+            if exact and (not sha256 or any(str(item.get("sha256")).lower() != sha256 for item in values)):
+                raise ComfyError("LoRA Manager 未按所选文件的内容摘要返回清单")
             if "page" in payload and (type(payload["page"]) is not int or payload["page"] != page):
                 raise ComfyError("LoRA Manager 返回的页码不一致")
             if "page_size" in payload and (type(payload["page_size"]) is not int or payload["page_size"] != 100):
@@ -447,15 +526,11 @@ class ComfyClient:
                 raise ComfyError(f"ComfyUI 未返回有效的 {node_name} 资源列表")
 
             prefix = "checkpoints" if kind == "models" else "loras"
-            roots_path = "/api/lm/checkpoints/unet_roots" if kind == "models" else "/api/lm/loras/roots"
             inspection = await self.resource_inspection(refresh=refresh) if kind == "loras" else {}
             local_files = inspection.get("lora_files") if inspection.get("lora_detection_version") == 1 else None
             manager_error = ""
             try:
-                roots_data = await self._json("GET", roots_path)
-                roots = roots_data.get("roots")
-                if roots_data.get("success") is not True or not isinstance(roots, list):
-                    raise ComfyError("LoRA Manager 返回了无效的模型根目录")
+                roots = await self._manager_roots(kind)
                 manager_items = await self._manager_inventory(prefix)
                 if isinstance(local_files, list):
                     items, roots = merge_inspected_loras(names, local_files, manager_items, roots)
@@ -639,7 +714,10 @@ class ComfyClient:
         Do not publish the complete input registry (including local image lists)
         through /api/resources or persist it with a batch.
         """
-        info = await self.object_info()
+        return self._schemas(await self.object_info(), classes)
+
+    @staticmethod
+    def _schemas(info: dict, classes: set[str]) -> dict[str, dict[str, Any]]:
         schemas = {}
         for name in sorted(classes & info.keys()):
             node = info[name]
@@ -651,8 +729,10 @@ class ComfyClient:
         return schemas
 
     async def resource_inventory(self) -> dict[str, Any]:
-        object_info = await self.object_info()
+        return self._inventory(await self.object_info())
 
+    @staticmethod
+    def _inventory(object_info: dict[str, Any]) -> dict[str, Any]:
         def choices(node_name: str, input_name: str) -> list[str]:
             return _choices(object_info, node_name, input_name)
 
@@ -779,8 +859,84 @@ class ComfyClient:
                         await asyncio.to_thread(recheck_local_headers, pending, folders)
             except ComfyError as error:
                 result = {"version": 1, "supported": False, "items": [], "capabilities": {}, "error": str(error)}
+            self._selection_supported = (result.get("supported") is True and type(result.get("version")) is int
+                                         and type(result.get("selection_version")) is int
+                                         and result["selection_version"] == 1)
             self._inspection_cache[selected] = (now, result)
             return result
+
+    async def selected_inspection(self, selection: dict[str, list[str]], *,
+                                  modules: list[str] | None = None) -> dict[str, Any] | None:
+        """Read only the selected loader paths. Never put a subset into the display cache."""
+        if not getattr(self, "_selection_supported", False):
+            return None
+        selected = sorted(set(modules or ()))
+        if set(selected) - {"nvidia", "dlss"}:
+            raise ComfyError("未知模块能力检查")
+        query = "?" + urlencode({"probe": ",".join(selected)}) if selected else ""
+        result = await self._json("POST", "/anima/resources/inspect-selected" + query,
+                                  json={"version": 1, "selection": selection},
+                                  require_status=200, timeout=RESOURCE_INSPECTION_TIMEOUT)
+        if (result.get("supported") is not True or not isinstance(result.get("capabilities"), dict)
+                or any(type(result.get(k)) is not int or result[k] != 1
+                       for k in ("version", "selection_version", "lora_detection_version"))):
+            raise ComfyError("当前扩展无法复核已选资源，请刷新资源或更新扩展")
+        wanted = {kind: {name.replace("\\", "/").casefold() for name in names} for kind, names in selection.items()}
+        for field in ("items", "lora_files"):
+            if not isinstance(result.get(field), list):
+                raise ComfyError("资源复核未返回有效清单")
+            for item in result[field]:
+                if (not isinstance(item, dict) or not isinstance(item.get("kind"), str)
+                        or (item["kind"] == "loras") != (field == "lora_files")
+                        or not isinstance(item.get("name"), str)
+                        or item["name"].replace("\\", "/").casefold() not in wanted.get(item["kind"], ())):
+                    raise ComfyError("资源复核返回了本次选择以外的文件")
+                _check_selected_item(item)
+        return result
+
+    async def _dispatch_nodes(self, names: list[str]) -> dict:
+        # An older provider may only expose the full registry. Never authorize
+        # a submission with the five-second display cache, even on that path.
+        if not self._node_info_supported:
+            return await self._json("GET", "/object_info")
+        info = {}
+        for start in range(0, len(names), 4):
+            group = names[start:start + 4]
+            reads = await asyncio.gather(
+                *(self._json("GET", "/object_info/" + quote(name, safe="")) for name in group),
+                return_exceptions=True)
+            fallback = False
+            for name, response in zip(group, reads):
+                if isinstance(response, ComfyHTTPError) and response.status in {404, 405}:
+                    fallback = True
+                elif isinstance(response, BaseException):
+                    raise response
+                elif name in response:
+                    info[name] = response[name]
+            if fallback:
+                return await self._json("GET", "/object_info")
+        return info
+
+    async def dispatch_inventory(self, classes: set[str], selection: dict[str, list[str]]) -> dict[str, Any]:
+        """Re-read graph inputs without listing every unrelated plugin and its resources."""
+        names = classes | {"UNETLoader", "CLIPLoader", "VAELoader", "CLIPTextEncode", "SaveImage", "KSampler"}
+        if "loras" in selection:
+            names.add("LoraLoader")
+        if "upscale_models" in selection:
+            # A face-only repair can load a model inside its own node.
+            names.add("UpscaleModelLoader")
+        info = await self._dispatch_nodes(sorted(names))
+        if ("upscale_models" in selection and self._node_info_supported and "easy hiresFix" not in info
+                and not _choices(info, "UpscaleModelLoader", "model_name")):
+            info.update(await self._dispatch_nodes(["easy hiresFix"]))
+        inventory = self._inventory(info)
+        inventory["workflow_schemas"] = self._schemas(info, classes)
+        if "loras" in selection:
+            inventory["loras"] = _choices(info, "LoraLoader", "lora_name")
+        for kind in ("models", "clips", "vaes", "upscale_models", "loras"):
+            wanted = {s.replace("\\", "/").casefold() for s in selection.get(kind, ())}
+            inventory[kind] = [s for s in inventory.get(kind, []) if s.replace("\\", "/").casefold() in wanted]
+        return inventory
 
     async def model_load_capability(self) -> dict[str, Any]:
         """Negotiated separately. inspect v1 and installation alone are never evidence."""

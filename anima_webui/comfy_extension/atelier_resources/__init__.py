@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from .inspector import inspect_inventory, inspect_lora_files, resource_sha256
+from .inspector import inspect_inventory, inspect_lora_files, requested_files, resource_sha256
 from .memory_cleanup import CleanupUnavailable, cleanup_if_idle
 from .model_nodes import CLASSES, register_load_routes
 
@@ -62,13 +62,20 @@ def register_routes() -> None:
         return web.json_response({"status": "completed"})
 
     @PromptServer.instance.routes.get("/anima/resources/inspect")
+    @PromptServer.instance.routes.post("/anima/resources/inspect-selected")
     async def inspect(request):
+        selection = None
+        if request.method == "POST":
+            try:
+                selection = requested_files(await request.json())
+            except (ValueError, UnicodeError, RecursionError):
+                return web.json_response({"error": "无效的资源复核请求"}, status=400)
         requested = request.query.get("probe", "")
         modules = list(dict.fromkeys(value for value in requested.split(",") if value))
         if set(modules) - {"nvidia", "dlss"}:
             return web.json_response({"error": "未知能力检查"}, status=400)
-        items = await asyncio.to_thread(inspect_inventory, folder_paths)
-        lora_files = await asyncio.to_thread(inspect_lora_files, folder_paths)
+        items = await asyncio.to_thread(inspect_inventory, folder_paths, selection=selection)
+        lora_files = await asyncio.to_thread(inspect_lora_files, folder_paths, selection=selection)
         capabilities, context = await asyncio.to_thread(inspect_capabilities, folder_paths, nodes)
         if modules:
             running, _ = PromptServer.instance.prompt_queue.get_current_queue()
@@ -86,7 +93,7 @@ def register_routes() -> None:
                     if capabilities.get(key, {}).get("status") == "unknown":
                         capabilities[key]["message"] = "正在生成，原生能力验证将在空闲时进行"
         return web.json_response({"version": 1, "supported": True, "items": items, "lora_detection_version": 1,
-                                  "lora_files": lora_files, "capabilities": capabilities})
+                                  "selection_version": 1, "lora_files": lora_files, "capabilities": capabilities})
 
 
 # The workbench also imports the inspector as a library. Only a ComfyUI

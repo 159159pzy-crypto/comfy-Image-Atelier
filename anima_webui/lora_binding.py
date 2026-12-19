@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 from typing import Any
 
 from .catalog import split_prompt
@@ -65,6 +66,33 @@ def inventory_lookup(inventory: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {_identity(item.get("filename") or item.get("name")): item for item in inventory["items"]}
 
 
+@dataclass(frozen=True)
+class PreparedBindings:
+    """Per-draw settings and provenance. File checks are transient, not prompt metadata."""
+
+    settings: dict
+    resolved: dict
+    runtime: dict
+    files: tuple[dict, ...] = ()
+
+    @classmethod
+    def checked(cls, settings: dict, resolved: dict, runtime: dict, inventory: dict) -> PreparedBindings:
+        # Static files were recorded at admission. Automatic entries only
+        # become known after the draw, so pin those files here too.
+        applied = {_identity(row["filename"]) for row in runtime.get("applied", [])}
+        lookup = inventory_lookup(inventory)
+        files = []
+        for index, adapter in enumerate(settings["loras"]):
+            key = _identity(adapter["filename"])
+            if not adapter["enabled"] or key not in applied:
+                continue
+            fingerprint = lookup[key].get("fingerprint")
+            if fingerprint:
+                files.append({"field": f"loras.{index}.filename", "kind": "loras",
+                              "name": adapter["filename"], "fingerprint": fingerprint})
+        return cls(settings, resolved, runtime, tuple(files))
+
+
 def resource_problem(item: dict[str, Any] | None, expected: dict[str, Any]) -> tuple[str, str] | None:
     if item is None:
         return "missing", "LoRA 文件已失效"
@@ -79,15 +107,17 @@ def resource_problem(item: dict[str, Any] | None, expected: dict[str, Any]) -> t
     return None
 
 
+def frozen_adapters(settings: dict, runtime: dict) -> list[dict]:
+    """Both manually enabled adapters and the effective automatic bindings need live checks."""
+    applied = {_identity(row["filename"]): row for row in runtime.get("applied", [])}
+    return [applied.get(_identity(row["filename"]), row) for row in settings.get("loras", []) if row["enabled"]]
+
+
 def validate_frozen_resources(settings: dict[str, Any], runtime: dict[str, Any], inventory: dict[str, Any]) -> None:
     """Historical enabled resources are required, regardless of their origin."""
     lookup = inventory_lookup(inventory)
-    expected = {_identity(item["filename"]): item for item in runtime.get("applied", [])}
-    for item in settings.get("loras", []):
-        if not item["enabled"]:
-            continue
-        key = _identity(item["filename"])
-        problem = resource_problem(lookup.get(key), expected.get(key, item))
+    for item in frozen_adapters(settings, runtime):
+        problem = resource_problem(lookup.get(_identity(item["filename"])), item)
         if problem:
             raise WorkflowError(f"历史 LoRA 不可用: {item['filename']}；{problem[1]}")
 

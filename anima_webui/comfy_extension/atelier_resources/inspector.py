@@ -12,6 +12,7 @@ from .rgthree_info import read_sidecar
 
 MAX_HEADER_BYTES = 32 * 1024 * 1024
 MAX_TENSORS = 200_000
+MAX_INSPECTION_FILES = 256
 KINDS = {"models": "diffusion_models", "clips": "text_encoders", "vaes": "vae", "upscale_models": "upscale_models"}
 MOSS_MODEL_DIGESTS = {
     "b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f": "sft",
@@ -246,12 +247,50 @@ def inspect_file(kind: str, name: str, path: str | Path, *, cache: InspectionCac
     return item
 
 
-def inspect_inventory(folder_paths: Any) -> list[dict[str, Any]]:
+def requested_files(body: Any) -> dict[str, set[str]]:
+    """Accept only bounded, relative loader names. Empty input never means 'everything'."""
+    if (not isinstance(body, dict) or set(body) != {"version", "selection"}
+            or type(body["version"]) is not int or body["version"] != 1):
+        raise ValueError("资源复核协议版本或字段无效")
+    selection = body["selection"]
+    if not isinstance(selection, dict) or not selection or set(selection) - {*KINDS, "loras"}:
+        raise ValueError("请提供需要复核的资源类别")
+    result = {}
+    count = 0
+    for kind, names in selection.items():
+        if not isinstance(names, list) or not names:
+            raise ValueError("请提供需要复核的资源名称")
+        count += len(names)
+        # Two 64-slot adapter stacks plus the main and auxiliary loaders.
+        if count > MAX_INSPECTION_FILES:
+            raise ValueError("单次复核的文件过多")
+        chosen = set()
+        for value in names:
+            name = _relative_name(value)
+            if ":" in name or len(name) > 4096:
+                raise ValueError("资源加载路径无效")
+            chosen.add(name.casefold())
+        result[kind] = chosen
+    return result
+
+
+def _registered_names(folder_paths, kind, selection):
+    if selection is not None and kind not in selection:
+        return []
+    names = folder_paths.get_filename_list(KINDS.get(kind, kind))
+    if selection is None:
+        return names
+    # Resolve only names actually advertised by the loader. Preserve collisions
+    # and native separator/case for the same ambiguity checks as the full list.
+    return [name for name in names if name.replace("\\", "/").casefold() in selection[kind]]
+
+
+def inspect_inventory(folder_paths: Any, *, selection: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
     result = []
     cache = cache_for(folder_paths)
     for kind, category in KINDS.items():
         try:
-            names = folder_paths.get_filename_list(category)
+            names = _registered_names(folder_paths, kind, selection)
         except (KeyError, OSError):
             names = []
         for name in names:
@@ -329,9 +368,11 @@ def _lora_item(name, path, root, cache):
         return item
 
 
-def inspect_lora_files(folder_paths: Any) -> list[dict[str, Any]]:
+def inspect_lora_files(folder_paths: Any, *, selection: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
     try:
-        names = folder_paths.get_filename_list("loras")
+        names = _registered_names(folder_paths, "loras", selection)
+        if not names:
+            return []
         roots = _loader_roots(folder_paths, "loras")
     except (KeyError, OSError):
         return []

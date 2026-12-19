@@ -13,7 +13,7 @@ from .comfy import ComfyError
 from .five_pool import has_empty_snapshot, recover_legacy
 from .history_changes import AuxiliaryConsent, describe_changes, require_confirmation
 from .history_models import HistoryOrigin
-from .lora_binding import manual_settings, validate_frozen_resources
+from .lora_binding import frozen_adapters, manual_settings, validate_frozen_resources
 from .regeneration import is_krea_random, retired_pool_in_history
 from .resource_resolution import resources_changed
 from .resource_service import compare_frozen_resources
@@ -289,7 +289,8 @@ async def review_history(manager, item: dict, consent: AuxiliaryConsent, *, mode
         runtime = {}
     if runtime and not issues:
         try:
-            inventory = await manager.lora_library.available_bindings(runtime.get("applied", []))
+            expected = frozen_adapters(frozen["effective_settings"], runtime)
+            inventory = await manager.lora_library.available_bindings(expected)
             validate_frozen_resources(frozen["effective_settings"], runtime, inventory)
         except (WorkflowError, ComfyError) as error:
             issues.append({"code": "historical_lora_unavailable", "type": "lora", "name": str(error), "label": "历史 LoRA"})

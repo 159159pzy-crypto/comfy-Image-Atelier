@@ -254,14 +254,15 @@ class BindingRunnerTests(unittest.IsolatedAsyncioTestCase):
         effective, runtime = resolve_character_loras(settings(), selected("A"), self.library.value, inventory("a.safetensors"))
         self.library.value["bindings"]["A"]["loras"][0]["trigger_words"] = ["new word"]
         regen = {"mode": "content_redraw", "redraw_sections": ["pose"], "lora_runtime": runtime}
-        actual, resolved, saved = await self.manager._prepare_character_loras(effective,
+        prepared = await self.manager._prepare_character_loras(effective,
             {"composer_prompt": "A, new pose", "full_prompt": "A, new pose", "selected": selected("A")}, None, regen)
-        self.assertEqual(actual["loras"], effective["loras"])
-        self.assertEqual(resolved["full_prompt"], "A, new pose, trigger A")
-        self.assertEqual(saved, runtime)
+        self.assertEqual(prepared.settings["loras"], effective["loras"])
+        self.assertEqual(prepared.resolved["full_prompt"], "A, new pose, trigger A")
+        self.assertEqual(prepared.runtime, runtime)
+        self.assertEqual(prepared.files, ())  # This legacy client has no inspector.
         self.comfy.available_loras.remove("a.safetensors")
         with self.assertRaisesRegex(WorkflowError, "历史 LoRA 不可用"):
-            await self.manager._prepare_character_loras(effective, resolved, None, regen)
+            await self.manager._prepare_character_loras(effective, prepared.resolved, None, regen)
 
     async def test_skip_warning_is_persisted_but_network_failure_is_not_a_skip(self):
         self.comfy.available_loras.remove("a.safetensors")

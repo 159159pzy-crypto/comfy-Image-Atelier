@@ -34,7 +34,7 @@ from .resource_resolution import merge_resource_replacements, resources_changed
 from .resource_service import compare_frozen_resources
 from .history_models import HistoryOrigin
 from .submission_models import model_attempt, recheck_model
-from .lora_binding import (append_trigger_words, binding_policy, manual_settings,
+from .lora_binding import (PreparedBindings, append_trigger_words, binding_policy, frozen_adapters, manual_settings,
                            resolve_character_loras, runtime_snapshot, validate_frozen_resources)
 from .prompt_jobs import PromptJobStore
 from .ai_queue import DirectPromptQueue
@@ -410,10 +410,12 @@ class BatchManager:
                     issues.append({"type": "input_image", "name": settings["single"]["input_image_id"], "label": "输入图片"})
                 except WorkflowError as error:
                     issues.append({"type": "input_image", "name": str(error), "label": "输入图片"})
-        available_loras = {
-            str(value).replace("\\", "/").casefold(): str(value)
-            for value in await lora_filenames()
-        } if lora_filenames and any(item.get("enabled") for item in all_loras) else {}
+        available_loras = set()
+        if any(item.get("enabled") for item in all_loras):
+            names = (inventory or {}).get("loras")
+            if names is None and lora_filenames:
+                names = await lora_filenames()
+            available_loras = {str(value).replace("\\", "/").casefold() for value in names or ()}
         for item in all_loras:
             if item["enabled"] and item["filename"].replace("\\", "/").casefold() not in available_loras:
                 issues.append({"type": "lora", "name": item["filename"], "label": "LoRA"})
@@ -1357,27 +1359,30 @@ class BatchManager:
 
     async def _prepare_character_loras(self, settings: dict[str, Any], resolved: dict[str, Any],
                                       snapshot: dict[str, Any] | None,
-                                      regeneration: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+                                      regeneration: dict[str, Any] | None) -> PreparedBindings:
         historical = runtime_snapshot(regeneration)
         policy = binding_policy(regeneration)
         if settings.get("workbench") != "random" or settings.get("model_profile") != "anima":
-            return settings, resolved, {}
+            return PreparedBindings(settings, resolved, {})
         if historical and policy != "current":
             # Unlike a new binding, every enabled historical resource is
             # required. Recheck at execution, since this task may have queued.
-            validate_frozen_resources(settings, historical, await self._binding_inventory(historical.get("applied", [])))
+            expected = frozen_adapters(settings, historical)
+            inventory = await self._binding_inventory(expected)
+            validate_frozen_resources(settings, historical, inventory)
             historical["effective_loras"] = copy.deepcopy(settings["loras"])
             if policy == "preserve_character":
                 resolved = append_trigger_words(resolved, historical.get("automatic_trigger_words", []))
-            return copy.deepcopy(settings), resolved, historical
+            return PreparedBindings.checked(copy.deepcopy(settings), resolved, historical, inventory)
         if snapshot is None:
-            return settings, resolved, {}
+            return PreparedBindings(settings, resolved, {})
         characters = resolved.get("selected", {}).get("character", [])
         bound = [row for item in characters for row in
                  (snapshot.get("bindings") or {}).get(item.get("id"), {}).get("loras", []) if row.get("enabled", True)]
         inventory = await self._binding_inventory(bound) if bound else {"items": []}
         effective, runtime = resolve_character_loras(settings, resolved.get("selected", {}), snapshot, inventory)
-        return effective, append_trigger_words(resolved, runtime["automatic_trigger_words"]), runtime
+        resolved = append_trigger_words(resolved, runtime["automatic_trigger_words"])
+        return PreparedBindings.checked(effective, resolved, runtime, inventory)
 
     def _new_draw_session(
         self, settings: dict[str, Any], *, seeds: dict[str, int] | None, regeneration: dict[str, Any] | None,
@@ -1490,9 +1495,8 @@ class BatchManager:
                 else:
                     resolved = self._resolve_prompt(prompt_settings, prompt_seed, draw_session=trial, rules=rules,
                                                     defer_compilation=True, catalog=catalog)
-                effective_settings, resolved, lora_runtime = await self._prepare_character_loras(
-                    settings, resolved, binding_snapshot, regeneration,
-                )
+                bindings = await self._prepare_character_loras(settings, resolved, binding_snapshot, regeneration)
+                effective_settings, resolved, lora_runtime = bindings.settings, bindings.resolved, bindings.runtime
                 if "compile_five_pool" in resolved:
                     resolved = compile_selection(catalog, effective_settings, resolved["selected"], rules,
                                                  **resolved["compile_five_pool"])
@@ -1652,6 +1656,7 @@ class BatchManager:
                         resource_versions = {kind: get_version(kind) for kind in kinds}
                     frozen_files = {"resources": [item for item in (resource_resolution or {}).get("resources", [])
                                                   if item.get("fingerprint") or item.get("verified_sha256")]}
+                    frozen_files["resources"].extend(bindings.files)
                     changes = await compare_frozen_resources(self.comfy, frozen_files, checked)
                     if checked["issues"] or checked["replacements"] or changes:
                         detail = "；".join(item["message"] for item in checked["issues"] + changes)

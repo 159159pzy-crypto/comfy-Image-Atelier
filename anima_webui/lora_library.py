@@ -17,12 +17,15 @@ from typing import Any, Callable
 from aiohttp import web
 
 from .async_utils import serialized_mutation
-from .comfy import ComfyError, ComfyMetadataPendingError, LoraClassificationUnavailable
+from .comfy import ComfyError, ComfyMetadataPendingError, LoraClassificationUnavailable, checked_index_digest
+from .comfy_extension.atelier_resources.inspector import MAX_INSPECTION_FILES
 from .http_security import strict_json_loads
 from .lora_triggers import normalize_trigger_words
 from .model_profiles import MODEL_PROFILE_IDS
 from .persistence import StorageProtection
-from .resource_classification import _absolute_path, _path_key, _trigger_words, classify_base_model, classify_resources
+from .resource_classification import (
+    _absolute_path, _path_key, _trigger_words, classify_base_model, classify_resources, merge_inspected_loras,
+)
 from .resource_usage import resource_environment
 from .workflow import MAX_LORA_STRENGTH, MIN_LORA_STRENGTH, WorkflowError, normalize_lora_path
 
@@ -280,8 +283,66 @@ class LoraLibraryService:
             self._raw_classifications, self._usage_entries = raw, self.usage_store.entries
         return self._classified
 
-    async def available_bindings(self, expected=()) -> dict[str, Any]:
-        inventory = await self.classifications(refresh=True)
+    async def verify_indexed_lora(self, item: dict) -> None:
+        if (item.get("classification_source") == "lora-manager" and item.get("locally_inspected")
+                and item.get("fingerprint", "").startswith("v2:")):
+            await checked_index_digest(self.client, "loras", item["filename"], item["fingerprint"],
+                                       item.get("manager_sha256", ""), item.get("sha256"))
+
+    async def classify_selected(self, names: list[str], inspection: dict) -> dict:
+        """Keep dispatch metadata and actual files separate from the browser library."""
+        environment = resource_environment(self.client)
+        files = inspection["lora_files"]
+
+        def classify(metadata, roots):
+            try:
+                items, _ = merge_inspected_loras(names, files, metadata, roots)
+            except (ValueError, WorkflowError) as error:
+                raise ComfyError("无法确认当前 LoRA 的插件分类") from error
+            selected = {"items": items, "environment_id": environment}
+            return self.usage_store.classify_loras(selected, environment_id=environment) if self.usage_store else selected
+
+        local = classify([], [])
+        unresolved = {item["name"].casefold() for item in local["items"]
+                      if item["classification_status"] == "unknown"}
+        pending = [row for row in files if normalize_lora_path(row["name"]).casefold() in unresolved]
+        if not pending:
+            return local
+        metadata, roots = await self.client.selected_metadata("loras", pending)
+        if environment != resource_environment(self.client):
+            raise ComfyError("复核 LoRA 时生成环境已变化")
+        return classify(metadata, roots)
+
+    async def available_bindings(self, expected=None) -> dict[str, Any]:
+        if expected is None:
+            return await self.classifications(refresh=True)
+        if not expected:
+            return {"items": []}
+        # Several characters can contribute more candidates than the final
+        # stack. Missing entries and manual overrides leave slots for later ones.
+        names = {}
+        for row in expected:
+            names.setdefault(normalize_lora_path(row["filename"]).casefold(), row["filename"])
+        candidates = sorted(names.values())  # Resolution still follows the original draw order.
+        inspect = getattr(self.client, "selected_inspection", None)
+        initial = resource_environment(self.client)
+        files = []
+        for offset in range(0, len(candidates), MAX_INSPECTION_FILES):
+            batch = candidates[offset:offset + MAX_INSPECTION_FILES]
+            result = await inspect({"loras": batch}) if inspect else None
+            if initial != resource_environment(self.client):
+                raise ComfyError("复核绑定时生成环境已变化")
+            if result is None:
+                if offset:
+                    raise ComfyError("复核绑定时资源检查能力已变化")
+                inventory = await self.classifications(refresh=True)
+                break
+            files.extend(result["lora_files"])
+        else:
+            # A binding remembers the last spelling. The loader owns the current
+            # spelling, including every case collision reported by the inspector.
+            registered = [row["name"] for row in files]
+            inventory = await self.classify_selected(registered, {"lora_files": files})
         required = {normalize_lora_path(row["filename"]).casefold() for row in expected if row.get("sha256")}
         if not required:
             return inventory
@@ -710,12 +771,17 @@ class LoraLibraryService:
                         inventory[lora["id"]] = item
                     unverified = bool(lora.get("sha256") and not item["sha256"])
                     changed = bool(lora.get("sha256") and item["sha256"] and lora["sha256"] != item["sha256"])
-                    if not changed and not unverified:
+                    if not changed and not unverified and item["model_profile"] == "anima":
                         lora["trigger_words"] = item["trigger_words"]
                     lora["status"] = "unverified" if unverified else "changed" if changed else item["classification_status"]
                     lora["model_profile"] = item["model_profile"]
                 else:
                     lora["status"] = "missing"
+                # Character bindings belong to Anima. The original file can
+                # return before dispatch, but edits made after admission may not.
+                override = self.trigger_store.get(lora["filename"], "anima")
+                if override is not None:
+                    lora["trigger_words"] = override
         return {"revision": data["revision"], "bindings": bindings, **(self._connection_state() if allow_cached else {})}
 
     async def set_binding(self, character_id: str, values: Any, *, append: bool = False) -> dict[str, Any]:

@@ -91,7 +91,7 @@ from .model_profiles import (
     profile_public,
 )
 from .launcher import configure_resources, read_resource_mapping
-from .resource_service import ResourceService
+from .resource_service import DispatchInventory, ResourceService
 from .history_models import HistoryOrigin, OriginalModelError
 from .submission_models import ConfirmationRequired, model_attempt, plan_model
 from .resource_resolution import RESOURCE_FIELDS
@@ -209,50 +209,6 @@ def _find_inventory_model_match(requested: Any, candidates: list[str]) -> str | 
         == identity
     ]
     return matches[0] if len(matches) == 1 else None
-
-
-def _resolve_owned_model(
-    requested: Any,
-    model_names: list[str],
-    owners: dict[str, str | None],
-    profile: str,
-    classifications: dict[str, dict[str, Any]] | None = None,
-) -> str:
-    """Resolve and enforce the owner of the model selected by a request."""
-    normalized = normalize_lora_path(requested)
-    identity = normalized.casefold()
-    exact = [
-        candidate
-        for candidate in model_names
-        if normalize_lora_path(candidate).casefold() == identity
-    ]
-    if len(exact) > 1:
-        raise WorkflowError(f"主模型路径匹配不唯一: {normalized}")
-    if exact:
-        actual = exact[0]
-    elif "/" in normalized:
-        raise WorkflowError(f"主模型不存在于当前 ComfyUI 清单: {normalized}")
-    else:
-        basename_matches = [
-            candidate
-            for candidate in model_names
-            if normalize_lora_path(candidate).rsplit("/", 1)[-1].casefold()
-            == identity
-        ]
-        if not basename_matches:
-            raise WorkflowError(f"主模型不存在于当前 ComfyUI 清单: {normalized}")
-        if len(basename_matches) != 1:
-            raise WorkflowError(f"主模型 basename 匹配不唯一: {normalized}")
-        actual = basename_matches[0]
-
-    assigned = owners.get(actual)
-    if assigned != profile:
-        item = (classifications or {}).get(actual, {})
-        reason = item.get("classification_reason") or f"插件分类为 {item.get('base_model') or assigned or 'Unknown'}"
-        raise WorkflowError(
-            f"主模型不适用于 {profile} 档案: {actual}；{reason}，请在 LoRA Manager 中检查分类"
-        )
-    return actual
 
 
 @web.middleware
@@ -1452,24 +1408,9 @@ def _configure_workbench(
         result["model_profile"] = profile
         return web.json_response(result)
 
-    async def validate_resource_ownership(settings: dict[str, Any], *, validate_model: bool = True, refresh: bool = True) -> None:
-        """Reject stale or cross-profile model/LoRA selections at the API edge."""
-        try:
-            profile = normalize_model_profile(settings.get("model_profile", "anima"))
-        except ValueError as error:
-            raise WorkflowError(str(error)) from error
-        # Submission must observe plugin edits/disconnection even when a list
-        # request populated the short-lived display cache moments earlier.
-        if validate_model:
-            inventory = await resource_service.inventory(refresh=refresh)
-            classifications = {item["name"]: item for item in inventory["model_items"]}
-            model_names = list(classifications)
-            model_owners = {name: item["model_profile"] for name, item in classifications.items()}
-            model_name = settings.get("model_name") or model_profile_defaults(profile)["model_name"]
-            settings["model_name"] = _resolve_owned_model(
-                model_name, model_names, model_owners, profile, classifications
-            )
-
+    async def validate_lora_ownership(settings: dict, inventory: dict, *, refresh: bool) -> None:
+        """Reject stale or cross-profile adapters in the pipelines this image actually uses."""
+        profile = settings["model_profile"]
         active = active_lora_pipelines(validate_settings(settings))
         stacks = []
         if "primary" in active:
@@ -1479,7 +1420,10 @@ def _configure_workbench(
         lora_items = [item for item in stacks if isinstance(item, dict) and item.get("enabled")]
         if not lora_items:
             return
-        lora_inventory = await lora_library.classifications(refresh=refresh)
+        if isinstance(inventory, DispatchInventory):
+            lora_inventory = await lora_library.classify_selected(inventory["loras"], inventory["resource_inspection"])
+        else:
+            lora_inventory = await lora_library.classifications(refresh=refresh)
         available = {item["name"].casefold(): item for item in lora_inventory["items"]}
         for item in lora_items:
             name = normalize_lora_path(item.get("filename"))
@@ -1489,6 +1433,7 @@ def _configure_workbench(
             if classified.get("model_profile") != profile or classified.get("classification_status") not in (None, "recognized"):
                 reason = classified.get("classification_reason") or "请在资源库查看识别依据和当前用途"
                 raise WorkflowError(f"LoRA 不适用于 {profile} 档案: {name}；{reason}")
+            await lora_library.verify_indexed_lora(classified)
 
     async def resolve_generation_settings(raw: dict[str, Any], *, refresh: bool = False,
                                           frozen_spectrum: dict | None = None,
@@ -1503,7 +1448,11 @@ def _configure_workbench(
             native_modules = [name for name in ("nvidia", "dlss") if settings["upscalers"].get(name, {}).get("enabled")]
             if settings.get("pipeline_version", 2) < 3 and "nvidia" in native_modules and "dlss" not in native_modules:
                 native_modules.append("dlss")
-            inventory = await resource_service.inventory(refresh=refresh, modules=native_modules)
+            if submission is not None:
+                inventory = await resource_service.for_dispatch(
+                    settings, submission["prompt"], native_modules, lora_loader=templates.lora_loader_class)
+            else:
+                inventory = await resource_service.inventory(refresh=refresh, modules=native_modules)
         except ComfyError as error:
             return {"version": 1, "effective_settings": settings, "replacements": [], "ready": False,
                     "issues": [{"module": "connection", "field": "", "code": "inventory_unavailable", "message": str(error)}]}
@@ -1517,6 +1466,7 @@ def _configure_workbench(
             except ComfyError as error:
                 model_issue = OriginalModelError("unverifiable", f"无法核实原主模型：{error}").issue
         resolution = resource_service.resolve(settings, inventory, frozen_spectrum=frozen_spectrum, default_fields=default_fields)
+        await resource_service.verify_indexed_models(resolution, inventory)
         effective = resolution["effective_settings"]
         issues = resolution["issues"]
         if model_issue:
@@ -1534,7 +1484,7 @@ def _configure_workbench(
             except OriginalModelError as error:
                 issues.insert(0, error.issue)
         try:
-            await validate_resource_ownership(effective, validate_model=False, refresh=refresh)
+            await validate_lora_ownership(effective, inventory, refresh=refresh)
         except (WorkflowError, ComfyError) as error:
             issues.append({"module": "loras", "field": "loras", "code": "lora_unavailable", "message": str(error)})
         if prepare_model and not origin and not issues:

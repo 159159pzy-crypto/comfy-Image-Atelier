@@ -61,11 +61,11 @@ def _trigger_words(metadata: dict[str, Any]) -> list[str]:
     return result
 
 
-def _loader_item(filename: str, candidates: list[dict]) -> dict[str, Any]:
+def _loader_item(filename: str, candidates: list[dict | None]) -> dict[str, Any]:
     normalized = normalize_lora_path(filename)
-    metadata = candidates[0] if len(candidates) == 1 else {}
+    metadata = candidates[0] if len(candidates) == 1 and candidates[0] is not None else {}
     base_model = str(metadata.get("base_model") or "").strip()
-    if len(candidates) > 1:
+    if len(candidates) > 1 or None in candidates:
         profile, status, reason = None, "ambiguous", "LoRA Manager 中多个模型映射到同一加载路径，请在插件中整理重名资源"
     elif not candidates:
         profile, status, reason = None, "unindexed", "LoRA Manager 尚未收录此加载路径，请在插件中扫描并确认模型目录"
@@ -103,13 +103,27 @@ def _loader_item(filename: str, candidates: list[dict]) -> dict[str, Any]:
 
 
 def _manager_files(manager_items):
+    """A repeated page may agree with itself. Conflicting index rows cannot assign a role."""
+    files: dict[str, tuple[str, dict | None]] = {}
+
+    def facts(row):
+        return (classify_base_model(row.get("base_model"))[:2], str(row.get("sha256") or "").lower(),
+                row.get("file_size"), _trigger_words(row))
+
     for metadata in manager_items:
         if not isinstance(metadata, dict):
             raise ValueError("LoRA Manager 返回了无效清单条目")
         path = _absolute_path(metadata.get("file_path"))
         if metadata.get("base_model") is not None and not isinstance(metadata["base_model"], str):
             raise ValueError("LoRA Manager 返回了无效 base_model")
-        yield path, metadata
+        key = _path_key(path)
+        if key not in files:
+            files[key] = path, metadata
+        else:
+            previous = files[key][1]
+            if previous is not None and facts(previous) != facts(metadata):
+                files[key] = path, None
+    yield from files.values()
 
 
 def classify_resources(
@@ -118,7 +132,7 @@ def classify_resources(
     """Match only contained, exact relative paths; never guess from basenames."""
     normalized_roots = {_path_key(_absolute_path(root)): _absolute_path(root) for root in roots}
     ordered_roots = sorted(normalized_roots, key=len, reverse=True)
-    matches: dict[str, dict[str, dict[str, Any]]] = {}
+    matches: dict[str, dict[str, dict[str, Any] | None]] = {}
     for path, metadata in _manager_files(manager_items):
         key = _path_key(path)
         for root in ordered_roots:
@@ -181,9 +195,12 @@ def merge_inspected_loras(names: list[str], files: list[dict], manager_items: li
             continue
         local = matches[0]
         path = local.get("file_path", "")
-        metadata = by_path.get(_path_key(_absolute_path(path))) if path else None
+        path_key = _path_key(_absolute_path(path)) if path else ""
+        metadata = by_path.get(path_key)
         digest = str(local.get("sha256") or "").lower()
         evidence = list(local.get("evidence") or [])
+        if path_key in by_path and metadata is None:
+            evidence.append("LoRA Manager 对同一文件给出了互相矛盾的资料，已忽略")
         if metadata:
             size = metadata.get("file_size")
             if ((digest and metadata.get("sha256") and digest != str(metadata["sha256"]).lower())
@@ -206,6 +223,8 @@ def merge_inspected_loras(names: list[str], files: list[dict], manager_items: li
                 "model_profile", "classification_status", "classification_source", "classification_reason"))
         elif profile and base["classification_status"] in {"recognized", "unsupported"} and base["model_profile"] != profile:
             reason = f"{reason}；LoRA Manager 标注为 {base['base_model']}".lstrip("；")
+        if metadata and source == "lora-manager":
+            base["manager_sha256"] = str(metadata.get("sha256") or "").lower()
         if metadata and base["base_model"]:
             evidence.append("LoRA Manager base_model=" + base["base_model"])
         words = list(base["trigger_words"])
