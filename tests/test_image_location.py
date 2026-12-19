@@ -208,6 +208,16 @@ class ImageLocationTests(unittest.TestCase):
                 verify.assert_called_once()
                 select.assert_called_once_with(target.resolve())
                 select.reset_mock()
+                other = root / "copy.png"
+                other.write_bytes(b"original")
+                redirect = other.resolve()
+                resolve = Path.resolve
+                with mock.patch.object(Path, "resolve", autospec=True,
+                                       side_effect=lambda path, **kw: redirect if path.name == "image.png" else resolve(path, **kw)), \
+                        self.assertRaises(location.ImageLocationError) as redirected:
+                    reveal_image(record, stats(), "http://localhost:8188", PEER)
+                self.assertEqual(redirected.exception.code, "invalid_image_location")
+                select.assert_not_called()
                 target.unlink()
                 with self.assertRaises(location.ImageLocationError):
                     reveal_image(record, stats(), "http://localhost:8188", PEER)

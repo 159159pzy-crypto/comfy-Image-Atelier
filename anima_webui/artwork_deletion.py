@@ -264,10 +264,8 @@ class ArtworkDeletionService:
                 try:
                     candidate = self._path(dict(row), stats)
                 except ImageLocationError as error:
-                    # Invalid paths cannot be addressed as originals. An unreadable
-                    # directory, however, may hide an alias of the selected file.
-                    if error.code == "invalid_image_location":
-                        continue
+                    # Legacy spellings such as "./file.png" can alias a valid
+                    # output even though they themselves cannot be opened.
                     raise ImageLocationError("无法核实其他作品对原图的引用，未删除文件或记录",
                                              code="file_references_unavailable") from error
                 if os.path.normcase(str(candidate)) == key:

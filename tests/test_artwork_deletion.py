@@ -449,6 +449,15 @@ class ArtworkDeletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.directory / "alias.png").exists())
         self.assertEqual((await self.store.list_images())["total"], 2)
 
+    async def test_legacy_alias_with_an_ambiguous_spelling_blocks_physical_deletion(self):
+        image_id = await self.image("shared.png")
+        alias = await add_image(self.store, "./shared.png")
+        result = await self.delete_current(image_id, "file")
+        self.assertEqual(result["results"][0]["code"], "file_references_unavailable")
+        self.assertEqual((self.directory / "shared.png").read_bytes(), b"original")
+        self.assertEqual((await self.store.list_images())["total"], 2)
+        self.assertEqual((await self.store.get_image_file(alias["id"]))["filename"], "./shared.png")
+
     async def test_read_only_legacy_original_preserves_record_and_favorites(self):
         image_id = await self.image(create=False)
         old = self.directory.parent / "old.png"

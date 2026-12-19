@@ -147,6 +147,10 @@ def check_local_owner(client: Any, record: dict) -> None:
 
 async def capture_original(client: Any, image: dict, expected_environment_id: str | None) -> dict:
     """Hash an acknowledged output at intake. A failure must not lose its history."""
+    # An upstream node can also return "id" and "file_type". Those fields
+    # designate a local history row to ComfyClient and would let a fresh 404
+    # read a previous installation's output. Only forward the live locator.
+    image = {field: image[field] for field in ("filename", "subfolder", "type") if field in image}
     try:
         _locator(image)
         await verify_environment(client, expected_environment_id)

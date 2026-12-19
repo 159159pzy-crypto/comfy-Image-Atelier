@@ -225,7 +225,7 @@ class ThumbnailStore:
             except KeyError:
                 # Also runs when all HTTP callers have disconnected.
                 pending.invalidated.set()
-                await asyncio.to_thread(self._discard_files, pending.image_id)
+                await asyncio.to_thread(self._discard_keys, {key})
                 raise
         return cached
 
@@ -458,6 +458,10 @@ class ThumbnailStore:
             keys = set()
         with self._disk_lock:
             keys.update(key for key in self._entries if key.startswith(prefix))
+            self._discard_keys(keys)
+
+    def _discard_keys(self, keys: set[str]) -> None:
+        with self._disk_lock:
             for key in keys:
                 if self._remove(self.path / key):
                     self._failed_discards.discard(key)

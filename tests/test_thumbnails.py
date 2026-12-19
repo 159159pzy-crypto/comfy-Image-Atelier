@@ -136,6 +136,18 @@ class ThumbnailStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.calls, 2)
         self.assertEqual(len(list(self.directory.glob("*.webp"))), 3)
 
+    async def test_a_late_lookup_for_another_library_cannot_discard_the_current_thumbnail(self):
+        old = record()
+        current = {**old, "artwork_ref": "f" * 32 + old["artwork_ref"][32:]}
+        self.store.history = mock.Mock(get_image=mock.AsyncMock(return_value=current))
+        await self.store.get(current)
+        with self.assertRaises(KeyError):
+            await self.store.get(old)
+        self.assertFalse((self.directory / self.store._key(old)).exists())
+        self.assertTrue((self.directory / self.store._key(current)).is_file())
+        await self.store.get(current)
+        self.assertEqual(self.client.calls, 2)
+
     async def test_corruption_rebuilds_but_old_valid_cache_does_not_expire(self):
         initial = await self.store.get(record())
         path = self.directory / self.store._key(record())

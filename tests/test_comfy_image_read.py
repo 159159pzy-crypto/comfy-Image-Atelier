@@ -12,7 +12,8 @@ from unittest.mock import AsyncMock, patch
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from anima_webui.comfy import ComfyClient, ComfyError, ComfyImageReadError
+from anima_webui.artwork_originals import capture_original
+from anima_webui.comfy import ComfyClient, ComfyError, ComfyImageReadError, extract_images
 from anima_webui.image_location import ImageLocationError
 
 
@@ -158,6 +159,19 @@ class BoundedImageReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.exported(limit=len(original)), original)
         self.assertEqual(path.read_bytes(), original)
         self.assertEqual(len(self.queries), 3)
+
+    async def test_current_capture_never_inherits_an_upstream_legacy_id_when_view_returns_404(self):
+        lookup = self.legacy_output()
+        self.client.verify_environment = AsyncMock(return_value="owned")
+        saved = {**self.record, "type": "output"}
+        candidate, = extract_images({"outputs": {"save": {"images": [saved]}}})
+        for source in (candidate, saved):
+            proof = await capture_original(self.client, source, "owned")
+            self.assertEqual(proof["status"], "unverified")
+            self.assertEqual(proof["code"], "read_failed")
+        self.assertEqual(saved["id"], 5746)
+        self.assertEqual(len(self.queries), 2)
+        lookup.assert_not_called()
 
     async def test_legacy_source_respects_thumbnail_and_export_limits(self):
         resolve = self.legacy_output()

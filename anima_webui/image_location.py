@@ -94,9 +94,10 @@ def recorded_image_path(directory: Path, record: dict[str, Any]) -> Path:
     parts = _record_parts(record)
     try:
         root = directory.resolve(strict=True)
-        target = root.joinpath(*parts).resolve(strict=True)
-        if not root.is_dir() or not target.is_relative_to(root):
-            raise ImageLocationError("图片路径超出 ComfyUI 文件目录，无法定位", code="invalid_image_location", status=400)
+        requested = root.joinpath(*parts)
+        target = requested.resolve(strict=True)
+        if not root.is_dir() or not target.is_relative_to(root) or requested != target:
+            raise ImageLocationError("图片路径超出原目录或包含重定向，无法定位", code="invalid_image_location", status=400)
         if not target.is_file():
             raise FileNotFoundError()
         return target
