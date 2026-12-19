@@ -59,6 +59,15 @@ test("Krea random drafts upgrade to three cards and keep independent candidate s
   assert.deepEqual(raw(cast.clothing_pool.excluded_ids), []);
   assert.equal(cast.motif_pool.mode, "all");
 });
+test("fresh cards use local replacement, historical defaults and explicit choices remain distinguishable", () => {
+  const {env} = setup();
+  assert.equal(env.kreaCastSettings().wardrobe_mode, "partial");
+  for (const [legacy, expected] of [[{}, "replace"], [{strip_character_clothing:true}, "replace"], [{strip_character_clothing:false}, "overlay"]]) {
+    assert.equal(env.kreaWardrobeMode(env.kreaCastSettings(legacy)), expected);
+  }
+  for (const value of [{version:99}, {outfit_mode:"future"}, {strip_character_clothing:"false"}, {wardrobe_mode:null},
+    {wardrobe_mode:"overlay", strip_character_clothing:true}]) assert.throws(() => env.kreaCastSettings(value), /换装/);
+});
 test("candidate toggle works as an exclusion for whole-library and an inclusion for selected-only", () => {
   const {env} = setup();
   const pool = env.kreaCastSettings().motif_pool;

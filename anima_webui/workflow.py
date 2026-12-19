@@ -384,6 +384,10 @@ def default_settings_for_profile(
         settings["count"] = 4
         if profile["id"] == "anima":
             settings.update(female_count=0, male_count=0)
+        elif profile["id"] in {"krea2", "moss_image"}:
+            settings["krea_cast"] = validate_krea_cast({
+                "version": 2, "enabled": profile["id"] == "krea2", "wardrobe_mode": "partial",
+            })
     return settings
 
 
@@ -889,6 +893,18 @@ def _krea_ids(ids: Any, *, path: str) -> list[str]:
 RETIRED_KREA_POOL = "独立自然语言提示词池已停用，无法按旧候选重抽。请使用人物、服装或母题重新配置。"
 
 
+def wardrobe_mode(cast: dict) -> str:
+    """Read the two historical formats without turning an omitted switch into a new draft."""
+    if cast.get("outfit_mode", "pool") not in ("pool", "original"):
+        raise WorkflowError("旧稿换装方式未知，请核对原稿")
+    if "wardrobe_mode" in cast:
+        if "strip_character_clothing" in cast or cast["wardrobe_mode"] not in ("partial", "replace", "overlay"):
+            raise WorkflowError("换装方式未知或新旧选项冲突，请核对原稿")
+        return cast["wardrobe_mode"]
+    strip = _boolean("剔除人物自带服装", cast.get("strip_character_clothing", True))
+    return "replace" if strip else "overlay"
+
+
 def validate_krea_cast(value: Any) -> dict[str, Any]:
     defaults = DEFAULT_SETTINGS["krea_cast"]
     if not isinstance(value, dict):
@@ -898,7 +914,9 @@ def validate_krea_cast(value: Any) -> dict[str, Any]:
         raise WorkflowError("不支持的人物、服装与母题配置版本")
     axes = ("character", "clothing", "motif")
     if version == 2:
-        defaults = {**defaults, "enabled": True, "version": 2, "strip_character_clothing": True,
+        mode = wardrobe_mode(value)
+        wardrobe = {"wardrobe_mode": mode} if "wardrobe_mode" in value else {"strip_character_clothing": mode == "replace"}
+        defaults = {**defaults, "enabled": True, "version": 2, **wardrobe,
                     "motif_composition_fixed": "", "motif_composition_version": 2,
                     **{axis + "_mode": "pool" for axis in axes},
                     **{axis + "_fixed": "" for axis in axes}}
@@ -909,8 +927,8 @@ def validate_krea_cast(value: Any) -> dict[str, Any]:
     if type(result["people_count"]) is not int or result["people_count"] < 1:
         raise WorkflowError("画面人数必须是正整数")
     if version == 2:
-        result.pop("outfit_mode", None)
-        result["strip_character_clothing"] = _boolean("剔除人物自带服装", result["strip_character_clothing"])
+        if result.pop("outfit_mode", None) == "original" and "clothing_mode" not in value:
+            result["clothing_mode"] = "off"
         for axis in axes:
             if result[axis + "_mode"] not in ("off", "pool", "fixed"):
                 raise WorkflowError(f"krea_cast.{axis}_mode 必须是 off、pool 或 fixed")

@@ -207,6 +207,29 @@ class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         await late.keyboard.press("Escape")
         self.assertEqual((await self.read())["draft"], state["draft"])
 
+    async def test_legacy_wardrobe_switch_survives_shared_draft_migration_and_switching(self):
+        legacy = await self.other("""(() => {
+          localStorage.setItem("anima-studio:workbenches:v1", JSON.stringify({version:1, profile:"krea2",
+            mode:"random",drafts:{single:{},random:{krea2:{settings:{
+              model_profile:"krea2",workbench:"random",pipeline_version:5,
+              krea_cast:{version:2,enabled:true,strip_character_clothing:false,character_mode:"fixed",
+                character_fixed:"Ari, red jacket",clothing_mode:"off",clothing_fixed:"green coat",motif_mode:"off"}
+            }}}}}));
+        })()""")
+        await self.expect(legacy.locator("#model_profile")).to_have_value("krea2")
+        wardrobe = legacy.locator("#kreaCastWardrobe")
+        await self.expect(wardrobe).to_be_disabled()
+        await legacy.locator('#kreaCastAxis-clothing [data-mode="fixed"]').click()
+        await self.expect(wardrobe).to_have_value("overlay")
+        await wardrobe.select_option("partial")
+        await legacy.locator("#model_profile").select_option("moss_image")
+        await legacy.locator("#mossPromptSource").select_option("krea_cards")
+        await self.expect(wardrobe).to_have_value("partial")
+        await self.expect(legacy.locator("#kreaCastAxis-clothing [data-fixed]")).to_have_value("green coat")
+        cards = (await self.read())["draft"]["settings"]["cards"]
+        self.assertEqual(cards["wardrobe_mode"], "partial")
+        self.assertNotIn("strip_character_clothing", cards)
+
     async def test_legacy_profile_without_a_range_does_not_preempt_a_real_implicit_all(self):
         legacy = await self.other("""(() => {
           localStorage.setItem("anima-random-studio:draft:v4", JSON.stringify({

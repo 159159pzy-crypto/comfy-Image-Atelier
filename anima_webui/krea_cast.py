@@ -12,7 +12,8 @@ from .catalog import split_prompt
 from .character_clothing_tags import is_character_clothing_tag
 from .draw import DrawSession
 from . import krea_combinations as combos
-from .workflow import WorkflowError
+from . import krea_wardrobe as wardrobe
+from .workflow import WorkflowError, wardrobe_mode
 
 
 ZONES = {
@@ -59,7 +60,7 @@ CHINESE_GARMENTS = {
     "upper": "夹克|大衣|外套|风衣|上衣|衬衫|毛衣|卫衣|马甲|西装|制服|披风|针织衫|T恤|[红白黑蓝绿青紫]衣",
     "lower": "长裤|短裤|牛仔裤|半身裙|百褶裙|长裙|短裙|裙子|裤子",
     "dress": "连衣裙|礼服|旗袍|长袍", "legs": "长袜|短袜|袜子",
-    "shoes": "靴子|长靴|短靴|运动鞋|皮鞋|凉鞋|鞋子", "acc": "围巾|手套|腰带|背包|帽子",
+    "shoes": "长靴|短靴|靴子?|运动鞋|皮鞋|凉鞋|鞋子?", "acc": "围巾|手套|腰带|背包|帽子",
 }
 GARMENT_END = re.compile(r"\b(?:" + "|".join(ZONES.values()) + r")s?$", re.I)
 CN_GARMENT_END = re.compile("(?:" + "|".join(CHINESE_GARMENTS.values()) + ")$")
@@ -101,9 +102,25 @@ def _clothes_phrase(value: str) -> bool:
     return bool(garment and CN_ADJECTIVES.fullmatch(value[:garment.start()]))
 
 
+def _worn_phrase(value: str) -> bool:
+    # A compound construction can belong to this person even though it
+    # cannot be split safely for a crop ("coat stitched to black boots").
+    if _clothes_phrase(value):
+        return True
+    if OTHER_GARMENT.search(value) or IDENTITY_ACCESSORY.search(value):
+        return False
+    basic = re.sub(r"\s+with\s+(?:[\w-]+\s+){0,3}(?:buttons|pockets|zippers?|trim)(?=\s+and\s+|$)",
+                   "", value.removesuffix("连成一体"), flags=re.I)
+    if basic != value and _clothes_phrase(basic):
+        return True
+    parts = re.split(r"\s+(?:stitched to|joined to|attached to|combined with|over|under|with|and)\s+"
+                     r"|连着|连成一体的|配上|搭配|和", basic, flags=re.I)
+    return len(parts) > 1 and all(_clothes_phrase(part) for part in parts)
+
+
 def _owned_clothes(clause: str, owner: str = "") -> tuple[str, list[str]]:
     """Return the identity/action portion and wardrobe owned by this subject."""
-    if _clothes_phrase(clause):
+    if _worn_phrase(clause):
         return "", [clause]
     match = EN_OWNER.fullmatch(clause) or EN_OWNER_DETAIL.fullmatch(clause) or CN_OWNER.fullmatch(clause)
     if not match:
@@ -115,20 +132,26 @@ def _owned_clothes(clause: str, owner: str = "") -> tuple[str, list[str]]:
     if match.re is not CN_OWNER:
         action = ACTION.search(rest)
         clothing = rest[:action.start()].removesuffix(" and") if action else rest
-        garments = [clothing] if _clothes_phrase(clothing) else re.split(r"\s+and\s+", clothing)
-        if all(_clothes_phrase(segment) for segment in garments):
+        garments = [clothing] if _worn_phrase(clothing) else re.split(r"\s+and\s+", clothing)
+        if all(_worn_phrase(segment) for segment in garments):
             return " ".join(filter(None, (who, rest[action.start():].strip() if action else ""))), garments
     else:
         phrase = CN_GARMENT_PHRASE.fullmatch(rest)
-        if phrase and _clothes_phrase(phrase["clothes"]):
+        if phrase and _worn_phrase(phrase["clothes"]):
             return who + (phrase["action"] or "").removeprefix("的"), [phrase["clothes"]]
     return clause, []
 
 
-def _project_clothing(text: str) -> dict[str, list[str]]:
-    zones: dict[str, list[str]] = {}
+def _garment_pieces(text: str):
     for clause in OUTFIT_BREAK.split(text):
+        clause = clause.strip().removeprefix("and ")
+        if not clause:
+            continue
         if OTHER_GARMENT.search(clause):
+            yield clause, []
+            continue
+        if clause.endswith("连成一体"):
+            yield clause, _clothing_zones(clause)
             continue
         pieces = re.split(r"(\s+(?:and|with)\s+|搭配|配上|和)", clause.strip(), flags=re.I)
         phrase = pieces[0]
@@ -147,8 +170,7 @@ def _project_clothing(text: str) -> dict[str, list[str]]:
                                or CN_ADJECTIVES.fullmatch(pending[cut - 1][1].strip())):
                     cut -= 1
                 phrase += "".join(joiner + word for joiner, word in pending[:cut])
-                if len(visible) == 1:
-                    zones.setdefault(visible[0], []).append(phrase.strip())
+                yield phrase.strip(), visible
                 if cut < len(pending):
                     phrase = pending[cut][1] + "".join(joiner + word for joiner, word in pending[cut + 1:]) + connector + piece
                 else:
@@ -158,9 +180,24 @@ def _project_clothing(text: str) -> dict[str, list[str]]:
             visible = piece_zones
             pending.clear()
         phrase += "".join(joiner + word for joiner, word in pending)
-        if len(visible) == 1:
-            zones.setdefault(visible[0], []).append(phrase.strip())
-    return zones
+        yield phrase.strip(), visible
+
+
+def _projection(text: str) -> dict:
+    zones = {}
+    inseparable = set()
+    for phrase, parts in _garment_pieces(text):
+        if len(parts) == 1:
+            zones.setdefault(parts[0], []).append(phrase)
+        else:
+            inseparable.update(parts)
+    return {"zones": zones, "inseparable_zones": sorted(inseparable)}
+
+
+def _original_outfit(garments: list[str]) -> dict:
+    # Conjunctions inserted for natural reading are not garment boundaries.
+    # Keep each source clause for all later replacement and crop decisions.
+    return {"text": _join(garments), "clauses": garments, **_projection("; ".join(garments))}
 
 
 def _clothing_zones(phrase: str) -> list[str]:
@@ -250,14 +287,13 @@ def _fixed_person(line: str) -> dict:
             core.append((separator if core else "") + (raw.replace(clause, kept, 1) if removed else raw))
         garments.extend(removed)
     text = "".join(core).strip() or line
-    outfit_text = _join(garments)
+    outfit = _original_outfit(garments)
     name = _fixed_name(text)
     appearance, signatures = _description_fields(OUTFIT_BREAK.split(text), name)
     return {"title": name or text, "name": name, "text": text, "source_text": line, "source": "fixed",
             "confirmed_triggers": [], "effective_triggers": [], "appearance": appearance, "signature_accessories": signatures,
             "uncertain_wardrobe_zones": list(dict.fromkeys(uncertain_zones)),
-            "original_outfit": {"title": "角色原装", "text": outfit_text, "zones": _project_clothing(outfit_text),
-                               "source_text": outfit_text, "original": True}}
+            "original_outfit": {"title": "角色原装", **outfit, "source_text": outfit["text"], "original": True}}
 
 
 def validate_template(text: str) -> str:
@@ -360,11 +396,10 @@ def _outfit(item: dict, *, original: bool = False, settings: dict | None = None,
             text = effective
         elif rules:
             text = _join([_effective_field(part, settings, rules) for part in parts])
-        if settings or natural:
-            zones = _project_clothing(text)
     return {"id": item["id"], "title": "角色原装" if original else item["title"], "source_text": source,
             **({"natural_text": natural} if not original and natural else {}),
-            "text": text, "zones": zones, "original": original}
+            "text": text, "original": original,
+            **(_projection(text) if not original and (settings or natural) else {"zones": zones})}
 
 
 def _confirmed_triggers(item: dict) -> list[str]:
@@ -525,11 +560,10 @@ def _pool_person(item: dict, settings: dict | None = None, rules: Any = None) ->
         person["natural_text"] = natural
         uncertain_zones = body["uncertain_wardrobe_zones"]
         if body["original_outfit"]["text"]:
-            garments = [body["original_outfit"]["text"]]
+            garments = body["original_outfit"]["clauses"]
     else:
         person["text"] = ", ".join(dict.fromkeys([identity, *triggers, *features]))
-    original = _join(list(dict.fromkeys(garments)))
-    person["original_outfit"].update(text=original, zones=_project_clothing(original))
+    person["original_outfit"].update(_original_outfit(list(dict.fromkeys(garments))))
     person.update(appearance=appearance, signature_accessories=signatures, effective_triggers=effective_triggers,
                   uncertain_wardrobe_zones=list(dict.fromkeys(uncertain_zones)))
     person["source"] = "pool"
@@ -544,7 +578,7 @@ def materialize_card(section: str, item: dict, settings: dict, rules: Any = None
         if section == "character" and effective != raw:
             card = {**_fixed_person(effective), "effective_text": effective, "source_text": raw}
         elif section == "clothing" and effective != raw:
-            card = {**item, "effective_text": effective, "text": effective, "zones": _project_clothing(effective)}
+            card = {**item, "effective_text": effective, "text": effective, **_projection(effective)}
         else:
             card = dict(item)
     elif section == "character":
@@ -647,7 +681,7 @@ def _zone_plans(sources, settings, cast, count, requirements, rules):
     fixed = 0
     mask_types = {"character": set(), "clothing": set()}
     for axis in mask_types:
-        if axis == "character" and cast["clothing_mode"] != "off" and cast["strip_character_clothing"]:
+        if axis == "character" and cast["clothing_mode"] != "off" and wardrobe_mode(cast) == "replace":
             continue
         if axis not in sources:
             continue
@@ -664,6 +698,13 @@ def _zone_plans(sources, settings, cast, count, requirements, rules):
                 mask_types[axis].add(mask)
         sources.projected[axis] = projections
         sources.masks[axis] = masks
+    if cast["clothing_mode"] != "off" and wardrobe_mode(cast) == "partial":
+        def projections_for(axis):
+            return [sources.projected[axis][combos.item_identity(item)] for item in sources[axis]]
+        people = [wardrobe.direct(card["original_outfit"]) for card in projections_for("character")]
+        outfits = [wardrobe.layer(card) for card in projections_for("clothing")]
+        return {need: wardrobe.plan(need, people, outfits, count, fixed_people=cast["character_mode"] == "fixed",
+                                     fixed_clothes=cast["clothing_mode"] == "fixed") for need in requirements}
     return {need: combos.coverage_plan(need, fixed, mask_types["character"], mask_types["clothing"], count)
             for need in requirements}
 
@@ -747,8 +788,10 @@ def _filter_motifs(sources, settings, rules):
         if axis in sources:
             candidates = sorted((combos.item_identity(item), item.get("weight", 1)) for item in sources[axis])
             context.append([axis, cast[axis + "_mode"], candidates])
-    strip = enabled and cast["clothing_mode"] != "off" and cast["strip_character_clothing"]
-    sources.cache_key = "krea_cast.combination|" + combos.digest([context, count if enabled else 0, strip])
+    policy = wardrobe_mode(cast) if enabled and cast["clothing_mode"] != "off" else "overlay"
+    # Keep the existing recent-combination windows for previously saved rules.
+    key = "partial" if policy == "partial" else policy == "replace"
+    sources.cache_key = "krea_cast.combination|" + combos.digest([context, count if enabled else 0, key])
 
 
 def _prepare_cards(settings: dict, catalog: Any, motifs: Any, sources: CardSources, rules=None) -> CardSources:
@@ -788,7 +831,7 @@ def _prepare_cards(settings: dict, catalog: Any, motifs: Any, sources: CardSourc
             else:
                 if len(lines) not in (1, count):
                     raise WorkflowError(f"固定服装需要 1 行或 {count} 行，当前有 {len(lines)} 行")
-                records = [{"title": line, "text": line, "source_text": line, "zones": _project_clothing(line),
+                records = [{"title": line, "text": line, "source_text": line, **_projection(line),
                             "original": False, "source": "fixed"} for line in lines]
         sources[axis] = records
     sources.motifs = sources.get("motif", [])
@@ -880,6 +923,22 @@ def _cast_in_horizontal_order(text: str, names: list[str]) -> bool:
     return horizontal
 
 
+def _wardrobe_record(actor: dict, mode: str) -> dict:
+    original = actor["character"]["original_outfit"]
+    selected = actor["outfit"]
+    discarded, retained, unsplit = [], [], []
+    replaced = wardrobe.layer(selected).replaced
+    clauses = original.get("clauses", [original["text"]])
+    for phrase, parts in _garment_pieces("; ".join(clauses)):
+        if mode == "replace" or (mode == "partial" and combos.zone_mask(parts) & replaced):
+            discarded.append(phrase)
+            if mode == "partial" and (len(parts) > 1 or wardrobe.visible(combos.zone_mask(parts)) & ~replaced):
+                unsplit.append(phrase)
+        else:
+            retained.append(phrase)
+    return {"retained": retained, "discarded": discarded, "inseparable": unsplit, "used_clothing": False}
+
+
 def _assemble(recipe: dict, settings: dict) -> dict:
     actors = recipe["actors"]
     text = recipe["motif"].get("effective_text", recipe["motif"]["text"])
@@ -906,11 +965,21 @@ def _assemble(recipe: dict, settings: dict) -> dict:
     cards = recipe.get("version") == 2
     modern = (recipe["motif"].get("body_field") == "composition_text"
               and recipe["motif"].get("composition_version") == 2)
-    keep_original = cards and (recipe["clothing_mode"] == "off" or not recipe["strip_character_clothing"])
+    mode = ("off" if recipe.get("clothing_mode") == "off" else wardrobe_mode(recipe)) if cards else "replace"
+    keep_original = mode in ("off", "overlay")
     characters = []
     embedded_original = []
+    retained_outfits = []
     for index, actor in enumerate(actors):
         person = actor["character"]
+        if cards:
+            record = actor["wardrobe"] = _wardrobe_record(actor, mode)
+            if record["inseparable"]:
+                warnings.append(f"第 {index + 1} 位人物的原衣物无法安全拆分，已由新衣替换：" + "、".join(record["inseparable"]))
+            if mode == "partial":
+                retained_outfits.append(_original_outfit(record["retained"]))
+            else:
+                retained_outfits.append(person["original_outfit"])
         use_raw = not modern and keep_original and not clothing_slots and (
             person.get("source") == "fixed" or "effective_text" in person)
         identity = person.get("effective_text", person["source_text"]) if use_raw else person["text"]
@@ -941,10 +1010,12 @@ def _assemble(recipe: dict, settings: dict) -> dict:
         actor = actors[index]
         entry = actor["outfit"]
         phrase = garment_text(entry, zone)
+        if cards and phrase and not entry.get("original") and mode != "off":
+            actor["wardrobe"]["used_clothing"] = True
         if embedded_original[index] and entry.get("original"):
             phrase = ""
-        elif keep_original and not embedded_original[index] and not entry.get("original"):
-            original = garment_text(actor["character"]["original_outfit"], zone)
+        elif cards and mode in ("overlay", "partial") and not embedded_original[index] and not entry.get("original"):
+            original = garment_text(retained_outfits[index], zone)
             phrase = _join(list(dict.fromkeys(filter(None, (original, phrase)))))
         if not phrase and (not cards or zone != "full"):
             label = ZONE_LABELS.get(zone, zone) if modern else zone
@@ -1033,6 +1104,36 @@ def _guided_draw(axis, sources, count, masks, session, offset):
     return drawn, meta
 
 
+def _paired_draw(axis, sources, count, placements, session, offset):
+    """Reserve only the necessary positions. Fill every other slot from the ordinary bag."""
+    records = sources[axis]
+    clothes = axis == "clothing"
+    reserved = {step.index: step.outfit if clothes else step.person for step in placements}
+    groups = {}
+    for item in records:
+        card = sources.projected[axis][combos.item_identity(item)]
+        shape = wardrobe.layer(card) if clothes else wardrobe.direct(card["original_outfit"])
+        groups.setdefault(shape, []).append(item)
+    drawn = [None] * count
+    for start in range(0, count, len(records)):
+        stop = min(count, start + len(records))
+        used = set()
+        for index, shape in reserved.items():
+            if start <= index < stop:
+                rows = [row for row in groups[shape] if row["id"] not in used]
+                code = f"{shape.supplied}.{shape.replaced}" if clothes else str(shape)
+                selected, meta = _draw(f"{axis}.wardrobe.{code}", rows, 1, session, offset)
+                drawn[index] = selected[0]
+                used.add(selected[0]["id"])
+        if len(used) < stop - start:
+            remaining = [row for row in records if row["id"] not in used]
+            selected, meta = _draw(axis, remaining, stop - start - len(used), session, offset)
+            empty = (index for index in range(start, stop) if drawn[index] is None)
+            for index, row in zip(empty, selected, strict=True):
+                drawn[index] = row
+    return drawn, meta
+
+
 def _card_recipe(cast, sources, session, settings, offsets):
     draws = {}
     motif = {"title": "关闭", "text": ""}
@@ -1047,8 +1148,9 @@ def _card_recipe(cast, sources, session, settings, offsets):
         motif["weight"] = item.get("weight", 1)
 
     need = combos.zone_mask(motif.get("required_zones", [])) if cast["character_mode"] != "off" else 0
+    local = cast["clothing_mode"] != "off" and wardrobe_mode(cast) == "partial"
 
-    def pick_actors(trial, witnesses=((), ())):
+    def pick_actors(trial, witnesses=None):
         cards = {}
         mask = 0
         count = cast["people_count"]
@@ -1056,7 +1158,9 @@ def _card_recipe(cast, sources, session, settings, offsets):
             records = sources.get(axis, [])
             if records and cast[axis + "_mode"] == "pool":
                 offset = offsets.get(axis, 0)
-                if witnesses[index]:
+                if local and witnesses:
+                    records, draws[axis] = _paired_draw(axis, sources, count, witnesses, trial, offset)
+                elif witnesses and witnesses[index]:
                     records, draws[axis] = _guided_draw(axis, sources, count, witnesses[index], trial, offset)
                 else:
                     records, draws[axis] = _draw(axis, records, count, trial, offset)
@@ -1070,9 +1174,16 @@ def _card_recipe(cast, sources, session, settings, offsets):
             if axis == "character":
                 count = len(entries)
         people, outfits = cards["character"], cards["clothing"]
-        return [{"character": copy.deepcopy(person),
-                 "outfit": copy.deepcopy(outfits[i % len(outfits)] if outfits else person["original_outfit"])}
-                for i, person in enumerate(people)], mask
+        actors = []
+        if local:
+            mask = 0
+        for i, person in enumerate(people):
+            original = person["original_outfit"]
+            chosen = outfits[i % len(outfits)] if outfits else original
+            if local:
+                mask |= wardrobe.layer(chosen).coverage(wardrobe.direct(original))
+            actors.append({"character": copy.deepcopy(person), "outfit": copy.deepcopy(chosen)})
+        return actors, mask
 
     if need:
         trial = session.fork()
@@ -1089,7 +1200,9 @@ def _card_recipe(cast, sources, session, settings, offsets):
               "actors": actors, "motif": motif, "draw": draws, "extra_prompt": str(settings.get("extra_prompt") or "").strip()}
     if recipe["version"] == 2:
         recipe.update(character_mode=cast["character_mode"], clothing_mode=cast["clothing_mode"],
-                      motif_source_mode=cast["motif_mode"], strip_character_clothing=cast["strip_character_clothing"])
+                      motif_source_mode=cast["motif_mode"])
+        key = "wardrobe_mode" if "wardrobe_mode" in cast else "strip_character_clothing"
+        recipe[key] = cast[key]
     else:
         recipe["outfit_mode"] = cast["outfit_mode"]
     return recipe
@@ -1110,7 +1223,7 @@ def _legacy_person(item: dict, settings: dict, rules: Any) -> dict:
     original = person["original_outfit"]
     effective = _effective_field(original["text"], settings, rules)
     if effective != original["text"]:
-        original.update(text=effective, zones=_project_clothing(effective))
+        original.update(text=effective, **_projection(effective))
     return person
 
 

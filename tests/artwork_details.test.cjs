@@ -72,6 +72,14 @@ test("ordered outfits preserve actor and written order including repeated pieces
   assert.equal(new Map(data.basic).get("人物"), "2 人");
 });
 
+test("cropped wardrobes show only the phrases actually used and explain skipped clothing", () => {
+  const actor = {written:{character:"Mira",clothing:{upper:"green coat"}},
+    wardrobe:{used_clothing:false, discarded:["black boots"]},outfit:{text:"white shoes"}};
+  const selection = { krea_cast:[{actors:[actor], wardrobe_mode:"partial", clothing_mode:"pool"}] };
+  const data = artworkFacts({settings:{workbench:"random",model_profile:"moss_image"},resolved_selection:selection});
+  assert.deepEqual(data.draw, [["换装方式","局部换装"],["第 1 位","Mira · green coat"],["第 1 位服装卡","本次构图未使用"]]);
+});
+
 test("MOSS layout uses the historical text and original normalized bounds, including zero and empty arrays", () => {
   const settings = { workbench: "single", model_profile: "moss_image", moss_layout: { items: [
     { label: "text", caption: "title", text: "Cloud\nTea", bbox: [0, 0.1, 0.4, 1] },

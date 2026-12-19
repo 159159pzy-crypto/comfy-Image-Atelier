@@ -237,7 +237,11 @@ function validateEditorFields(entry, profile) {
   }
   const cast = editor.krea_cast;
   if (fields(cast)) {
-    if (cast.strip_character_clothing !== undefined && typeof cast.strip_character_clothing !== "boolean"
+    if (cast.version !== undefined && cast.version !== 1 && cast.version !== 2
+      || cast.outfit_mode !== undefined && cast.outfit_mode !== "pool" && cast.outfit_mode !== "original"
+      || cast.wardrobe_mode !== undefined && (cast.strip_character_clothing !== undefined
+          || !["partial", "replace", "overlay"].some(mode => mode === cast.wardrobe_mode))
+      || cast.strip_character_clothing !== undefined && typeof cast.strip_character_clothing !== "boolean"
       || cast.motif_composition_fixed !== undefined && typeof cast.motif_composition_fixed !== "string")
       throw new Error("三卡换装或母题组合正文格式无效");
     for (const name of ["character", "clothing", "motif"]) {

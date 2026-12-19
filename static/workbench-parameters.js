@@ -45,7 +45,11 @@ function randomWorkbenchDefaultSettings(profile = "anima") {
   const mode = settings.base_mode === "dual_sampler" ? "dual_sampler" : "normal";
   const sampling = sharedSamplingDefaults(mode, profile);
   delete sampling.seedMode; delete sampling.seed;
-  return { ...settings, ...sampling, ...(profile === "krea2" && typeof kreaCastSettings === "function" ? { krea_cast: kreaCastSettings({ enabled: true }) } : {}), pipeline_version: 5, base_mode: mode, model_profile: profile, workbench: "random", upscalers };
+  if (["krea2", "moss_image"].includes(profile) && typeof kreaCastSettings === "function") {
+    settings.krea_cast = kreaCastSettings();
+    settings.krea_cast.enabled = profile === "krea2";
+  }
+  return { ...settings, ...sampling, pipeline_version: 5, base_mode: mode, model_profile: profile, workbench: "random", upscalers };
 }
 function sharedLatentFormat(value, fallback = "Wan 2.1") {
   return String(value || "").startsWith("legacy:") ? fallback : value || fallback;

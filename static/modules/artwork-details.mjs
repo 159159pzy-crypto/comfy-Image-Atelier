@@ -68,6 +68,13 @@ function randomDraw(selection, settings) {
     const version = present(motif.composition_version) ? " · v" + motif.composition_version : "";
     draw.push(["本次正文", "组合正文" + version]);
   } else if (motif.body_field) draw.push(["本次正文", "原始正文"]);
+  if (actors?.length && cast.clothing_mode !== "off") {
+    const policy = cast.wardrobe_mode ?? (typeof cast.strip_character_clothing === "boolean"
+      ? (cast.strip_character_clothing ? "replace" : "overlay") : undefined);
+    if (policy === "partial") draw.push(["换装方式", "局部换装"]);
+    if (policy === "replace") draw.push(["换装方式", "整套替换"]);
+    if (policy === "overlay") draw.push(["换装方式", "叠加"]);
+  }
   actors?.forEach((entry, index) => {
     const actor = fields(entry), written = fields(actor.written);
     const character = fields(actor.character), outfit = fields(actor.outfit);
@@ -76,6 +83,9 @@ function randomDraw(selection, settings) {
       : Object.values(fields(written.clothing)).map(text).filter(Boolean).join(" / ");
     const value = [name, clothes].filter(Boolean).join(" · ");
     if (value) draw.push(["第 " + (index + 1) + " 位", value]);
+    if (fields(actor.wardrobe).used_clothing === false && cast.clothing_mode !== "off" && !outfit.original) {
+      draw.push(["第 " + (index + 1) + " 位服装卡", "本次构图未使用"]);
+    }
   });
   if (Array.isArray(cast.warnings)) for (const message of cast.warnings) {
     if (typeof message === "string" && message) draw.push(["装配提示", message]);

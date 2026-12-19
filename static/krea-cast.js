@@ -11,14 +11,26 @@ const kreaCastLabels = { character: "人物", clothing: "服装", motif: "母题
 const kreaCastButtonIds = { character: "kreaCastCharacters", clothing: "kreaCastClothing", motif: "openKreaMotifs" };
 const castElement = id => document.getElementById(id);
 
-function kreaCastSettings(value = {}) {
+const kreaWardrobeModes = { partial: "局部换装", replace: "整套替换", overlay: "叠加" };
+function kreaWardrobeMode(value) {
+  if (value.version !== undefined && ![1, 2].includes(value.version)
+    || value.outfit_mode !== undefined && !["pool", "original"].includes(value.outfit_mode)
+    || value.strip_character_clothing !== undefined && typeof value.strip_character_clothing !== "boolean"
+    || value.wardrobe_mode !== undefined && (value.strip_character_clothing !== undefined
+        || typeof value.wardrobe_mode !== "string" || !Object.hasOwn(kreaWardrobeModes, value.wardrobe_mode))) {
+    throw new Error("换装方式未知或新旧选项冲突，请核对原稿");
+  }
+  return value.wardrobe_mode ?? (value.strip_character_clothing === false ? "overlay" : "replace");
+}
+function kreaCastSettings(value = {wardrobe_mode: "partial"}) {
+  const wardrobe = kreaWardrobeMode(value);
   const pool = source => ({
     mode: source?.mode === "include" ? "include" : "all",
     ids: [...(source?.mode === "include" ? includedPoolIds(source) : new Set(source?.ids))], excluded_ids: [...new Set(source?.excluded_ids || [])],
   });
   const settings = {
     enabled: true, version: 2, people_count: value?.people_count ?? 1,
-    strip_character_clothing: value?.strip_character_clothing !== false,
+    ...(value.wardrobe_mode === undefined ? {strip_character_clothing: wardrobe === "replace"} : {wardrobe_mode: wardrobe}),
     character_pool: pool(value?.character_pool), clothing_pool: pool(value?.clothing_pool), motif_pool: pool(value?.motif_pool),
   };
   for (const section of Object.keys(kreaCastLabels)) {
@@ -274,10 +286,10 @@ function renderKreaCast() {
     if (changed || valueChanged || input.dimensionPromptMotion?.pending) syncDimensionPromptHeight(input, { keepCaret: document.activeElement === input });
     if (layout.observer && !layout.observed.has(row)) { layout.observed.add(row); layout.observer.observe(row); }
   }
-  const strip = castElement("kreaCastStripClothing");
-  strip.disabled = settings.character_mode === "off" || settings.clothing_mode === "off";
-  strip.closest("label").hidden = strip.disabled;
-  strip.checked = settings.strip_character_clothing;
+  const wardrobe = castElement("kreaCastWardrobe");
+  wardrobe.disabled = settings.character_mode === "off" || settings.clothing_mode === "off";
+  wardrobe.closest("label").hidden = wardrobe.disabled;
+  wardrobe.value = kreaWardrobeMode(settings);
   const emptyActions = castElement("kreaCastEmptyMotif");
   const focusInEmptyActions = emptyActions.contains(document.activeElement);
   emptyActions.hidden = !(settings.motif_mode === "pool" && kreaCastView.library?.items.length === 0 && !kreaCastView.loadError);
@@ -814,12 +826,17 @@ function createKreaCastCard(section, label) {
       kreaCastChanged();
     });
   } else if (section === "clothing") {
-    const stripLabel = kreaCastNode("label", undefined, "compact-check cast-strip");
-    const strip = kreaCastNode("input");
-    strip.type = "checkbox"; strip.id = "kreaCastStripClothing";
-    strip.addEventListener("change", () => { draft.krea_cast.strip_character_clothing = strip.checked; kreaCastChanged(); });
-    stripLabel.append(strip, kreaCastNode("span", "剔除人物自带服装"));
-    row.append(stripLabel);
+    const label = kreaCastNode("label", undefined, "compact-check cast-strip");
+    const wardrobe = kreaCastNode("select");
+    wardrobe.id = "kreaCastWardrobe";
+    for (const [mode, title] of Object.entries(kreaWardrobeModes)) wardrobe.add(new Option(title, mode));
+    wardrobe.addEventListener("change", () => {
+      delete draft.krea_cast.strip_character_clothing;
+      draft.krea_cast.wardrobe_mode = wardrobe.value;
+      kreaCastChanged();
+    });
+    label.append(kreaCastNode("span", "换装方式"), wardrobe);
+    row.append(label);
   }
   const status = kreaCastNode("p", "", "field-hint cast-issue");
   status.id = "kreaCastIssue-" + section; status.setAttribute("role", "status");

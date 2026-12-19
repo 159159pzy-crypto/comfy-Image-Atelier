@@ -4,8 +4,10 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import AsyncMock
 
 from anima_webui import krea_cast
+from anima_webui.batch_requests import BatchRequest
 from anima_webui.workflow import validate_settings
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -24,6 +26,51 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
 
     async def mode(self, axis, value):
         await self.card(axis).locator(f'[data-mode="{value}"]').click()
+
+    async def test_wardrobe_crosses_krea_and_moss_with_live_projection_and_no_five_pool_effect(self):
+        await self.switch_profile("moss_image")
+        page = self.page
+        wardrobe = page.locator("#kreaCastWardrobe")
+        source = page.locator("#mossPromptSource")
+        await source.select_option("krea_cards")
+        await self.expect(wardrobe).to_have_value("partial")
+        for axis, text in (("character", "Ari, red coat, blue trousers, black boots"), ("clothing", "white shoes")):
+            await self.mode(axis, "fixed")
+            await self.card(axis).locator("[data-fixed]").fill(text)
+        await self.mode("motif", "off")
+
+        async def prompt(mode):
+            await self.expect(wardrobe).to_have_value(mode)
+            settings = validate_settings(await page.evaluate("readSettings()"))
+            self.assertEqual(settings["krea_cast"]["wardrobe_mode"], mode)
+            self.assertNotIn("strip_character_clothing", settings["krea_cast"])
+            body = krea_cast.resolve(settings, 1, krea_cast.prepare_sources(settings, None, None))["full_prompt"]
+            self.assertIn("white shoes", body)
+            self.assertEqual("black boots" in body, mode == "overlay")
+            self.assertEqual("red coat" in body, mode != "replace")
+            self.assertEqual("blue trousers" in body, mode != "replace")
+
+        await prompt("partial")
+        await source.select_option("anima_tags")
+        await self.expect(wardrobe).to_be_hidden()
+        self.assertNotIn("krea_cast", await page.evaluate("readSettings()"))
+        await self.switch_profile("krea2")
+        await prompt("partial")
+        await wardrobe.select_option("replace")
+        await prompt("replace")
+        await self.switch_profile("moss_image")
+        await source.select_option("krea_cards")
+        await prompt("replace")
+        await wardrobe.select_option("overlay")
+        await self.mode("clothing", "off")
+        await self.expect(wardrobe).to_be_disabled()
+        await page.locator("#singleWorkbenchTab").click()
+        await page.locator("#randomWorkbenchTab").click()
+        await page.reload()
+        await page.wait_for_function("typeof initialized !== 'undefined' && initialized")
+        await self.expect(wardrobe).to_be_disabled()
+        await self.mode("clothing", "fixed")
+        await prompt("overlay")
 
     @_fixture.empty_motif_fixture
     async def test_single_motif_cards_across_krea_and_moss(self):
@@ -97,10 +144,11 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(start).to_be_disabled()
         await clothes.fill("blue coat\nred jacket")
         await self.expect(start).to_be_enabled()
-        strip = self.page.locator("#kreaCastStripClothing")
-        await self.expect(strip).to_be_checked()
-        await strip.uncheck()
+        wardrobe = self.page.locator("#kreaCastWardrobe")
+        await self.expect(wardrobe).to_have_value("partial")
+        await wardrobe.select_option("overlay")
         await self.mode("character", "off")
+        await self.expect(wardrobe).to_be_disabled()
         await self.expect(start).to_be_disabled()
         await self.mode("motif", "fixed")
         motif = self.card("motif").locator("[data-fixed]")
@@ -112,6 +160,7 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
         await self.page.locator("#singleWorkbenchTab").click()
         await self.page.locator("#randomWorkbenchTab").click()
         await self.page.reload()
+        await self.page.wait_for_function("typeof initialized !== 'undefined' && initialized")
         await self.expect(motif).to_have_value(body)
         await self.mode("character", "fixed")
         await self.expect(people).to_have_value("Mara, silver hair\nOwen, wavy blond hair")
@@ -122,10 +171,49 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
         await self.mode("character", "fixed")
         await self.expect(motif).to_have_value("{{cast}} beside an open window.")
         await self.expect(clothes).to_have_value("blue coat\nred jacket")
-        await self.expect(strip).not_to_be_checked()
+        await self.expect(wardrobe).to_have_value("overlay")
         await self.mode("motif", "off")
         await self.mode("clothing", "off")
+        await self.expect(wardrobe).to_be_disabled()
         await self.expect(start).to_be_enabled()
+
+    async def test_local_wardrobe_reaches_encoder_and_history_without_original_boots(self):
+        inventory = await self.comfy.resource_inventory()
+        inventory["models"].append("krea2_turbo_int8_convrot.safetensors")
+        self.comfy.resource_inventory = AsyncMock(return_value=inventory)
+        await self.resource_fixture([])
+        await self.switch_profile("krea2")
+        page = self.page
+        await page.evaluate("""() => {
+          const settings = readSettings();
+          for (const stage of Object.values(settings.upscalers)) stage.enabled = false;
+          applySettings({...settings, count:1, base_mode:"normal", sampler_name:"euler",
+            scheduler:"karras", loras:[], lora_managed_triggers:[]});
+        }""")
+        for axis, text in (("character", "Ari, red coat, blue trousers, black boots"), ("clothing", "white shoes")):
+            await self.mode(axis, "fixed")
+            await self.card(axis).locator("[data-fixed]").fill(text)
+        await self.mode("motif", "off")
+        async with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/batches")) as result:
+            await page.locator("#startButton").click()
+        self.expected_batch_requests = 1
+        response = await result.value
+        self.assertEqual(response.status, 201, await response.text())
+        self.expected_fake_submissions = 1
+        state = await self.app[_fixture.MANAGER_KEY].wait()
+        self.assertEqual(state["status"], "completed", state)
+        body = self.comfy.submissions[0]["prompt"]["1010:995"]["inputs"]["text"]
+        self.assertIn("red coat", body)
+        self.assertIn("blue trousers", body)
+        self.assertIn("white shoes", body)
+        self.assertNotIn("black boots", body)
+        history = await (await self.context.request.get(self.origin + "/api/history")).json()
+        item = history["items"][0]
+        self.assertEqual(item["positive_prompt"], body)
+        recipe = item["resolved_selection"]["krea_cast"][0]
+        self.assertEqual(recipe["final_prompt"], body)
+        self.assertEqual(recipe["wardrobe_mode"], "partial")
+        self.assertEqual(recipe["actors"][0]["wardrobe"]["discarded"], ["black boots"])
 
     async def test_one_batch_request_for_each_fixed_cast_size(self):
         await self.resource_fixture([])
@@ -188,7 +276,10 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["extra_prompt"], prose)
             self.assertEqual(payload["krea_cast"]["motif_composition_fixed"], motif)
             self.assertEqual(payload["krea_cast"]["motif_fixed"], "")
-            settings = validate_settings({k: v for k, v in payload.items() if k not in {"seeds", "resource_replacements"}})
+            body = dict(payload)
+            request = BatchRequest.take(body, "generation")
+            self.assertEqual(request.request_id, payload["request_id"])
+            settings = validate_settings({k: v for k, v in body.items() if k not in {"seeds", "resource_replacements"}})
             sources = krea_cast.prepare_sources(settings, None, None)
             compiled = krea_cast.resolve(settings, 1, sources)["full_prompt"]
             self.assertTrue(compiled.endswith(prose))

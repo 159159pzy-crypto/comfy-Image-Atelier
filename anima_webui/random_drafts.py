@@ -5,7 +5,7 @@ from collections import defaultdict
 from typing import Any
 
 from .model_profiles import MODEL_PROFILE_IDS
-from .workflow import WorkflowError
+from .workflow import WorkflowError, wardrobe_mode
 
 # An internal storage key. It cannot be confused with a single-model slot.
 SCOPE = "@random"
@@ -68,8 +68,9 @@ def validate(value: dict) -> None:
         if f"{section}_pool" in cards:
             _selection(cards[f"{section}_pool"])
     if (not isinstance(cards.get("motif_composition_fixed", ""), str)
-            or type(cards.get("strip_character_clothing", True)) is not bool):
+            or type(cards.get("version", 1)) is not int or cards.get("version", 1) not in (1, 2)):
         raise WorkflowError("三卡母题或换装设置无效")
+    wardrobe_mode(cards)
 
 
 def parts(document: dict, field_groups: dict[str, str]) -> Parts:
@@ -92,7 +93,8 @@ def parts(document: dict, field_groups: dict[str, str]) -> Parts:
             result[f"五池 · {FIVE[section]} · {label}"][("settings", "five", section, field)] = value
     for field, value in data.get("cards", {}).items():
         label = {"motif_composition_fixed": "母题组合正文", "motif_composition_version": "母题组合正文",
-                 "motif_fixed": "母题原文", "people_count": "人数", "strip_character_clothing": "换装"}.get(field)
+                 "motif_fixed": "母题原文", "people_count": "人数", "strip_character_clothing": "换装",
+                 "wardrobe_mode": "换装"}.get(field)
         if not label:
             axis, _, kind = field.partition("_")
             label = CARDS.get(axis, axis) + {"mode": "档位", "pool": "范围", "fixed": "固定词"}.get(kind, kind)

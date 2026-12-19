@@ -756,7 +756,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.locator("#confirmPool").click()
         clothing_off = self.page.locator('#kreaCastAxis-clothing [data-mode="off"]')
         await clothing_off.click()
-        await self.expect(self.page.locator("#kreaCastStripClothing")).to_be_hidden()
+        await self.expect(self.page.locator("#kreaCastWardrobe")).to_be_hidden()
         await self.page.reload()
         await self.expect(clothing_off).to_have_attribute("aria-pressed", "true")
         await self.page.route("**/api/batches", lambda route: route.fulfill(status=400, json={"error": "captured"}))

@@ -60,6 +60,27 @@ class RandomDraftTests(unittest.IsolatedAsyncioTestCase):
         await self.apply("review", 2, 3, action="dismiss", candidate=result["candidates"][0]["operation"])
         self.assertEqual((await self.read())["candidates"], [])
 
+    async def test_old_switch_and_new_wardrobe_are_a_single_edit_through_conflict_and_reopen(self):
+        old = random_draft()
+        local = deepcopy(old)
+        del local["settings"]["cards"]["strip_character_clothing"]
+        local["settings"]["cards"]["wardrobe_mode"] = "partial"
+        saved = await self.apply("left", 1, 0, before=old, draft=local)
+        self.assertEqual(saved["draft"], local)
+        right = random_draft(motif="Only the motif can merge")
+        right["settings"]["cards"]["strip_character_clothing"] = True
+        merged = await self.apply("right", 1, 0, before=old, draft=right)
+        self.assertEqual(merged["candidates"][0]["groups"], ["三卡 · 换装"])
+        self.assertEqual(merged["draft"]["settings"]["cards"], {
+            **local["settings"]["cards"], "motif_fixed": "Only the motif can merge",
+        })
+        await self.stop()
+        await self.start()
+        state = await self.read()
+        restored = await self.apply("review", 1, state["revision"], action="restore",
+                                    candidate=state["candidates"][0]["operation"])
+        self.assertEqual(restored["draft"], right)
+
     async def test_late_legacy_chooses_neither_by_timestamp_nor_by_current_browser_and_is_idempotent(self):
         origin = {"key": "anima-studio:workbenches:v1", "version": 1, "source": "anima", "savedAt": "2024-01-01"}
         original = random_draft()
@@ -86,6 +107,9 @@ class RandomDraftTests(unittest.IsolatedAsyncioTestCase):
             {"profiles": {"anima": {"settings": {"model_profile": "anima", "workbench": "random", "pools": {}}}}},
             {"five": {"character": {"pool": {"ids": "lost"}}}},
             {"cards": {"motif_pool": {"mode": "other", "ids": []}}},
+            {"cards": {"wardrobe_mode": "future"}},
+            {"cards": {"wardrobe_mode": "partial", "strip_character_clothing": False}},
+            {"cards": {"version": 3}},
             {"cards": {"clothing_count": 2}}, {"version": 2}, {"workbench": "single"},
         ]):
             broken = deepcopy(value)
