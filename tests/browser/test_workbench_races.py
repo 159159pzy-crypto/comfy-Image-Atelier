@@ -129,7 +129,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
             await self.context.tracing.stop(path=str(artifacts / f"{self._testMethodName}.zip"))
         expected = getattr(self, "expected_fake_submissions", 0)
         self.assertEqual(len(self.comfy.submissions), expected)
-        self.assertEqual(self.requests.count(("POST", "/api/batches")), expected)
+        self.assertEqual(self.requests.count(("POST", "/api/batches")), expected + getattr(self, "receipt_retries", 0))
         self.assertEqual(getattr(self, "page_errors", []), [])
 
     def hold(self, method, path, **kwargs):
@@ -292,6 +292,59 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.evaluate("() => loadResources({refresh: true})")
         await self.page.wait_for_function("resourceResolutionState.result !== null")
         return catalog
+
+    async def test_lost_admission_reply_and_explicit_retry_submit_once(self):
+        await self.resource_fixture([])
+        await self.page.evaluate("""() => {
+            const settings = readSettings();
+            for (const section of SECTIONS) {
+                settings["random_" + section] = false;
+                settings["fixed_" + section] = "";
+            }
+            for (const stage of Object.values(settings.upscalers)) stage.enabled = false;
+            applySettings({...settings, count:1, base_mode:'normal', sampler_name:'euler', scheduler:'karras',
+              loras:[], lora_managed_triggers:[], female_count:0, male_count:0,
+              quality_prompt:'', manual_artist:'', extra_prompt:'blue cube on gray stone'});
+        }""")
+        first = []
+        intercepted = asyncio.Event()
+
+        async def drop_reply(route):
+            if route.request.url != self.origin + "/api/batches":
+                return await route.abort()
+            response = await route.fetch()
+            first.append((response.status, await response.json(), route.request.post_data_json))
+            await route.abort()
+            intercepted.set()
+
+        await self.page.route("**/api/batches", drop_reply, times=1)
+        button = self.page.locator("#startButton")
+        await button.click()
+        await asyncio.wait_for(intercepted.wait(), 12)
+        status, state, sent = first[0]
+        self.assertEqual(status, 201, state)
+        self.expected_fake_submissions = 1
+        self.assertEqual((await self.app[MANAGER_KEY].wait())["status"], "completed")
+        await self.page.wait_for_function("!submitInFlight")
+        pending = await self.page.evaluate("""() => Object.entries(sessionStorage)
+            .filter(([name]) => name.startsWith('atelier-batch-v1:'))""")
+        self.assertEqual(len(pending), 1)
+        self.assertNotIn("blue cube", str(pending))
+        self.assertEqual(json.loads(pending[0][1])["request_id"], sent["request_id"])
+        async with self.page.expect_response(lambda r: r.url.endswith("/api/batches")) as replied:
+            await button.click()
+        response = await replied.value
+        self.receipt_retries = 1
+        receipt = await response.json()
+        self.assertEqual(response.status, 201, receipt)
+        self.assertEqual(receipt["id"], state["id"])
+        self.assertEqual(receipt["request_id"], sent["request_id"])
+        self.assertTrue(receipt["recalled"])
+        self.assertEqual(receipt["status"], "completed")
+        await self.page.wait_for_function("!submitInFlight")
+        self.assertEqual(await self.page.evaluate("""() => Object.keys(sessionStorage)
+            .filter(name => name.startsWith('atelier-batch-v1:'))"""), [])
+        self.assertEqual(len(self.comfy.submissions), 1)
 
     async def test_random_preview_undo_reload_and_immediate_submission_use_authored_text(self):
         await self.resource_fixture([])

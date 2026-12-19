@@ -189,6 +189,8 @@ def test_execution_failure_stage_is_persisted_with_batch(tmp_path):
                                        "_meta": {"pipeline_stage": "post_sampler", "title": "KSampler"}}}}
 
     class Client:
+        environment_id = "pipeline-v3-fixture"
+
         async def lora_filenames(self):
             return []
 

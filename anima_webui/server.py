@@ -64,6 +64,7 @@ from . import krea_cast
 from .krea_motifs import KreaMotifStore
 from .krea_motif_api import register_krea_motif_routes
 from .draw_state import DrawStateStore
+from .batch_requests import BatchRequest, BatchUnavailable
 from .runner import BatchConflict, BatchManager
 from .regeneration import is_krea_random, retired_pool_in_history
 from .style_presets import StylePresetStore
@@ -296,6 +297,8 @@ async def error_middleware(request: web.Request, handler: Any) -> web.StreamResp
         response = web.json_response({"error": str(error)}, status=400)
     except BatchConflict as error:
         response = web.json_response({"error": str(error)}, status=409)
+    except BatchUnavailable as error:
+        response = web.json_response({"error": str(error), "code": "batch_unavailable"}, status=503)
     except KeyError:
         response = web.json_response({"error": "记录不存在"}, status=404)
     except ComfyError as error:
@@ -598,6 +601,7 @@ def _configure_workbench(
         return web.json_response(
             {
                 "defaults": startup_defaults,
+                "library_id": history.library_id,
                 "model_profile_version": MODEL_PROFILE_VERSION,
                 "default_model_profile": DEFAULT_MODEL_PROFILE,
                 "model_profiles": {profile_id: profile_public(profile_id) for profile_id in MODEL_PROFILE_IDS},
@@ -1495,7 +1499,13 @@ def _configure_workbench(
     async def start_batch(request: web.Request) -> web.Response:
         history.ensure_writable()
         body = await _json_body(request)
-        return await submit_batch(body)
+        submitted = BatchRequest.take(body, "generation")
+        async with manager.requests.admission:
+            existing = await manager.recall(submitted)
+            if existing is not None:
+                return web.json_response({**existing, "recalled": True}, status=201)
+            submitted.validate(catalog)
+            return await submit_batch(body, submitted=submitted)
 
     async def launcher_test_generation(request: web.Request) -> web.Response:
         history.ensure_writable()
@@ -1516,7 +1526,8 @@ def _configure_workbench(
     async def batch_result(request: web.Request) -> web.Response:
         return web.json_response(await history.batch_result(request.match_info["batch_id"]))
 
-    async def submit_batch(body: dict[str, Any], *, only_if_idle: bool = False) -> web.Response:
+    async def submit_batch(body: dict[str, Any], *, only_if_idle: bool = False,
+                           submitted: BatchRequest | None = None) -> web.Response:
         if local_only_reason:
             raise ComfyError(local_only_reason)
         if "model_profile" in body:
@@ -1579,7 +1590,7 @@ def _configure_workbench(
             body["model_name"] = requested_model_name
         await hydrate_single_triggers(body)
         state = await manager.start(body, seeds=seeds, resource_resolution={"replacements": valid_replacements},
-                                    only_if_idle=only_if_idle)
+                                    only_if_idle=only_if_idle, request=submitted)
         return web.json_response(state, status=201)
 
     async def read_uploaded_fields(request: web.Request, *, allow_crop: bool = False) -> tuple[bytes, str, Any]:
@@ -1731,7 +1742,7 @@ def _configure_workbench(
 
     async def current_batch(_: web.Request) -> web.Response:
         return web.json_response({"batch": manager.snapshot(), "queue": manager.queue_snapshot(),
-                                  "ai_busy": manager.ai_queue.busy()})
+                                  "recovery": manager.recovery, "ai_busy": manager.ai_queue.busy()})
 
     async def stop_batch(request: web.Request) -> web.Response:
         state = await manager.request_stop(
@@ -1745,7 +1756,7 @@ def _configure_workbench(
         if entry and entry.get("kind") == "prompt_preview":
             await manager.cancel_prompt_preview(entry["job_id"])
             return web.json_response({"queue": manager.queue_snapshot()})
-        if not manager.remove_queued(request.match_info["queue_id"]):
+        if not await manager.remove_queued(request.match_info["queue_id"]):
             raise KeyError(request.match_info["queue_id"])
         return web.json_response({"queue": manager.queue_snapshot()})
 
@@ -2039,6 +2050,15 @@ def _configure_workbench(
         history.ensure_writable()
         image_id = _image_id(request.match_info["image_id"])
         body = await _json_body(request)
+        submitted = BatchRequest.take(body, f"regenerate:{image_id}")
+        async with manager.requests.admission:
+            existing = await manager.recall(submitted)
+            if existing is not None:
+                return web.json_response({**existing, "recalled": True}, status=201)
+            submitted.validate(catalog)
+            return await submit_regeneration(image_id, body, submitted)
+
+    async def submit_regeneration(image_id: int, body: dict, submitted: BatchRequest) -> web.Response:
         unknown = set(body) - {"mode", "count", "sections"}
         if unknown:
             raise WorkflowError(
@@ -2167,7 +2187,8 @@ def _configure_workbench(
             if not runtime.get("effective_positive"):
                 runtime = {"positive": context["positive"], "effective_positive": {"primary": context["positive"], "secondary": context["positive"]}, "negative": context["negative"]}
             regeneration["single_runtime"] = runtime
-        state = await manager.start(settings, seeds=seeds, regeneration=regeneration, resource_resolution=resolution)
+        state = await manager.start(settings, seeds=seeds, regeneration=regeneration,
+                                    resource_resolution=resolution, request=submitted)
         return web.json_response(state, status=201)
 
     async def delete_artwork(request: web.Request, image_ids: int | list[int], mode: Any, *, batch: bool = False) -> dict[str, Any]:
@@ -2440,6 +2461,11 @@ def _configure_workbench(
         await exports.start()
         if history.available:
             await history.recover_interrupted()
+            try:
+                manager.recovery = await manager.requests.recovery()
+            except BatchUnavailable as error:
+                startup_warnings.append(str(error))
+                logger.warning("批次状态无法核对，已保留可读历史: %s", error)
 
     async def close_client() -> None:
         close = getattr(client, "close", None)

@@ -6,7 +6,6 @@ from contextlib import asynccontextmanager, contextmanager
 import hashlib
 import json
 import logging
-import os
 from pathlib import Path
 import re
 import time
@@ -14,6 +13,7 @@ from typing import Any
 import uuid
 
 from . import image_location
+from .batch_requests import active_asset_ids
 from .asset_files import AssetRemoval, file_stamp
 from .prompt_assistant import LAYOUT_FORMAT
 from .workflow import WorkflowError
@@ -34,7 +34,6 @@ class PromptImageCache:
         self.interval, self.startup_delay = interval, startup_delay
         self.owner = ""
         self._local_root: Path | None = None
-        self._history_identity = None
         self._initialized = False
         self._closed = False
         self._suspended = ""
@@ -53,7 +52,6 @@ class PromptImageCache:
         self.history.ensure_writable()
         connection = self.history.connection
         if self.service.creative is not None:
-            self._history_identity = self.history.path.lstat()
             self._check_history()
         with connection:
             connection.execute("""CREATE TABLE IF NOT EXISTS prompt_image_cache_state (
@@ -328,22 +326,14 @@ class PromptImageCache:
         store.get(asset_id)
 
     def _check_history(self) -> None:
-        path = self.history.path
-        marker = path.with_name(f".{path.name}.atelier")
-        expected = self.history.library_id
-        if (not expected or self.service.creative.library_id != expected or
-                not os.path.samestat(self._history_identity, path.lstat()) or
-                path.is_symlink() or path.stat().st_nlink != 1 or
-                marker.is_symlink() or marker.stat().st_nlink != 1 or marker.stat().st_size != 35 or
-                marker.read_bytes() != f"v1:{expected}".encode("ascii") or
-                [tuple(row) for row in self.history.connection.execute("SELECT id,version FROM atelier_library LIMIT 2")]
-                != [(expected, 1)]):
-            raise WorkflowError("历史库身份或版本发生变化，已保留反推缓存")
+        self.history.check_identity()
+        if self.service.creative.library_id != self.history.library_id:
+            raise WorkflowError("历史库与创作库身份不符，已保留反推缓存")
 
     def _references(self) -> set[str]:
         now = self.clock()
         connection = self.history.connection
-        references = set()
+        references = active_asset_ids(connection)
         for row in connection.execute("SELECT image_ids FROM prompt_image_cache_leases WHERE expires_at>?", (now,)):
             leased = json.loads(row[0])
             if not isinstance(leased, list) or any(not isinstance(i, str) or not ASSET_ID.fullmatch(i) for i in leased):

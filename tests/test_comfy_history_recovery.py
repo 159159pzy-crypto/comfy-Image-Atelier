@@ -33,6 +33,8 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.server = TestServer(app)
         await self.server.start_server()
         self.client = ComfyClient(str(self.server.make_url('/')), poll_interval=.001)
+        # This fixture is an aiohttp poll responder, not a Comfy installation.
+        self.client.verify_environment = AsyncMock(return_value='history-recovery-fixture')
 
     async def asyncTearDown(self):
         await self.client.close()

@@ -591,7 +591,15 @@ function singleCatalogView() {
   return singleCatalogViews.get(key);
 }
 
+const observedEntryRevisions = new Map();
+
 async function request(path, options = {}) {
+  let batchReceipt;
+  if (options.method === "POST" && (path === "/api/batches" || /^\/api\/history\/\d+\/regenerate$/.test(path))) {
+    const { prepareBatch } = await import("./modules/batch-receipts.mjs");
+    batchReceipt = await prepareBatch(path, options.body, config.library_id, observedEntryRevisions);
+    options = { ...options, body: batchReceipt.body };
+  }
   const favoriteSection = path.match(/^\/api\/favorites\/([^/?]+)/)?.[1];
   const requestHost = favoriteSection ? currentProfile() : null;
   const favoriteEpoch = typeof sharedFavoritesState !== "undefined" ? sharedFavoritesState.epoch : 0;
@@ -599,15 +607,27 @@ async function request(path, options = {}) {
     path += `${path.includes("?") ? "&" : "?"}model_profile=${encodeURIComponent(currentProfile(favoriteSection))}`;
   }
   const favoriteProfile = favoriteSection ? new URLSearchParams(path.split("?")[1]).get("model_profile") : null;
-  const response = await fetch(path, {
-    headers: options.body ? { "Content-Type": "application/json" } : undefined,
-    ...options,
-  });
+  let response;
+  try {
+    response = await fetch(path, {
+      headers: options.body ? { "Content-Type": "application/json" } : undefined,
+      ...options,
+    });
+  } catch (error) {
+    if (batchReceipt) throw new Error("未收到入队回执。再次提交相同内容时会先核对原批次。");
+    throw error;
+  }
   let payload = null;
   try {
     payload = await response.json();
   } catch {
     payload = {};
+  }
+  if (batchReceipt) {
+    if (response.ok && !(payload?.id && payload.request_id === batchReceipt.id)) {
+      throw new Error("入队回执不完整。再次提交相同内容时会先核对原批次。");
+    }
+    if (response.ok || [400, 404, 409].includes(response.status)) batchReceipt.settle();
   }
   if (!response.ok) {
     if (payload.code === "storage_read_only" && payload.store) {
@@ -620,6 +640,11 @@ async function request(path, options = {}) {
     error.code = payload.code;
     error.payload = payload;
     throw error;
+  }
+  if (path.startsWith("/api/pools/") && Array.isArray(payload?.items)) {
+    for (const item of payload.items) {
+      if (item?.id && item.entry_revision) observedEntryRevisions.set(item.id, item.entry_revision);
+    }
   }
   const previewFavorites = favoriteSection && path.includes("/legacy-import") && options.preview;
   if (!previewFavorites && typeof historyFiltersCatalogChanged === "function" && options.method && !["GET", "HEAD"].includes(options.method)
@@ -2454,7 +2479,8 @@ async function resetLoraTriggers() {
 let currentQueue = [];
 let submitInFlight = false;
 function renderBatchPayload(payload) {
-  renderBatch(payload.batch, payload.queue || []);
+  const recovery = payload.recovery ?? currentQueue.filter(item => item.can_resume === false);
+  renderBatch(payload.batch, [...(payload.queue || []), ...recovery]);
 }
 function setQueuePanelOpen(open) {
   if (!ui.queuePanel) return;
@@ -2475,7 +2501,8 @@ function renderQueue(queue) {
   currentQueue = queue;
   if (!ui.queueBadge || !ui.queuePanel) return;
   ui.queueBadge.hidden = queue.length === 0;
-  ui.queueBadge.textContent = `队列 ${queue.length}`;
+  const paused = queue.filter(item => item.can_resume === false).length;
+  ui.queueBadge.textContent = "队列 " + (queue.length - paused) + (paused ? " · 待核对 " + paused : "");
   if (queue.length === 0) {
     setQueuePanelOpen(false);
   }
@@ -2498,13 +2525,20 @@ function renderQueue(queue) {
         remove.addEventListener("click", async () => {
           try {
             const payload = await request(`/api/batches/queue/${row.dataset.queueId}`, { method: "DELETE" });
-            renderQueue(payload.queue || []);
+            renderQueue([...(payload.queue || []), ...currentQueue.filter(item => item.can_resume === false)]);
           } catch (error) { toast(error.message); }
         });
         row.append(label, remove);
       }
       retained.add(row);
       const label = row.firstElementChild;
+      if (entry.can_resume === false) {
+        row.children[1].hidden = true;
+        label.textContent = "待核对 " + entry.id + " · " + entry.completed + " / " + entry.total + " 张，未自动派发";
+        label.title = entry.error || "当前仅可查看此批次";
+        if (ui.queuePanel.children[index] !== row) ui.queuePanel.insertBefore(row, ui.queuePanel.children[index] || null);
+        return;
+      }
       label.textContent = entry.kind === "prompt_preview"
         ? `${entry.position}. ${entry.prompt_kind === "reverse" || entry.settings?.kind === "reverse" ? "图像反推" : "提示词重写"} · ${entry.model_name}`
         : `${entry.position}. ${entry.count} 张 · ${entry.model_name}`;
@@ -4223,7 +4257,7 @@ async function submitRegeneration(mode, count = 1, sections = []) {
     });
     if (!current()) return true;
     if (typeof notifyResourceReplacements === "function") notifyResourceReplacements(state.resource_resolution?.replacements || [], record.settings || {});
-    toast(state.status === "queued" ? `已加入队列,第 ${state.position} 位` : "批次已开始");
+    toast(state.recalled ? "已核对原批次 " + state.id + "，未重复提交" : state.status === "queued" ? `已加入队列,第 ${state.position} 位` : "批次已开始");
     closeRegenerationDrawers(false);
     suppressDetailReturnFocus();
     motionDialog(ui.detailDialog, false);
@@ -7482,7 +7516,8 @@ async function submitBatch(settings, seeds = null) {
     const state = await request("/api/batches", { method: "POST", body: JSON.stringify(body) });
     if (typeof acceptSubmittedResourceResolution === "function") acceptSubmittedResourceResolution(state, settings, submittedResourceKey);
     else if (typeof notifyResourceReplacements === "function") notifyResourceReplacements(state.resource_resolution?.replacements || [], settings);
-    if (state.status === "queued") toast(`已加入队列,第 ${state.position} 位`);
+    if (state.recalled) toast("已核对原批次 " + state.id + "，未重复提交");
+    else if (state.status === "queued") toast(`已加入队列,第 ${state.position} 位`);
     else toast("批次已开始");
     return true;
   } catch (error) {

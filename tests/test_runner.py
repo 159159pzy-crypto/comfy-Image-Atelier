@@ -42,6 +42,8 @@ class FakeCatalog:
 
 
 class FakeComfy:
+    environment_id = 'runner-fixture'
+
     def __init__(self):
         self.submissions = []
         self.block = None
@@ -339,7 +341,7 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(queued["status"], "queued")
             clock.now.return_value = datetime(2026, 12, 12, 0, 0, 1)
             cancelled = await self.manager.start(settings, seeds=seeds)
-            self.assertTrue(self.manager.remove_queued(cancelled["queue_id"]))
+            self.assertTrue(await self.manager.remove_queued(cancelled["queue_id"]))
             self.comfy.block.set()
             self.assertEqual((await self.manager.wait())["status"], "completed")
         self.assertEqual([item["filename_prefix"] for item in self.comfy.submissions], [
@@ -431,8 +433,8 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.start({**DEFAULT_SETTINGS, "count": 1})
         await asyncio.sleep(0)
         queued = await self.manager.start({**DEFAULT_SETTINGS, "count": 1})
-        self.assertTrue(self.manager.remove_queued(queued["queue_id"]))
-        self.assertFalse(self.manager.remove_queued("queue_missing"))
+        self.assertTrue(await self.manager.remove_queued(queued["queue_id"]))
+        self.assertFalse(await self.manager.remove_queued("queue_missing"))
         self.assertEqual(self.manager.queue_snapshot(), [])
         self.comfy.block.set()
         await self.manager.wait()

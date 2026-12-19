@@ -208,7 +208,7 @@ class RunnerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         client.submissions.clear()
         await self.stoppable_batch()
         queued = await self.manager.start({**DEFAULT_SETTINGS, "count": 1})
-        self.assertTrue(self.manager.remove_queued(queued["queue_id"]))
+        self.assertTrue(await self.manager.remove_queued(queued["queue_id"]))
         self.assertEqual(self.manager.state["memory_release"], "not_requested")
         await self.manager.shutdown()
         self.assertEqual(self.manager.state["status"], "stopped")

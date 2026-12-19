@@ -15,6 +15,7 @@ from typing import Any
 from .comfy import ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyResultUnavailable, extract_images, extract_positive_prompt
 from .five_pool_tags import MOSS_PERSON_TAGS
 from .catalog import PromptCatalog, normalize_text, resolve_history_selection, split_prompt
+from .batch_requests import BatchConflict, BatchRequest, BatchRequests, MAX_QUEUE
 from .draw import DrawSession
 from .draw_state import DrawStateStore
 from . import krea_cast
@@ -42,11 +43,6 @@ from .workflow import MAX_SAMPLE_SEED, WorkflowError, WorkflowTemplates, encoder
 logger = logging.getLogger(__name__)
 
 
-class BatchConflict(RuntimeError):
-    pass
-
-
-MAX_QUEUE = 20
 PROMPT_JOB_TIMEOUT = 300
 SHUTDOWN_GRACE = 2.0
 CANCEL_PROMPT_TIMEOUT = 5.0
@@ -127,7 +123,9 @@ class BatchManager:
         self.ai_queue = DirectPromptQueue(self.prompt_jobs, self._wake_prompt_cache)
         self._starting_reverse: set[str] = set()
         self.prompt_tagger = PromptTagger(comfy)
-        # 排队中的批次(仅内存;WebUI 重启后队列清空,历史记录只在真正开跑时创建)。
+        self.requests = BatchRequests(history)
+        # Only entries accepted by this process are eligible for automatic dispatch.
+        self.recovery: list[dict[str, Any]] = []
         self.queue: list[dict[str, Any]] = []
         self.shutting_down = False
         # 实时进度:由 _monitor_progress 通过 ComfyUI websocket 更新。
@@ -896,10 +894,22 @@ class BatchManager:
         resource_resolution: dict[str, Any] | None = None,
         *,
         only_if_idle: bool = False,
+        request: BatchRequest | None = None,
     ) -> dict[str, Any]:
         self._ensure_accepting()
+        if request is None:
+            submitted = dict(overrides)
+            body = {**submitted, "seeds": seeds, "regeneration": regeneration, "resource_resolution": resource_resolution}
+            request = BatchRequest.take(body, "embedded")
+            submitted.pop("request_id", None)
+            submitted.pop("input_revision", None)
+            overrides = submitted
         async with self._start_lock:
+            existing = await self.recall(request)
+            if existing is not None:
+                return existing
             self._ensure_accepting()
+            request.validate(self.catalog)
             if only_if_idle and (self.active() or self.queue):
                 raise BatchConflict("有任务正在运行或等待，请在队列空闲后再试生成。")
             ensure_writable = getattr(self.history, "ensure_writable", None)
@@ -910,10 +920,15 @@ class BatchManager:
             # Direct single-image submissions and exact replay remain one
             # image. Historical variants carry their explicit batch count
             # through every later settings migration and metadata export.
-            if overrides.get("workbench") == "single" and (
-                regeneration is None or regeneration["mode"] == "replay"
-            ):
+            replay = regeneration and regeneration["mode"] == "replay"
+            if replay or overrides.get("workbench") == "single" and regeneration is None:
+                if type(overrides.get("count", 1)) is not int or overrides.get("count", 1) != 1:
+                    raise WorkflowError("普通单图与复现每次只生成 1 张")
                 overrides["count"] = 1
+            if regeneration and not replay:
+                count = overrides.get("count", 1)
+                if type(count) is not int or not 1 <= count <= 100:
+                    raise WorkflowError("历史变体数量必须为 1–100")
             if binding_policy(regeneration) == "current":
                 overrides = manual_settings(overrides, runtime_snapshot(regeneration))
             rules = self.prompt_rules.freeze() if self.prompt_rules else None
@@ -1023,56 +1038,91 @@ class BatchManager:
             self._ensure_accepting()
             if only_if_idle and (self.active() or self.queue or not await self.comfy.queue_idle()):
                 raise BatchConflict("有任务正在运行或等待，请在队列空闲后再试生成。")
-            if self.active():
-                # 有批次在跑:进入队列,当前批次结束后自动接续。
-                if len(self.queue) >= MAX_QUEUE:
-                    raise BatchConflict(f"队列已满(最多 {MAX_QUEUE} 个)")
-                entry = {
-                    "queue_id": f"queue_{uuid.uuid4().hex[:8]}",
-                    "settings": settings,
-                    "seeds": seeds,
-                    "regeneration": regeneration,
-                    "binding_snapshot": binding_snapshot,
-                    "cast_sources": cast_sources,
-                    "rules": rules,
-                    "kind": "generation",
-                    "resource_resolution": resource_resolution,
-                }
-                self.queue.append(entry)
-                return {
-                    "status": "queued",
-                    "queue_id": entry["queue_id"],
-                    "position": len(self.queue),
-                    "count": settings["count"],
-                    "resource_resolution": resource_resolution,
-                }
-            await self._begin_batch(settings, seeds, regeneration, binding_snapshot, resource_resolution, cast_sources, rules)
-            return self.snapshot()
+            if self.active() and len(self.queue) >= MAX_QUEUE:
+                raise BatchConflict(f"队列已满(最多 {MAX_QUEUE} 个)")
+            environment_id = await self._verify_environment()
+            request.validate(self.catalog)
+            self._ensure_accepting()
+            queued = self.active()
+            entry = {
+                "settings": settings, "seeds": seeds, "regeneration": regeneration,
+                "binding_snapshot": binding_snapshot, "cast_sources": cast_sources, "rules": rules,
+                "kind": "generation", "resource_resolution": resource_resolution, "environment_id": environment_id,
+            }
+            # Random batches share their actual start folder. Each single
+            # image, including each variant, uses its own submission date.
+            folder = self._random_folder() if settings["workbench"] == "random" and not queued else None
+            # Once an admission starts, a disconnected client cannot leave a
+            # committed row without the corresponding scheduler transition.
+            accepting = asyncio.create_task(self.requests.accept(request, entry, queued=queued, folder=folder))
+            try:
+                receipt = await asyncio.shield(accepting)
+            except asyncio.CancelledError:
+                while not accepting.done():
+                    try:
+                        await asyncio.shield(accepting)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+                if not accepting.cancelled() and accepting.exception() is None:
+                    self._publish(entry, accepting.result(), queued)
+                raise
+            return self._publish(entry, receipt, queued)
 
-    async def _begin_batch(
-        self,
-        settings: dict[str, Any],
-        seeds: dict[str, int] | None,
-        regeneration: dict[str, Any] | None = None,
-        binding_snapshot: dict[str, Any] | None = None,
-        resource_resolution: dict[str, Any] | None = None,
-        cast_sources: dict[str, list] | None = None,
-        rules: PromptRuleStore | None = None,
-    ) -> None:
-        batch_id = uuid.uuid4().hex[:12]
-        random_folder = None
-        if settings["workbench"] == "random":
-            started_at = datetime.now()
-            base_folder = f"{OUTPUT_FOLDER}/Random/{started_at:%Y-%m-%d/%H-%M-%S}"
-            random_folder = await self.history.create_random_batch(batch_id, settings["count"], settings, base_folder)
-        else:
-            await self.history.create_batch(batch_id, settings["count"], settings)
+    async def _verify_environment(self, expected: str | None = None) -> str:
+        verify = getattr(self.comfy, "verify_environment", None)
+        identity = await verify(expected) if verify else getattr(self.comfy, "environment_id", None)
+        if (not isinstance(identity, str) or not identity or len(identity) > 128 or
+                any(not (c.isascii() and (c.isalnum() or c in "-_:")) for c in identity) or
+                expected is not None and expected != identity):
+            raise ComfyError("无法确认原生成环境，未派发任务")
+        return identity
+
+    async def recall(self, request: BatchRequest) -> dict | None:
+        existing = await self.requests.lookup(request)
+        if existing is None:
+            return None
+        if self.state and self.state["id"] == existing["id"]:
+            return self.snapshot()
+        if existing["status"] == "queued":
+            for index, queued in enumerate(self.queue):
+                if queued.get("id") == existing["id"]:
+                    existing.update(position=index + 1, resource_resolution=queued.get("resource_resolution"))
+                    break
+        return existing
+
+    @staticmethod
+    def _random_folder() -> str:
+        return f"{OUTPUT_FOLDER}/Random/{datetime.now():%Y-%m-%d/%H-%M-%S}"
+
+    def _publish(self, entry: dict, receipt: dict, queued: bool) -> dict:
+        if receipt.get("recalled"):
+            return receipt
+        entry.update(receipt)
+        if queued:
+            self.queue.append(entry)
+            return {key: entry[key] for key in ("id", "request_id", "queue_id", "admission_order",
+                                               "kind", "resource_resolution")} | {
+                "status": "queued", "position": len(self.queue), "count": entry["settings"]["count"],
+            }
+        self._begin_batch(entry)
+        return self.snapshot()
+
+    def _begin_batch(self, entry: dict) -> None:
+        batch_id = entry["id"]
+        settings = entry["settings"]
+        resource_resolution = entry["resource_resolution"]
+        random_folder = entry["output_folder"] if settings["workbench"] == "random" else None
         self.stop_requested = False
         self._clear_preview()
         self._submitted_node_stages = {}
         self._cancel_tasks = {key: task for key, task in self._cancel_tasks.items() if not task.done()}
         self.state = {
             "id": batch_id,
+            "request_id": entry["request_id"],
+            "admission_order": entry["admission_order"],
+            "environment_id": entry["environment_id"],
             "kind": "generation",
             "stage": "generating",
             "status": "running",
@@ -1088,8 +1138,8 @@ class BatchManager:
             "resource_resolution": resource_resolution,
         }
         self.task = asyncio.create_task(self._run(
-            batch_id, settings, seeds, regeneration, binding_snapshot, resource_resolution, cast_sources, rules,
-            random_folder=random_folder,
+            batch_id, settings, entry["seeds"], entry["regeneration"], entry["binding_snapshot"],
+            resource_resolution, entry["cast_sources"], entry["rules"], random_folder=random_folder,
         ))
         self._ensure_monitor()
 
@@ -1097,6 +1147,7 @@ class BatchManager:
         return [
             {
                 "queue_id": entry["queue_id"],
+                **{key: entry[key] for key in ("id", "request_id", "admission_order") if key in entry},
                 "position": index + 1,
                 "count": entry["settings"].get("count", 1),
                 "model_name": entry["settings"].get("model_name", ""),
@@ -1135,13 +1186,17 @@ class BatchManager:
             return self.catalog.resolve_prompt(settings, prompt_seed)
         return {"composer_prompt": "", "full_prompt": "", "selected": {}}
 
-    def remove_queued(self, queue_id: str) -> bool:
-        previous = len(self.queue)
-        self.queue = [entry for entry in self.queue if entry["queue_id"] != queue_id]
-        return len(self.queue) < previous
+    async def remove_queued(self, queue_id: str) -> bool:
+        async with self._start_lock:
+            for entry in self.queue:
+                if entry["queue_id"] == queue_id and entry["kind"] == "generation":
+                    await self.requests.remove([entry["id"]])
+                    self.queue.remove(entry)
+                    return True
+            return False
 
     def snapshot(self) -> dict[str, Any] | None:
-        return dict(self.state) if self.state else None
+        return copy.deepcopy(self.state) if self.state else None
 
     async def request_stop(self, batch_id: str, clear_queue: bool = True) -> dict[str, Any]:
         async with self._start_lock:
@@ -1152,6 +1207,7 @@ class BatchManager:
         if not self.state or self.state["id"] != batch_id:
             raise KeyError(batch_id)
         if clear_queue:
+            await self.requests.remove([entry["id"] for entry in self.queue if entry.get("kind") == "generation"])
             for entry in self.queue:
                 if entry.get("kind") == "prompt_preview":
                     await self.prompt_jobs.update(entry["job_id"], status="cancelled", error="队列已清空")
@@ -1565,13 +1621,25 @@ class BatchManager:
                             continue
                         await self._begin_prompt_preview(job)
                     else:
+                        entry = await self.requests.waiting_input(entry)
+                        await self._verify_environment(entry["environment_id"])
+                        folder = self._random_folder() if entry["settings"]["workbench"] == "random" else None
+                        entry["output_folder"] = await self.requests.begin(entry, folder)
                         self.queue.pop(0)
-                        await self._begin_batch(entry["settings"], entry["seeds"], entry.get("regeneration"), entry.get("binding_snapshot"), entry.get("resource_resolution"), entry.get("cast_sources"), entry.get("rules"))
+                        self._begin_batch(entry)
                     return
                 except Exception as error:
                     logger.warning("队列任务启动失败: %s", error)
                     if entry.get("kind") == "prompt_preview":
                         await self.prompt_jobs.update(entry["job_id"], status="error", error=str(error))
+                    else:
+                        try:
+                            await self.history.update_batch(entry["id"], status="paused", error=str(error))
+                            self.recovery = await self.requests.recovery()
+                        except Exception as failure:
+                            logger.error("等待批次状态保存失败，停止派发: %s", failure)
+                            break
+                        self.queue.pop(0)
             self._stop_monitor()
 
     async def _release_stopped_memory(self) -> None:

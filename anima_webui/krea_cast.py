@@ -806,6 +806,15 @@ def prepare_sources(settings: dict, catalog: Any, motifs: Any, regeneration: dic
     return _prepare_cards(settings, catalog, motifs, CardSources(), rules)
 
 
+def restore_sources(records: dict, settings: dict, rules: Any) -> CardSources:
+    """Rebuild the derived coverage and combination indexes from admitted records only."""
+    sources = CardSources()
+    sources.update(records)
+    sources.motifs = sources.get("motif", [])
+    _filter_motifs(sources, settings, rules)
+    return sources
+
+
 def compatibility_report(settings: dict, catalog: Any, motifs: Any, *, rules=None) -> dict:
     sources = CardSources()
     if settings.get("krea_cast", {}).get("enabled"):

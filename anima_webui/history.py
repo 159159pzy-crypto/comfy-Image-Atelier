@@ -4,6 +4,7 @@ import asyncio
 import functools
 import json
 import logging
+import os
 import sqlite3
 import time
 import unicodedata
@@ -15,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import history_search
+from . import batch_requests, history_search
 from .persistence import StorageProtection, atomic_write_bytes
 from .model_profiles import get_model_profile
 from .workflow import WorkflowError, migrate_settings, normalize_lora_path, validate_settings
@@ -107,6 +108,7 @@ class HistoryStore(StorageProtection):
         self.available = True
         self.load_warnings: list[str] = []
         self.library_id: str | None = None
+        self._identity = None
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             marker = destination.with_name(f".{destination.name}.atelier")
@@ -125,6 +127,7 @@ class HistoryStore(StorageProtection):
                 if recover:
                     self._recover_interrupted()
                 self.library_id = identity
+                self._identity = None if memory else destination.lstat()
             except BaseException:
                 self.connection.close()
                 raise
@@ -141,6 +144,25 @@ class HistoryStore(StorageProtection):
         # and generation entry points must pass ensure_writable first.
         self.connection = sqlite3.connect(":memory:", check_same_thread=False)
         self._initialize(self.connection)
+
+    def check_identity(self) -> None:
+        """Run on the history worker in the same transaction as a guarded write."""
+        self.ensure_writable()
+        path = self.path
+        marker = path.with_name(f".{path.name}.atelier")
+        try:
+            if self._identity is not None and (
+                    not os.path.samestat(self._identity, path.lstat()) or path.is_symlink()
+                    or path.stat().st_nlink != 1 or marker.is_symlink() or marker.stat().st_nlink != 1
+                    or marker.stat().st_size != 35 or marker.read_bytes() != f"v1:{self.library_id}".encode("ascii")):
+                raise ValueError("历史库或标记已更换")
+            if (not self.library_id or self.connection.execute("PRAGMA user_version").fetchone()[0] != 0
+                    or [tuple(row) for row in self.connection.execute(
+                    "SELECT id,version FROM atelier_library LIMIT 2")] != [(self.library_id, 1)]):
+                raise ValueError("历史库身份或版本已变化")
+        except (ValueError, OSError) as error:
+            self._protect_storage(f"历史库身份核对失败 ({error})")
+            self.ensure_writable()
 
     def storage_status(self) -> dict[str, Any]:
         return {**super().storage_status(), "available": self.available}
@@ -371,6 +393,7 @@ class HistoryStore(StorageProtection):
             "(COALESCE(json_extract(settings_json, '$.workbench'), 'random'), id DESC)"
         )
         history_search.initialize(connection)
+        batch_requests.initialize(connection)
         connection.commit()
 
     async def recover_interrupted(self) -> None:
@@ -380,10 +403,15 @@ class HistoryStore(StorageProtection):
         """Called once before serving, after the application is safe to start."""
         self.ensure_writable()
         connection = self.connection
-        connection.execute(
-            "UPDATE batches SET status = 'interrupted', error = 'WebUI 重启，未完成批次未自动恢复', updated_at = ? WHERE status IN ('running', 'stopping')",
-            (_now(),),
-        )
+        if batch_requests.supported(connection):
+            connection.execute(
+                "UPDATE batches SET status = 'interrupted', error = 'WebUI 重启，未完成批次未自动恢复', updated_at = ? WHERE status IN ('running', 'stopping')",
+                (_now(),),
+            )
+            connection.execute(
+                "UPDATE batches SET status='paused',error='工作台重启，等待批次未自动派发',updated_at=? "
+                "WHERE status='queued' AND id IN (SELECT batch_id FROM batch_requests)", (_now(),),
+            )
         connection.execute(
             "UPDATE prompt_jobs SET status='interrupted',error='工作台重启，提示词任务未自动恢复',updated_at=? WHERE status IN ('queued','running','stopping')",
             (_now(),),
@@ -639,12 +667,16 @@ class HistoryStore(StorageProtection):
     def _create_random_batch(self, batch_id: str, total: int, settings: dict[str, Any], base_folder: str) -> str:
         self.ensure_writable()
         self._insert_batch(batch_id, total, settings)
+        folder = self._reserve_random_folder(batch_id, base_folder)
+        self.connection.commit()
+        return folder
+
+    def _reserve_random_folder(self, batch_id: str, base_folder: str) -> str:
         folder = base_folder
         ordinal = 1
         while not self._try_reserve_output_path(batch_id, folder):
             ordinal += 1
             folder = f"{base_folder}-{ordinal:02d}"
-        self.connection.commit()
         return folder
 
     async def reserve_single_prefix(self, batch_id: str, directory: str, filename_time: datetime, sample_seed: int) -> str:
@@ -783,6 +815,7 @@ class HistoryStore(StorageProtection):
         if row is None:
             raise KeyError(batch_id)
         result = dict(row)
+        result.pop("request_key", None)
         result["settings"] = json.loads(result.pop("settings_json"))
         return result
 
