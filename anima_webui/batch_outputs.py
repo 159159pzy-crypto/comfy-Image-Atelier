@@ -2,15 +2,21 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 
 from .artwork_originals import capture_original
-from .batch_attempts import BatchAttempts, check_reply, valid_prompt_id
-from .batch_requests import BatchConflict, _checksum
+from .batch_attempts import BatchAttempts, check_reply, intact_evidence, linked_attempts, valid_prompt_id
+from .batch_requests import BatchConflict, _has_columns
 from .comfy import extract_positive_prompt
 from .entry_identity import digest
+from .generation_environment import EnvironmentUnavailable
 from .image_location import ImageLocationError, _record_parts
-from .submission_models import execution_evidence, save_load
+from .submission_models import VERSION, execution_evidence, save_load, stored_receipt
+
+
+_DISPATCH_FIELDS = ("attempt_id", "batch_id", "sequence", "environment_id", "input_digest", "prompt_id",
+                    "sample_seed", "prompt_seed", "evidence_digest")
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,77 @@ def counts(db, batch_id: str) -> dict:
         FROM batch_attempts WHERE batch_id=:batch_id""", {"batch_id": batch_id}).fetchone())
 
 
+def _dispatch_digest(record) -> str:
+    return digest({key: record[key] for key in _DISPATCH_FIELDS})
+
+
+def _work_digest(slot, image, details) -> str:
+    return digest([slot["node_id"], slot["position"], slot["receipt_digest"], _record_parts(image),
+                   details["positive_prompt"], details["negative_prompt"]])
+
+
+def _bind_outputs(db, record, outputs, details, load, *, repeated):
+    """Bind each permanent work ID, including a deleted work's tombstone, to its exact output."""
+    verified = load and load["status"] == "verified"
+    if repeated or verified:
+        slots = db.execute("""SELECT node_id,position,receipt_digest,work_id FROM attempt_outputs
+                              WHERE attempt_id=?""", (record["attempt_id"],)).fetchall()
+        images = {(o.node_id, o.position, o.receipt_digest): o.image for o in outputs}
+        works = {}
+        for slot in slots:
+            image = images.pop((slot["node_id"], slot["position"], slot["receipt_digest"]), None)
+            if image is None:
+                raise BatchConflict("回执与已保存输出不一致，已保留原记录")
+            if verified:
+                works[slot["work_id"]] = _work_digest(slot, image, details)
+        if images:
+            raise BatchConflict("回执与已保存输出不一致，已保留原记录")
+        if verified:
+            load = {**load, "dispatch_digest": _dispatch_digest(record), "works": works}
+    try:
+        save_load(db, load, repeated=repeated)
+    except (ValueError, TypeError, RecursionError) as error:
+        raise BatchConflict("主模型加载依据不一致，已保留原记录") from error
+
+
+def attach_loads(db, slots_by_attempt) -> None:
+    """Read each selected attempt once. Check the raw evidence without decoding frozen inputs."""
+    if not slots_by_attempt or not _has_columns(db, "attempt_model_load", "attempt_id proof_json proof_digest"):
+        return
+    for row in linked_attempts(db, slots_by_attempt, with_load=True):
+        try:
+            proof = json.loads(row["proof_json"])
+            if (proof.get("status") != "verified" or digest(proof) != row["proof_digest"]
+                    or not intact_evidence(row) or _dispatch_digest(row) != proof.get("dispatch_digest")):
+                continue
+        except (ValueError, AttributeError, TypeError, RecursionError):
+            continue
+        for slot, item in slots_by_attempt[row["attempt_id"]]:
+            try:
+                if (item["file_type"] != "output"
+                        or _work_digest(slot, item, item) != proof["works"][item["work_id"]]):
+                    continue
+            except (ImageLocationError, KeyError, ValueError, TypeError):
+                continue
+            if receipt := stored_receipt(item, row, proof):
+                item["model_load"] = {"status": "verified", "version": VERSION,
+                                      "sha256": receipt.attempt.target.sha256, "prompt_id": row["prompt_id"],
+                                      "environment_id": row["environment_id"],
+                                      "receipt": receipt.attempt.evidence(receipt.weight_dtype, receipt.source_id)}
+
+
+def _check_peer(client, expected: str) -> None:
+    """Check the pinned owner locally. Never probe a replacement listener."""
+    if getattr(client, "environment_id", None) != expected:
+        raise BatchConflict("接收回执时生成环境已变化，结果待核对")
+    binding = getattr(client, "environment", None)
+    if binding is not None:
+        try:
+            binding.check_request(probe=False)
+        except EnvironmentUnavailable as error:
+            raise BatchConflict("接收回执时无法确认原生成环境，结果待核对") from error
+
+
 class BatchOutputs:
     def __init__(self, attempts: BatchAttempts):
         self.attempts = attempts
@@ -83,11 +160,14 @@ class BatchOutputs:
             raise BatchConflict(str(error)) from error
         actual = extract_positive_prompt(entry) if evidence["use_history_positive"] else None
         outputs = _outputs(entry, actual)
+        if current_client is not None:
+            await asyncio.to_thread(_check_peer, current_client, record["environment_id"])
         # Never hash a file found by name long after dispatch and certify it as the old original.
         originals = []
         for output in outputs:
             if current_client is not None and record["status"] == "submitted":
                 original = await capture_original(current_client, output.image, record["environment_id"])
+                await asyncio.to_thread(_check_peer, current_client, record["environment_id"])
             else:
                 original = {"status": "unverified", "environment_id": record["environment_id"]}
             originals.append(original)
@@ -103,22 +183,10 @@ class BatchOutputs:
         with self.history.connection as db:
             db.execute("BEGIN IMMEDIATE")
             current = self.attempts._read(attempt_id)
-            columns = ("evidence_digest", "batch_id", "sequence", "environment_id", "input_digest", "prompt_id",
-                       "sample_seed", "prompt_seed")
-            if (_checksum(current["evidence_json"]) != record["evidence_digest"]
-                    or any(current[k] != record[k] for k in columns)):
+            if not intact_evidence(current) or any(current[k] != record[k] for k in _DISPATCH_FIELDS):
                 raise BatchConflict("输出归属已变化，请重新核对")
-            try:
-                # Keep dispatch metadata byte-for-byte consistent with the PNG.
-                # The post-execution fact belongs to the attempt, linked by each output slot.
-                save_load(db, load, repeated=current["status"] == "completed")
-            except ValueError as error:
-                raise BatchConflict(str(error)) from error
             if current["status"] == "completed":
-                stored = {tuple(row) for row in db.execute("""SELECT node_id,position,receipt_digest
-                            FROM attempt_outputs WHERE attempt_id=?""", (attempt_id,))}
-                if stored != {(o.node_id, o.position, o.receipt_digest) for o in outputs}:
-                    raise BatchConflict("重复回执与已保存输出不一致，已保留原记录")
+                _bind_outputs(db, record, outputs, details, load, repeated=True)
                 return counts(db, batch_id)
             if current["status"] not in ("submitted", "unknown"):
                 raise BatchConflict("派发状态已变化，请重新核对")
@@ -134,6 +202,7 @@ class BatchOutputs:
                         (attempt_id, output.node_id, output.position, output.receipt_digest,
                          image_id, batch_id, record["sequence"])).rowcount:
                     raise BatchConflict("正式输出关联保存失败，未写入作品")
+            _bind_outputs(db, record, outputs, details, load, repeated=False)
             db.execute("""UPDATE batch_attempts SET status='completed', error='',updated_at=CURRENT_TIMESTAMP
                           WHERE attempt_id=?""", (attempt_id,))
             progress = counts(db, batch_id)

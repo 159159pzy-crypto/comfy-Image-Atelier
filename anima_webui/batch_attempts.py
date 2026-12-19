@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import uuid
@@ -69,12 +70,51 @@ class Attempt:
         return cls(key, batch_id, sequence, environment_id, input_digest, sample_seed, prompt_seed, raw, _checksum(raw))
 
 
+def linked_attempts(db, keys, *, with_load=False):
+    """Read only the selected, still-linked dispatches. Corrupt TEXT must not lose an entire page."""
+    placeholders = ",".join("?" for _ in keys)
+    fields = "a.error,a.created_at,a.updated_at"
+    join = ""
+    if with_load:
+        fields = """CASE WHEN typeof(m.proof_json)='text' THEN CAST(m.proof_json AS BLOB) END AS proof_json,
+                    m.proof_digest"""
+        join = "JOIN attempt_model_load m ON m.attempt_id=a.attempt_id AND a.status='completed'"
+    encoding = db.execute("PRAGMA encoding").fetchone()[0]
+    rows = db.execute(f"""SELECT a.attempt_id,a.batch_id,a.sequence,a.environment_id,a.input_digest,
+            a.sample_seed,a.prompt_seed,a.prompt_id,a.status,a.cancel_requested,a.evidence_digest,
+            CASE WHEN typeof(a.evidence_json)='text' THEN CAST(a.evidence_json AS BLOB) END AS evidence_json,
+            {fields} FROM batch_attempts a
+        JOIN batch_requests r ON r.batch_id=a.batch_id AND r.environment_id=a.environment_id
+            AND r.input_digest=a.input_digest
+        JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
+        {join} WHERE a.attempt_id IN ({placeholders})""", tuple(keys))
+    for row in rows:
+        result = dict(row)
+        # SQLite returns the database encoding for TEXT cast to BLOB. The
+        # ledger always digests UTF-8, including for an older UTF-16 database.
+        if encoding != "UTF-8":
+            for key in ("evidence_json", "proof_json"):
+                if result.get(key) is not None:
+                    try:
+                        result[key] = result[key].decode(encoding).encode("utf-8")
+                    except UnicodeError:
+                        result[key] = None
+        yield result
+
+
+def intact_evidence(row) -> bool:
+    encoded = row["evidence_json"]
+    return encoded is not None and hashlib.sha256(encoded).hexdigest() == row["evidence_digest"]
+
+
 def _details(row: dict) -> dict:
-    encoded = row.pop("evidence_json")
-    if _checksum(encoded) != row["evidence_digest"]:
+    if not intact_evidence(row):
         raise BatchConflict("尝试依据已变化，无法核对远端结果")
-    evidence = json.loads(encoded)
-    if evidence.get("version") != 1 or any(evidence.get(key) != row[key] for key in
+    try:
+        evidence = json.loads(row.pop("evidence_json"))
+    except (ValueError, RecursionError) as error:
+        raise BatchConflict("尝试依据无法读取，无法核对远端结果") from error
+    if not isinstance(evidence, dict) or evidence.get("version") != 1 or any(evidence.get(key) != row[key] for key in
             ("attempt_id", "batch_id", "sequence", "environment_id", "input_digest", "sample_seed", "prompt_seed")):
         raise BatchConflict("尝试依据与批次不符，无法核对远端结果")
     return {**row, "evidence": evidence}
@@ -91,14 +131,10 @@ class BatchAttempts:
 
     def _read(self, attempt_id: str) -> dict:
         self.history.check_identity()
-        row = self.history.connection.execute("""SELECT a.* FROM batch_attempts a
-            JOIN batch_requests r ON r.batch_id=a.batch_id AND r.environment_id=a.environment_id
-                AND r.input_digest=a.input_digest
-            JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
-            WHERE a.attempt_id=?""", (attempt_id,)).fetchone()
+        row = next(linked_attempts(self.history.connection, [attempt_id]), None)
         if row is None:
             raise BatchConflict("找不到与原环境匹配的派发尝试")
-        return dict(row)
+        return row
 
     async def grant(self, attempt: Attempt, record: tuple[str, str], previous: tuple[str, str],
                     *, replacement_for: str | None = None) -> None:

@@ -923,22 +923,14 @@ class HistoryStore(StorageProtection):
             return
         items = {row["id"]: row for row in records}
         placeholders = ",".join("?" for _ in items)
-        # Read-only older libraries may have output slots but no model evidence table.
-        proofs = self.connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempt_model_load'").fetchone()
-        fields = "m.proof_json,m.proof_digest" if proofs else "NULL AS proof_json,NULL AS proof_digest"
-        join = "LEFT JOIN attempt_model_load m ON m.attempt_id=o.attempt_id" if proofs else ""
-        for row in self.connection.execute(f"""SELECT o.image_id,o.work_id,o.attempt_id,o.node_id,o.position,
-                a.prompt_id,a.environment_id,a.batch_id,a.sequence,a.status,{fields}
-                FROM attempt_outputs o LEFT JOIN batch_attempts a ON a.attempt_id=o.attempt_id
-                {join} WHERE o.image_id IN ({placeholders})""", tuple(items)):
+        slots = {}
+        for row in self.connection.execute(f"""SELECT image_id,work_id,attempt_id,node_id,position,receipt_digest
+                FROM attempt_outputs WHERE image_id IN ({placeholders})""", tuple(items)):
             record = items[row["image_id"]]
             if record["work_id"] == row["work_id"]:
                 record["output"] = {key: row[key] for key in ("attempt_id", "node_id", "position")}
-                if receipt := submission_models.stored_receipt(record, row):
-                    record["model_load"] = {"status": "verified", "version": submission_models.VERSION,
-                                            "sha256": receipt.attempt.target.sha256, "prompt_id": row["prompt_id"],
-                                            "environment_id": row["environment_id"],
-                                            "receipt": receipt.attempt.evidence(receipt.weight_dtype, receipt.source_id)}
+                slots.setdefault(row["attempt_id"], []).append((row, record))
+        batch_outputs.attach_loads(self.connection, slots)
 
     def _image_row(self, row: sqlite3.Row, folder_ids: list[str] | None = None) -> dict[str, Any]:
         result = attach_artwork_identity(dict(row), self.library_id)

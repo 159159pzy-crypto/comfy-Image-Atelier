@@ -8,6 +8,7 @@ import json
 import sqlite3
 
 from anima_webui.batch_requests import BatchConflict
+from anima_webui.server import ARTWORK_PREVIEWS_KEY
 from test_batch_admission import BatchFixture
 
 
@@ -67,6 +68,9 @@ class BatchOutputTests(BatchFixture):
         await self.fail_in_commit("BEFORE UPDATE ON batches WHEN NEW.completed > OLD.completed")
 
     async def test_completed_group_survives_replay_and_record_deletion(self):
+        # Observe the atomic commit before a background decoder can settle a slot.
+        # Reopening below starts a fresh consumer on these exact obligations.
+        await self.client.server.app[ARTWORK_PREVIEWS_KEY].close()
         batch_id = await self.start_output()
         self.comfy.release.set()
         result = await self.manager.wait()

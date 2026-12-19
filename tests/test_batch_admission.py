@@ -314,13 +314,36 @@ class BatchAdmissionTests(BatchFixture):
         self.assertEqual((await self.history.get_batch(waiting["id"]))["status"], "paused")
         self.assertEqual(len(self.comfy.submissions), 1)
 
-    async def test_changed_environment_before_queue_head_pauses_without_another_submit(self):
-        await self.submit("active")
+    async def test_changed_environment_during_receipt_preserves_unknown_and_pauses_queue(self):
+        first = await self.submit("active")
         await asyncio.wait_for(self.comfy.entered.wait(), 4)
         second = await self.submit("waiting")
         self.comfy.environment_id = "another-fixture"
         self.comfy.release.set()
         await self.manager.wait()
+        self.assertEqual(len(self.comfy.submissions), 1)
+        self.assertEqual((await self.history.get_batch(first["id"]))["status"], "unknown")
+        self.assertEqual((await self.history.get_batch(second["id"]))["status"], "paused")
+        self.assertEqual((await self.history.list_images())["items"], [])
+        current = await (await self.client.get("/api/batches/current")).json()
+        self.assertEqual([(entry["id"], entry["status"]) for entry in current["recovery"]],
+                         [(first["id"], "unknown"), (second["id"], "paused")])
+
+    async def test_changed_environment_before_queue_head_pauses_without_another_submit(self):
+        first = await self.submit("active")
+        await asyncio.wait_for(self.comfy.entered.wait(), 4)
+        second = await self.submit("waiting")
+        # The previous receipt has been recorded, but the next job has not yet been started.
+        advance = self.manager._advance_queue
+
+        async def change_owner():
+            self.comfy.environment_id = "another-fixture"
+            await advance()
+
+        self.manager._advance_queue = change_owner
+        self.comfy.release.set()
+        await self.manager.wait()
+        self.assertEqual((await self.history.get_batch(first["id"]))["status"], "completed")
         self.assertEqual((await self.history.get_batch(second["id"]))["status"], "paused")
         self.assertEqual(len(self.comfy.submissions), 1)
         current = await (await self.client.get("/api/batches/current")).json()

@@ -11,6 +11,9 @@ from .batch_requests import BatchConflict, INPUT_VERSION, MAX_QUEUE, _restore_dr
 from .comfy import ComfyError, ComfyTransportError
 from .draw import DrawSession
 from .entry_identity import digest
+from .model_load import checked_attempt, executable_graph
+from .submission_models import model_attempt
+from .workflow_requirements import main_model_loader
 
 
 @dataclass
@@ -26,6 +29,20 @@ def _verified_prompt(record: dict, entry: dict) -> None:
     prompt_id = record["prompt_id"]
     check_reply(entry, prompt_id, record["attempt_id"])
     prompt = entry.get("prompt")
+    evidence = record["evidence"]
+    if "checked_graph_digest" in evidence:
+        # A protected graph carries the attempt in its sampling dependency.
+        # Match that graph even for a failure, which would retire the attempt.
+        try:
+            graph = executable_graph(prompt[2])
+            if prompt[1] == prompt_id and digest(graph) == evidence["checked_graph_digest"]:
+                _, attempt, _ = checked_attempt(graph, main_model_loader(graph))
+                bound = evidence["details"]["bound_resources"]["resource_resolution"]
+                if attempt == model_attempt(bound["model_load"], record["attempt_id"]):
+                    return
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError) as error:
+            raise BatchConflict("无法核对本次派发的主模型核验图") from error
+        raise BatchConflict("回执中的主模型核验图与原派发不符，仍待核对")
     if prompt and len(prompt) >= 3:
         extra = prompt[3] if len(prompt) > 3 and isinstance(prompt[3], dict) else {}
         if extra.get("atelier_attempt_id") == record["attempt_id"]:

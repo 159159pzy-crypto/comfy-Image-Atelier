@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 import copy
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import AsyncMock
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from anima_webui.comfy import ComfyError
+from anima_webui.comfy import ComfyError, ComfyResultUnavailable
 from anima_webui.comfy_extension.atelier_resources.model_protocol import CHECK, LOADER, ModelTarget
 from anima_webui.batch_requests import BatchConflict
+from anima_webui.entry_identity import digest
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, create_app
 from anima_webui.workflow import DEFAULT_SETTINGS
 from test_server import FakeComfy, _write_fake_tools
@@ -292,3 +295,206 @@ class SubmissionProofTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(0, self.manager.state["completed"])
             self.assertEqual(i + 1, len(self.comfy.submissions))
             self.assertFalse(self.images())
+
+    async def verified_pair(self, key="linked"):
+        self.comfy.protected = True
+        await self.submit(key, 201)
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        left, right = self.images()[-2:]
+        for image in (left, right):
+            item = await self.history.get_image(image["id"])
+            self.assertEqual(item["model_load"]["status"], "verified")
+        return left["id"], right["id"]
+
+    @asynccontextmanager
+    async def damaged(self, table, key, identity, mutation):
+        # Finish each injection on the history writer. A savepoint left open
+        # across await could be committed or rolled back by the preview worker.
+        column = mutation.split("=", 1)[0]
+        condition = f"WHERE {key}=?"
+
+        def inject():
+            with self.history.connection as db:
+                value = db.execute(f"SELECT {column} FROM {table} {condition}", (identity,)).fetchone()[0]
+                self.assertEqual(db.execute(f"UPDATE {table} SET {mutation} {condition}", (identity,)).rowcount, 1)
+                return value
+
+        def restore(value):
+            with self.history.connection as db:
+                self.assertEqual(db.execute(f"UPDATE {table} SET {column}=? {condition}", (value, identity)).rowcount, 1)
+
+        value = await self.history._call(inject)
+        try:
+            yield
+        finally:
+            await self.history._call(restore, value)
+
+    async def test_a_damaged_attempt_cannot_certify_any_slot_or_break_another_attempt(self):
+        await self.verified_pair()
+        first = self.comfy.submissions[0]["extra_data"]["atelier_attempt_id"]
+        intact = await self.verified_pair("intact")
+        for table, mutation in (
+            ("batch_attempts", "evidence_json='{}'"),
+            ("batch_attempts", "evidence_json=x'80'"),
+            ("batch_attempts", "evidence_json=CAST(x'80' AS TEXT)"),
+            ("batch_attempts", "evidence_digest='stale'"),
+            ("batch_attempts", "input_digest='swapped'"),
+            ("batch_attempts", "sample_seed=sample_seed+1"),
+            ("attempt_model_load", "proof_json=x'80'"),
+            ("attempt_model_load", "proof_json=CAST(x'80' AS TEXT)"),
+            ("attempt_model_load", "proof_digest='stale'"),
+        ):
+            with self.subTest(mutation=mutation):
+                async with self.damaged(table, "attempt_id", first, mutation):
+                    page = await self.history.list_images()
+                    self.assertEqual(len(page["items"]), 4)
+                    for item in page["items"]:
+                        expected = "verified" if item["id"] in intact else "unverified"
+                        self.assertEqual(item["model_load"]["status"], expected)
+                    if mutation.startswith("evidence_"):
+                        with self.assertRaises(BatchConflict):
+                            await self.manager.attempts.read(first)
+
+    async def test_a_legacy_proof_without_a_dispatch_binding_stays_readable_but_uncertified(self):
+        await self.verified_pair()
+        with self.history.connection as db:
+            proof = json.loads(db.execute("SELECT proof_json FROM attempt_model_load").fetchone()[0])
+            proof.pop("dispatch_digest")
+            proof.pop("works")
+            db.execute("UPDATE attempt_model_load SET proof_json=?,proof_digest=?", (json.dumps(proof), digest(proof)))
+        for _ in range(2):
+            items = (await self.history.list_images())["items"]
+            self.assertEqual(len(items), 2)
+            for item in items:
+                self.assertEqual(item["model_load"], {"status": "unverified"})
+                self.assertTrue(item["output"]["attempt_id"])
+            with self.history.connection as db:
+                db.execute("DROP TABLE IF EXISTS attempt_model_load")
+
+    async def test_a_late_duplicate_after_deletion_keeps_the_other_work_verified(self):
+        left, right = await self.verified_pair()
+        attempt = self.comfy.submissions[0]["extra_data"]["atelier_attempt_id"]
+        self.assertTrue(await self.history.delete_image(left))
+        result = await self.manager.outputs.receive(attempt, "prompt-1", self.comfy.answer)
+        self.assertEqual((result["completed"], result["output_count"]), (1, 2))
+        self.assertEqual([item["id"] for item in self.images()], [right])
+        self.assertEqual((await self.history.get_image(right))["model_load"]["status"], "verified")
+
+    async def test_a_genuine_earlier_receipt_cannot_certify_a_later_run_with_the_same_model(self):
+        await self.verified_pair()
+        old = next(out["atelier_model_load"] for out in self.comfy.answer["outputs"].values()
+                   if "atelier_model_load" in out)
+
+        def reuse(answer, key, record):
+            answer["outputs"][key]["atelier_model_load"] = old
+
+        self.comfy.tamper = reuse
+        await self.submit("replay-old", 201)
+        self.assertEqual((await self.manager.wait())["status"], "unknown")
+        self.assertEqual(len(self.images()), 2)
+        self.assertEqual(len(self.comfy.submissions), 2)
+
+    async def test_a_damaged_slot_loses_only_its_own_proof(self):
+        left, right = await self.verified_pair()
+        for table, mutation in (
+            ("attempt_outputs", "receipt_digest='stale'"),
+            ("attempt_outputs", "position=position+7"),
+            ("attempt_outputs", "node_id='another-node'"),
+            ("images", "filename='unrelated.png'"),
+            ("images", "file_type='input'"),
+            ("images", "subfolder='../another'"),
+            ("images", "sample_seed=sample_seed+1"),
+            ("images", "prompt_seed=prompt_seed+1"),
+            ("images", "positive_prompt='not the generated prompt'"),
+        ):
+            with self.subTest(mutation=mutation):
+                key = "id" if table == "images" else "image_id"
+                async with self.damaged(table, key, left, mutation):
+                    self.assertEqual((await self.history.get_image(right))["model_load"]["status"], "verified")
+                    self.assertEqual((await self.history.get_image(left))["model_load"]["status"], "unverified")
+
+    async def test_same_image_twice_still_has_two_distinct_bound_positions(self):
+        def duplicate(answer, key, record):
+            images = next(out["images"] for out in answer["outputs"].values() if "images" in out)
+            images[1] = images[0].copy()
+
+        self.comfy.tamper = duplicate
+        left, right = await self.verified_pair()
+        items = (await self.history.list_images())["items"]
+        self.assertEqual(items[0]["filename"], items[1]["filename"])
+        self.assertNotEqual(items[0]["work_id"], items[1]["work_id"])
+        attempt = items[0]["output"]["attempt_id"]
+        await self.manager.outputs.receive(attempt, "prompt-1", self.comfy.answer)
+        self.assertEqual(len(self.images()), 2)
+        # A restored database could swap the two slot links, even if the filenames coincide.
+        with self.history.connection as db:
+            db.execute("UPDATE attempt_outputs SET position=position+2")
+            db.execute("UPDATE attempt_outputs SET position=3-position")
+        for image_id in (left, right):
+            self.assertEqual((await self.history.get_image(image_id))["model_load"]["status"], "unverified")
+
+    async def test_environment_change_during_receipt_is_not_a_verified_result(self):
+        self.comfy.protected = True
+        self.comfy.tamper = lambda *args: setattr(self.comfy, "environment_id", "different-peer")
+        self.comfy.image_bytes = AsyncMock()
+        await self.submit("peer", 201)
+        result = await self.manager.wait()
+        self.assertEqual(result["status"], "unknown")
+        self.assertFalse(self.images())
+        self.comfy.image_bytes.assert_not_called()
+
+    async def test_environment_change_during_original_capture_also_quarantines_the_receipt(self):
+        self.comfy.protected = True
+        read = self.comfy.image_bytes
+
+        async def changed(*args, **kwargs):
+            self.comfy.environment_id = "different-peer"
+            return await read(*args, **kwargs)
+
+        self.comfy.image_bytes = AsyncMock(side_effect=changed)
+        await self.submit("capture", 201)
+        self.assertEqual((await self.manager.wait())["status"], "unknown")
+        self.assertFalse(self.images())
+        self.comfy.image_bytes.assert_awaited_once()
+
+    async def test_late_checked_graph_without_extra_data_must_still_bind_this_exact_attempt(self):
+        self.comfy.protected = True
+        wait = self.comfy.wait_for_history
+
+        async def lost(prompt_id, **kwargs):
+            await wait(prompt_id, **kwargs)
+            raise ComfyResultUnavailable(prompt_id)
+
+        self.comfy.wait_for_history = lost
+        receipt = await self.submit("late", 201)
+        self.assertEqual((await self.manager.wait())["status"], "unknown")
+        old = self.comfy.answer
+        old["prompt"][3] = {}
+        for node in old["prompt"][2].values():
+            node["is_changed"] = ["runtime-metadata"]
+
+        async def check(answer, expected):
+            self.comfy.history_receipt = AsyncMock(return_value=answer)
+            response = await self.client.post(f"/api/batches/{receipt['id']}/check", json={})
+            self.assertEqual(response.status, expected, await response.text())
+            self.assertEqual(len(self.comfy.submissions), 1)
+
+        key = next(k for k, node in old["prompt"][2].items() if node["class_type"] == CHECK)
+        wrong = copy.deepcopy(old)
+        wrong["prompt"][2][key]["inputs"]["attempt_id"] = "0" * 32
+        await check(wrong, 409)
+        wrong = copy.deepcopy(old)
+        wrong["prompt"][3]["atelier_attempt_id"] = "0" * 32
+        await check(wrong, 409)
+        wrong = copy.deepcopy(old)
+        wrong["prompt"][3] = self.comfy.submissions[0]["extra_data"]
+        wrong["status"] = {"status_str": "error"}
+        save = next(n for n in wrong["prompt"][2].values() if n["class_type"] == "SaveImage")
+        save["inputs"]["filename_prefix"] = "someone else"
+        await check(wrong, 409)
+        self.assertFalse(self.images())
+        await check(old, 200)
+        self.assertEqual(len(self.images()), 2)
+        for item in (await self.history.list_images())["items"]:
+            self.assertEqual(item["model_load"]["status"], "verified")
+            self.assertEqual(item["original"]["status"], "unverified")

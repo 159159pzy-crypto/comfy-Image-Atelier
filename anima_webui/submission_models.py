@@ -173,17 +173,13 @@ def save_load(db, info: dict | None, *, repeated: bool) -> None:
                    (key, json.dumps(info, ensure_ascii=False, separators=(",", ":")), digest(info)))
 
 
-def stored_receipt(item: dict, row) -> ModelReceipt | None:
+def stored_receipt(item: dict, row, proof: dict) -> ModelReceipt | None:
     """Never infer proof from PNG metadata or a matching name in an old image row."""
     try:
-        if (not row or not row["proof_json"] or row["status"] != "completed"
-                or row["work_id"] != item["work_id"] or row["image_id"] != item["id"]
-                or any(row[field] != item[field] for field in ("batch_id", "sequence", "prompt_id"))):
+        if any(row[field] != item[field] for field in ("batch_id", "sequence", "prompt_id", "sample_seed", "prompt_seed")):
             return None
         bound = item["bound_resources"]
-        proof = json.loads(row["proof_json"])
         if (proof.get("status") != "verified" or type(proof["version"]) is not int or proof["version"] != VERSION
-                or digest(proof) != row["proof_digest"]
                 or any(row[key] != proof[key] for key in ("attempt_id", "prompt_id", "environment_id"))):
             return None
         plan = bound["resource_resolution"]["model_load"]
