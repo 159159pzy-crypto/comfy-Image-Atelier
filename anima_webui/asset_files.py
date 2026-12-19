@@ -11,6 +11,22 @@ from .comfy_extension.atelier_resources.inspection_cache import file_identity
 from .workflow import WorkflowError
 
 
+def native_file_path(path: Path) -> Path:
+    """Use the extended Windows spelling for local I/O only, never as a stored address."""
+    if os.name != "nt" or not path.is_absolute():
+        return path
+    name = str(path)
+    if name.startswith("\\\\?\\") or len(name.encode("utf-16-le")) < 248 * 2:
+        return path
+    # The extended namespace disables normal Win32 path normalisation. Never
+    # introduce it for a traversal, device path or ambiguous component.
+    if (name.startswith("\\\\.\\") or any(part in (".", "..") or part.endswith((" ", "."))
+                                            or ":" in part or Path(part).is_reserved()
+                                            for part in path.parts[1:])):
+        raise ValueError("长文件路径含有无法核对的特殊名称")
+    return Path("\\\\?\\UNC\\" + name[2:] if name.startswith("\\\\") else "\\\\?\\" + name)
+
+
 def file_stamp(path: Path) -> tuple[int, ...]:
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1

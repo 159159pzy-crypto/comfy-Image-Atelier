@@ -366,9 +366,10 @@ def _restore_history_item(
 class PromptCatalog:
     def __init__(self, app_dir: str | Path, tools_dir: str | Path | None = None,
                  *, character_tagger_paths: Iterable[str | Path] | None = None,
-                 builtin_pools: bool = True):
+                 builtin_pools: bool = True, discover_plugins: bool = True):
         self.app_dir = Path(app_dir)
-        self.discovery = discover_tools(self.app_dir, tools_dir)
+        self.discovery = (discover_tools(self.app_dir, tools_dir) if discover_plugins else
+                          {"status": "missing", "source": "offline", "path": "", "message": ""})
         self.tools_dir = Path(self.discovery["path"]) if self.discovery["status"] == "available" else None
         self.load_warnings: list[str] = []
         self._items: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}

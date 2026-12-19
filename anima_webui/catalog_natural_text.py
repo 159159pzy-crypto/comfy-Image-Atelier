@@ -55,8 +55,13 @@ class CatalogNaturalTextStore(StorageProtection):
                 ):
                     raise ValueError("适配正文修订标识无效")
                 self.epochs = epochs
-            if documents and "adaptations" not in documents.documents:
-                kept = [item for key in self.values if (item := catalog.get(key)) is not None]
+            if documents:
+                # The local copy may have been upgraded offline. Preserve the
+                # body once a unique source binding exists, never by title.
+                kept = [item for key in self.values
+                        if key not in documents.kept and key not in catalog.ambiguous_ids
+                        and (item := catalog.get(key)) is not None and item.get("origin") == "plugin"
+                        and item["source_id"] == catalog.plugin_source_id]
                 documents.seed({"adaptations": stored}, keep=kept)
             catalog.apply_natural_overrides(self.values, self.epochs)
         except (OSError, ValueError, TypeError, StorageReadOnlyError) as exc:

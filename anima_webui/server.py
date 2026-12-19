@@ -430,7 +430,7 @@ def create_app(
             if any((history_path, custom_prompts_path, style_presets_path, lora_trigger_overrides_path,
                     prompt_replacements_path)):
                 raise PairError("已配对的工作台不能混用其他资料路径")
-            pair = writer.enter_context(paired_directory(storage))
+            pair = writer.enter_context(paired_directory(storage, allow_degraded=True))
             storage = pair.storage
         return _build_workbench(
             root, storage, writer=writer, pair=pair, comfy=comfy, history_path=history_path,
@@ -448,12 +448,15 @@ def create_app(
 def _build_workbench(
     root: Path, storage: Path, *, history_path: str | Path | None = None, **options: Any,
 ) -> web.Application:
-    history = HistoryStore(history_path or storage / "history.sqlite3", recover=False)
+    pair = options.get("pair")
+    history = HistoryStore(history_path or storage / "history.sqlite3", recover=False,
+                           expected=pair.library_id if pair else None)
     creative = None
     try:
-        pair = options.get("pair")
         creative = CreativeStore(storage, library_id=pair.library_id if pair else history.library_id,
                                  expected=pair.creative_id if pair else None)
+        if pair and not history.available and not creative.available:
+            raise PairError("两库均无法认回当前配对，请保留整个资料目录并核对备份")
         return _configure_workbench(root, storage, history, creative, **options)
     except BaseException:
         if creative is not None:
@@ -2242,7 +2245,8 @@ def _configure_workbench(
             "data_dir": str(pair.root if pair else storage.resolve()),
             "active_data_dir": str(storage.resolve()),
             "data_format": pair.description()["format"] if pair else None,
-            "library_id": history.library_id,
+            "library_id": history.library_id if history.available else None,
+            "creative_id": creative.database_id if creative.available else None,
             "comfy_url": getattr(client, "base_url", "local"),
             "idle_shutdown_supported": shutdown_token is not None,
             "switch_supported": shutdown_token is not None,
@@ -2534,7 +2538,7 @@ def main() -> None:
             if os.name == "nt":
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             listener.bind((host, args.port))
-            pair = stack.enter_context(paired_directory(storage))
+            pair = stack.enter_context(paired_directory(storage, allow_degraded=True))
             storage = pair.storage
         except (OSError, WorkbenchBusy, PairError) as exc:
             raise SystemExit(f"无法启动工作台：{exc}") from exc
@@ -2550,12 +2554,15 @@ def main() -> None:
         client = ComfyClient(args.comfy_url, local_only_reason=local_only_reason)
         if not local_only_reason:
             client.bind_environment(root=args.comfy_root, pid=args.comfy_pid, started=args.comfy_started)
-        app = _build_workbench(
-            APP_DIR, storage, pair=pair, comfy=client, witness_root=configured_root(production=True),
-            anima_tools_dir=args.anima_tools_dir, trusted_hostnames=set(args.trusted_host),
-            resource_paths=mapping,
-            shutdown_token=args.shutdown_token,
-        )
+        try:
+            app = _build_workbench(
+                APP_DIR, storage, pair=pair, comfy=client, witness_root=configured_root(production=True),
+                anima_tools_dir=args.anima_tools_dir, trusted_hostnames=set(args.trusted_host),
+                resource_paths=mapping,
+                shutdown_token=args.shutdown_token,
+            )
+        except PairError as exc:
+            raise SystemExit(f"无法启动工作台：{exc}") from exc
         address = f"http://{'[::1]' if host == '::1' else host}:{listener.getsockname()[1]}"
 
         def ready(message: str) -> None:

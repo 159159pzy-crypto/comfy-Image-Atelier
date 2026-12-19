@@ -103,7 +103,7 @@ class HistoryStore(StorageProtection):
 
     store_name = "history"
 
-    def __init__(self, path: str | Path, *, recover: bool = True):
+    def __init__(self, path: str | Path, *, recover: bool = True, expected: str | None = None):
         destination = Path(path)
         self.path = destination
         self.read_only_reason = None
@@ -117,6 +117,8 @@ class HistoryStore(StorageProtection):
             marker = destination.with_name(f".{destination.name}.atelier")
             memory = str(path) == ":memory:"
             identity = None if memory else _inspect_history(destination, marker)
+            if expected is not None and identity != expected:
+                raise HistoryMigrationError("历史库与当前配对不符，请恢复同一份备份")
             self.connection = self._open(destination)
             try:
                 if not identity:

@@ -12,7 +12,7 @@ import uuid
 
 from PIL import Image
 
-from .asset_files import file_stamp, move_exclusive, validate_directory
+from .asset_files import file_stamp, move_exclusive, native_file_path, validate_directory
 from .thumbnails import MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS, encode_webp
 from .workflow import WorkflowError
 
@@ -51,7 +51,7 @@ class PreviewFile:
         if directory.parent.resolve(strict=True) != directory.parent:
             raise WorkflowError("本地预览所在的资料目录已变化")
         validate_directory(directory)
-        return directory / f"{self.asset_id}.webp"
+        return native_file_path(directory / f"{self.asset_id}.webp")
 
 
 def encode(record: dict, body: bytes, session: str) -> tuple[PreviewFile, bytes]:
@@ -109,7 +109,7 @@ def publish(directory: Path, expected: PreviewFile, body: bytes) -> None:
         raise WorkflowError("本地预览所在的资料目录已变化")
     directory.mkdir(exist_ok=True)
     target = expected.path(directory)
-    fd, filename = tempfile.mkstemp(dir=directory, prefix=".preview-", suffix=".tmp")
+    fd, filename = tempfile.mkstemp(dir=target.parent, prefix=".preview-", suffix=".tmp")
     temporary = Path(filename)
     original = os.fstat(fd)
     try:
