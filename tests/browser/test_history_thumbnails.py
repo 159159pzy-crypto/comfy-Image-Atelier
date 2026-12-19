@@ -33,17 +33,22 @@ class HistoryThumbnailBrowserTests(unittest.IsolatedAsyncioTestCase):
         self.fail_always = set()
         self.fail_through = {}
         self.corrupt_first = set()
-        self.records = [self.record(index) for index in range(1, 73)]
         output = io.BytesIO()
         with Image.new("RGB", (160, 240), "#7a97aa") as image:
             image.save(output, format="WEBP")
         self.webp = output.getvalue()
         ARTIFACTS.mkdir(parents=True, exist_ok=True)
         await fixture.WorkbenchRaceTests.asyncSetUp(self)
+        # Bootstrap has already bound this tab to the isolated workbench.
+        # Keep that real identity while substituting only the gallery content.
+        collection = await self.page.evaluate("async () => (await request('/api/artwork-folders')).collection_id")
+        self.assertRegex(collection, r"^[a-f0-9]{32}\.[a-f0-9]{32}$")
+        self.library = collection.split(".")[0]
+        self.records = [self.record(index, self.library) for index in range(1, 73)]
         await self.page.route(re.compile(r"/api/history\?"), self.serve_history)
         await self.page.route(re.compile(r"/api/images/\d+(?:/thumbnail)?(?:\?|$)"), self.serve_image)
         await self.page.route("**/api/artwork-folders", lambda route: route.fulfill(json={
-            "collection_id": "a" * 32 + "." + "b" * 32,
+            "collection_id": collection,
             "folders": [{"id": "browser-favorites", "name": "验收收藏", "count": 2}], "total": 2}))
 
     async def asyncTearDown(self):
@@ -64,10 +69,10 @@ class HistoryThumbnailBrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.page_errors, [])
 
     @staticmethod
-    def record(image_id):
+    def record(image_id, library="a" * 32):
         workbench = "random" if image_id % 2 else "single"
         return {"id": image_id, "batch_id": "thumbnail-browser", "sequence": image_id,
-                "original": {"status": "verified"}, "artwork_ref": f"{'a'*32}.{image_id:032x}.{'c'*64}",
+                "original": {"status": "verified"}, "artwork_ref": f"{library}.{image_id:032x}.{'c'*64}",
                 "filename": f"作品-{image_id:03}.png", "subfolder": "", "file_type": "output",
                 "prompt_id": f"browser-{image_id}", "created_at": "2026-11-13T12:00:00+08:00",
                 "workbench": workbench, "sample_seed": image_id, "prompt_seed": image_id,
@@ -96,7 +101,7 @@ class HistoryThumbnailBrowserTests(unittest.IsolatedAsyncioTestCase):
             await route.fulfill(status=404, json={"error": "originals are not part of this fixture"})
             return
         image_id = int(path.split("/")[-2])
-        self.assertEqual(parse_qs(urlparse(request.url).query), {"artwork": [self.record(image_id)["artwork_ref"]]})
+        self.assertEqual(parse_qs(urlparse(request.url).query), {"artwork": [self.record(image_id, self.library)["artwork_ref"]]})
         async with self.image_changed:
             attempt = 1 + sum(item["id"] == image_id for item in self.image_requests)
             self.image_active += 1

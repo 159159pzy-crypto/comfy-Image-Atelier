@@ -42,3 +42,22 @@ test('an unverified original is never fetched, but the saved record can be remov
   assert.throws(() => links.asInput(unknown), /未知来源/);
   assert.equal(links.history(unknown, 'record'), '/api/history/7?mode=record&artwork=' + unknown.artwork_ref);
 });
+
+test('a trusted local preview may be displayed while all original-only actions still require their own proof', () => {
+  const local = work(7, { original: { status: 'unverified', reason: '旧记录' }, preview: { status: 'ready' } });
+  const preview = '/api/images/7/preview?artwork=' + local.artwork_ref;
+  assert.equal(links.image(local), preview);
+  assert.equal(links.image(local, 'thumbnail'), '/api/images/7/thumbnail?artwork=' + local.artwork_ref);
+  assert.throws(() => links.asInput(local), /旧记录/);
+  assert.throws(() => links.history(local, 'file'), /旧记录/);
+  assert.throws(() => links.history(local, 'reveal'), /旧记录/);
+  const online = work(7, { preview: { status: 'ready' } });
+  assert.equal(links.image(online), '/api/images/7?artwork=' + online.artwork_ref);
+  assert.equal(links.useLocalPreview(online), true);
+  assert.equal(links.image(online), preview);
+  assert.equal(links.useLocalPreview(online), false);
+  assert.equal(links.useLocalPreview(work(1, { preview: { status: 'missing' } })), false);
+  assert.equal(links.image(work(7, { preview: { status: 'ready', prefer_local: true } })), preview);
+  assert.equal(links.previewUrl(online, 'retry'), '/api/images/7/preview/retry?artwork=' + local.artwork_ref);
+  assert.throws(() => links.previewUrl({ id: 7 }, 'retry'), /作品版本/);
+});

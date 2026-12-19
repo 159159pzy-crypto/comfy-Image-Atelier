@@ -29,6 +29,7 @@ from .comfy import ComfyClient, ComfyError, ResourceScanError
 from .artwork_deletion import ArtworkDeletionService
 from .artwork_files import reveal_image
 from .artwork_originals import artwork_references, read_original, require_original, require_reference, verify_environment
+from .artwork_previews import ArtworkPreviews
 from .artwork_exports import ArtworkExportService, register_export_routes
 from .imported_images import ImportedImageService
 from .catalog import CatalogError, CharacterReviewRequired, PromptCatalog, SECTIONS, resolve_history_selection
@@ -152,6 +153,7 @@ KREA_MOTIFS_KEY = web.AppKey("krea_motifs", KreaMotifStore)
 INPUT_IMAGES_KEY: web.AppKey[Any] = web.AppKey("input_images", object)
 PROMPT_IMAGES_KEY: web.AppKey[Any] = web.AppKey("prompt_images", object)
 THUMBNAILS_KEY: web.AppKey[Any] = web.AppKey("thumbnails", object)
+ARTWORK_PREVIEWS_KEY = web.AppKey("artwork_previews", ArtworkPreviews)
 IMPORTED_IMAGES_KEY: web.AppKey[Any] = web.AppKey("imported_images", object)
 ARTWORK_DELETION_KEY: web.AppKey[Any] = web.AppKey("artwork_deletion", object)
 ARTWORK_EXPORTS_KEY = web.AppKey("artwork_exports", ArtworkExportService)
@@ -477,7 +479,8 @@ def _configure_workbench(
     instance_id = secrets.token_hex(16)
     resource_read_sequence = count(1)
     local_only_reason = getattr(client, "local_only_reason", None)
-    thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history)
+    previews = ArtworkPreviews(storage / "artwork-previews", history, client, creative=creative, pair=pair)
+    thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history, previews=previews)
     catalog = PromptCatalog(root, anima_tools_dir, builtin_pools=builtin_pools)
     documents = PoolDocuments(creative, catalog)
     natural_texts = CatalogNaturalTextStore(storage / "catalog_natural_text.json", catalog, documents=documents)
@@ -529,7 +532,8 @@ def _configure_workbench(
     imported_images = ImportedImageService(history, input_images, prompt_images, client, creative=creative)
     manager.imported_images = imported_images
     exports = ArtworkExportService(storage, history, client, manager)
-    artwork_deletion = ArtworkDeletionService(history, thumbnails, client=client, exporting=exports.using_original)
+    artwork_deletion = ArtworkDeletionService(history, thumbnails, client=client, previews=previews,
+                                             exporting=exports.using_original)
 
     startup_warnings = [
         *([local_only_reason] if local_only_reason else []),
@@ -602,6 +606,7 @@ def _configure_workbench(
     app[INPUT_IMAGES_KEY] = input_images
     app[PROMPT_IMAGES_KEY] = prompt_images
     app[THUMBNAILS_KEY] = thumbnails
+    app[ARTWORK_PREVIEWS_KEY] = previews
     app[IMPORTED_IMAGES_KEY] = imported_images
     app[ARTWORK_DELETION_KEY] = artwork_deletion
     app[ARTWORK_EXPORTS_KEY] = exports
@@ -2010,8 +2015,12 @@ def _configure_workbench(
             filters = parse_content_filters(request.query.get("content_filters"))
             resolved, revision = await history_filters.resolve(filters, request.query.get("group_revision"))
             filter_args = {"q": validate_query(request.query.get("q", "")), "content_filter": resolved}
+        records = await history.list_images(page, limit, workbench, before_id=before_id, folder_id=folder_id, **filter_args)
+        for item in records["items"]:
+            if item.get("preview"):
+                item["preview"] = previews.display(item, item["preview"])
         return web.json_response({
-            **await history.list_images(page, limit, workbench, before_id=before_id, folder_id=folder_id, **filter_args),
+            **records,
             "available": history.available,
             **({"group_revision": revision} if revision is not None else {}),
         })
@@ -2414,13 +2423,33 @@ def _configure_workbench(
         require_reference(await history.get_image_file(image_id), record["artwork_ref"])
         return web.Response(body=body, content_type=content_type.split(";", 1)[0])
 
+    def preview_target(request: web.Request) -> tuple[int, str]:
+        refs = request.query.getall("artwork", [])
+        if len(refs) != 1 or set(request.query) != {"artwork"}:
+            raise ImageLocationError("请从作品记录打开对应版本的预览", code="artwork_changed")
+        return _image_id(request.match_info["image_id"]), refs[0]
+
+    async def artwork_preview(request: web.Request) -> web.Response:
+        return web.Response(body=await previews.read(*preview_target(request)), content_type="image/webp")
+
+    async def artwork_preview_status(request: web.Request) -> web.Response:
+        return web.json_response(await previews.status(*preview_target(request)))
+
+    async def retry_artwork_preview(request: web.Request) -> web.Response:
+        if await _json_body(request):
+            raise WorkflowError("补齐预览仅接受作品版本，不接受文件路径或其他参数")
+        result = await previews.retry(*preview_target(request))
+        return web.json_response(result, status=202 if result["status"] == "pending" else 200)
+
     async def thumbnail(request: web.Request) -> web.Response:
         image_id = _image_id(request.match_info["image_id"])
-        record = await history.get_image_file(image_id)
+        record = await history.get_image_file(image_id, read_only=True)
         require_reference(record, request.query.get("artwork"))
-        require_original(record)
+        if record["original"]["status"] != "verified":
+            if (await previews.status(image_id, record["artwork_ref"]))["status"] != "ready":
+                require_original(record)
         result = await thumbnails.get(record)
-        require_reference(await history.get_image_file(image_id), record["artwork_ref"])
+        require_reference(await history.get_image_file(image_id, read_only=True), record["artwork_ref"])
         headers = {
             "Cache-Control": "private, max-age=3600",
             "ETag": f'"{result.etag}"',
@@ -2639,6 +2668,9 @@ def _configure_workbench(
     app.router.add_post(r"/api/history/{image_id:\d+}/reveal", reveal_history_image)
     app.router.add_get(r"/api/images/{image_id:\d+}", image)
     app.router.add_get(r"/api/images/{image_id:\d+}/thumbnail", thumbnail)
+    app.router.add_get(r"/api/images/{image_id:\d+}/preview", artwork_preview)
+    app.router.add_get(r"/api/images/{image_id:\d+}/preview/status", artwork_preview_status)
+    app.router.add_post(r"/api/images/{image_id:\d+}/preview/retry", retry_artwork_preview)
     app.router.add_get("/", index)
     app.router.add_get("/favicon.ico", favicon)
     app.router.add_static("/static/", root / "static", show_index=False)
@@ -2659,6 +2691,7 @@ def _configure_workbench(
             except BatchUnavailable as error:
                 startup_warnings.append(str(error))
                 logger.warning("批次状态无法核对，已保留可读历史: %s", error)
+            await previews.start()
 
     async def close_client() -> None:
         close = getattr(client, "close", None)
@@ -2671,7 +2704,7 @@ def _configure_workbench(
         # Drain services before their HTTP client and history database, even if
         # one cleanup fails. AsyncExitStack runs callbacks in reverse order.
         async with AsyncExitStack() as stack:
-            for close in (history.close, creative.close, close_client, thumbnails.close, imported_images.close,
+            for close in (history.close, creative.close, close_client, thumbnails.close, previews.close, imported_images.close,
                           manager.shutdown, imported_images.prompt_cache.stop, lora_library.close,
                           style_preset_covers.close, exports.close):
                 stack.push_async_callback(close)

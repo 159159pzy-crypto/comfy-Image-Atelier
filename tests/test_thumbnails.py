@@ -562,15 +562,18 @@ class ThumbnailApiTests(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         history = app[HISTORY_KEY]
         await history.create_batch("batch-1", 1, DEFAULT_SETTINGS)
-        self.record = await history.add_image(
-            batch_id="batch-1", sequence=1, prompt_id="prompt-1", image={"filename": "test.png"},
+        self.store = app[THUMBNAILS_KEY]
+        await self.seed_original(1)
+
+    async def seed_original(self, sequence):
+        self.record = await self.client.server.app[HISTORY_KEY].add_image(
+            batch_id="batch-1", sequence=sequence, prompt_id=f"prompt-{sequence}", image={"filename": "test.png"},
             original=original_receipt({"filename": "test.png"}, self.comfy.environment_id,
                                       len(self.source), hashlib.sha256(self.source).hexdigest()),
             positive_prompt="test", negative_prompt="", sample_seed=1, prompt_seed=2, settings=DEFAULT_SETTINGS,
         )
         self.ref = self.record["artwork_ref"]
         self.endpoint = f"/api/images/{self.record['id']}/thumbnail?artwork={self.ref}"
-        self.store = app[THUMBNAILS_KEY]
 
     async def asyncTearDown(self):
         await self.client.close()
@@ -609,6 +612,9 @@ class ThumbnailApiTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(path=path):
                 self.assertEqual((await self.client.get(path)).status, expected)
         self.comfy.image_bytes.return_value = (b"bad source", "image/png")
+        # No trusted local preview may already exist for the replaced file.
+        # An earlier, verified version can still be shown safely offline.
+        await self.seed_original(2)
         bad = await self.client.get(self.endpoint)
         self.assertEqual(bad.status, 409)
         self.assertEqual((await bad.json())["code"], "original_changed")

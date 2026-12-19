@@ -80,6 +80,10 @@ def _validate_thumbnail(body: bytes) -> str:
 
 
 def make_thumbnail(body: bytes) -> bytes:
+    return encode_webp(body, edge=THUMBNAIL_EDGE, quality=THUMBNAIL_QUALITY)
+
+
+def encode_webp(body: bytes, *, edge: int, quality: int) -> bytes:
     """Decode in a worker, retaining color and alpha but no source metadata."""
     if not body or len(body) > MAX_SOURCE_BYTES:
         raise ComfyError("历史图片为空或超过缩略图处理大小限制")
@@ -108,9 +112,9 @@ def make_thumbnail(body: bytes) -> bytes:
             if image is original and original.mode != ("RGBA" if alpha else "RGB"):
                 image = original.convert("RGBA" if alpha else "RGB")
             try:
-                image.thumbnail((THUMBNAIL_EDGE, THUMBNAIL_EDGE), Image.Resampling.LANCZOS, reducing_gap=3.0)
+                image.thumbnail((edge, edge), Image.Resampling.LANCZOS, reducing_gap=3.0)
                 encoded = io.BytesIO()
-                image.save(encoded, format="WEBP", quality=THUMBNAIL_QUALITY, method=4, icc_profile=icc)
+                image.save(encoded, format="WEBP", quality=quality, method=4, icc_profile=icc)
                 return encoded.getvalue()
             finally:
                 if image is not original:
@@ -128,11 +132,12 @@ class ThumbnailStore:
 
     def __init__(
         self, directory: str | Path, client: Any, *,
-        max_bytes: int = CACHE_MAX_BYTES, history: Any | None = None,
+        max_bytes: int = CACHE_MAX_BYTES, history: Any | None = None, previews: Any | None = None,
     ):
         self.path = Path(directory)
         self.client = client
         self.history = history
+        self.previews = previews
         self.max_bytes = max_bytes
         self._slots = asyncio.Semaphore(4)
         self._read_slots = asyncio.Semaphore(8)
@@ -212,7 +217,9 @@ class ThumbnailStore:
             async with self._slots:
                 if pending.invalidated.is_set():
                     raise KeyError(pending.image_id)
-                body, _content_type = await read_original(self.client, record, max_bytes=MAX_SOURCE_BYTES)
+                body = await self.previews.thumbnail_source(record) if self.previews else None
+                if body is None:
+                    body, _content_type = await read_original(self.client, record, max_bytes=MAX_SOURCE_BYTES)
                 # Keep the slot until conversion AND disk publication finish.
                 cached = await asyncio.to_thread(self._convert_and_store, key, body, pending)
         if pending.invalidated.is_set():

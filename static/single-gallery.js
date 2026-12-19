@@ -111,8 +111,9 @@ function singleGalleryCanvas() {
   singleGalleryElement("singlePreviewStatus").textContent = state.busy
     ? `${singleGalleryProgressLabel(state.batchSnapshot)} · ${state.live ? "实时降噪预览" : "等待采样预览"}`
     : state.finishingBatch ? (state.error ? `最终图片加载失败：${state.error}` : "生成完成 · 正在载入最终图片…")
-    : state.canvasError ? "图片加载失败，可重试或查看详情。"
+    : state.canvasError ? record?.preview?.reason || "图片加载失败，可重试或查看详情。"
     : state.error ? `历史加载失败：${state.error}`
+    : artworkLinks.isLocalPreview(record) ? "本地预览 · " + record.filename
     : record ? artworkLinks.unavailable(record) || `${record.filename} · Seed ${record.sample_seed}`
     : state.loading ? "正在加载最近作品…" : "下一张作品，从这里开始";
   const retry = singleGalleryElement("singlePreviewRetry");
@@ -359,7 +360,13 @@ async function singleGalleryFinishBatch(batchId) {
         return;
       }
       const source = artworkLinks.image(record);
-      if (source) await singleGalleryDecode(source);
+      if (source) {
+        try { await singleGalleryDecode(source); }
+        catch (error) {
+          if (!valid() || !artworkLinks.useLocalPreview(record)) throw error;
+          await singleGalleryDecode(artworkLinks.image(record));
+        }
+      }
       if (!valid()) return;
       state.lastCompleted = record;
       singleGalleryClearLive(); state.finishingBatch = null; state.error = "";
@@ -472,7 +479,13 @@ function initializeSingleGallery() {
     if (state.error) void singleGalleryRefresh();
   });
   singleGalleryElement("singleViewerRetry").addEventListener("click", singleGalleryRetryViewer);
-  singleGalleryElement("singlePreviewImage").addEventListener("error", () => { state.canvasError = state.canvasSource; singleGalleryCanvas(); });
+  singleGalleryElement("singlePreviewImage").addEventListener("error", () => {
+    const record = state.lastCompleted;
+    if (!record || state.live || state.canvasSource !== artworkLinks.image(record) || !artworkLinks.useLocalPreview(record)) {
+      state.canvasError = state.canvasSource;
+    }
+    singleGalleryCanvas();
+  });
   singleGalleryElement("singlePreviewImage").addEventListener("load", () => { state.canvasError = ""; singleGalleryCanvas(); });
   singleGalleryMode(singleWorkbenchActive());
   if (typeof currentBatch !== "undefined" && currentBatch) singleGalleryBatch(currentBatch);

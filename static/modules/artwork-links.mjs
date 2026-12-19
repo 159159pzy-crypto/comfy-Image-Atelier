@@ -1,7 +1,8 @@
 /**
  * Use the identity delivered with this history row. Looking up today's row by
  * numeric id here could select a different library after a restore.
- * @typedef {{id: number, artwork_ref?: string, original?: {status?: string, reason?: string}}} Artwork
+ * @typedef {{status: string, prefer_local?: boolean, retryable?: boolean, reason?: string, source_width?: number, source_height?: number}} Preview
+ * @typedef {{id: number, artwork_ref?: string, original?: {status?: string, reason?: string}, preview?: Preview}} Artwork
  */
 
 const version = /^[0-9a-f]{32}\.[0-9a-f]{32}\.[0-9a-f]{64}$/;
@@ -26,9 +27,37 @@ export function unavailable(record) {
   return record.original?.status === "verified" ? "" : record.original?.reason || "无法核实原图归属";
 }
 
+/** @param {Artwork} record @param {"view"|"status"|"retry"} [action] */
+export function previewUrl(record, action = "view") {
+  const suffix = action === "view" ? "" : "/" + action;
+  return "/api/images/" + record.id + "/preview" + suffix + "?artwork=" + required(record);
+}
+
+/** @param {Artwork} record */
+export function isLocalPreview(record) {
+  return Boolean(reference(record) && record.preview?.status === "ready"
+    && (record.preview.prefer_local || unavailable(record)));
+}
+
+/** Change only the displayed source, never original identity or permissions. @param {Artwork} record */
+export function useLocalPreview(record) {
+  if (!reference(record) || record.preview?.status !== "ready" || isLocalPreview(record)) return false;
+  record.preview = { ...record.preview, prefer_local: true };
+  return true;
+}
+
+/** @param {Artwork & {filename?: string}} record @param {string} [label] @param {boolean} [alt] */
+export function imageLabel(record, label = "", alt = false) {
+  const name = label || record?.filename;
+  if (isLocalPreview(record)) return "本地预览 · " + (name || "当前图片");
+  return alt ? "生成结果全尺寸预览 · " + (name || "当前图片") : name || "全尺寸图片预览";
+}
+
 /** @param {Artwork} record @param {"image" | "thumbnail"} [size] */
 export function image(record, size = "image") {
-  if (unavailable(record)) return "";
+  if (isLocalPreview(record)) {
+    if (size === "image") return previewUrl(record);
+  } else if (unavailable(record)) return "";
   const suffix = size === "thumbnail" ? "/thumbnail" : "";
   return "/api/images/" + record.id + suffix + "?artwork=" + required(record);
 }

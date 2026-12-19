@@ -45,10 +45,35 @@ class DataPair:
     active: str
     library_id: str | None
     creative_id: str | None = None
+    verification: str | None = None
 
     def description(self) -> dict:
         return {"format": FORMAT, "active": self.active, "data_dir": str(self.root),
                 "active_data_dir": str(self.storage), "library_id": self.library_id, "creative_id": self.creative_id}
+
+    def confirms_current(self) -> bool:
+        """Recheck activation before retirement without opening any rollback database."""
+        managed, slot = self.root / PAIRS, self.storage.parent
+        if self.active != "current" or slot.parent != managed or self.storage.name != "current":
+            return False
+        try:
+            for folder in (self.root, managed, slot, self.storage, slot / "source"):
+                _ordinary(folder, directory=True)
+            # Any other slot, recovery marker or interrupted installation
+            # leaves uncertainty about which generation still uses the file.
+            if {p.name for p in managed.iterdir()} != {"pair.json", slot.name}:
+                return False
+            if {p.name for p in slot.iterdir()} != {"source", "current", "activated", "verification.json"}:
+                return False
+            _ordinary(slot / "verification.json")
+            activated = slot / "activated"
+            record = _read(managed / "pair.json")
+            return (record["active"] == self.active and record["slot"] == slot.name
+                    and record["library_id"] == self.library_id and record["creative_id"] == self.creative_id
+                    and record["verification"] == self.verification and _ordinary(activated).st_size <= 2048
+                    and json.loads(activated.read_bytes()) == {"slot": slot.name})
+        except (PairError, OSError, ValueError, RecursionError):
+            return False
 
 
 def check_root(root: Path) -> None:
@@ -369,7 +394,8 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
                 if (not (current / MARKER).is_file()
                         or (current / MARKER).read_bytes() != ("v1:" + record["library_id"]).encode("ascii")):
                     raise PairError("配对资料标记丢失或被替换")
-                selected = DataPair(root, current, target, record["library_id"], record["creative_id"])
+                selected = DataPair(root, current, target, record["library_id"], record["creative_id"],
+                                    record["verification"])
             else:
                 selected = DataPair(root, root, target, None)
         except (HistoryMigrationError, StorageReadOnlyError, OSError, sqlite3.Error, ValueError, KeyError) as error:

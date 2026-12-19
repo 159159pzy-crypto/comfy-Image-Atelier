@@ -463,7 +463,7 @@ let config = { catalog: { counts: {} } };
 let currentBatch = null;
 let stopRequestId = "";
 let selectedRecord = null;
-let artworkFacts, artworkLinks;
+let artworkFacts, artworkLinks, attachPreviewView;
 let detailContext = null;
 const imagePreview = {
   phase: "closed", token: 0, zoom: 1, fit: 1, x: 0, y: 0, width: 0, height: 0,
@@ -3194,7 +3194,10 @@ function clearDetailImage() {
 function prepareDetailImage(record, sourceImage) {
   clearDetailImage();
   const image = ui.detailImage, status = ui.detailImageStatus, owner = detailContext;
-  const reason = artworkLinks.unavailable(record);
+  const local = artworkLinks.isLocalPreview(record);
+  const reason = local ? "" : artworkLinks.unavailable(record);
+  image.title = local ? "点击放大本地预览" : "点击查看全尺寸图片";
+  image.setAttribute("aria-label", local ? "放大本地预览" : "展开全尺寸图片预览");
   if (reason) {
     image.setAttribute("data-pending", "error");
     status.hidden = false;
@@ -3205,7 +3208,7 @@ function prepareDetailImage(record, sourceImage) {
   // The hovered card or single-workbench canvas may already own these decoded pixels.
   if (sourceImage?.currentSrc === image.src && image.currentSrc === image.src && image.complete && image.naturalWidth) return;
   image.setAttribute("data-pending", "loading");
-  status.textContent = "正在加载原图…";
+  status.textContent = local ? "正在加载本地预览…" : "正在加载原图…";
   status.hidden = false;
   const decode = image.decode();
   owner.imageDecode = decode;
@@ -3216,7 +3219,8 @@ function prepareDetailImage(record, sourceImage) {
   }, () => {
     if (detailContext?.imageDecode !== decode) return;
     image.setAttribute("data-pending", "error");
-    status.textContent = "原图加载失败";
+    status.textContent = local ? "本地预览读取失败" : "原图加载失败";
+    owner.previewView?.displayFailed();
   });
 }
 
@@ -3232,6 +3236,14 @@ function renderDetail(record, sourceImage = null) {
   ui.detailImage.alt = record.filename ? `生成结果：${record.filename}` : "生成结果";
   ui.detailMeta.textContent = [record.created_at, record.filename].filter(Boolean).join(" · ");
   renderArtworkDetails(record);
+  const owner = detailContext, root = document.getElementById("detailPreviewState");
+  owner?.previewView?.dispose();
+  if (root && owner) owner.previewView = attachPreviewView(record, {
+    root, request,
+    current: () => detailContext === owner && selectedRecord === record,
+    writable: () => historyDetailWritable(),
+    redraw: () => { prepareDetailImage(record); bindDetailImageSize(record); },
+  });
 }
 
 function updateDetailRecord(record, sourceImage = null) {
@@ -3274,6 +3286,7 @@ function finishDetailClose() {
   resetRevealImageFile();
   const context = detailContext;
   closeImagePreview({ immediate: true, restoreFocus: false });
+  context?.previewView?.dispose();
   clearDetailImage();
   ++regenerationRequest;
   regenerationOptions = null;
@@ -3460,7 +3473,7 @@ function preloadRecord(record) {
   if (!record || !artworkLinks.image(record)) return Promise.resolve(null);
   const key = String(record.id);
   const cached = imagePreview.preloaded.get(key);
-  if (cached && cached.artwork === record.artwork_ref) {
+  if (cached && cached.artwork === record.artwork_ref && cached.source === artworkLinks.image(record)) {
     imagePreview.preloaded.delete(key);
     imagePreview.preloaded.set(key, cached);
     trimPreviewCache(record);
@@ -3475,10 +3488,15 @@ function preloadRecord(record) {
   const promise = image.decode()
     .then(() => !released && context === imagePreview.context && epoch === (imagePreview.cacheEpoch || 0) && imagePreview.preloaded.get(key) === promise ? image : null)
     .catch(() => {
-      if (imagePreview.preloaded.get(key) === promise) imagePreview.preloaded.delete(key);
+      if (imagePreview.preloaded.get(key) === promise) {
+        imagePreview.preloaded.delete(key);
+        if (!released && context === imagePreview.context && epoch === (imagePreview.cacheEpoch || 0)
+          && artworkLinks.useLocalPreview(record)) return preloadRecord(record);
+      }
       return null;
     });
   promise.artwork = record.artwork_ref;
+  promise.source = artworkLinks.image(record);
   promise.release = () => { released = true; image.src = ""; };
   imagePreview.preloaded.set(key, promise);
   trimPreviewCache(record);
@@ -3565,7 +3583,7 @@ async function switchPreviewImage(record, requestId, { src = null, label = null 
   if (!fadeOut || !current() || imagePreview.phase !== "switching") return false;
 
   ui.imagePreviewImage.src = src || artworkLinks.image(record);
-  ui.imagePreviewImage.alt = `生成结果全尺寸预览：${label || record?.filename || "当前图片"}`;
+  ui.imagePreviewImage.alt = artworkLinks.imageLabel(record, label, true);
   ui.imagePreviewImage.hidden = false;
   ui.imagePreviewImage.style.opacity = "0";
   imagePreview.zoom = 1;
@@ -3579,14 +3597,14 @@ async function switchPreviewImage(record, requestId, { src = null, label = null 
   if (!decoded && current() && imagePreview.phase === "switching") {
     setCurrentPreviewRecord(previousRecord);
     ui.imagePreviewImage.src = previousSrc;
-    ui.imagePreviewImage.alt = `生成结果全尺寸预览：${previousRecord?.filename || "当前图片"}`;
+    ui.imagePreviewImage.alt = artworkLinks.imageLabel(previousRecord, "", true);
     ui.imagePreviewImage.hidden = false;
     ui.imagePreviewImage.style.opacity = "1";
     imagePreview.zoom = 1;
     imagePreview.x = imagePreview.y = 0;
     await ui.imagePreviewImage.decode().catch(() => null);
     layoutImagePreview();
-    ui.imagePreviewTitle.textContent = previousRecord?.filename || "全尺寸图片预览";
+    ui.imagePreviewTitle.textContent = artworkLinks.imageLabel(previousRecord);
   }
   if (!current() || imagePreview.phase !== "switching") return false;
   // Commit the detail at the same time the decoded new bitmap is displayed.
@@ -3604,7 +3622,7 @@ async function switchPreviewImage(record, requestId, { src = null, label = null 
   if (!entered || !current() || imagePreview.phase !== "opening") return false;
   imagePreview.phase = "open";
   if (imagePreview.sourcePresence) completeImagePreviewSourcePresence();
-  ui.imagePreviewTitle.textContent = decoded ? (label || record?.filename || "全尺寸图片预览") : previousRecord?.filename || "全尺寸图片预览";
+  ui.imagePreviewTitle.textContent = decoded ? artworkLinks.imageLabel(record, label) : artworkLinks.imageLabel(previousRecord);
   ui.imagePreviewStatus.hidden = true;
   announcePreview(previewPositionLabel(record));
   updatePreviewNavigation();
@@ -3684,8 +3702,8 @@ async function restorePreviewCommittedImage(requestId, context) {
   ui.imagePreviewImage.hidden = false;
   ui.imagePreviewImage.style.opacity = "1";
   ui.imagePreviewImage.style.clipPath = "inset(0px round 18px)";
-  ui.imagePreviewImage.alt = `生成结果全尺寸预览：${record.filename || "当前图片"}`;
-  ui.imagePreviewTitle.textContent = record.filename || "全尺寸图片预览";
+  ui.imagePreviewImage.alt = artworkLinks.imageLabel(record, "", true);
+  ui.imagePreviewTitle.textContent = artworkLinks.imageLabel(record);
   layoutImagePreview();
 }
 
@@ -3995,7 +4013,7 @@ async function openImagePreview(event, context = null) {
     ? singleGalleryContext()
     : { kind: "random", historyView: detailContext?.historyView, sourceElement: ui.detailImage, sourceContainer: ui.detailDialog, returnFocus: ui.detailImage, isValid: () => ui.detailDialog.open && (typeof historyDetailVisible !== "function" || historyDetailVisible()) };
   const record = currentPreviewRecord();
-  const source = imagePreview.context?.src || (record ? artworkLinks.image(record) : "");
+  let source = imagePreview.context?.src || (record ? artworkLinks.image(record) : "");
   if (!record || !source || !ui.detailDialog.open || (typeof historyDetailVisible === "function" && !historyDetailVisible())) return;
   // Reverse-reopen: if the exit animation is still in flight, bounce back from
   // the live frame instead of ignoring the click (previously felt like a hang).
@@ -4040,10 +4058,16 @@ async function openImagePreview(event, context = null) {
   ui.imagePreviewVeil.getAnimations().forEach(animation => animation.cancel());
   ui.imagePreviewVeil.style.opacity = "0";
   ui.imagePreviewStatus.hidden = false;
-  ui.imagePreviewStatus.textContent = "正在加载原图…";
-  if (source) ui.imagePreviewImage.src = source;
-  ui.imagePreviewImage.alt = `生成结果全尺寸预览：${record?.filename || "当前图片"}`;
-  ui.imagePreviewTitle.textContent = record?.filename || "全尺寸图片预览";
+  const setSource = () => {
+    ui.imagePreviewStatus.textContent = artworkLinks.isLocalPreview(record) ? "正在加载本地预览…" : "正在加载原图…";
+    ui.imagePreviewImage.src = source;
+    ui.imagePreviewImage.alt = artworkLinks.imageLabel(record, "", true);
+    ui.imagePreviewTitle.textContent = artworkLinks.imageLabel(record);
+  };
+  setSource();
+  const pending = record.preview?.status === "ready" && !artworkLinks.isLocalPreview(record)
+    && !imagePreview.context?.src ? detailContext?.imageDecode : null;
+  const artwork = record.artwork_ref;
   ui.imagePreviewDialog.dataset.context = imagePreview.context.kind;
   document.documentElement.classList.add("image-preview-open");
   ui.imagePreviewDialog.showModal();
@@ -4053,7 +4077,17 @@ async function openImagePreview(event, context = null) {
   announcePreview(`正在打开${previewPositionLabel(record)}`);
   imagePreview.context?.onOpen?.();
   try {
-    await ui.imagePreviewImage.decode();
+    await ui.imagePreviewImage.decode().catch(async error => {
+      // Keyboard zoom can start before the detail finishes checking the
+      // original. Only follow a fallback chosen by that same detail.
+      if (!pending) throw error;
+      await pending.catch(() => null);
+      if (token !== imagePreview.token || imagePreview.phase !== "loading") return;
+      if (record !== currentPreviewRecord() || artwork !== record.artwork_ref || !artworkLinks.isLocalPreview(record)) throw error;
+      source = artworkLinks.image(record);
+      setSource();
+      await ui.imagePreviewImage.decode();
+    });
     if (token !== imagePreview.token) return;
     if (imagePreview.context?.isValid?.() === false) return finishImagePreviewClose(false);
     // If a close was requested while decoding, keep the image hidden and let
@@ -8432,6 +8466,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
     const startup = await startupModule;
     artworkFacts = startup.artworkFacts;
     artworkLinks = startup.artworkLinks;
+    attachPreviewView = startup.attachPreviewView;
     if (typeof initializeResourceScans === "function") initializeResourceScans(startup);
     const payload = await request("/api/config");
     config = payload;

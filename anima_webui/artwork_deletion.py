@@ -88,12 +88,13 @@ def _remove_empty_image_folder(folder: Path, stats: dict[str, Any], file_type: s
 
 
 class ArtworkDeletionService:
-    def __init__(self, history: HistoryStore, thumbnails: Any | None = None, *, client: Any = None,
+    def __init__(self, history: HistoryStore, thumbnails: Any | None = None, *, client: Any = None, previews: Any = None,
                  exporting: Callable[[int, str], bool] | None = None):
         self.history = history
         self.client = client
         self.exporting = exporting
         self.thumbnails = thumbnails
+        self.previews = previews
         self._lock = asyncio.Lock()
 
     async def delete(self, image_id: int, mode: str = "record", *,
@@ -140,12 +141,19 @@ class ArtworkDeletionService:
             raise ImageLocationError("删除原文件仅支持本机 Windows ComfyUI", code="image_delete_unsupported")
         await asyncio.to_thread(image_location.verify_local_comfy, comfy_url, stats)
 
-    async def _discard_thumbnail(self, result: dict[str, Any]) -> None:
+    async def _retire_assets(self, result: dict[str, Any], reference: str | None) -> None:
         if self.thumbnails is not None and (result["record_deleted"] or result["code"] == "already_missing"):
             try:
                 await self.thumbnails.discard(result["id"])
             except Exception:
                 warning = "记录已删除，缩略图缓存清理失败，将在后续维护时重试"
+                result["warning"] = f"{result['warning']}。{warning}" if result.get("warning") else warning
+        if self.previews and result["record_deleted"] and reference:
+            try:
+                await self.previews.retire(reference)
+            except Exception:
+                logger.exception("作品记录已删除，无法确认长期预览清理结果")
+                warning = "记录已删除，长期预览需另行核对"
                 result["warning"] = f"{result['warning']}。{warning}" if result.get("warning") else warning
 
     async def _delete_checked(self, image_id: int, mode: str, stats: dict, reference: str | None) -> dict:
@@ -193,7 +201,7 @@ class ArtworkDeletionService:
                 except ImageLocationError as error:
                     return self._payload(mode, [_result(image_id, code=error.code, error=str(error))])
             result = await self._delete_checked(image_id, mode, stats, reference)
-            await self._discard_thumbnail(result)
+            await self._retire_assets(result, reference)
             return self._payload(mode, [result])
 
     async def _run_many(self, image_ids: list[int], mode: str, stats: dict[str, Any], comfy_url: str,
@@ -220,7 +228,7 @@ class ArtworkDeletionService:
                 except Exception:
                     logger.exception("作品 %s 批量删除失败", image_id)
                     result = _result(image_id, code="deletion_error", error="无法确认删除结果，请刷新后重试")
-                await self._discard_thumbnail(result)
+                await self._retire_assets(result, references.get(image_id))
                 results.append(result)
             return self._payload(mode, results)
 

@@ -88,6 +88,12 @@ def index_existing(directory: Path, creative: CreativeStore, *, rollback: bool) 
             except (KeyError, WorkflowError, OSError) as error:
                 creative.load_warnings.append(f"旧参考图 {identity[:12]} 未能核对，保留原件 ({error})")
 
+    previews = directory / "artwork-previews"
+    if rollback and previews.exists():
+        validate_directory(previews)
+        references.update(("artwork_preview", item.stem) for item in previews.iterdir()
+                          if item.suffix == ".webp" and IDENTITY.fullmatch(item.stem))
+
     def record(db: sqlite3.Connection):
         for item in items:
             item.register(db, "legacy")

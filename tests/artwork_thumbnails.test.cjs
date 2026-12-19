@@ -135,14 +135,14 @@ test('rapid pages retain old active slots, drop queued pages and do not abort de
   assert.ok(latest.every(item => item.article.isConnected));
 });
 
-test('hidden workbench, hidden document and offline browser pause new work without cancelling active work', async () => {
+test('hidden views pause new work but an offline browser still loads local artwork', async () => {
   const h = harness(), items = h.visible(13);
   h.loader.setActive(false); h.frame(); assert.equal(h.fetches.length, 0);
   h.loader.setActive(true); h.frame(); assert.equal(h.fetches.length, 12);
   h.loader.setActive(false); await h.loaded(items[0]); assert.equal(h.fetches.length, 12);
   h.document.hidden = true; h.loader.setActive(true); h.frame(); assert.equal(h.fetches.length, 12);
   h.document.hidden = false; h.navigator.onLine = false; h.documentEvents.get('visibilitychange')(); h.frame();
-  assert.equal(h.fetches.length, 12);
+  assert.equal(h.fetches.length, 13);
   h.navigator.onLine = true; h.windowEvents.get('online')(); h.frame(); assert.equal(h.fetches.length, 13);
 });
 
@@ -247,7 +247,7 @@ test('Retry-After seconds and dates are minimum delays, and invalid headers use 
   });
 });
 
-test('offscreen, hidden and offline retries resume remaining budget without observer-resetting the round', async t => {
+test('offscreen and hidden retries pause while offline retries still use the local server', async t => {
   for (const pause of ['offscreen', 'ancestor', 'workbench', 'document', 'offline']) await t.test(pause, async () => {
     const h = harness(), [item] = h.visible(1); h.frame(); await h.fail();
     if (pause === 'offscreen') { item.article.rect.top = 900; item.article.rect.bottom = 1100; h.see(item, false, true); }
@@ -255,7 +255,7 @@ test('offscreen, hidden and offline retries resume remaining budget without obse
     if (pause === 'workbench') h.loader.setActive(false);
     if (pause === 'document') { h.document.hidden = true; h.documentEvents.get('visibilitychange')(); }
     if (pause === 'offline') { h.navigator.onLine = false; h.windowEvents.get('offline')(); }
-    h.frame(); await h.advance(5000); assert.equal(h.fetches.length, 1);
+    h.frame(); await h.advance(5000); assert.equal(h.fetches.length, pause === 'offline' ? 2 : 1);
     item.article.rect.top = 100; item.article.rect.bottom = 300; item.article.ancestorHidden = false;
     h.document.hidden = false; h.navigator.onLine = true; h.loader.setActive(true); h.see(item); h.see(item); h.frame();
     assert.equal(h.fetches.length, 2);

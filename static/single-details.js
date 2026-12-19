@@ -294,8 +294,19 @@ function renderArtworkDetails(record) {
     thumbnail.onload = thumbnail.onerror = updateReference;
     if (thumbnail.complete) updateReference();
   }
+  bindDetailImageSize(record);
+  ui.variantButton.textContent = data.isSingle ? "同提示词变体" : "再抽变体";
+  ui.reproduceImage.disabled = ui.variantButton.disabled = Boolean(profileIssue);
+  singleDetailActions(data.isSingle, data.cards);
+}
+function bindDetailImageSize(record) {
   const image = ui.detailImage, expected = artworkLinks.image(record);
   const outputSize = ui.detailStats.querySelector('[data-detail-value="output-size"] dd');
+  if (artworkLinks.isLocalPreview(record)) {
+    const { source_width: width, source_height: height } = record.preview;
+    outputSize.textContent = width && height ? width + " × " + height : "原图尺寸未知";
+    return;
+  }
   if (!expected) outputSize.textContent = "图片不可用";
   const isCurrent = () => Boolean(expected) && selectedRecord === record && image.getAttribute("src") === expected && image.complete;
   const showSize = () => {
@@ -308,9 +319,6 @@ function renderArtworkDetails(record) {
     if (isCurrent() && !image.naturalWidth && (!image.currentSrc || image.currentSrc === image.src)) outputSize.textContent = "图片不可用";
   };
   showSize();
-  ui.variantButton.textContent = data.isSingle ? "同提示词变体" : "再抽变体";
-  ui.reproduceImage.disabled = ui.variantButton.disabled = Boolean(profileIssue);
-  singleDetailActions(data.isSingle, data.cards);
 }
 function singleDetailActions(single, kreaRandom = false) {
   ui.reproduceImage.textContent = kreaRandom ? "原样复现" : "复现此图";

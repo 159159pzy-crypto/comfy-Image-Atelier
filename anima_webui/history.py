@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import batch_outputs, batch_requests, history_search, submission_models
+from . import artwork_previews, batch_outputs, batch_requests, history_search, submission_models
 from .artwork_originals import artwork_references, attach_artwork_identity, recorded_original
 from .image_location import ImageLocationError
 from .persistence import StorageProtection, atomic_write_bytes
@@ -110,6 +110,7 @@ class HistoryStore(StorageProtection):
         self.available = True
         self.load_warnings: list[str] = []
         self.library_id: str | None = None
+        self.notify_previews: Callable[[], None] | None = None
         self._identity = None
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -147,9 +148,10 @@ class HistoryStore(StorageProtection):
         self.connection = sqlite3.connect(":memory:", check_same_thread=False)
         self._initialize(self.connection)
 
-    def check_identity(self) -> None:
+    def check_identity(self, *, read_only: bool = False) -> None:
         """Run on the history worker in the same transaction as a guarded write."""
-        self.ensure_writable()
+        if not read_only or not self.available:
+            self.ensure_writable()
         path = self.path
         marker = path.with_name(f".{path.name}.atelier")
         try:
@@ -414,10 +416,9 @@ class HistoryStore(StorageProtection):
             "(COALESCE(json_extract(settings_json, '$.workbench'), 'random'), id DESC)"
         )
         history_search.initialize(connection)
-        connection.execute("""CREATE TABLE IF NOT EXISTS artwork_previews (
-            image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
-            status TEXT NOT NULL DEFAULT 'pending'
-        )""")
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            artwork_previews.initialize(connection)
         batch_requests.initialize(connection)
         if batch_requests.supported(connection):
             submission_models.initialize(connection)
@@ -850,6 +851,10 @@ class HistoryStore(StorageProtection):
             self.connection, cursor.lastrowid, positive_prompt, str(resolved_prompt or ""), resolved_selection,
         )
         self.connection.execute("INSERT INTO artwork_previews(image_id) VALUES (?)", (cursor.lastrowid,))
+        if self.notify_previews is not None:
+            # Only a wake-up hint. The worker cannot read this connection
+            # until the entire output transaction has committed or rolled back.
+            self.notify_previews()
         return cursor.lastrowid
 
     async def get_batch(self, batch_id: str) -> dict[str, Any]:
@@ -883,14 +888,14 @@ class HistoryStore(StorageProtection):
     async def get_image(self, image_id: int) -> dict[str, Any]:
         return await self._call(self._get_image, image_id)
 
-    async def get_image_file(self, image_id: int) -> dict[str, Any]:
+    async def get_image_file(self, image_id: int, *, read_only: bool = False) -> dict[str, Any]:
         """Read the /view locator without loading generation settings or prompt snapshots."""
-        return await self._call(self._get_image_file, image_id)
+        return await self._call(self._get_image_file, image_id, read_only=read_only)
 
-    def _get_image_file(self, image_id: int) -> dict[str, Any]:
+    def _get_image_file(self, image_id: int, *, read_only: bool = False) -> dict[str, Any]:
         # The record may still be readable on an open SQLite handle after the
         # operator has moved or restored the library. Re-check its live owner.
-        self.check_identity()
+        self.check_identity(read_only=read_only)
         row = self.connection.execute(
             "SELECT id, batch_id, prompt_id, filename, subfolder, file_type, created_at, work_id, original_json "
             "FROM images WHERE id = ?", (image_id,)
@@ -911,6 +916,7 @@ class HistoryStore(StorageProtection):
         return record
 
     def _attach_outputs(self, records: list[dict]) -> None:
+        artwork_previews.attach(self.connection, records)
         for record in records:
             record["model_load"] = {"status": "unverified"}
         if not records or not batch_requests.supported(self.connection):

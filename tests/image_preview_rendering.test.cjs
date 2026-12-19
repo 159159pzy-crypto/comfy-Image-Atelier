@@ -267,6 +267,46 @@ test('resizing preserves fit mode or the actual original scale and interrupts an
   assert.equal(animated.state.gesture, null); assert.equal(animated.state.pointers.size, 0);
 });
 
+async function startPendingZoom() {
+  const h = setup();
+  h.state.phase = 'closed'; h.state.context = null;
+  const record = h.ctx.selectedRecord;
+  record.preview = { status: 'ready' };
+  const original = artworkLinks.image(record);
+  let rejectOriginal;
+  const loading = new Promise((_, reject) => { rejectOriginal = reject; });
+  h.ctx.detailContext = { imageDecode: loading };
+  loading.catch(() => artworkLinks.useLocalPreview(record));
+  h.image.decode = () => h.image.src === original ? Promise.reject(new Error('changed')) : Promise.resolve();
+  const opening = h.ctx.openImagePreview(null, { kind: 'random' });
+  await flush();
+  return { ...h, record, original, fail: () => { rejectOriginal(new Error('changed')); return opening; } };
+}
+
+test('zoom opened during a failed original decode follows only the same visible detail to its retained preview', async () => {
+  const h = await startPendingZoom();
+  const preview = artworkLinks.previewUrl(h.record);
+  await h.fail();
+  assert.equal(h.image.src, preview);
+  assert.equal(h.state.committedSrc, preview);
+  assert.equal(h.ui.imagePreviewTitle.textContent, '本地预览 · original.png');
+});
+
+for (const change of ['close', 'select another work', 'content change']) {
+  test('a late original decode cannot redirect zoom after ' + change, async () => {
+    const h = await startPendingZoom();
+    if (change === 'close') {
+      h.state.phase = 'closed';
+      ++h.state.token;
+    }
+    if (change === 'select another work') h.ctx.selectedRecord = work(1);
+    if (change === 'content change') h.record.artwork_ref = h.record.artwork_ref.replace(/c{64}$/, 'd'.repeat(64));
+    await h.fail();
+    assert.equal(h.image.src, h.original);
+    assert.equal(h.state.committedSrc, '');
+  });
+}
+
 test('entry and exit release temporary scaled animations while retaining an original source', async () => {
   const h = setup();
   h.state.phase = 'closed'; h.state.context = null;

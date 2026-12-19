@@ -955,6 +955,7 @@
         <div id="detailScroll" class="detail-scroll">
         <div id="detailMain" class="detail-main">
         <dl id="detailStats"></dl>
+        <p id="detailPreviewState" hidden><span role="status"></span> <button type="button">补齐预览</button></p>
         <section id="detailSelection" class="selection-summary"></section>
         <label>完整提示词<textarea id="detailPositive" rows="8" readonly></textarea></label>
         <label>负面提示词<textarea id="detailNegative" rows="5" readonly></textarea></label>
@@ -1042,6 +1043,7 @@
       <h2 id="imagePreviewTitle" class="sr-only">全尺寸图片预览</h2>
       <img id="imagePreviewImage" class="image-preview-image" alt="全尺寸生成结果" draggable="false" tabindex="0" aria-describedby="imagePreviewHelp" hidden>
       <p id="imagePreviewStatus" class="image-preview-status" role="status"></p>
+      <span class="image-preview-status image-preview-local" aria-hidden="true">本地预览</span>
       <div id="singleViewerFeedback" class="single-viewer-feedback" hidden>
         <p id="singleViewerStatus" role="status"></p>
         <button id="singleViewerRetry" class="button ghost compact" type="button" hidden>重试</button>

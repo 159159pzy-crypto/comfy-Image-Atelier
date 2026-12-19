@@ -13,7 +13,8 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
-from anima_webui.server import HISTORY_KEY  # noqa: E402
+from anima_webui.server import ARTWORK_PREVIEWS_KEY, HISTORY_KEY  # noqa: E402
+from anima_webui.comfy import ComfyError  # noqa: E402
 from anima_webui.artwork_originals import original_receipt  # noqa: E402
 from anima_webui.thumbnails import make_thumbnail  # noqa: E402
 
@@ -41,6 +42,13 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         thumbnail = solid_png((160, 240), self.thumb_color)
         self.paths, self.cards, self.urls, originals = {}, {}, {}, {}
         self.receipts = {}
+
+        async def offline(record, *, max_bytes=None):
+            raise ComfyError("This fixture starts without retained previews")
+
+        # Keep this suite's original-only cold, failed and in-flight reads
+        # deterministic. The retained-preview suite exercises the fallback.
+        self.comfy.image_bytes = offline
         for sequence, (workbench, color) in enumerate(self.colors.items(), start=1):
             filename = f"{workbench}.png"
             originals[filename] = solid_png(self.sizes[workbench], color)
@@ -55,6 +63,8 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
             self.paths[workbench] = f"/api/images/{record['id']}"
             self.urls[workbench] = self.paths[workbench] + "?artwork=" + record["artwork_ref"]
             self.cards[workbench] = self.page.locator(f'#gallery .image-card[data-record-id="{record["id"]}"]')
+
+        await self.app[ARTWORK_PREVIEWS_KEY].idle()
 
         async def image_bytes(record, *, max_bytes=None):
             return originals[record["filename"]], "image/png"

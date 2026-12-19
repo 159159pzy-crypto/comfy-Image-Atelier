@@ -14,7 +14,8 @@ from PIL import Image
 from anima_webui import image_location
 from anima_webui.comfy import ComfyClient
 from anima_webui.artwork_originals import original_receipt
-from anima_webui.server import ARTWORK_DELETION_KEY, COMFY_KEY, CREATIVE_KEY, IMPORTED_IMAGES_KEY, HISTORY_KEY, create_app
+from anima_webui.server import (ARTWORK_DELETION_KEY, ARTWORK_PREVIEWS_KEY, COMFY_KEY, CREATIVE_KEY,
+                                IMPORTED_IMAGES_KEY, HISTORY_KEY, create_app)
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 
 
@@ -64,6 +65,7 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
             positive_prompt="", negative_prompt="", sample_seed=1, prompt_seed=1, settings={},
         )
         path = self.history.path
+        await self.app[ARTWORK_PREVIEWS_KEY].idle()
         path.with_name(f".{path.name}.atelier").write_bytes(b"v1:" + b"1" * 32)
         ref = row["artwork_ref"]
         with patch.object(peer, "image_bytes", AsyncMock(return_value=(payload, "image/png"))) as read:
@@ -133,6 +135,10 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
             positive_prompt="", negative_prompt="", sample_seed=1, prompt_seed=1, settings={},
         )
         image_id, ref = row["id"], row["artwork_ref"]
+        # The independent intake has already tried (and failed) to verify
+        # FakeComfy's initial bytes. Measure only requests made by these API calls.
+        await self.app[ARTWORK_PREVIEWS_KEY].idle()
+        self.assertEqual((await self.history.get_image(image_id))["preview"]["code"], "changed")
         headers = {"Origin": str(self.client.make_url("/")).rstrip("/")}
         with patch.object(peer, "image_bytes", AsyncMock(return_value=(b"replaced", "image/png"))) as read, \
                 patch.object(image_location, "IS_WINDOWS", True), patch.object(image_location, "verify_local_comfy"), \

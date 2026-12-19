@@ -5,7 +5,6 @@ const ArtworkThumbnails = (() => {
   let active = 0, enabled = true, frame = 0, wakeTimer = 0, initialized = false;
   let visibleObserver = null, nearbyObserver = null;
 
-  function online() { return typeof navigator === "undefined" || navigator.onLine !== false; }
   function schedule() {
     if (!frame) frame = requestAnimationFrame(pump);
   }
@@ -43,8 +42,7 @@ const ArtworkThumbnails = (() => {
     entry.failure.hidden = entry.state !== "error" && !retrying;
     if (retrying) {
       const attempt = entry.state === "retry-wait" ? entry.retries + 1 : entry.retries;
-      entry.failure.textContent = !online() ? `等待网络恢复 · 重试 ${attempt}/3`
-        : entry.state === "retry-wait" ? `即将重试 ${attempt}/3…` : `正在重试 ${attempt}/3…`;
+      entry.failure.textContent = entry.state === "retry-wait" ? `即将重试 ${attempt}/3…` : `正在重试 ${attempt}/3…`;
     } else if (entry.state === "error") {
       entry.failure.textContent = entry.error || "图片加载失败";
     }
@@ -70,7 +68,7 @@ const ArtworkThumbnails = (() => {
     clearTimeout(wakeTimer);
     wakeTimer = 0;
     for (const entry of entries.values()) if (entry.state === "retry-wait") paint(entry);
-    if (!enabled || document.hidden || !online()) return;
+    if (!enabled || document.hidden) return;
     const queue = [], now = Date.now();
     let nextWake = Infinity;
     for (const entry of entries.values()) {
