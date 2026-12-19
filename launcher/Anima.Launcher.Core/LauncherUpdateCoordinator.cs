@@ -1,10 +1,10 @@
 using System.Diagnostics;
-using System.Text.Json;
 
 namespace Anima.Launcher.Core;
 
 /// <summary>Runs before the desktop UI in a separate copy of the single EXE. Never overwrites a running binary.</summary>
-public sealed class LauncherUpdateCoordinator(LauncherUpdates updates, Action<string>? logger = null)
+public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, Action<string>? logger = null,
+    Func<(string AppRoot, RuntimeManifest Runtime)>? recoveryBundle = null)
 {
     private readonly Action<string> log = text => { try { logger?.Invoke(text); } catch { } };
     private LauncherUpdateStore Store => updates.Store;
@@ -26,12 +26,18 @@ public sealed class LauncherUpdateCoordinator(LauncherUpdates updates, Action<st
     {
         var transaction = Store.ReadTransaction(id, token);
         var state = Store.Load();
+        // Replaying an older successful update must not clear a newer
+        // transaction's handover fence, even if its candidate is still active.
+        if (state.PendingTransactionId is { } pending && pending != transaction.Id)
+            throw new InvalidDataException("另一笔更新尚未完成，请先恢复当前更新。");
         if (state.Active?.Sha256 == transaction.Candidate.Sha256 && state.Active.Version == transaction.Candidate.Version)
         {
             transaction.Phase = "committed"; Store.WriteTransaction(transaction);
             state.PendingTransactionId = null; Store.Save(state); return 0;
         }
         if (state.PendingTransactionId != transaction.Id) throw new InvalidDataException("此更新事务已失效。");
+        if (!recoverOnly && (transaction.ProtocolVersion != 1 || transaction.Phase != "prepared"))
+            throw new InvalidDataException("此更新已启动，请从新版启动器恢复未完成的更新。");
         transaction.Coordinator = LauncherUpdateStore.Identity(Process.GetCurrentProcess());
         Store.WriteTransaction(transaction);
         if (recoverOnly) return await Rollback(transaction, "上一次更新中断，已进入恢复流程。");
@@ -43,6 +49,11 @@ public sealed class LauncherUpdateCoordinator(LauncherUpdates updates, Action<st
                 throw new InvalidDataException("待启动的新版本文件校验失败。");
             var receipt = Store.ReceiptPath(id);
             if (File.Exists(receipt)) File.Delete(receipt);
+            // The v1 parent has now acknowledged our PID and exited. Fence
+            // older coordinators before the child can select a data copy.
+            transaction.ProtocolVersion = UpdateTransaction.PairedHandover;
+            transaction.Phase = "starting";
+            Store.WriteTransaction(transaction);
             using var child = Process.Start(updates.ProcessInfo(transaction.Candidate.Executable, "--update-candidate", transaction))
                 ?? throw new IOException("无法打开新版本启动器。");
             transaction.CandidateProcess = LauncherUpdateStore.Identity(child);
@@ -77,6 +88,8 @@ public sealed class LauncherUpdateCoordinator(LauncherUpdates updates, Action<st
     }
     private async Task<int> Rollback(UpdateTransaction transaction, string reason)
     {
+        if (!LauncherUpdateStore.IsRunning(transaction.Parent))
+            transaction.ProtocolVersion = UpdateTransaction.PairedHandover;
         transaction.Phase = "rolling-back"; transaction.Error = reason; Store.WriteTransaction(transaction);
         try
         {
@@ -85,40 +98,17 @@ public sealed class LauncherUpdateCoordinator(LauncherUpdates updates, Action<st
                 if (OperatingSystem.IsWindows() && EventWaitHandle.TryOpenExisting(ExitEventName(transaction), out var exit)) { using (exit) exit.Set(); }
                 await WaitExit(transaction.CandidateProcess, TimeSpan.FromSeconds(30));
             }
-            // A candidate may have started WebUI before its GUI failed. Never restore the
-            // configuration while that service is busy or cannot be safely identified.
+            // The backup may have changed since PrepareAsync. Hold it open
+            // across verification, data selection and the subsequent launch.
+            var reopen = !LauncherUpdateStore.IsRunning(transaction.Parent);
+            var package = transaction.Previous;
+            using var pinned = reopen && File.Exists(package.Executable) ? File.OpenRead(package.Executable) : null;
+            if (reopen && (pinned is null || !await Downloads.Verify(package.Executable, package.Size, package.Sha256, default)))
+                throw new IOException("上一版本启动器缺失或与备份不符。请恢复已核验的原安装包，再从新版启动器重试。");
             var configPath = Path.Combine(Store.StateDirectory, "launcher.json");
-            if (File.Exists(configPath))
-            {
-                var current = JsonFile.Read<LauncherConfig>(configPath);
-                if (await ServiceManager.PortOpen(current.WebPort))
-                {
-                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                    var health = await ServiceManager.Json(current.WebUrl + "/api/launcher-health", deadline.Token);
-                    var live = current.Clone();
-                    if (!ServiceManager.IsWorkbenchHealth(health) || !health!.Value.TryGetProperty("app_dir", out var liveRoot)
-                        || liveRoot.ValueKind != JsonValueKind.String) throw new IOException("不能确认运行中的工作台归属，保持现状。");
-                    live.AppRoot = liveRoot.GetString()!;
-                    if (!ServiceManager.IsOurWebUi(health, live)) throw new IOException("工作台端口属于其他环境，保持现状。");
-                    if (!LauncherUpdateStore.SamePath(live.AppRoot, transaction.PreviousConfig.AppRoot))
-                    {
-                    var services = new ServiceManager(Store.StateDirectory, log); services.RecoverOwned();
-                    var stopped = await services.TryStopWebUiWhenIdleAsync(live, Path.Combine(Store.StateDirectory, "versions"));
-                    if (stopped.ToString() != "Stopped") throw new IOException("新版工作台尚不能安全停止，暂不覆盖配置；请等待任务结束后重新打开启动器。");
-                    }
-                }
-            }
-            // A previous launcher might predate the handover checks. Its
-            // recovery command receives the snapshot, while its next launch
-            // can instead read the exact (possibly different) saved config.
-            if (transaction.WorkbenchWasRunning || transaction.PreviousConfigText is not null)
-                ServiceManager.ValidateWorkbenchHandover(transaction.PreviousConfig);
+            await RestoreDataSelectionAsync(transaction, configPath);
             if (transaction.PreviousConfigText is not null)
             {
-                var saved = JsonSerializer.Deserialize<LauncherConfig>(transaction.PreviousConfigText, JsonFile.Options)
-                    ?? throw new InvalidDataException("无法核对更新前保存的工作台资料目录。");
-                RuntimePolicies.EnsureWorkbenchDefaults(saved, transaction.PreviousConfig.AppRoot, transaction.PreviousConfig.DataDir);
-                ServiceManager.ValidateWorkbenchHandover(saved);
                 var temp = configPath + ".update-restore.tmp"; File.WriteAllText(temp, transaction.PreviousConfigText); File.Move(temp, configPath, true);
             }
             else if (File.Exists(configPath)) File.Delete(configPath);
@@ -128,8 +118,9 @@ public sealed class LauncherUpdateCoordinator(LauncherUpdates updates, Action<st
             state.Failed.Add(new(transaction.Candidate.Version, transaction.Candidate.Sha256, reason, DateTimeOffset.UtcNow));
             if (state.Failed.Count > 20) state.Failed.RemoveRange(0, state.Failed.Count - 20);
             Store.Save(state);
+            transaction.ProtocolVersion = 1; // --recover-update may still run in a pre-pair executable.
             transaction.Phase = "failed"; Store.WriteTransaction(transaction);
-            if (!LauncherUpdateStore.IsRunning(transaction.Parent))
+            if (reopen)
             {
                 var launch = updates.ProcessInfo(transaction.Previous.Executable, "--recover-update", transaction);
                 if (transaction.PreviousConfigText is null && !transaction.WorkbenchWasRunning)

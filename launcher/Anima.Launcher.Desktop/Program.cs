@@ -138,17 +138,14 @@ internal static class Program
         catch (Exception ex) { Log("安装信息版本同步失败：" + ex.Message); }
     }
 
+    private static (string AppRoot, RuntimeManifest Runtime) PrepareRecoveryBundle()
+    {
+        PrepareResources();
+        return (AppRoot, Runtime);
+    }
+
     private static int? RouteInstalledVersion(LauncherUpdates updates, string[] args)
     {
-        var configPath = Path.Combine(StateDir, "launcher.json");
-        LauncherConfig? config = null;
-        if (File.Exists(configPath))
-        {
-            try { config = JsonFile.Read<LauncherConfig>(configPath); config.Validate(validateArguments: false); }
-            catch { return null; } // Existing configuration recovery UI owns malformed config.
-            var versions = Path.GetFullPath(Path.Combine(StateDir, "versions")) + Path.DirectorySeparatorChar;
-            if (config.AppRoot.Length > 0 && !Path.GetFullPath(config.AppRoot).StartsWith(versions, StringComparison.OrdinalIgnoreCase)) return null;
-        }
         using var gate = new Mutex(false, updates.Store.MutexName);
         bool acquired;
         try { acquired = gate.WaitOne(TimeSpan.FromMilliseconds(500)); } catch (AbandonedMutexException) { acquired = true; }
@@ -162,25 +159,37 @@ internal static class Program
         try
         {
             var state = updates.Store.Load();
+            if (state.PendingTransactionId is { } pending)
+            {
+                var transaction = updates.Store.ReadTransaction(pending);
+                if (LauncherUpdateStore.IsRunning(transaction.Parent)) { WakeRunningInstance(); return 0; }
+                var recovered = new LauncherUpdateCoordinator(updates, Log, PrepareRecoveryBundle)
+                    .Run(transaction.Id, transaction.Token, recoverOnly: true);
+                var after = updates.Store.ReadTransaction(transaction.Id, transaction.Token);
+                if (after.Phase == "recovery-required")
+                {
+                    var message = "尚未安全恢复上一版本。请保留完整资料，按下方提示处理后，从新版启动器重新打开以重试。\n\n" + after.Error;
+                    if (args.Contains("--diagnose")) Console.Error.WriteLine(message); else NativeMessage(message, "更新恢复待重试", true);
+                }
+                return recovered;
+            }
+            // Never route into ordinary setup or source mode while a package
+            // transaction is waiting for an authenticated data handover.
+            var configPath = Path.Combine(StateDir, "launcher.json");
+            LauncherConfig? config = null;
+            if (File.Exists(configPath))
+            {
+                try { config = JsonFile.Read<LauncherConfig>(configPath); config.Validate(validateArguments: false); }
+                catch { return null; } // Existing configuration recovery UI owns malformed config.
+                var versions = Path.GetFullPath(Path.Combine(StateDir, "versions")) + Path.DirectorySeparatorChar;
+                if (config.AppRoot.Length > 0 && !Path.GetFullPath(config.AppRoot).StartsWith(versions, StringComparison.OrdinalIgnoreCase)) return null;
+            }
             if (File.Exists(Path.Combine(AppContext.BaseDirectory, "build-info.json"))
                 && !state.EntryPaths.Any(path => LauncherUpdateStore.SamePath(path, Environment.ProcessPath!)))
             {
                 state.EntryPaths.Add(Environment.ProcessPath!);
                 if (state.EntryPaths.Count > 32) state.EntryPaths.RemoveAt(0);
                 updates.Store.Save(state);
-            }
-            if (state.PendingTransactionId is { } pending)
-            {
-                var transaction = updates.Store.ReadTransaction(pending);
-                if (LauncherUpdateStore.IsRunning(transaction.Parent)) { WakeRunningInstance(); return 0; }
-                var recovered = new LauncherUpdateCoordinator(updates, Log).Run(transaction.Id, transaction.Token, recoverOnly: true);
-                var after = updates.Store.ReadTransaction(transaction.Id, transaction.Token);
-                if (after.Phase == "recovery-required")
-                {
-                    var message = "上次更新尚不能安全恢复，当前生图服务保持运行。请等待生成和排队任务完成后，重新打开启动器重试。\n\n" + after.Error;
-                    if (args.Contains("--diagnose")) Console.Error.WriteLine(message); else NativeMessage(message, "更新恢复待重试", true);
-                }
-                return recovered;
             }
             if (state.Active is null)
             {
@@ -365,18 +374,23 @@ internal static class Program
             }
             using var updates = new LauncherUpdates(StateDir, Environment.ProcessPath!, Version, Log);
             if (args.Contains("--apply-update"))
-                return new LauncherUpdateCoordinator(updates, Log).Run(Argument(args, "--apply-update"), Argument(args, "--update-token"));
+                return new LauncherUpdateCoordinator(updates, Log, PrepareRecoveryBundle)
+                    .Run(Argument(args, "--apply-update"), Argument(args, "--update-token"));
             var candidate = args.Contains("--update-candidate");
             IsUpdateRecovery = args.Contains("--recover-update");
             if (candidate || IsUpdateRecovery)
             {
-                UpdateContext = updates.Store.ReadTransaction(Argument(args, candidate ? "--update-candidate" : "--recover-update"), Argument(args, "--update-token"));
+                var token = Argument(args, "--update-token");
+                UpdateContext = candidate
+                    ? updates.Store.RegisteredCandidate(Argument(args, "--update-candidate"), token)
+                    : updates.Store.ReadTransaction(Argument(args, "--recover-update"), token);
                 var expected = candidate ? UpdateContext.Candidate : UpdateContext.Previous;
                 if (!LauncherUpdateStore.SamePath(expected.Executable, Environment.ProcessPath!) || expected.Version != Version
                     || candidate && !LauncherUpdateStore.IsRunning(UpdateContext.Coordinator)) throw new InvalidDataException("更新启动上下文不匹配。");
                 var state = updates.Store.Load();
                 if (candidate && state.PendingTransactionId != UpdateContext.Id
-                    || IsUpdateRecovery && (UpdateContext.Phase != "failed" || state.PendingTransactionId is not null || state.Active != UpdateContext.Previous))
+                    || IsUpdateRecovery && (UpdateContext.ProtocolVersion != 1 || UpdateContext.Phase != "failed"
+                        || state.PendingTransactionId is not null || state.Active != UpdateContext.Previous))
                     throw new InvalidDataException("此更新启动请求已失效。");
                 ListenForUpdateExit(UpdateContext);
             }

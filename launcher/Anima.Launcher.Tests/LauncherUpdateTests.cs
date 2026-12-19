@@ -132,7 +132,13 @@ internal static class LauncherUpdateTests
         await Reject(() => Task.FromResult(local.Store.TransactionPath("../escape")), "transaction traversal rejected");
         await Reject(() => { local.Store.ValidateInstalled(next with { Executable = nextSource }, true); return Task.CompletedTask; }, "candidate path must match managed version and hash directory");
         Check(File.Exists(executable) && File.ReadAllText(executable) == "old fixture binary", "managed import does not alter original launcher");
-        var identity = LauncherUpdateStore.Identity(System.Diagnostics.Process.GetCurrentProcess());
+        using var runningLauncher = System.Diagnostics.Process.GetCurrentProcess();
+        var identity = LauncherUpdateStore.Identity(runningLauncher);
+        var previousIdentity = identity with { Executable = runningLauncher.MainModule!.FileName };
+        Check(LauncherUpdateStore.IsRunning(previousIdentity)
+            && !LauncherUpdateStore.IsRunning(previousIdentity with { Executable = Path.Combine(stateDir, "another.exe") })
+            && !LauncherUpdateStore.IsRunning(previousIdentity with { StartTimeUtcTicks = previousIdentity.StartTimeUtcTicks - 1 }),
+            "a v1 main module must name the same live process, path and creation time");
         Check(LauncherUpdateStore.IsRunning(identity) && !LauncherUpdateStore.IsRunning(identity with { StartTimeUtcTicks = identity.StartTimeUtcTicks - 1 }),
             "launcher identity rejects recycled process IDs");
         var corrupt = local.Store.Load(); corrupt.ProtocolVersion = 999; JsonFile.Write(local.Store.StatePath, corrupt);

@@ -27,6 +27,9 @@ public sealed record LauncherPackageInfo(int ProtocolVersion, string Version, st
     string ExecutablePath, string BundleDirectory, JsonElement BuildInfo, LauncherPackageFile[] Files);
 public sealed class UpdateTransaction
 {
+    // A pre-pair launcher must be able to observe coordinator startup and the
+    // completed rollback, but must refuse to recover a partially switched pair.
+    internal const int PairedHandover = 2;
     public int ProtocolVersion { get; set; } = 1;
     public string Id { get; set; } = "";
     public string Token { get; set; } = "";
@@ -83,7 +86,8 @@ public sealed class LauncherUpdateStore
     public UpdateTransaction ReadTransaction(string id, string? token = null)
     {
         var value = JsonFile.Read<UpdateTransaction>(TransactionPath(id));
-        if (value.ProtocolVersion != 1 || value.Id != id || !Regex.IsMatch(value.Token, "^[a-f0-9]{64}$")
+        if (value.ProtocolVersion is not (1 or UpdateTransaction.PairedHandover)
+            || value.Id != id || !Regex.IsMatch(value.Token, "^[a-f0-9]{64}$")
             || token is not null && value.Token != token) throw new InvalidDataException("更新事务验证失败。");
         ValidateInstalled(value.Candidate, managed: true);
         ValidateInstalled(value.Previous, managed: false);
@@ -91,6 +95,27 @@ public sealed class LauncherUpdateStore
         return value;
     }
     public void WriteTransaction(UpdateTransaction value) => JsonFile.Write(TransactionPath(value.Id), value);
+
+    // Process.Start can race the write of CandidateProcess. A child must never
+    // touch data before recovery can identify it (including a coordinator crash).
+    public UpdateTransaction RegisteredCandidate(string id, string token)
+    {
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            var value = ReadTransaction(id, token);
+            if (value.ProtocolVersion != UpdateTransaction.PairedHandover || !IsRunning(value.Coordinator)
+                || Load().PendingTransactionId != id) break;
+            if (value.CandidateProcess is { } process)
+            {
+                if (value.Phase == "candidate" && process.Pid == Environment.ProcessId && IsRunning(process)) return value;
+                break;
+            }
+            if (value.Phase != "starting" || clock.Elapsed > TimeSpan.FromSeconds(10)) break;
+            Thread.Sleep(50);
+        }
+        throw new InvalidDataException("尚未确认候选程序归属，已取消启动。请重新打开新版启动器核对更新。");
+    }
     public string CandidatePath(string version, string sha)
     {
         LauncherUpdates.ParseVersion(version);
@@ -124,12 +149,26 @@ public sealed class LauncherUpdateStore
         if (acquired) mutex.ReleaseMutex();
         return !acquired || Load().PendingTransactionId is not null;
     }
-    public static OwnedProcess Identity(Process process) => new(process.Id, process.StartTime.ToUniversalTime().Ticks,
-        process.MainModule?.FileName ?? throw new IOException("无法读取启动器进程身份。"), "Launcher");
+    public static OwnedProcess Identity(Process process) => OperatingSystem.IsWindows()
+        ? WindowsProcessInspection.LauncherIdentity(process)
+        : new(process.Id, process.StartTime.ToUniversalTime().Ticks,
+              process.MainModule?.FileName ?? throw new IOException("无法读取启动器进程身份。"), "Launcher");
     public static bool IsRunning(OwnedProcess? identity)
     {
         if (identity is null) return false;
-        try { using var process = Process.GetProcessById(identity.Pid); return !process.HasExited && ServiceManager.SameProcessIdentity(identity, Identity(process)); }
+        try
+        {
+            using var process = Process.GetProcessById(identity.Pid);
+            if (process.HasExited) return false;
+            var current = Identity(process);
+            if (ServiceManager.SameProcessIdentity(identity, current)) return true;
+            // Earlier launchers persisted MainModule, which can report a junction
+            // spelling. Accept only the path reported by that same live process,
+            // never an arbitrary alias supplied in a transaction.
+            if (!OperatingSystem.IsWindows() || current.StartTimeUtcTicks != identity.StartTimeUtcTicks
+                || process.MainModule?.FileName is not { Length: > 0 } module) return false;
+            return !process.HasExited && ServiceManager.SameProcessIdentity(identity, current with { Executable = module });
+        }
         catch { return false; }
     }
 }

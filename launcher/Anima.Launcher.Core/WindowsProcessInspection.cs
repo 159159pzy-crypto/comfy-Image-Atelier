@@ -83,6 +83,20 @@ internal static class WindowsProcessInspection
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) { return 0; }
     }, ct);
 
+    // The executable exists before the Windows loader publishes its module list.
+    // Read both facts from the started process, not from the requested filename.
+    internal static OwnedProcess LauncherIdentity(System.Diagnostics.Process process)
+    {
+        var handle = process.SafeHandle; // owned by Process, including across a concurrent exit
+        var name = new char[32768];
+        var length = (uint)name.Length;
+        if (handle.IsInvalid || !IsActive(handle)
+            || !GetProcessTimes(handle, out var created, out _, out _, out _)
+            || !QueryFullProcessImageNameW(handle, 0, name, ref length) || length == 0 || !IsActive(handle))
+            throw new IOException("无法读取启动器进程身份。");
+        return new(process.Id, DateTime.FromFileTimeUtc(created).Ticks, new string(name, 0, (int)length), "Launcher");
+    }
+
     private static bool IsActive(SafeProcessHandle handle) => WaitForSingleObject(handle, 0) == WaitTimeout
         && GetExitCodeProcess(handle, out var exitCode) && exitCode == StillActive;
 
@@ -168,6 +182,9 @@ internal static class WindowsProcessInspection
         uint family, uint tableClass, uint reserved);
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameW(SafeProcessHandle handle, uint flags, [Out] char[] name, ref uint size);
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]

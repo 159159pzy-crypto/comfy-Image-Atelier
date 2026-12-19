@@ -87,6 +87,8 @@ internal static class WorkbenchDataPair
 
     internal static string ActiveDirectory(LauncherConfig config) => ActiveDirectory(config, null);
 
+    internal static void ValidateSelection(LauncherConfig config) => ActiveDirectory(config, null, writing: true);
+
     private static void RequireActivation(string root, JsonElement state)
     {
         // Use the published format-1 fields, never a partially readable pointer.
@@ -268,15 +270,38 @@ public sealed partial class ServiceManager
                            ExternalWorkbench.ResolveDirectory(verifier.DataDir), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("回退资料目录与当前版本不一致。");
         var python = await WorkbenchInterpreterAsync(verifier, manifest, ct);
+        await RunSelectionAsync(verifier, target, python.Python, requirePointer: true, ct);
+    }
+
+    // During package recovery the bundled program is the only trusted
+    // verifier. Never install a runtime or start ComfyUI to perform this check.
+    internal async Task RestoreWorkbenchDataAsync(LauncherConfig target, string appRoot, RuntimeManifest runtime,
+        CancellationToken ct)
+    {
+        ValidateWorkbenchHandover(target);
+        var verifier = target.Clone();
+        verifier.AppRoot = appRoot;
+        RuntimePolicies.ValidateWorkbenchDirectory(appRoot);
+        if (!WorkbenchDataPair.Supported(verifier))
+            throw new IOException("请从支持资料配对的新版启动器重新打开，以便恢复上一版本。");
+        var requirePointer = WorkbenchDataPair.Supported(target) || File.Exists(WorkbenchDataPair.Pointer(target));
+        var python = await ExternalWorkbench.LocalPythonAsync(verifier, runtime, stateDir, ct);
+        await RunSelectionAsync(verifier, target, python, requirePointer, ct);
+    }
+
+    private async Task RunSelectionAsync(LauncherConfig verifier, LauncherConfig target, string python, bool requirePointer,
+        CancellationToken ct)
+    {
+        var current = WorkbenchDataPair.Supported(target);
         var generation = current ? "current" : "legacy";
         try
         {
-            var output = await Commands.Run(python.Python, [Path.Combine(verifier.AppRoot, "run.py"),
+            var output = await Commands.Run(python, [Path.Combine(verifier.AppRoot, "run.py"),
                 "--data-dir", target.DataDir, "--select-data", generation],
                 verifier.AppRoot, null, ct, WorkbenchEnvironment(verifier));
             using var doc = JsonDocument.Parse(output, WorkbenchDataPair.PairOptions);
             var result = doc.RootElement;
-            if (result.GetProperty("active").GetString() != generation || !File.Exists(WorkbenchDataPair.Pointer(target))
+            if (result.GetProperty("active").GetString() != generation || requirePointer && !File.Exists(WorkbenchDataPair.Pointer(target))
                 || !string.Equals(ExternalWorkbench.ResolveDirectory(result.GetProperty("active_data_dir").GetString()!),
                                   ExternalWorkbench.ResolveDirectory(WorkbenchDataPair.ActiveDirectory(target)), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("工作台未确认目标版本的资料。");

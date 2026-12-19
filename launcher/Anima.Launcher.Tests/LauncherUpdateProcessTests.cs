@@ -22,19 +22,36 @@ internal static class LauncherUpdateProcessTests
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "fixture-package-inspected.txt"), "true");
             return true;
         }
-        if (!args.Contains("--update-candidate") && !args.Contains("--recover-update")) return false;
+        var parent = args.Contains("--update-handshake");
+        if (!parent && !args.Contains("--update-candidate") && !args.Contains("--recover-update")) return false;
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Marker))) return false;
         var state = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_HOME") ?? throw new IOException("Fixture state is missing.");
         var store = new LauncherUpdateStore(state);
         var recovery = args.Contains("--recover-update");
         string Arg(string name) => args[Array.IndexOf(args, name) + 1];
+        if (parent)
+        {
+            var id = Arg("--update-handshake");
+            var token = Arg("--update-token");
+            await WaitFor(() => store.ReadTransaction(id, token).Coordinator is not null);
+            var ready = store.ReadTransaction(id, token);
+            if (ready.ProtocolVersion != 1 || ready.Parent?.Pid != Environment.ProcessId || ready.CandidateProcess is not null)
+                throw new InvalidDataException("Legacy coordinator acknowledgement was lost.");
+            File.WriteAllText(Path.Combine(state, "parent-observed.txt"), ready.Id);
+            return true;
+        }
         var transaction = store.ReadTransaction(Arg(recovery ? "--recover-update" : "--update-candidate"), Arg("--update-token"));
         if (recovery)
         {
+            // An earlier launcher refuses any transaction format other than v1.
+            if (transaction.ProtocolVersion != 1) throw new InvalidDataException("Legacy recovery cannot read this transaction.");
             File.WriteAllText(Path.Combine(state, "recovery-observed.txt"), Environment.ProcessPath);
             return true;
         }
         var mode = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, Marker)).Trim();
+        if (mode != "wait")
+            transaction = store.RegisteredCandidate(transaction.Id, transaction.Token);
+        File.WriteAllText(Path.Combine(state, "candidate-protocol.txt"), transaction.ProtocolVersion.ToString());
         if (mode == "crash") { Environment.ExitCode = 23; return true; }
         using var exit = new EventWaitHandle(false, EventResetMode.AutoReset, LauncherUpdateCoordinator.ExitEventName(transaction));
         File.WriteAllText(Path.Combine(state, "candidate-observed.txt"), Environment.ProcessId.ToString());
@@ -71,9 +88,18 @@ internal static class LauncherUpdateProcessTests
             var fixture = await Prepare(root, mode);
             try
             {
+                using var parent = Process.Start(fixture.Updates.ProcessInfo(
+                    fixture.Transaction.Previous.Executable, "--update-handshake", fixture.Transaction))!;
+                fixture.Transaction.Parent = LauncherUpdateStore.Identity(parent);
+                fixture.Updates.Store.WriteTransaction(fixture.Transaction);
                 var outcome = await Task.Run(() => new LauncherUpdateCoordinator(fixture.Updates).Run(fixture.Transaction.Id, fixture.Transaction.Token));
                 var state = fixture.Updates.Store.Load();
                 var transaction = fixture.Updates.Store.ReadTransaction(fixture.Transaction.Id);
+                Check(parent.HasExited && parent.ExitCode == 0
+                    && File.ReadAllText(Path.Combine(fixture.State, "parent-observed.txt")) == transaction.Id,
+                    $"{mode} leaves the v1 acknowledgement readable until the parent exits");
+                Check(File.ReadAllText(Path.Combine(fixture.State, "candidate-protocol.txt")) == "2",
+                    $"{mode} launch fences legacy recovery before candidate code can run");
                 if (mode == "success")
                 {
                     Check(outcome == 0 && state.Active == fixture.Transaction.Candidate && state.PendingTransactionId is null,
@@ -111,13 +137,18 @@ internal static class LauncherUpdateProcessTests
         try
         {
             using var child = Process.Start(interrupted.Updates.ProcessInfo(interrupted.Transaction.Candidate.Executable, "--update-candidate", interrupted.Transaction))!;
-            interrupted.Transaction.CandidateProcess = LauncherUpdateStore.Identity(child);
+            var candidate = LauncherUpdateStore.Identity(child);
+            Check(candidate.Pid == child.Id && candidate.StartTimeUtcTicks == child.StartTime.ToUniversalTime().Ticks
+                && LauncherUpdateStore.SamePath(candidate.Executable, interrupted.Transaction.Candidate.Executable)
+                && LauncherUpdateStore.IsRunning(candidate), "a just-started child is identified by its actual image and creation time");
+            interrupted.Transaction.CandidateProcess = candidate;
             interrupted.Transaction.Phase = "candidate";
             interrupted.Updates.Store.WriteTransaction(interrupted.Transaction);
             await WaitFor(() => File.Exists(Path.Combine(interrupted.State, "candidate-observed.txt")));
             var outcome = await Task.Run(() => new LauncherUpdateCoordinator(interrupted.Updates).Run(interrupted.Transaction.Id, interrupted.Transaction.Token, recoverOnly: true));
             Check(outcome == 1 && child.HasExited && interrupted.Updates.Store.Load().PendingTransactionId is null,
                 "interrupted update cooperatively closes its candidate before restoring the old pointer");
+            Check(!LauncherUpdateStore.IsRunning(candidate), "an exited candidate cannot be reclaimed from its old handle");
             await WaitFor(() => File.Exists(Path.Combine(interrupted.State, "recovery-observed.txt")));
             Check(File.ReadAllText(Path.Combine(interrupted.State, "launcher.json")) == interrupted.Transaction.PreviousConfigText,
                 "interrupted update preserves the original configuration and starts recovery");
@@ -145,6 +176,8 @@ internal static class LauncherUpdateProcessTests
             Check(unsaved.Updates.Store.Load().PendingTransactionId == unsaved.Transaction.Id
                 && File.ReadAllText(Path.Combine(unsaved.State, "launcher.json")) == unsaved.Transaction.PreviousConfigText,
                 "busy recovery retains its transaction and leaves configuration untouched");
+            Check(unsaved.Updates.Store.ReadTransaction(unsaved.Transaction.Id).ProtocolVersion == 2,
+                "the old entry cannot resume while the current workbench may still be writing");
             await EndFixture(service);
             var retry = await Task.Run(() => new LauncherUpdateCoordinator(unsaved.Updates).Run(unsaved.Transaction.Id, unsaved.Transaction.Token, recoverOnly: true));
             Check(retry == 1 && unsaved.Updates.Store.Load().PendingTransactionId is null
@@ -152,6 +185,29 @@ internal static class LauncherUpdateProcessTests
                 "recovery can complete later after the protected workbench has stopped");
         }
         finally { await EndFixture(service); await StopCandidate(unsaved); unsaved.Updates.Dispose(); }
+        var damaged = await Prepare(root, "damaged-previous", "reject");
+        try
+        {
+            var original = damaged.Transaction.Previous;
+            damaged.Transaction.Previous = original with { Sha256 = new string('f', 64) };
+            damaged.Updates.Store.WriteTransaction(damaged.Transaction);
+            var coordinator = new LauncherUpdateCoordinator(damaged.Updates);
+            await Task.Run(() => coordinator.Run(damaged.Transaction.Id, damaged.Transaction.Token));
+            var blocked = damaged.Updates.Store.ReadTransaction(damaged.Transaction.Id);
+            Check(blocked.ProtocolVersion == 2 && blocked.Phase == "recovery-required"
+                && damaged.Updates.Store.Load().PendingTransactionId == blocked.Id
+                && File.ReadAllText(Path.Combine(damaged.State, "launcher.json")) != blocked.PreviousConfigText
+                && !File.Exists(Path.Combine(damaged.State, "recovery-observed.txt")),
+                "a mismatched previous executable cannot restore its config or clear the transaction");
+            blocked.Previous = original;
+            damaged.Updates.Store.WriteTransaction(blocked);
+            await Task.Run(() => coordinator.Run(blocked.Id, blocked.Token, recoverOnly: true));
+            await WaitFor(() => File.Exists(Path.Combine(damaged.State, "recovery-observed.txt")));
+            Check(damaged.Updates.Store.Load().PendingTransactionId is null
+                && damaged.Updates.Store.ReadTransaction(blocked.Id).ProtocolVersion == 1,
+                "the verified previous executable can retry the same recovery");
+        }
+        finally { await StopCandidate(damaged); damaged.Updates.Dispose(); }
         return passed + await LauncherUpdateDownloadTests.Run(work) + await SoftwareUpdateServiceTests.Run(work, manifest);
     }
 

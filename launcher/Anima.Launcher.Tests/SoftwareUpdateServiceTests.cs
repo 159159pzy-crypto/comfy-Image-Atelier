@@ -115,6 +115,7 @@ internal static class SoftwareUpdateServiceTests
         Check(File.ReadAllText(Path.Combine(current, "increment")) == "new-only" &&
               JsonFile.Read<System.Text.Json.JsonElement>(marker).GetProperty("slot").GetString() == state.GetProperty("slot").GetString(),
               "returning to the new program preserves its increments");
+        passed += await PackagePairRecoveryTests.Run(work, old, next, manifest, marker, current);
         return passed;
     }
 
