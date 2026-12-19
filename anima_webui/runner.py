@@ -1454,7 +1454,8 @@ class BatchManager:
                 )
                 trial = draw_session.fork() if draw_session is not None else None
                 if cast_sources is not None:
-                    resolved = krea_cast.resolve(prompt_settings, prompt_seed, cast_sources, trial, regeneration, rules=rules)
+                    resolved = krea_cast.resolve(prompt_settings, prompt_seed, cast_sources, trial, regeneration, rules=rules,
+                                                authored_fields=natural_fields)
                 elif regeneration:
                     resolved = self._resolve_regeneration(prompt_settings, prompt_seed, regeneration, draw_session=trial,
                                                           rules=rules, defer_compilation=True, catalog=catalog)
@@ -1494,7 +1495,7 @@ class BatchManager:
                 if lora_runtime:
                     self.state["lora_runtime"] = copy.deepcopy(lora_runtime)
                     self.state["lora_warning_count"] = self.state.get("lora_warning_count", 0) + len(lora_runtime.get("skipped", []))
-                if rules is not None and "assembly" not in resolved and settings.get("workbench") != "single" and not (
+                if rules is not None and cast_sources is None and "assembly" not in resolved and settings.get("workbench") != "single" and not (
                     regeneration and regeneration.get("frozen_positive_prompt")
                 ):
                     protected = effective_settings.get("lora_managed_triggers", [])
@@ -1532,8 +1533,6 @@ class BatchManager:
                         "full_prompt": full_prompt,
                         "selected": selected,
                     }
-                    if selected.get("krea_cast"):
-                        selected["krea_cast"][0]["final_prompt"] = full_prompt
                 submitted_at = datetime.now().replace(microsecond=0)
                 filename_time = submitted_at
                 if last_filename_time is not None and filename_time <= last_filename_time:
@@ -1578,6 +1577,9 @@ class BatchManager:
                     else:
                         assembly.setdefault("kind", "five_pool")
                     assembly["encoder_inputs"] = encoders
+                    cards = resolved["selected"].get("krea_cast")
+                    if cards and "trigger_sources" in cards[0]:
+                        assembly["trigger_sources"] = copy.deepcopy(cards[0]["trigger_sources"])
                 if assembly or execution_context is not None or lora_runtime or resource_resolution:
                     metadata = payload.setdefault("extra_data", {}).setdefault("extra_pnginfo", {}).setdefault("anima_random_webui", {})
                 if assembly:

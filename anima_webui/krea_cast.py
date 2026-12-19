@@ -8,10 +8,11 @@ from collections import Counter
 from functools import lru_cache
 from typing import Any
 
-from .catalog import split_prompt
+from .catalog import clothing_triggers, split_prompt
 from .character_clothing_tags import is_character_clothing_tag
 from .draw import DrawSession
 from . import krea_combinations as combos
+from . import krea_triggers
 from . import krea_wardrobe as wardrobe
 from .workflow import WorkflowError, wardrobe_mode
 
@@ -183,10 +184,12 @@ def _garment_pieces(text: str):
         yield phrase.strip(), visible
 
 
-def _projection(text: str) -> dict:
+def _projection(text: str, *, triggers=()) -> dict:
     zones = {}
     inseparable = set()
     for phrase, parts in _garment_pieces(text):
+        if phrase in triggers:
+            continue
         if len(parts) == 1:
             zones.setdefault(parts[0], []).append(phrase)
         else:
@@ -335,6 +338,8 @@ def eligible_item(section: str, item: dict) -> bool:
     fields.extend(item.get("categories") or [])
     fields.extend(item.get("traits") or [])
     fields.extend(item.get("tags") or [])
+    if section == "clothing":
+        fields.extend(clothing_triggers(item.get("trigger", [])))
     combined = ", ".join(str(field) for field in fields)
     if section == "clothing" and re.search(r"\b(?:naked|bottomless)\b", combined.replace("_", " "), re.I):
         return False
@@ -353,8 +358,9 @@ def _join(values: list[str]) -> str:
     return ", ".join(values[:-1]) + (" and " if len(values) == 2 else ", and ") + values[-1]
 
 
-def _parts(item: dict) -> list[str]:
-    return list(dict.fromkeys(part for raw in split_prompt(item.get("tags") or item.get("prompt")) if (part := _words(raw))))
+def _parts(item: dict, *, triggers=()) -> list[str]:
+    return list(dict.fromkeys(part for raw in split_prompt(item.get("tags") or item.get("prompt"))
+                              if raw not in triggers and (part := _words(raw))))
 
 
 def _garments(parts: list[str]) -> dict[str, list[str]]:
@@ -370,8 +376,7 @@ def _garments(parts: list[str]) -> dict[str, list[str]]:
 def _effective_field(value: str, settings: dict | None, rules: Any) -> str:
     if not rules or not value:
         return value
-    effective, used = rules.normalize_text(value, "positive", model_profile=settings["model_profile"],
-                                          protected_lora_words=settings.get("lora_managed_triggers", []))
+    effective, used = rules.normalize_text(value, "positive", model_profile=settings["model_profile"])
     if not used.difference({"natural-whitespace"}):
         return value
     if not _suitable(effective) or INTERNAL.search(effective) or "{{" in effective or "}}" in effective:
@@ -379,8 +384,20 @@ def _effective_field(value: str, settings: dict | None, rules: Any) -> str:
     return effective
 
 
+def _entry_words(words, settings, rules):
+    result = []
+    for word in words:
+        value = rules.literal_replacement(word, "positive", settings["model_profile"])[0] if rules else word
+        if not _suitable(value) or INTERNAL.search(value) or "{{" in value or "}}" in value:
+            raise WorkflowError("词条触发词包含内部 ID、占位符或不适用的内容")
+        result.append(value)
+    return result
+
+
 def _outfit(item: dict, *, original: bool = False, settings: dict | None = None, rules: Any = None) -> dict:
-    parts = _parts(item)
+    confirmed = [] if original else clothing_triggers(item.get("trigger", []))
+    mapped = _entry_words(confirmed, settings, rules)
+    parts = _parts(item, triggers=confirmed)
     zones = _garments(parts)
     if original:
         parts = [part for part in parts if is_character_clothing_tag(part) or any(part in values for values in zones.values())]
@@ -389,17 +406,23 @@ def _outfit(item: dict, *, original: bool = False, settings: dict | None = None,
         parts = [part for part in parts if not NON_GARMENT.fullmatch(part) and not COLOR.fullmatch(part)]
     source = item.get("prompt", "")
     text = _join(parts)
+    triggers = {}
     if not original:
+        triggers.update(confirmed_triggers=confirmed, effective_triggers=mapped)
         natural = item.get("natural_text", "")
         effective = _effective_field(natural or source, settings, rules)
         if natural or effective != source:
             text = effective
+            if natural and natural == effective:
+                text = krea_triggers.substitute_declared(text, confirmed, mapped)
         elif rules:
             text = _join([_effective_field(part, settings, rules) for part in parts])
+        if not text and mapped and source:
+            text = _join(mapped)
     return {"id": item["id"], "title": "角色原装" if original else item["title"], "source_text": source,
             **({"natural_text": natural} if not original and natural else {}),
-            "text": text, "original": original,
-            **(_projection(text) if not original and (settings or natural) else {"zones": zones})}
+            "text": text, "original": original, **triggers,
+            **(_projection(text, triggers=mapped) if not original and (settings or natural) else {"zones": zones})}
 
 
 def _confirmed_triggers(item: dict) -> list[str]:
@@ -482,42 +505,24 @@ def _pool_person(item: dict, settings: dict | None = None, rules: Any = None) ->
     identity = person["text"].partition(", with ")[0]
     name = person["name"]
     confirmed = person["confirmed_triggers"]
-    effective_triggers = []
-    for trigger in confirmed:
-        plain = _words(trigger)
-        effective = _effective_field(trigger, settings, rules)
-        if effective == trigger and plain != trigger:
-            effective = _effective_field(plain, settings, rules)
-        effective_triggers.append(effective)
-    if (confirmed and _words(confirmed[0]).casefold() == name.casefold()
-            and effective_triggers[0] not in {confirmed[0], _words(confirmed[0])}):
-        new_name = effective_triggers[0]
-    else:
-        new_name = _effective_field(name, settings, rules)
-        if effective_triggers and _words(confirmed[0]).casefold() == name.casefold():
-            effective_triggers[0] = new_name
+    effective_triggers = _entry_words(confirmed, settings, rules)
+    named = confirmed and _words(confirmed[0]).casefold() == name.casefold()
+    new_name = effective_triggers[0] if named else _effective_field(name, settings, rules)
     work = identity[len(name):].removeprefix(" from ")
     work = _effective_field(work, settings, rules)
     identity = new_name + (" from " + work if work else "")
     person["name"] = new_name
-    triggers = []
+    triggers = effective_triggers[1:] if named else effective_triggers
     features = []
     garments = []
     parts = item.get("character_parts") or []
     if parts and item.get("character_status") == "ready":
         # Explicitly confirmed triggers can themselves contain a garment name.
         # Only the feature portions of the card are eligible for garment removal.
-        triggers = [_words(part["text"]) for part in parts if part["role"] == "trigger"]
         raw = [_words(part["text"]) for part in parts if part["role"] == "feature"]
     else:
-        if not item.get("character_no_trigger"):
-            triggers = [_words(part) for part in split_prompt(item.get("trigger"))]
         raw = _parts(item)
-    trigger_keys = {trigger.casefold() for trigger in triggers}
-    confirmed_lookup = {_words(raw).casefold(): effective for raw, effective in zip(confirmed, effective_triggers)}
-    triggers = [confirmed_lookup[trigger.casefold()] if trigger.casefold() in confirmed_lookup
-                else _effective_field(trigger, settings, rules) for trigger in triggers
-                if trigger and trigger.casefold() != name.casefold()]
+    trigger_keys = {_words(trigger).casefold() for trigger in confirmed}
     uncertain_zones = []
     for part in raw:
         if (not part or part.casefold() == name.casefold() or part.casefold() in trigger_keys
@@ -540,6 +545,8 @@ def _pool_person(item: dict, settings: dict | None = None, rules: Any = None) ->
         # Other people, quotations and objects may legitimately mention the old
         # name. Only synchronize the adapter's identifiable subject with the card.
         old_anchor = _subject_anchor(description, name)
+        if named and not old_anchor:
+            old_anchor = _subject_anchor(description, confirmed[0])
         if new_name != name and old_anchor:
             start, end = old_anchor
             description = description[:start] + new_name + description[end:]
@@ -739,8 +746,7 @@ def _filter_motifs(sources, settings, rules):
             continue
         effective = body
         if rules:
-            effective, _ = rules.normalize_text(body, "positive", model_profile=settings["model_profile"],
-                                                protected_lora_words=settings.get("lora_managed_triggers", []))
+            effective, _ = rules.normalize_text(body, "positive", model_profile=settings["model_profile"])
         try:
             validate_template(effective)
         except WorkflowError as error:
@@ -939,7 +945,7 @@ def _wardrobe_record(actor: dict, mode: str) -> dict:
     return {"retained": retained, "discarded": discarded, "inseparable": unsplit, "used_clothing": False}
 
 
-def _assemble(recipe: dict, settings: dict) -> dict:
+def _assemble(recipe: dict, settings: dict, *, rules=None) -> dict:
     actors = recipe["actors"]
     text = recipe["motif"].get("effective_text", recipe["motif"]["text"])
     slots = set(SLOT.findall(text))
@@ -972,7 +978,7 @@ def _assemble(recipe: dict, settings: dict) -> dict:
     retained_outfits = []
     for index, actor in enumerate(actors):
         person = actor["character"]
-        if cards:
+        if cards or actor["outfit"].get("confirmed_triggers"):
             record = actor["wardrobe"] = _wardrobe_record(actor, mode)
             if record["inseparable"]:
                 warnings.append(f"第 {index + 1} 位人物的原衣物无法安全拆分，已由新衣替换：" + "、".join(record["inseparable"]))
@@ -1010,7 +1016,7 @@ def _assemble(recipe: dict, settings: dict) -> dict:
         actor = actors[index]
         entry = actor["outfit"]
         phrase = garment_text(entry, zone)
-        if cards and phrase and not entry.get("original") and mode != "off":
+        if "wardrobe" in actor and phrase and not entry.get("original") and mode != "off":
             actor["wardrobe"]["used_clothing"] = True
         if embedded_original[index] and entry.get("original"):
             phrase = ""
@@ -1071,14 +1077,14 @@ def _assemble(recipe: dict, settings: dict) -> dict:
             fragments["outfit"] = render("outfit")
             if fragments["outfit"]:
                 output = output.rstrip() + "\n\n" + fragments["outfit"]
-    extra = recipe["extra_prompt"]
-    if extra:
-        output += "\n" + extra
     if actors:
         fragments["headcount"] = header
         output = header + "\n\n" + output.strip()
-    else:
-        output = output.strip()
+    if rules:
+        # Compute word offsets only after the encoder's whitespace cleanup.
+        # Card and motif replacements have already been applied at their source.
+        output, _ = rules.normalize_text(output, "positive", model_profile=settings["model_profile"], apply_custom=False)
+    output = krea_triggers.supplement(recipe, output.strip(), recipe["extra_prompt"])
     recipe.update(fragments=fragments, warnings=warnings, final_prompt=output)
     return {"composer_prompt": output, "full_prompt": output, "selected": {"krea_cast": [recipe]}}
 
@@ -1210,16 +1216,16 @@ def _card_recipe(cast, sources, session, settings, offsets):
 
 def _legacy_person(item: dict, settings: dict, rules: Any) -> dict:
     person = _character(item)
-    if not rules:
-        return person
     # Preserve the legacy description's ordering and its known wardrobe.
     name = person["name"]
-    person["name"] = _effective_field(name, settings, rules)
-    text = _effective_field(person["text"], settings, rules)
+    confirmed = person["confirmed_triggers"]
+    effective = person["effective_triggers"] = _entry_words(confirmed, settings, rules)
+    named = confirmed and _words(confirmed[0]).casefold() == name.casefold()
+    person["name"] = effective[0] if named else _effective_field(name, settings, rules)
+    text = person["text"] if named else _effective_field(person["text"], settings, rules)
     if name and text.startswith(name) and name != person["name"]:
         text = person["name"] + text[len(name):]
     person["text"] = text
-    person["effective_triggers"] = [_effective_field(trigger, settings, rules) for trigger in person["confirmed_triggers"]]
     original = person["original_outfit"]
     effective = _effective_field(original["text"], settings, rules)
     if effective != original["text"]:
@@ -1228,7 +1234,7 @@ def _legacy_person(item: dict, settings: dict, rules: Any) -> dict:
 
 
 def resolve(settings: dict, seed: int, sources: dict[str, list], session: DrawSession | None = None,
-            regeneration: dict | None = None, *, rules: Any = None) -> dict:
+            regeneration: dict | None = None, *, rules: Any = None, authored_fields: dict | None = None) -> dict:
     session = session or DrawSession(session_seed=seed)
     cast = _card_modes(settings["krea_cast"])
     if (regeneration or {}).get("mode") == "content_redraw":
@@ -1254,7 +1260,8 @@ def resolve(settings: dict, seed: int, sources: dict[str, list], session: DrawSe
             break
     accepted, recipe, signature = best
     recipe.update(prompt_seed=seed, combination_signature=signature)
-    resolved = _assemble(recipe, settings)
+    resolved = _assemble(recipe, settings, rules=sources.rules)
+    krea_triggers.record_extra(recipe, authored_fields or settings, settings["model_profile"], sources.rules)
     if accepted is not session:
         session.accept(accepted)
     if recipe["draw"]:

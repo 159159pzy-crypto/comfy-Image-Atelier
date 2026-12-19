@@ -1505,7 +1505,9 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   if (typeof singleWorkbenchApply === "function") singleWorkbenchApply(raw || {}, { preservePromptProcessing });
   // Presets already resolve explicit affixes on the server. Reconciliation here
   // would rewrite the current prefix even when its carry option is off.
-  if (loraInventoryLoaded && !(preservePromptProcessing && settings.workbench === "single")) reconcileLoraTriggers(draft.loras.filter((item) => item.enabled));
+  if (loraInventoryLoaded && !(preservePromptProcessing && settings.workbench === "single")) {
+    reconcileLoraTriggers(draft.loras.filter((item) => item.enabled), { passive: true });
+  }
   if (initialized && previousProfile !== settings.model_profile) void refreshProfileData();
 }
 
@@ -2013,9 +2015,14 @@ function forgetRemovedManagedTriggers() {
     (draft.managedTriggers || []).filter((word) => present.has(triggerIdentity(word))),
   );
 }
-function reconcileLoraTriggers(addFor = []) {
+function reconcileLoraTriggers(addFor = [], { passive = false } = {}) {
   if (typeof singleWorkbenchActive === "function" && singleWorkbenchActive()) return singleWorkbenchReconcileLoraTriggers(addFor);
   if (!loraInventoryLoaded) return;
+  const profile = currentProfile();
+  // MOSS shares the extra prompt between cards and tags. Only an explicit
+  // selection or trigger edit may add a missing word in either editor.
+  if (passive && (profile === "krea2" || profile === "moss_image")) return;
+  const natural = profile === "krea2" || (profile === "moss_image" && kreaCastActive());
   const enabledItems = draft.loras.filter((item) => item.enabled);
   const metadataUnknown = enabledItems.some((item) => {
     const inventoryItem = loraItem(item.filename);
@@ -2053,7 +2060,6 @@ function reconcileLoraTriggers(addFor = []) {
   draft.managedTriggers = normalizeTriggerWords(keptManaged);
   const removed = metadataUnknown ? new Set() : new Set([...managed.keys()].filter(id => !required.has(id)));
   if (!removed.size && !additions.length) return;
-  const natural = currentProfile() === "krea2" || (currentProfile() === "moss_image" && kreaCastActive());
   const source = updateRandomTriggerText(original, tokens, removed, additions, natural);
   if (source === original) return;
   if (!hasPreview) {
@@ -2291,7 +2297,7 @@ async function loadLoraInventory({ refresh = false, snapshot = null } = {}) {
     loraClassificationItems = Array.isArray(data.classification_items) ? data.classification_items : loraInventory;
     loraInventoryLoaded = true;
     loraInventoryError = "";
-    if (!snapshot) reconcileLoraTriggers(draft.loras.filter((item) => item.enabled));
+    if (!snapshot) reconcileLoraTriggers(draft.loras.filter((item) => item.enabled), { passive: true });
     if (!snapshot && !cached && typeof ownershipScans !== "undefined") ownershipScans.observe("loras", data);
     renderLoras();
     renderLoraCatalog();
@@ -2418,7 +2424,7 @@ function managedLoraItemChanged({ item, changedFields = [] } = {}) {
   replaceLoraInventoryItem(item);
   if (item.model_profile !== currentProfile()) return;
   if (triggersChanged) {
-    reconcileLoraTriggers(draft.loras.filter(value => value.enabled));
+    reconcileLoraTriggers(draft.loras.filter(value => value.enabled && normalizedPath(value.filename) === normalizedPath(item.filename)));
     renderLoras();
     schedulePersist();
   }

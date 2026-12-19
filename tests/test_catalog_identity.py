@@ -25,10 +25,10 @@ class CatalogCase(unittest.IsolatedAsyncioTestCase):
         self.client = None
         self.addAsyncCleanup(self.stop)
 
-    async def start(self, tools=None):
+    async def start(self, tools=None, *, client_type=TestClient):
         self.comfy = FakeComfy()
         self.app = create_app(data_dir=self.data, comfy=self.comfy, anima_tools_dir=tools or self.tools)
-        self.client = TestClient(TestServer(self.app))
+        self.client = client_type(TestServer(self.app))
         await self.client.start_server()
 
     async def stop(self):

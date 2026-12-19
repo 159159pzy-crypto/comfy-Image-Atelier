@@ -80,6 +80,19 @@ test("cropped wardrobes show only the phrases actually used and explain skipped 
   assert.deepEqual(data.draw, [["换装方式","局部换装"],["第 1 位","Mira · green coat"],["第 1 位服装卡","本次构图未使用"]]);
 });
 
+test("card details show exact recorded trigger sources without consulting live rules", () => {
+  const selection = { krea_cast:[{trigger_sources:[
+    {source:"character", actor:1, raw:"Mira", text:"Mira"},
+    {source:"clothing", actor:2, raw:"Blue_Coat", text:"Navy"},
+    {source:"manual", raw:"Blue_Coat", text:"Blue_Coat"},
+    {source:"lora", raw:"Blue_Coat", text:"Ink"},
+    null, {source:"clothing", raw:"Incomplete"}, {source:"other", text:"Unknown"},
+  ]}] };
+  const data = artworkFacts({settings:{workbench:"random",model_profile:"krea2"},resolved_selection:selection});
+  assert.deepEqual(data.draw, [["第 1 位人物触发词","Mira"],["第 2 位服装触发词","Blue_Coat → Navy"],
+    ["手写附加词","Blue_Coat"],["LoRA 触发词","Blue_Coat → Ink"]]);
+});
+
 test("MOSS layout uses the historical text and original normalized bounds, including zero and empty arrays", () => {
   const settings = { workbench: "single", model_profile: "moss_image", moss_layout: { items: [
     { label: "text", caption: "title", text: "Cloud\nTea", bbox: [0, 0.1, 0.4, 1] },

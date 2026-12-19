@@ -87,6 +87,15 @@ function randomDraw(selection, settings) {
       draw.push(["第 " + (index + 1) + " 位服装卡", "本次构图未使用"]);
     }
   });
+  if (Array.isArray(cast.trigger_sources)) for (const row of cast.trigger_sources) {
+    const word = fields(row), raw = text(word.raw), value = text(word.text);
+    if (!raw || !value) continue;
+    const who = number(word.actor) != null ? "第 " + word.actor + " 位" : "";
+    const label = word.source === "character" ? who + "人物触发词"
+      : word.source === "clothing" ? who + "服装触发词"
+      : word.source === "lora" ? "LoRA 触发词" : word.source === "manual" ? "手写附加词" : "";
+    if (label) draw.push([label, raw === value ? value : raw + " → " + value]);
+  }
   if (Array.isArray(cast.warnings)) for (const message of cast.warnings) {
     if (typeof message === "string" && message) draw.push(["装配提示", message]);
   }

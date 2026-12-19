@@ -3,8 +3,12 @@ import csv
 import io
 import json
 import copy
+from unittest.mock import AsyncMock
 
+from anima_webui.server import CATALOG_KEY, HISTORY_KEY, MANAGER_KEY
+from generation_client import ConfirmingClient
 from test_catalog_identity import CatalogCase
+from test_moss_workbench_integration import moss_inventory
 
 
 class ImportUpdateTests(CatalogCase):
@@ -163,3 +167,81 @@ class ImportUpdateTests(CatalogCase):
         review["rows"].pop()
         await self.commit(review, 409)
         self.assertEqual(await self.values(), before)
+
+    async def test_imported_words_reach_both_encoders_after_reopen_and_survive_frozen_replay(self):
+        ids = []
+        for csv_format, trigger in [(True, "Coat_CSV"), (False, "Coat_JSON")]:
+            row = self.outfit(title=trigger, trigger=trigger if csv_format else [trigger],
+                              natural_text="a warm navy jacket and black boots")
+            preview = await self.preview(row, csv_format=csv_format)
+            self.assertEqual(preview["rows"][0]["item"]["trigger"], [trigger])
+            await self.commit(preview)
+            ids.append(((await self.values())[-1]["id"], trigger))
+        await self.stop()
+        await self.start(client_type=ConfirmingClient)
+
+        async def run(path, body):
+            await self.request("POST", path, 201, json=body)
+            state = await self.app[MANAGER_KEY].wait()
+            self.assertEqual(state["status"], "completed", state)
+            return (await self.app[HISTORY_KEY].list_images())["items"][0]
+
+        inventory = await self.comfy.resource_inventory()
+        inventory["models"].append("krea2_turbo_int8_convrot.safetensors")
+        inventory["samplers"].append("er_sde")
+        for profile in ("krea2", "moss_image"):
+            if profile == "moss_image":
+                inventory.update(moss_inventory())
+            self.comfy.resource_inventory = AsyncMock(return_value=inventory)
+            encoder = "moss:primary:positive" if profile == "moss_image" else "1010:995"
+            for key, word in ids:
+                with self.subTest(profile=profile, trigger=word):
+                    settings = {"model_profile": profile, "count": 1, "prompt_source": "krea_cards",
+                                "extra_prompt": "Handwritten note.", "krea_cast": {
+                                    "version": 2, "wardrobe_mode": "partial", "character_mode": "fixed",
+                                    "character_fixed": "Ari, red coat, long trousers", "clothing_mode": "pool",
+                                    "clothing_pool": {"mode": "include", "ids": [key]}, "motif_mode": "fixed",
+                                    "motif_composition_fixed": "{{character}} {{outfit:upper}}"}}
+                    first = await run("/api/batches", settings)
+                    for record in (first, await run(f"/api/history/{first['id']}/regenerate", {"mode": "replay"})):
+                        self.assertEqual(first["positive_prompt"], record["positive_prompt"])
+                        self.assertEqual(first["resolved_selection"], record["resolved_selection"])
+                    for submission in self.comfy.submissions[-2:]:
+                        graph = submission["prompt"]
+                        text = graph[encoder]["inputs"]["text"]
+                        self.assertEqual(text.count(word), 1)
+                        self.assertIn("a warm navy jacket", text)
+                        self.assertNotIn("black boots", text)
+                        self.assertNotIn("long trousers", text)
+                        self.assertTrue(text.endswith("Handwritten note."))
+                        self.assertEqual(first["positive_prompt"], text)
+                        metadata = submission["extra_data"]["extra_pnginfo"]["anima_random_webui"]
+                        rows = metadata["prompt_assembly"]["trigger_sources"]
+                        self.assertEqual(rows, first["prompt_assembly"]["trigger_sources"])
+                        source = next(row for row in rows if row["source"] == "clothing")
+                        self.assertEqual(text[source["start"]:source["end"]], word)
+                        self.assertEqual(source["entry_id"], key)
+
+    async def test_native_clothing_trigger_survives_plugin_projection_and_catalog_reopen(self):
+        await self.stop()
+        file = self.tools / "js" / "clothing_data.js"
+        file.write_text('const data = [{"id":"outer","name":"Outer","trigger":["Plugin_Coat"],'
+                        '"tags":"navy jacket"}];', encoding="utf-8")
+        for _ in range(2):
+            await self.start()
+            entry = (await self.get_pool("clothing"))[0]
+            self.assertEqual(entry["trigger"], ["Plugin_Coat"])
+            self.assertEqual(entry["tags"], ["navy jacket"])
+            self.assertEqual(entry["prompt"], "navy jacket")
+            await self.stop()
+
+    async def test_malformed_native_trigger_does_not_hide_the_plugin_garment_or_invent_a_word(self):
+        await self.stop()
+        file = self.tools / "js" / "clothing_data.js"
+        file.write_text('const data = [{"id":"outer","name":"Outer","trigger":[42],'
+                        '"tags":"navy jacket"}];', encoding="utf-8")
+        await self.start()
+        entry = (await self.get_pool("clothing"))[0]
+        self.assertFalse(entry.get("trigger"))
+        self.assertEqual(entry["prompt"], "navy jacket")
+        self.assertTrue(any("触发词未载入" in warning for warning in self.app[CATALOG_KEY].load_warnings))

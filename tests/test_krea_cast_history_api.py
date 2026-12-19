@@ -100,6 +100,82 @@ class KreaCastHistoryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(entry["actors"][0]["character"]["source_text"], "Mira")
                         self.assertEqual(entry["actors"][0]["outfit"]["source_text"], "blue coat")
 
+    async def test_character_clothing_manual_and_lora_sources_point_into_the_actual_encoder_text(self):
+        async def create(path, body):
+            response = await self.client.post(path, json=body)
+            self.assertEqual(response.status, 201, await response.text())
+            return (await response.json())["id"]
+
+        person = await create("/api/custom-prompts", {
+            "section": "character", "title": "Ari", "trigger": ["Ari_Id"],
+            "tags": ["silver hair"], "prompt": "Ari_Id, silver hair",
+            "natural_text": "Ari_Id studies a map.    \nTwo birds cross the sky."})
+        clothes = await create("/api/custom-prompts", {
+            "section": "clothing", "title": "coat", "trigger": ["Blue_Coat"],
+            "prompt": "blue coat", "natural_text": "a navy jacket and white shoes"})
+        protected = "Blue_Coat"
+        handwritten = "🎨 卡片上手写 Blue_Coat。"
+        extra = handwritten + "\n" + protected
+        inventory = {**await self.fixture.comfy.resource_inventory(), **moss_inventory()}
+
+        async def installed_moss():
+            return inventory
+
+        for profile in ("krea2", "moss_image"):
+            if profile == "moss_image":
+                self.fixture.comfy.resource_inventory = installed_moss
+            rules = {}
+            for scope, target in (("positive", "Entry_Only"), ("lora", "Managed_Only")):
+                rules[target] = await create("/api/prompt-rules", {"from": protected, "to": target,
+                                                                     "model_profile": profile, "scopes": [scope]})
+            settings = {
+                "model_profile": profile, "prompt_source": "krea_cards", "count": 1,
+                "extra_prompt": extra, "lora_managed_triggers": [protected],
+                "krea_cast": {"enabled": True, "version": 2, "wardrobe_mode": "partial",
+                              "character_pool": {"mode": "include", "ids": [person]},
+                              "clothing_pool": {"mode": "include", "ids": [clothes]},
+                              "motif_mode": "fixed", "motif_composition_fixed":
+                                  "A quiet garden.    \n\n{{character}}   \n{{outfit:upper}}"},
+            }
+            first = await self.generated("/api/batches", settings)
+            for action in (None, "settings_reroll", "replay", "prompt_variant"):
+                with self.subTest(profile=profile, action=action):
+                    if action == "replay":
+                        for target, rule_id in rules.items():
+                            response = await self.client.put("/api/prompt-rules/" + rule_id, json={
+                                "model_profile": profile, "to": "Changed_" + target})
+                            self.assertEqual(response.status, 200, await response.text())
+                    record = first
+                    if action:
+                        record = await self.generated(f"/api/history/{first['id']}/regenerate",
+                                                      {"mode": action, **({"count": 1} if action != "replay" else {})})
+                    submission = self.fixture.comfy.submissions[-1]
+                    encoder = "moss:primary:positive" if profile == "moss_image" else "1010:995"
+                    text = submission["prompt"][encoder]["inputs"]["text"]
+                    self.assertEqual(text, first["positive_prompt"])
+                    self.assertEqual(text, record["positive_prompt"])
+                    self.assertEqual(record["settings"]["extra_prompt"], extra)
+                    self.assertEqual(record["prompt_assembly"]["authored_fields"]["lora_managed_triggers"], [protected])
+                    self.assertEqual(text.count("Entry_Only"), 1)
+                    self.assertEqual(text.count("Managed_Only"), 1)
+                    self.assertIn(handwritten, text)
+                    self.assertNotIn("white shoes", text)
+                    recipe = record["resolved_selection"]["krea_cast"][0]
+                    self.assertEqual(recipe["final_prompt"], text)
+                    sources = recipe["trigger_sources"]
+                    self.assertEqual(record["prompt_assembly"]["trigger_sources"], sources)
+                    self.assertEqual({item["source"] for item in sources}, {"character", "clothing", "manual", "lora"})
+                    for item in sources:
+                        self.assertEqual(text[item["start"]:item["end"]], item["text"], item)
+            current = await self.generated(f"/api/history/{first['id']}/regenerate", {"mode": "settings_reroll", "count": 1})
+            submission = self.fixture.comfy.submissions[-1]
+            self.assertEqual(current["positive_prompt"], submission["prompt"][encoder]["inputs"]["text"])
+            self.assertIn("Changed_Entry_Only", current["positive_prompt"])
+            self.assertIn("Changed_Managed_Only", current["positive_prompt"])
+            self.assertIn(handwritten, current["positive_prompt"])
+            for row in current["prompt_assembly"]["trigger_sources"]:
+                self.assertEqual(current["positive_prompt"][row["start"]:row["end"]], row["text"])
+
     async def test_frozen_modes_survive_deleted_motif_and_partial_redraw_is_rejected(self):
         created = await self.client.post("/api/krea-motifs/items", json={"title": "车站构图", "text": "At a station. {{cast}}"})
         self.assertEqual(created.status, 201, await created.text())

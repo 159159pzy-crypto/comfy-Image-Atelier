@@ -113,7 +113,7 @@ function changeContext({ expanded = true, profile = 'anima' } = {}) {
     renderLoras: () => changes.rows++, renderLoraCatalog: () => changes.catalog++,
     schedulePersist: () => changes.persisted++,
     loadLoraInventory: () => assert.fail('single metadata edits must not reload inventory'),
-  }, ['managedLoraItemChanged']);
+  }, ['managedLoraItemChanged', 'normalizedPath']);
   return { ctx, changes, enabled, disabled };
 }
 
@@ -136,6 +136,7 @@ test('default weight edits patch the cache without changing configured weights o
 
 test('trigger edits reconcile enabled rows and redraw the compact picker only while visible', () => {
   const { ctx, changes, enabled } = changeContext({ expanded: false });
+  ctx.draft.loras.push({ filename: 'unrelated.safetensors', enabled: true });
   const saved = item('a.safetensors', { trigger_words: ['saved'] });
   ctx.managedLoraItemChanged({ item: saved, changedFields: ['trigger_words', 'trigger_override'] });
   assert.deepEqual(changes.replaced, [saved]);

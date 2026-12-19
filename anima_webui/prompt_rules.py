@@ -13,6 +13,7 @@ from typing import Any
 
 from .prompt_lex import artist_tags, split_tags
 from .five_pool_tags import moss_parts
+from .krea_triggers import render_extra
 from .async_utils import serialized_mutation
 from .model_profiles import MODEL_PROFILE_IDS, ModelProfileError, normalize_model_profile, normalize_profile_map
 from .persistence import StorageProtection, backup_for_migration
@@ -304,19 +305,30 @@ class PromptRuleStore(StorageProtection):
             raise
         return True
 
+    def literal_replacement(self, value: str, scope: str, profile: str) -> tuple[str, set[str]]:
+        """A declared word belongs to its source. Match it once, character for character."""
+        for rule in reversed(self.profiles[profile]["rules"]):
+            if rule["enabled"] and scope in rule["scopes"] and rule["from"] == value:
+                return rule["to"], {rule["id"]}
+        return value, set()
+
     def five_pool_part(self, value, field, profile, managed, *, verbatim=False, apply_custom=True):
         if profile == "moss_image" and verbatim:
             # Preserve every character unless the author explicitly defined a whole-text replacement.
             scope = "lora" if value in managed else "positive"
-            for rule in reversed(self.profiles[profile]["rules"]) if apply_custom else ():
-                if rule["enabled"] and scope in rule["scopes"] and rule["from"] == value:
-                    return rule["to"], {rule["id"]}
-            return value, set()
+            return self.literal_replacement(value, scope, profile) if apply_custom else (value, set())
         text, used = self.normalize_text(value, "positive", model_profile=profile, protected_lora_words=managed,
                                          artist_field=field == "manual_artist", apply_custom=apply_custom)
         if profile == "moss_image" and field == "manual_artist" and text:
             text = "@" + (text[3:] if text.lower().startswith("by ") else text.lstrip("@")).strip()
         return text, used
+
+    def card_extra(self, value, managed, profile, *, apply_custom=True):
+        text = _natural_whitespace(value) if "natural-whitespace" not in self.profiles[profile]["disabledBuiltins"] else value
+        result, used, rows = render_extra(text, managed, profile, self if apply_custom else None)
+        if text != value:
+            used.add("natural-whitespace")
+        return result, used, rows
 
     def normalize_fields(
         self,
@@ -374,14 +386,17 @@ class PromptRuleStore(StorageProtection):
                 # A prose-only body has no tag section. Preserve its paragraph breaks and literal text.
                 result[field] = raw
                 continue
-            normalized, rules = self.normalize_text(
-                hybrid[0] if hybrid else raw,
-                FIELD_SCOPES[field],
-                artist_field=field == "manual_artist",
-                protected_lora_words=protected if hybrid or field in {"extra_prompt", "single_prefix"} else [],
-                model_profile=model_profile,
-                apply_custom=apply_custom,
-            )
+            if field == "extra_prompt" and model_profile in {"krea2", "moss_image"}:
+                normalized, rules, _ = self.card_extra(raw, raw_managed, model_profile, apply_custom=apply_custom)
+            else:
+                normalized, rules = self.normalize_text(
+                    hybrid[0] if hybrid else raw,
+                    FIELD_SCOPES[field],
+                    artist_field=field == "manual_artist",
+                    protected_lora_words=protected if hybrid or field in {"extra_prompt", "single_prefix"} else [],
+                    model_profile=model_profile,
+                    apply_custom=apply_custom,
+                )
             if hybrid:
                 normalized = ANIMA_HYBRID_SEPARATOR.join(filter(None, (normalized, hybrid[1])))
             result[field] = normalized
@@ -474,16 +489,11 @@ class PromptRuleStore(StorageProtection):
         part = _natural_whitespace(value) if cleanup else value
         if part != value:
             used.add("natural-whitespace")
-        # Explicit LoRA substitutions apply to a whole trigger, never to
-        # an occurrence inside a sentence.
-        if part in (protected_lora_words or []):
-            scope = "lora"
         if apply_custom:
-            custom = next((item for item in reversed(state["rules"])
-                           if item["enabled"] and scope in item["scopes"] and item["from"] == part), None)
-            if custom:
-                part = custom["to"]
-                used.add(custom["id"])
+            if part in (protected_lora_words or []):
+                scope = "lora"
+            part, changed = self.literal_replacement(part, scope, model_profile)
+            used.update(changed)
         if cleanup:
             cleaned = _natural_whitespace(part)
             if cleaned != part:

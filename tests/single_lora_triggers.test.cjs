@@ -349,6 +349,43 @@ test('random natural-language LoRA sync preserves source paragraphs, punctuation
   assert.equal(ui.extra_prompt.value, authored);
 });
 
+test('a passive card inventory refresh cannot reclaim deleted or hand retyped triggers', () => {
+  const {ctx, state, ui} = setup();
+  state.mode = 'random';
+  ctx.activeProfileId = ctx.loraInventoryProfile = 'krea2';
+  ctx.draft.managedTriggers = [];
+  const item = lora('ink', ['Blue_Coat'], {model_profile:'krea2'});
+  const {added} = ctx.addManagedLoras([item]);
+  assert.equal(ui.extra_prompt.value, 'random draft\nBlue_Coat');
+  ui.extra_prompt.value = 'random draft';
+  ctx.forgetRemovedManagedTriggers();
+  ctx.loraInventory = [];
+  ctx.reconcileLoraTriggers(added, {passive:true});
+  ctx.replaceLoraInventoryItem(item);
+  ctx.reconcileLoraTriggers(added, {passive:true});
+  assert.equal(ui.extra_prompt.value, 'random draft');
+  ui.extra_prompt.value = 'random draft\nBlue_Coat';
+  ctx.forgetRemovedManagedTriggers();
+  ctx.removeManagedLoras(['ink']);
+  assert.equal(ui.extra_prompt.value, 'random draft\nBlue_Coat');
+});
+
+test('MOSS reloading inventory in the shared tag editor does not restore a deleted card word', () => {
+  const {ctx, state, ui} = setup();
+  state.mode = 'random';
+  ctx.activeProfileId = ctx.loraInventoryProfile = 'moss_image';
+  ctx.draft.managedTriggers = [];
+  ctx.kreaCastActive = () => true;
+  const item = lora('ink', ['Blue_Coat'], {model_profile:'moss_image'});
+  const {added} = ctx.addManagedLoras([item]);
+  assert.equal(ui.extra_prompt.value, 'random draft\nBlue_Coat');
+  ui.extra_prompt.value = 'random draft';
+  ctx.forgetRemovedManagedTriggers();
+  ctx.kreaCastActive = () => false;
+  ctx.reconcileLoraTriggers(added, {passive:true});
+  assert.equal(ui.extra_prompt.value, 'random draft');
+});
+
 test('random LoRA removal leaves authored weighted groups, quoted commas and escaped tags intact', () => {
   const { ctx, state, ui } = setup();
   state.mode = 'random';

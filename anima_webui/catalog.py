@@ -114,6 +114,16 @@ class CatalogError(ValueError):
     pass
 
 
+def clothing_triggers(value) -> list[str]:
+    """The dedicated field is not derived from the description or clothing tags."""
+    if isinstance(value, str):
+        value = value.split("|") if value.strip() else []
+    if (not isinstance(value, list) or len(value) > 128
+            or any(not isinstance(word, str) or not word.strip() or len(word) > 1000 for word in value)):
+        raise CatalogError("服装触发词应为文本或非空文本数组")
+    return list(dict.fromkeys(word.strip() for word in value))
+
+
 class CharacterReviewRequired(CatalogError):
     def __init__(self, items: Iterable[dict[str, Any]]):
         self.pending = [{"id": item.get("id", ""), "title": item.get("title", "")} for item in items]
@@ -545,6 +555,11 @@ class PromptCatalog:
             "source": "内置词库",
             "builtin": True,
         }
+        if section == "clothing" and "trigger" in item:
+            try:
+                entry["trigger"] = clothing_triggers(item["trigger"])
+            except CatalogError as error:
+                self.load_warnings.append(f"服装条目 {name} 保留原标签，触发词未载入：{error}")
         if section == "pose":
             tier = str(item.get("tier") or "").strip()
             if tier:

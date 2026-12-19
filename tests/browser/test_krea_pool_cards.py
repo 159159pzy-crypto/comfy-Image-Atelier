@@ -287,6 +287,37 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(compiled.count(wardrobe), 2)
             self.assertEqual("The person on the left" in compiled, horizontal)
 
+    async def test_deleted_trigger_stays_cleared_after_a_missing_lora_returns(self):
+        await self.resource_fixture([])
+        page = self.page
+        await self.switch_profile("krea2")
+        await page.locator("details.advanced-section:has(#extra_prompt) > summary").click()
+        extra = page.locator("#extra_prompt")
+        await extra.fill("A short note.")
+        item = {"filename": "ink-code.safetensors", "model_profile": "krea2",
+                "classification_status": "recognized", "trigger_words": ["Ink_Code"], "default_strength": 0.8}
+        result = await page.evaluate("item => addManagedLoras([item])", item)
+        self.assertEqual(len(result["added"]), 1)
+        await self.expect(extra).to_have_value("A short note.\nInk_Code")
+        await extra.fill("A short note.")
+        await extra.press("Tab")
+        items = []
+
+        async def inventory(route):
+            await route.fulfill(json={"items": items, "count": len(items)})
+
+        await page.route("**/api/loras?*", inventory)
+        for values in ([], [item]):
+            items[:] = values
+            await page.evaluate("() => loadLoraInventory({refresh:true})")
+            await self.expect(extra).to_have_value("A short note.")
+            self.assertEqual(await page.evaluate("readSettings().lora_managed_triggers"), [])
+            self.assertEqual(len(await page.evaluate("readSettings().loras")), 1)
+        await extra.fill("A short note.\nInk_Code")
+        await page.evaluate("filename => removeManagedLoras([filename])", item["filename"])
+        await self.expect(extra).to_have_value("A short note.\nInk_Code")
+        self.assertEqual(await page.evaluate("readSettings().loras"), [])
+
     async def test_random_trigger_changes_keep_the_source_of_a_rule_preview(self):
         await self.resource_fixture([])
         for source, target in (("acorn", "oak"), ("oak", "forest")):

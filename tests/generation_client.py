@@ -38,7 +38,7 @@ async def approved_fixture_models(app, *, fingerprints=None):
 
     def seed():
         with history.connection as db:
-            for profile in ("anima", "krea2"):
+            for profile in ("anima", "krea2", "moss_image"):
                 name = get_model_profile(profile)["model_name"]
                 selection = {"environment_id": environment, "unet_name": name,
                              "fingerprint": (fingerprints or {}).get(name, ""), "inspected_sha256": ""}

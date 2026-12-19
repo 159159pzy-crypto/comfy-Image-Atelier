@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from .async_utils import serialized_mutation
-from .catalog import SECTIONS, CatalogError, PromptCatalog, normalize_text
+from .catalog import SECTIONS, CatalogError, PromptCatalog, clothing_triggers, normalize_text
 from .creative_pools import PoolDocuments
-from .custom_import import check_review, clothing_triggers, decode_csv, differences, encode_csv, proof, supplied, validate_fields
+from .custom_import import check_review, decode_csv, differences, encode_csv, proof, supplied, validate_fields
 from .entry_identity import EntryConflict, revision
 from .persistence import StorageProtection, StorageReadOnlyError, backup_for_migration
 

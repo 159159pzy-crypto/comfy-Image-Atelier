@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from anima_webui.model_profiles import get_model_profile
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY
+from generation_client import approved_fixture_models
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
@@ -34,6 +35,10 @@ class CompositionFlowTests(unittest.IsolatedAsyncioTestCase):
                     roles = [profile + "." + role]
                     if profile == "moss_image" and role == "model":
                         roles.append("moss_image.sft")
+                    existing = next((row for row in rows if row["kind"] == kind and row["name"] == name), None)
+                    if existing:
+                        existing["roles"].extend(roles)
+                        continue
                     rows.append({"kind": kind, "name": name, "roles": roles, "status": "recognized",
                                  "source": "header", "fingerprint": "v1:" + name})
             data.update(resource_inspection={"items": rows}, clip_types=["stable_diffusion", "krea2", "moss_image"])
@@ -42,6 +47,10 @@ class CompositionFlowTests(unittest.IsolatedAsyncioTestCase):
 
         self.enterContext(patch.object(fixture.BrowserComfy, "resource_inventory", inventory))
         await fixture.WorkbenchRaceTests.asyncSetUp(self)
+        models = (await inventory(self.comfy))["resource_inspection"]["items"]
+        await approved_fixture_models(self.app, fingerprints={
+            row["name"]: row["fingerprint"] for row in models if row["kind"] == "models"
+        })
 
         async def image_bytes(entry, *, max_bytes=None):
             return png(32, 32), "image/png"
@@ -89,6 +98,11 @@ class CompositionFlowTests(unittest.IsolatedAsyncioTestCase):
                 await page.locator("#mossPromptSource").select_option("krea_cards")
             await self.fixed("character", "Mira, silver hair\nOwen, green eyes")
             await self.fixed("clothing", "a blue coat\nblack boots")
+            extra = page.locator("details.advanced-section:has(#extra_prompt)")
+            if not await extra.evaluate("element => element.open"):
+                await extra.locator(":scope > summary").click()
+            authored = "Handwritten note: Blue_Coat."
+            await page.locator("#extra_prompt").fill(authored)
             await page.locator("#count").fill("1")
             sampling = page.locator("details.advanced-section:has(#width)")
             if not await sampling.evaluate("element => element.open"):
@@ -123,6 +137,8 @@ class CompositionFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cast["motif"]["text"], standalone)
             self.assertEqual(cast["motif"]["effective_text"], composition)
             self.assertEqual(cast["final_prompt"], prompt)
+            self.assertTrue(prompt.endswith("\n" + authored))
+            self.assertEqual(cast["trigger_sources"][0]["source"], "manual")
             for actor, name, appearance in zip(cast["actors"], ("Mira", "Owen"), ("silver hair", "green eyes")):
                 character = actor["character"]
                 self.assertEqual(character["name"], name)
@@ -135,6 +151,8 @@ class CompositionFlowTests(unittest.IsolatedAsyncioTestCase):
             await self.expect(page.locator("#detailPositive")).to_have_value(prompt)
             detail = page.locator("#detailSelection")
             await self.expect(detail).to_contain_text("组合正文 · v2")
+            await self.expect(detail).to_contain_text("手写附加词")
+            await self.expect(detail).to_contain_text(authored)
             await detail.locator(".cast-history-body summary").click()
             await self.expect(detail.locator(".cast-history-body p")).to_have_text(composition)
             for index, values in enumerate((("Mira", "a blue coat"), ("Owen", "black boots")), 1):
