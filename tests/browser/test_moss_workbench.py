@@ -291,6 +291,56 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(region["width"], 200)
         self.assertLessEqual(region["x"] + region["width"], 390)
 
+    async def pending_reference_restore(self):
+        page = self.page
+        await self.switch_profile("moss_image")
+        await page.locator("#singleWorkbenchTab").click()
+        stream = io.BytesIO()
+        Image.new("RGB", (96, 128), "blue").save(stream, format="PNG")
+        await page.locator("#singleInputUpload").set_input_files({
+            "name": "reference.png", "mimeType": "image/png", "buffer": stream.getvalue()})
+        await page.wait_for_function("singleWorkbenchState.inputImage && singleWorkbenchState.generationMode === 'img2img'")
+        image_id = await page.evaluate("singleWorkbenchState.single.input_image_id")
+        await page.locator("#randomWorkbenchTab").click()
+        gate = _fixture.WorkbenchRaceTests.hold(self, "GET", "/api/input-images/" + image_id)
+        await page.locator("#singleWorkbenchTab").click()
+        await _fixture.WorkbenchRaceTests.entered(self, gate)
+        return gate, image_id, stream.getvalue()
+
+    async def test_failed_replacement_recovers_pending_reference(self):
+        page = self.page
+        gate, image_id, png = await self.pending_reference_restore()
+        await page.route("**/api/input-images", lambda route: route.fulfill(status=503, json={"error": "模拟替换失败"}))
+        async with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/input-images")):
+            await page.locator("#singleInputUpload").set_input_files({
+                "name": "replacement.png", "mimeType": "image/png", "buffer": png})
+        await _fixture.WorkbenchRaceTests.release(self, gate)
+        await page.wait_for_function("!singleWorkbenchState.inputBusy")
+        self.assertEqual(await page.evaluate("singleWorkbenchState.single.input_image_id"), image_id)
+        self.assertEqual(await page.evaluate("singleWorkbenchState.inputImage?.id"), image_id)
+        self.assertFalse(await page.evaluate("singleWorkbenchInputBlocked()"))
+        self.assertEqual(await page.evaluate("readSettings().generation_mode"), "img2img")
+        await self.expect(page.locator("#singleInputStatus")).to_contain_text("模拟替换失败")
+        await self.expect(page.locator("#singleInputPreview")).to_be_visible()
+
+    async def test_late_reference_metadata_cannot_reverse_layout_only_choice(self):
+        page = self.page
+        gate, image_id, _ = await self.pending_reference_restore()
+        use = page.locator("#mossInputUse")
+        if not await use.is_visible():
+            await page.locator("#mossLayoutPanel summary").click()
+        await use.select_option("txt2img")
+        self.assertEqual(await page.evaluate("readSettings().generation_mode"), "txt2img")
+        await _fixture.WorkbenchRaceTests.release(self, gate)
+        await page.wait_for_function("singleWorkbenchState.inputImage !== null && !singleWorkbenchState.inputBusy")
+        self.assertEqual(await use.input_value(), "txt2img")
+        self.assertEqual(await page.evaluate("readSettings().generation_mode"), "txt2img")
+        self.assertEqual(await page.evaluate("singleWorkbenchState.inputImage.id"), image_id)
+        await page.locator("#randomWorkbenchTab").click()
+        await page.locator("#singleWorkbenchTab").click()
+        await page.wait_for_function("singleWorkbenchState.inputImage !== null && !singleWorkbenchState.inputBusy")
+        self.assertEqual(await page.evaluate("readSettings().generation_mode"), "txt2img")
+
     async def test_layout_only_reference_and_visual_draft(self):
         page = self.page
         await self.switch_profile("moss_image")

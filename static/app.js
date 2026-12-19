@@ -2196,6 +2196,7 @@ function updateGenerationAvailability() {
   if (typeof refreshConnection === "function" && refreshConnection.generationError) issues.unshift(refreshConnection.generationError);
   if (typeof kreaCastIssue === "function" && kreaCastActive()) { const issue = kreaCastIssue(); if (issue) issues.push(issue); }
   if (typeof currentBatch !== "undefined" && currentBatch?.memory_release === "pending") issues.push("正在清缓存与垃圾回收，请稍后再试");
+  if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.changingDraft) issues.push("请等待草稿更新完成");
   if (typeof singleWorkbenchInputBlocked === "function" && singleWorkbenchInputBlocked()) issues.push("参考图正在读取或不可用，请等待、重新添加或移除");
   const storage = config.storage_status?.history;
   ui.startButton.disabled = submitInFlight || !ui.connection.classList.contains("online") || issues.length > 0 || Boolean(storage?.read_only);
@@ -7933,7 +7934,7 @@ async function submitBatch(settings, seeds = null) {
 }
 ui.settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!initialized || submitInFlight) return;
+  if (!initialized || submitInFlight || (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.changingDraft)) return;
   try {
     const single = typeof singleWorkbenchActive === "function" && singleWorkbenchActive();
     if (single && singleWorkbenchInputBlocked()) throw new Error("参考图正在读取或不可用，请等待、重新添加或移除");
@@ -7957,6 +7958,12 @@ ui.settingsForm.addEventListener("submit", async (event) => {
 });
 ui.settingsForm.addEventListener("input", (event) => {
   if (event.target.matches("input, textarea, select")) { schedulePersist(); updateGenerationAvailability(); }
+});
+// Form association does not route bubbling input events from the footer.
+ui.count.addEventListener("input", () => {
+  if (typeof singleWorkbenchActive === "function" && singleWorkbenchActive()) return;
+  schedulePersist();
+  updateGenerationAvailability();
 });
 ui.settingsForm.addEventListener("change", event => {
   if (typeof clearDraftResourceReplacement === "function") clearDraftResourceReplacement(event.target.id);
@@ -8450,11 +8457,11 @@ ui.resetSettings.addEventListener("click", () => {
 });
 ui.clearDraft.addEventListener("click", () => {
   if (typeof singleWorkbenchActive === "function" && singleWorkbenchActive() && singleWorkbenchState.sessions) {
-    void clearSingleDraft();
+    void clearWorkbenchDraft();
     return;
   }
   if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.randomDraft && !pipelineContractState.persistenceBlocked) {
-    void clearRandomDraft();
+    void clearWorkbenchDraft();
     return;
   }
   if (!confirm("清除此浏览器的草稿与浏览位置？本机已保存的单图稿和收藏仍会保留。")) return;

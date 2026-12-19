@@ -204,6 +204,100 @@ class SingleDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
                          "  legacy original  ")
         self.assertEqual(self.requests.count(("POST", self.path)), 2)
 
+    async def test_lost_clear_reply_recognizes_committed_clear(self):
+        page = self.page
+        await page.locator("#singleWorkbenchTab").click()
+        prompt = page.locator("#single_positive_prompt")
+        await prompt.fill("teapot to discard")
+        await self.saved(page, "teapot to discard")
+        await page.evaluate("singleWorkbenchState.sessions.anima.settled()")
+        gate = self.hold("POST", self.path, error=True)
+        page.once("dialog", lambda confirm: confirm.accept())
+        await page.locator("#clearDraft").click()
+        await self.entered(gate)
+        await self.release(gate)
+        await page.wait_for_function("!ui.settingsForm.inert && !ui.count.inert")
+        await self.expect(prompt).to_have_value("")
+        self.assertIsNone((await (await page.request.get(self.origin + self.path)).json())["draft"])
+
+    async def test_failed_clear_unblocks_editor_and_preserves_input(self):
+        page = self.page
+        await page.locator("#singleWorkbenchTab").click()
+        prompt = page.locator("#single_positive_prompt")
+        await prompt.fill("teapot before clear")
+        await self.saved(page, "teapot before clear")
+        await page.evaluate("singleWorkbenchState.sessions.anima.settled()")
+        async def reject_clear(route):
+            if route.request.method == "POST":
+                await route.fulfill(status=503, json={"error": "清除失败"})
+            else:
+                await route.continue_()
+
+        await page.route("**" + self.path, reject_clear)
+        page.once("dialog", lambda confirm: confirm.accept())
+        async with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(self.path)):
+            await page.locator("#clearDraft").click()
+        await page.wait_for_function("!ui.settingsForm.inert && !ui.count.inert")
+        await page.unroute("**" + self.path, reject_clear)
+        self.assertIsNotNone((await (await page.request.get(self.origin + self.path)).json())["draft"])
+        await self.expect(prompt).to_have_value("teapot before clear")
+        await prompt.fill("teapot after error")
+        await page.locator("#randomWorkbenchTab").click()
+        await page.locator("#singleWorkbenchTab").click()
+        await self.expect(prompt).to_have_value("teapot after error")
+
+    async def test_clear_owns_editor_until_acknowledged_in_both_workbenches(self):
+        page = self.page
+        for mode, path, other in (("single", self.path, "random"), ("random", "/api/drafts/random", "single")):
+            await page.locator(f"#{mode}WorkbenchTab").click()
+            if mode == "single":
+                await page.locator("#single_positive_prompt").fill("blue teapot")
+                await self.saved(page, "blue teapot")
+                await page.evaluate("singleWorkbenchState.sessions.anima.settled()")
+            else:
+                await page.locator("#count").fill("4")
+                await page.evaluate("singleWorkbenchPersist(); singleWorkbenchState.randomDraft.transport.settled()")
+            gate = self.hold("POST", path)
+            page.once("dialog", lambda confirm: confirm.accept())
+            await page.locator("#clearDraft").click()
+            await self.entered(gate)
+            try:
+                await page.locator(f"#{other}WorkbenchTab").click(force=True)
+                self.assertEqual(await page.evaluate("singleWorkbenchState.mode"), mode)
+                self.assertTrue(await page.locator("#count").evaluate("node => node.inert"))
+                await self.expect(page.locator("#startButton")).to_be_disabled()
+                self.assertFalse(await page.locator("#stopButton").evaluate("node => !!node.closest('[inert]')"))
+                await page.evaluate("ui.settingsForm.requestSubmit()")
+                self.assertFalse(await page.evaluate("submitInFlight"))
+                self.assertNotIn(("POST", "/api/batches"), self.requests)
+            finally:
+                await self.release(gate)
+            await page.wait_for_function("!ui.settingsForm.inert && !ui.count.inert")
+            await page.locator(f"#{other}WorkbenchTab").click()
+            self.assertEqual(await page.evaluate("singleWorkbenchState.mode"), other)
+            self.assertIsNone((await (await page.request.get(self.origin + path)).json())["draft"])
+
+    async def test_late_single_review_does_not_append_to_a_reopened_random_review(self):
+        page = self.page
+        await page.locator("#singleWorkbenchTab").click()
+        await page.locator("#single_positive_prompt").fill("teapot unique to the single draft")
+        await self.saved(page, "teapot unique to the single draft")
+        gate = self.hold("GET", self.path)
+        await page.locator("#reviewSingleDraft").click()
+        await self.entered(gate)
+        await page.keyboard.press("Escape")
+        await self.expect(page.locator("#singleDraftDialog")).to_be_hidden()
+        await page.locator("#randomWorkbenchTab").click()
+        await page.locator("#reviewSingleDraft").click()
+        await self.expect(page.locator("#singleDraftHeading")).to_have_text("核对随机稿")
+        versions = page.locator("#singleDraftVersions")
+        await self.expect(versions.locator("section")).to_have_count(1)
+        before = await versions.inner_text()
+        await self.release(gate)
+        self.assertEqual(await versions.inner_text(), before)
+        self.assertEqual(await versions.locator("section").count(), 1)
+        self.assertNotIn("teapot unique", await versions.text_content())
+
     async def test_explicit_clear_is_preserved_after_switch_and_reopen(self):
         page = self.page
         await page.locator("#singleWorkbenchTab").click()

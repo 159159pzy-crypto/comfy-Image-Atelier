@@ -203,6 +203,39 @@ class ArtworkEditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.history.get_image(self.before["id"]), self.before)
         self.assertEqual(self.comfy.submissions, [])
 
+    async def test_focus_read_cannot_approve_a_superseded_history_import(self):
+        await self.seed("single")
+        other = await self.other()
+        await self.page.locator("#singleWorkbenchTab").click()
+        await self.page.locator("#singlePreviewOpen").click()
+        await self.expect(self.dialog).to_be_visible()
+        self.writes.clear()
+        await self.more()
+        before = await self.page.evaluate("singleWorkbenchCapture()")
+        importing = self.hold("POST", "/api/input-images/from-history")
+        await self.dialog.locator("#useAsInputImage").click()
+        await self.entered(importing)
+        await other.locator("#single_positive_prompt").fill("other window")
+        await self.saved(other, "other window")
+        verify = self.hold("GET", self.single)
+        focus = self.hold("GET", self.single)
+        await self.release(importing)
+        await self.entered(verify)
+        await self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        await self.entered(focus)
+        try:
+            await self.release(verify)
+            await self.page.wait_for_function("!singleWorkbenchState.historyTransferBusy")
+            await self.expect(self.dialog).to_be_visible()
+            self.assertEqual(self.writes, [])
+            self.assertEqual(await self.page.evaluate("singleWorkbenchCapture()"), before)
+        finally:
+            await self.release(focus)
+        await self.saved(other, "other window")
+        self.assertEqual(self.writes, [])
+        self.assertEqual(await self.history.get_image(self.before["id"]), self.before)
+        self.assertEqual(self.comfy.submissions, [])
+
     async def test_conflicting_moss_regions_never_import_an_image_or_replace_the_draft(self):
         settings = default_settings_for_profile("moss_image", "single")
         item = {"label": "text", "caption": "blue ink", "text": "NORTH", "bbox": [.1, .2, .5, .7]}

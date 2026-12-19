@@ -62,6 +62,7 @@ export function createDraftSession({profile, databaseId, request, change, storag
   let displayed = null;
   let base = 0, sequence = 0, problem = "", backupWarning = "";
   let opened = false;
+  let refreshVersion = 0;
   /** @type {(() => Promise<Entry|null>)|undefined} */
   let reopen;
   let localConflict = false;
@@ -90,7 +91,10 @@ export function createDraftSession({profile, databaseId, request, change, storag
   /** @param {Head} result */
   function remember(result) {
     if (head && head.database_id !== result.database_id) throw new Error("保存时创作库已更换。");
-    if (!head || result.revision >= head.revision) head = result;
+    if (!head || result.revision >= head.revision) {
+      head = result;
+      refreshVersion++;
+    }
   }
 
   /** @param {Action} action @param {Partial<Command>} details @returns {Command} */
@@ -278,13 +282,19 @@ export function createDraftSession({profile, databaseId, request, change, storag
   async function refresh() {
     // Both editors may still hold pre-connection edits and legacy imports.
     // A focus refresh cannot drain them or turn a failed open into a success.
-    if (!opened) return;
+    if (!opened) return false;
+    const version = ++refreshVersion;
     try {
       const actual = await read();
+      if (refreshVersion !== version) return false;
       remember(actual);
       if (!pending.length) problem = "";
-    } catch (error) { problem = reason(error); }
+    } catch (error) {
+      if (refreshVersion !== version) return false;
+      problem = reason(error);
+    }
     change();
+    return !problem;
   }
 
   async function retry() {

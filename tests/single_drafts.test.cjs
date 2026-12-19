@@ -31,6 +31,35 @@ function fixture() {
   return {calls, data, create, onSave(callback) { save = callback; }};
 }
 
+test('a late read failure cannot obscure a later successful review or write', async () => {
+  const {createSingleDraft} = await import('../static/modules/single-drafts.mjs');
+  let hold;
+  const head = {database_id:'db', revision:0, candidates:[], draft:null};
+  const session = createSingleDraft({profile:'anima', storage:()=>({setItem(){},removeItem(){}}), change() {},
+    request:async (_, options) => {
+      if (hold) return new Promise((resolve, reject) => { hold = reject; });
+      if (!options.body) return {...head};
+      const command = JSON.parse(options.body);
+      head.draft = command.draft;
+      head.revision++;
+      return {...head, receipt:{operation:command.operation, revision:head.revision, outcome:'saved'}};
+    }});
+  await session.open();
+  session.baseline(text(''));
+  for (const action of ['refresh','edit']) {
+    hold = true;
+    const slow = session.refresh();
+    const fail = hold;
+    hold = null;
+    if (action === 'refresh') await session.refresh();
+    else { session.edit(text('later')); await session.settled(); }
+    fail(new Error('stale failure'));
+    await slow;
+    assert.equal(session.problem, '', action);
+  }
+  assert.deepEqual(session.head.draft, text('later'));
+});
+
 test('a rejected form can be corrected without sending its invalid value forever', async () => {
   const f = fixture(), session = await f.create();
   f.onSave(async item => {

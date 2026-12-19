@@ -5,7 +5,7 @@ const singleWorkbenchState = {
   ready: false, mode: "random", drafts: { random: {}, single: {} }, single: {},
   generationMode: "txt2img", promptTarget: null, manualPromptPreviews: {}, manualUndoField: "",
   inputImage: null, previewRecord: null, promptJob: null, promptPoll: null, promptRevision: 0, inputRequest: 0,
-  reading: false, restoring: false, initializing: false, resourceValues: {}, promptSeed: 0,
+  reading: false, restoring: false, initializing: false, changingDraft: false, resourceValues: {}, promptSeed: 0,
 };
 function singleWorkbenchActive() { return singleWorkbenchState.ready && singleWorkbenchState.mode === "single"; }
 // Keep source offsets so removing an automatic tag does not rewrite user prose.
@@ -367,7 +367,8 @@ function singleDraftStatus() {
   button.hidden = !session;
   if (!session) return;
   const head = session.head, count = head?.candidates.length || 0;
-  const label = session.problem ? kind + "未保存，当前输入已保留 · " + session.problem
+  const label = state.changingDraft ? "正在更新" + kind + "…"
+    : session.problem ? kind + "未保存，当前输入已保留 · " + session.problem
     : session.pending ? "正在保存" + kind + "…"
     : session.conflict ? "其他窗口也有修改，当前输入已另存副本"
     : session.changed ? "其他窗口有修改，请核对本机稿"
@@ -391,28 +392,43 @@ function applySavedSingleDraft(profile, session) {
   singleWorkbenchSwitch("single", profile, {save: false});
 }
 
-async function clearRandomDraft() {
-  const profile = currentProfile(), session = singleWorkbenchState.randomDraft.transport;
-  if (!confirm("清除所有模型的本机随机稿和共享的五池、三卡搭配？单图稿、收藏及未处理的恢复副本仍会保留。")) return;
-  singleWorkbenchPersist();
-  ui.settingsForm.inert = true;
+// The quantity input and workbench selector live outside the settings form.
+// Lock the whole editor while a destructive draft command owns its revision.
+async function changeWorkbenchDraft(change) {
+  const state = singleWorkbenchState;
+  if (state.changingDraft) return false;
+  const controls = [ui.settingsForm, ui.count, document.getElementById("workbenchSwitch")];
+  const previous = controls.map(element => element.inert);
+  state.changingDraft = true;
+  state.settingsImportRequest = (state.settingsImportRequest || 0) + 1;
   try {
-    await session.resolve("clear");
-    applySavedSingleDraft(profile, session);
-  } catch (error) { toast("随机稿未清除 · " + error.message); }
-  finally { ui.settingsForm.inert = false; }
+    for (const element of controls) element.inert = true;
+    singleDraftStatus();
+    updateGenerationAvailability();
+    return await change();
+  } finally {
+    state.changingDraft = false;
+    controls.forEach((element, index) => { element.inert = previous[index]; });
+    // During a resolution no delayed timer may put the outgoing draft back.
+    singleWorkbenchPersist();
+    singleDraftStatus();
+    updateGenerationAvailability();
+  }
 }
 
-async function clearSingleDraft() {
-  const profile = currentProfile(), session = singleWorkbenchState.sessions[profile];
-  if (!confirm("清除当前模型档案的本机单图稿？其他档案与未处理的恢复副本仍会保留。")) return;
+async function clearWorkbenchDraft() {
+  if (singleWorkbenchState.changingDraft) return;
+  const profile = currentProfile(), single = singleWorkbenchActive();
+  const session = single ? singleWorkbenchState.sessions[profile] : singleWorkbenchState.randomDraft.transport;
+  if (!confirm(single ? "清除当前模型档案的本机单图稿？其他档案与未处理的恢复副本仍会保留。"
+    : "清除所有模型的本机随机稿和共享的五池、三卡搭配？单图稿、收藏及未处理的恢复副本仍会保留。")) return;
   singleWorkbenchPersist();
-  ui.settingsForm.inert = true;
   try {
-    await session.resolve("clear");
-    applySavedSingleDraft(profile, session);
-  } catch (error) { toast("单图稿未清除 · " + error.message); }
-  finally { ui.settingsForm.inert = false; }
+    await changeWorkbenchDraft(async () => {
+      await session.resolve("clear");
+      applySavedSingleDraft(profile, session);
+    });
+  } catch (error) { toast((single ? "单图稿" : "随机稿") + "未清除 · " + error.message); }
 }
 
 function describeRandomDraft(settings) {
@@ -438,9 +454,14 @@ function describeRandomDraft(settings) {
 }
 
 async function reviewSingleDraft() {
+  const state = singleWorkbenchState;
+  if (state.changingDraft) return;
+  const review = state.draftReview = {};
   const profile = currentProfile(), single = singleWorkbenchActive();
   const session = single ? singleWorkbenchState.sessions[profile] : singleWorkbenchState.randomDraft.transport;
   const dialog = document.getElementById("singleDraftDialog");
+  const ownsReview = () => state.draftReview === review && dialog.open && currentProfile() === profile
+    && singleWorkbenchActive() === single && (single ? state.sessions[profile] : state.randomDraft.transport) === session;
   document.getElementById("singleDraftHeading").textContent = single ? "核对单图稿" : "核对随机稿";
   const notice = document.getElementById("singleDraftNotice"), versions = document.getElementById("singleDraftVersions");
   singleWorkbenchPersist();
@@ -448,21 +469,25 @@ async function reviewSingleDraft() {
   notice.textContent = "正在核对本机修订…";
   motionDialog(dialog, true);
   await session.settled();
-  if (!session.problem) await session.refresh();
-  if (!dialog.open || currentProfile() !== profile) return;
+  if (ownsReview() && !session.problem) await session.refresh();
+  if (!ownsReview()) return;
   function action(parent, name, callback) {
     const button = document.createElement("button");
     button.className = "button ghost compact";
     button.type = "button";
     button.textContent = name;
     button.addEventListener("click", async () => {
+      if (!ownsReview() || state.changingDraft) return;
       dialog.inert = true;
       try {
-        if (await callback() !== false) motionDialog(dialog, false);
+        if (await changeWorkbenchDraft(callback) !== false && ownsReview()) motionDialog(dialog, false);
       } catch (error) {
+        if (!ownsReview()) return;
         notice.textContent = error.message + " 请关闭后重新核对。";
         versions.replaceChildren();
-      } finally { dialog.inert = false; }
+      } finally {
+        if (state.draftReview === review) dialog.inert = false;
+      }
     });
     parent.append(button);
   }
@@ -472,7 +497,6 @@ async function reviewSingleDraft() {
       if (single) await session.retry();
       else await singleWorkbenchState.randomDraft.retry();
       if (session.problem) throw new Error(session.problem);
-      singleWorkbenchPersist();
     });
     return;
   }
@@ -507,7 +531,7 @@ async function reviewSingleDraft() {
       action(card, name, async () => {
         if (!confirm(restore ? "恢复所选内容，并保留恢复前的本机稿？" : "丢弃这份副本并接续本机稿？")) return false;
         await session.resolve(restore ? "restore" : "dismiss", item.operation, head.revision);
-        applySavedSingleDraft(profile, session);
+        if (ownsReview()) applySavedSingleDraft(profile, session);
       });
     }
   }
@@ -515,7 +539,7 @@ async function reviewSingleDraft() {
 
 function singleWorkbenchPersist(event) {
   if (!singleWorkbenchState.ready) return false;
-  if (singleWorkbenchState.restoring || singleWorkbenchState.initializing) return true;
+  if (singleWorkbenchState.restoring || singleWorkbenchState.initializing || singleWorkbenchState.changingDraft) return true;
   const state = singleWorkbenchState;
   const blocked = typeof pipelineContractState !== "undefined" && pipelineContractState.persistenceBlocked;
   const random = state.mode === "random" && state.randomDraft;
@@ -554,7 +578,7 @@ function singleWorkbenchPersist(event) {
 }
 function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, settings = null, poolDraft = null, fromProfile = null } = {}) {
   if (!singleWorkbenchState.ready) return;
-  if (singleWorkbenchState.initializing && save) return false;
+  if (save && (singleWorkbenchState.initializing || singleWorkbenchState.changingDraft)) return false;
   if (typeof modelProfileDirectory !== "undefined" && modelProfileDirectory) {
     profile = modelProfileDirectory.resolve(profile);
     const source = settings || singleWorkbenchState.drafts[mode]?.[profile]?.settings;
@@ -833,12 +857,12 @@ function singleWorkbenchShowSettings() {
 }
 function singleWorkbenchBeginSettingsImport(record = null, intent = null, preferred = "") {
   const state = singleWorkbenchState;
-  if (intent && (state.ready === false || state.initializing || state.composing)) {
+  if (state.changingDraft || (intent && (state.ready === false || state.initializing || state.composing))) {
     toast("请等待草稿打开并完成当前输入后再载入。");
     return null;
   }
   const token = state.settingsImportRequest = (state.settingsImportRequest || 0) + 1;
-  let session;
+  let session, reviewed = true;
   function protect(profile) {
     const mode = intent.mode;
     const target = () => ({
@@ -868,15 +892,19 @@ function singleWorkbenchBeginSettingsImport(record = null, intent = null, prefer
     // Focus events do not tell us about a save in another browser. Re-read
     // the destination after the last slow operation and before changing UI.
     refreshTarget() {
-      if (session?.head && !session.pending && !session.problem) return session.refresh?.();
+      // A later focus read may supersede this check before returning its own
+      // result. A stale response is never permission to replace the editor.
+      if (session?.head && !session.pending && !session.problem && session.refresh) {
+        return session.refresh().then(result => { reviewed = result !== false; });
+      }
     },
-    targetCurrent: () => guard && guard(), promptSeed: state.promptSeed, input: state.inputRequest,
+    targetCurrent: () => reviewed && guard && guard(), promptSeed: state.promptSeed, input: state.inputRequest,
     transfer: record && state.historyTransferRequest, artwork: record?.artwork_ref,
     detail: typeof detailContext !== "undefined" ? detailContext : null,
     record: typeof selectedRecord !== "undefined" && selectedRecord === record ? record : null };
 }
 function singleWorkbenchSettingsImportCurrent(owner, reportChange = false) {
-  const current = owner && !singleWorkbenchState.composing && owner.token === singleWorkbenchState.settingsImportRequest
+  const current = owner && !singleWorkbenchState.changingDraft && !singleWorkbenchState.composing && owner.token === singleWorkbenchState.settingsImportRequest
     && owner.mode === singleWorkbenchState.mode && owner.profile === currentProfile()
     && owner.settings === JSON.stringify(readSettings())
     && owner.seed === document.getElementById("singleSampleSeed")?.value && owner.seedMode === document.getElementById("singleSeedMode")?.value
@@ -1083,6 +1111,7 @@ async function singleWorkbenchFromHistory(record, asImage = false) {
 }
 async function singleWorkbenchApplyPreset(item, { isCurrent = () => true } = {}) {
   const owner = singleWorkbenchBeginSettingsImport();
+  if (!owner) return false;
   const captured = JSON.parse(owner.settings);
   const replacements = captured.resource_replacements;
   delete captured.resource_replacements;
@@ -1284,8 +1313,11 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
     ui.settingsForm.addEventListener("compositionstart", () => { state.composing = true; });
     ui.settingsForm.addEventListener("compositionend", () => { state.composing = false; schedulePersist(); });
     document.getElementById("reviewSingleDraft").addEventListener("click", reviewSingleDraft);
+    document.getElementById("singleDraftDialog").addEventListener("cancel", event => {
+      if (state.changingDraft) event.preventDefault();
+    });
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && !document.getElementById("singleDraftDialog").open) {
+      if (!document.hidden && !state.changingDraft && !document.getElementById("singleDraftDialog").open) {
         const session = singleWorkbenchActive() ? state.sessions[currentProfile()] : state.randomDraft?.transport;
         void session?.refresh();
       }

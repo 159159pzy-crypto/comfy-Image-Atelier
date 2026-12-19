@@ -22,6 +22,24 @@ class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
     release = _fixture.WorkbenchRaceTests.release
     path = "/api/drafts/random"
 
+    async def test_batch_count_alone_is_saved_before_switch_or_pagehide(self):
+        page = self.page
+        count = page.locator("#count")
+        await count.fill("4")
+        await page.evaluate("singleWorkbenchPersist(); singleWorkbenchState.randomDraft.transport.settled()")
+        async with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(self.path), timeout=4000):
+            await count.fill("7")
+            await count.press("Tab")
+        await page.evaluate("singleWorkbenchState.randomDraft.transport.settled()")
+        result = await (await page.request.get(self.origin + self.path)).json()
+        self.assertEqual(result["draft"]["settings"]["profiles"]["anima"]["settings"]["count"], 7)
+        other = await self.other()
+        await self.expect(other.locator("#count")).to_have_value("7")
+        await page.locator("#singleWorkbenchTab").click()
+        self.assertEqual(await page.evaluate("readSettings().count"), 1)
+        await page.locator("#randomWorkbenchTab").click()
+        await self.expect(count).to_have_value("7")
+
     async def test_twenty_minus_five_and_inactive_text_survive_switches_without_leaking_model_fields(self):
         page = self.page
         ids = [f"temporarily_offline_{i}" for i in range(20)]

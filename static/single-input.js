@@ -16,7 +16,7 @@ function singleWorkbenchHideDrop() {
 }
 
 function singleWorkbenchCanReceiveInput() {
-  if (!singleWorkbenchActive() || document.hidden) return false;
+  if (!singleWorkbenchActive() || singleWorkbenchState.changingDraft || document.hidden) return false;
   if (document.querySelector("dialog:modal")) return false;
   return typeof imagePreview === "undefined" || imagePreview.phase === "closed";
 }
@@ -107,7 +107,7 @@ async function singleWorkbenchAcceptInput(files) {
 }
 
 async function singleWorkbenchUpload(file) {
-  if (!file || !singleWorkbenchActive()) return false;
+  if (!file || singleWorkbenchState.changingDraft || !singleWorkbenchActive()) return false;
   const error = singleWorkbenchInputFileError([file]);
   if (error) {
     singleWorkbenchState.inputError = error;
@@ -138,6 +138,11 @@ async function singleWorkbenchUpload(file) {
     if (!current()) return false;
     state.inputError = error.name === "AbortError" ? "参考图上传已取消。" : error.message;
     toast(state.inputError);
+    // A replacement cancels a pending metadata read, not ownership of its
+    // original image. Resume that read under a new request token on failure.
+    if (state.single.input_image_id && !state.inputImage) {
+      await singleWorkbenchRestoreInput({ replacementError: state.inputError });
+    }
     return false;
   } finally {
     if (current()) {
@@ -148,7 +153,7 @@ async function singleWorkbenchUpload(file) {
   }
 }
 
-async function singleWorkbenchRestoreInput({ preserveMissingMode = false } = {}) {
+async function singleWorkbenchRestoreInput({ preserveMissingMode = false, replacementError = "" } = {}) {
   singleWorkbenchCancelInput({ render: false });
   const state = singleWorkbenchState, id = state.single.input_image_id;
   if (!id) {
@@ -164,8 +169,7 @@ async function singleWorkbenchRestoreInput({ preserveMissingMode = false } = {})
   // A missing saved image remains visible and blocks generation until replaced or removed.
   state.inputImage = null;
   state.inputBusy = "restore";
-  const activate = currentProfile() !== "moss_image" || state.generationMode === "img2img";
-  if (activate) state.generationMode = "img2img";
+  if (currentProfile() !== "moss_image") state.generationMode = "img2img";
   const token = state.inputRequest, profile = currentProfile(), controller = new AbortController();
   state.inputAbort = controller;
   singleWorkbenchRenderInput();
@@ -176,7 +180,12 @@ async function singleWorkbenchRestoreInput({ preserveMissingMode = false } = {})
     const value = await request(`/api/input-images/${encodeURIComponent(id)}`, { signal: controller.signal });
     if (!current()) return;
     if (value.id !== id) throw new Error("返回的参考图与保存记录不匹配。");
-    singleWorkbenchSetInput(value, { activate });
+    // The user may choose a layout-only guide while metadata is loading.
+    singleWorkbenchSetInput(value, { activate: profile !== "moss_image" || state.generationMode === "img2img" });
+    if (replacementError) {
+      state.inputError = replacementError + "，已保留原参考图。";
+      singleWorkbenchRenderInput();
+    }
   } catch (error) {
     if (!current()) return;
     state.inputError = `参考图不可用：${error.message}。请重新添加或移除后生成。`;
