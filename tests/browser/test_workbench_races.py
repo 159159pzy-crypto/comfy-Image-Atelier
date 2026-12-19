@@ -1365,6 +1365,10 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(row.get_by_role("button", name="编辑")).to_be_visible()
         await search.fill(alternate["title"])
         portrait = results.get_by_role("img")
+        # A lazy image can enter the DOM before Chromium starts its request.
+        # decode() can reject in that interval even for a valid WebP.
+        await self.expect(portrait).to_have_attribute("src", alternate["cover_url"])
+        await self.expect(portrait).to_have_js_property("complete", True)
         await portrait.evaluate("e => e.decode()")
         portrait_box = await portrait.bounding_box()
         self.assertGreater(portrait_box["height"], portrait_box["width"])
