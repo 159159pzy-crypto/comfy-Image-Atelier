@@ -34,7 +34,33 @@ public static class JsonFile
     public static void WriteLauncherConfiguration(string path, LauncherConfig value)
     {
         CheckLauncherConfiguration(path);
-        Write(path, value);
+        WriteConfigurationText(path, JsonSerializer.Serialize(value, Options));
+    }
+
+    // The profile directory can hold remnants of an interrupted older install.
+    // Only move or remove the file exclusively created by this save or recovery.
+    internal static void WriteConfigurationText(string path, string text)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        Directory.CreateDirectory(directory);
+        var temporary = Path.Combine(directory, ".launcher-" + Guid.NewGuid().ToString("N") + ".tmp");
+        var owned = false;
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                owned = true;
+                stream.Write(System.Text.Encoding.UTF8.GetBytes(text));
+                stream.Flush(flushToDisk: true);
+            }
+            CheckLauncherConfiguration(path);
+            File.Move(temporary, path, true);
+            owned = false;
+        }
+        finally
+        {
+            if (owned) File.Delete(temporary);
+        }
     }
 
     public static void Write<T>(string path, T value)

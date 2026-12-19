@@ -157,9 +157,7 @@ public sealed partial class LauncherUpdateCoordinator(LauncherUpdates updates, A
                 transaction.Error = reason;
             }
             if (transaction.PreviousConfigText is not null)
-            {
-                var temp = configPath + ".update-restore.tmp"; File.WriteAllText(temp, transaction.PreviousConfigText); File.Move(temp, configPath, true);
-            }
+                JsonFile.WriteConfigurationText(configPath, transaction.PreviousConfigText);
             else if (File.Exists(configPath)) File.Delete(configPath);
             state.Active = transaction.Previous; state.PendingTransactionId = null;
             state.Failed.RemoveAll(x => x.Version == transaction.Candidate.Version && x.Sha256 == transaction.Candidate.Sha256);

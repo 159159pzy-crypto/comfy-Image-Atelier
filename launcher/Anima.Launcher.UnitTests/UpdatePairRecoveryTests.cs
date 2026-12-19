@@ -284,6 +284,33 @@ public sealed class UpdatePairRecoveryTests : IDisposable
     }
 
     [Fact]
+    public void SavingLauncherSettingsKeepsUnrecognizedTemporaryFiles()
+    {
+        var path = LauncherFile + ".tmp";
+        File.WriteAllText(path, "unrelated diagnostic");
+        JsonFile.WriteLauncherConfiguration(LauncherFile, transaction.PreviousConfig);
+        Assert.Equal(transaction.PreviousConfigText, File.ReadAllText(LauncherFile));
+        Assert.True(File.Exists(path));
+        Assert.Equal("unrelated diagnostic", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task UpdateRecoveryKeepsUnrecognizedTemporaryFiles()
+    {
+        var current = Candidate();
+        current.DataDir = "";
+        JsonFile.Write(LauncherFile, current);
+        var path = LauncherFile + ".update-restore.tmp";
+        File.WriteAllText(path, "unrelated recovery note");
+        updates.Store.Save(new() { PendingTransactionId = transaction.Id });
+        Assert.Equal(1, await Resume());
+        Assert.Equal(transaction.PreviousConfigText, File.ReadAllText(LauncherFile));
+        Assert.Equal(transaction.Previous, updates.Store.Load().Active);
+        Assert.True(File.Exists(path));
+        Assert.Equal("unrelated recovery note", File.ReadAllText(path));
+    }
+
+    [Fact]
     public async Task FirstUpdateAndACommittedCandidateCanStillFinish()
     {
         var current = Candidate();
