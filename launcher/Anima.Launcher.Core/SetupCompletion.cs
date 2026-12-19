@@ -110,7 +110,7 @@ public sealed class SetupModelDownloadPlan
         configuration = JsonSerializer.Serialize(RuntimePolicies.SnapshotConfig(config), JsonFile.Options);
     }
 
-    public LauncherConfig CreateConfig() => JsonSerializer.Deserialize<LauncherConfig>(configuration, JsonFile.Options)!;
+    public LauncherConfig CreateConfig() => JsonSerializer.Deserialize<LauncherConfig>(configuration, JsonFile.StrictOptions)!;
     public bool Matches(LauncherConfig config) => configuration == JsonSerializer.Serialize(config, JsonFile.Options);
 }
 

@@ -27,7 +27,11 @@ public sealed partial class DesktopTests
             Assert.Equal(original, File.ReadAllBytes(path));
             Assert.False(Directory.Exists(first.DataDir));
 
-            foreach (var text in new[] { "{", """{"schemaVersion":99}""" })
+            foreach (var text in new[]
+            {
+                "{", """{"schemaVersion":99}""", """{"schemaVersion":99,"SCHEMAVERSION":1}""",
+                """{"externalEnvironmentMode":"readOnly","ExternalEnvironmentMode":"repair"}"""
+            })
             {
                 File.WriteAllText(path, text);
                 Assert.Null(Program.ReadInstalledConfiguration(sandbox.FullName));

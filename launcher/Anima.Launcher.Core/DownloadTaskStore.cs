@@ -15,7 +15,7 @@ public sealed class DownloadTaskStore
             if (!File.Exists(FilePath)) return new();
             try
             {
-                var result = JsonFile.Read<DownloadTaskDatabase>(FilePath);
+                var result = JsonFile.ReadStrict<DownloadTaskDatabase>(FilePath);
                 Validate(result);
                 return result;
             }

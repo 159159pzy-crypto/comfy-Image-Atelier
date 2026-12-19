@@ -44,7 +44,7 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { return false; }
     }
     private string Pointer(LauncherConfig config) => Path.Combine(stateDir, "comfy-updates", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Full(config.ComfyRoot).ToUpperInvariant()))).ToLowerInvariant() + ".json");
-    public ComfyUpdateBackup? Previous(LauncherConfig config) => File.Exists(Pointer(config)) ? JsonFile.Read<ComfyUpdateBackup>(Pointer(config)) : null;
+    public ComfyUpdateBackup? Previous(LauncherConfig config) => File.Exists(Pointer(config)) ? JsonFile.ReadStrict<ComfyUpdateBackup>(Pointer(config)) : null;
     private Task<string> Git(string root, IEnumerable<string> args, CancellationToken ct)
     {
         var arguments = args.ToArray();
@@ -233,9 +233,10 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
         LauncherConfig? savedConfiguration = null;
         if (backup.ConfigurationJson.Length > 0)
         {
-            savedConfiguration = JsonSerializer.Deserialize<LauncherConfig>(backup.ConfigurationJson, JsonFile.Options) ?? throw new InvalidDataException("配置备份无效。");
+            savedConfiguration = JsonSerializer.Deserialize<LauncherConfig>(backup.ConfigurationJson, JsonFile.StrictOptions) ?? throw new InvalidDataException("配置备份无效。");
             savedConfiguration.Validate();
             if (!Same(savedConfiguration.ComfyRoot, backup.Root) || !Same(savedConfiguration.Python, backup.Python)) throw new InvalidDataException("配置备份的环境身份不匹配。");
+            JsonFile.CheckLauncherConfiguration(Path.Combine(stateDir, "launcher.json"));
         }
         if (backup.ConfigurationPaths.Select(item => item.RelativePath).Distinct(StringComparer.Ordinal).Count() != backup.ConfigurationPaths.Length
             || backup.ConfigurationPaths.Any(item => !ConfigurationPaths.Contains(item.RelativePath, StringComparer.Ordinal)))
@@ -286,6 +287,7 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
         }, ct);
         ct.ThrowIfCancellationRequested();
         await EnsureStoppedAsync(config, ct);
+        if (savedConfiguration is not null) JsonFile.CheckLauncherConfiguration(Path.Combine(stateDir, "launcher.json"));
         Save(config, backup with { Status = "restoring" });
         // Once swaps begin, restoration is deliberately non-cancellable.
         void RetireSource(string path)
@@ -376,11 +378,13 @@ public sealed partial class ComfyUpdateCoordinator(string stateDir, string git, 
         if (File.Exists(path))
         {
             RejectLink(path);
-            if (File.ReadAllText(path) == JsonSerializer.Serialize(saved, JsonFile.Options)) return;
+            var previous = File.ReadAllText(path);
+            if (previous == JsonSerializer.Serialize(saved, JsonFile.Options)) return;
+            ConfigurationRecovery.RequireCompatibleSettings(previous);
             // Keep local launcher settings under the user's state directory, outside ComfyUI.
             File.Copy(path, path + ".before-rollback-" + Guid.NewGuid().ToString("N"), false);
         }
-        JsonFile.Write(path, saved);
+        JsonFile.WriteLauncherConfiguration(path, saved);
     }
     internal static void RejectLink(string path) { if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("更新备份不支持符号链接或连接目录：" + path); }
     internal static void CheckParents(string root, string path)

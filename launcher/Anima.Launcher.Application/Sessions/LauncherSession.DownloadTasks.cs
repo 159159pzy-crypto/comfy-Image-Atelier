@@ -62,7 +62,7 @@ internal partial class LauncherSession
         if (customRepository is not null) next.CustomRepository = customRepository.Trim();
         next.Validate();
         if (configWriteError is not null) throw new IOException(configWriteError);
-        JsonFile.Write(configFile, next);
+        JsonFile.WriteLauncherConfiguration(configFile, next);
         if (stagedRepair is { Published: false } repair) repair.RememberDownloadSettings(next);
         else Config = next;
         savedDownloadSettings = next.Clone();
@@ -204,7 +204,7 @@ internal partial class LauncherSession
             if (owner.Kind is "setup" or "install")
             {
                 if (Busy) { SetStatus("请等待当前环境操作结束后继续安装。"); return; }
-                var plan = owner.Payload?.Deserialize<InstallationPlan>(JsonFile.Options)
+                var plan = owner.Payload?.Deserialize<InstallationPlan>(JsonFile.StrictOptions)
                     ?? throw new InvalidDataException("安装任务缺少已确认的固定计划。");
                 if (FeaturePreparation.IsFeaturePlan(plan) && SetupActive)
                 { SetStatus("请先完成或退出当前安装向导，再继续完整功能准备。"); return; }

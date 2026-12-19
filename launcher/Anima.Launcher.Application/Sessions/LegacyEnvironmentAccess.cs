@@ -56,8 +56,8 @@ internal static class LegacyEnvironmentAccess
             if (owner.Payload is not { ValueKind: JsonValueKind.Object } plan
                 || !plan.TryGetProperty("configurationJson", out var json) || json.ValueKind != JsonValueKind.String)
                 throw new InvalidDataException(ReviewNotice);
-            var frozen = JsonSerializer.Deserialize<LauncherConfig>(json.GetString()!, JsonFile.Options)
-                ?? throw new InvalidDataException(ReviewNotice);
+            JsonFile.RequireUniqueFields(plan);
+            var frozen = ConfigurationRecovery.ReadFrozenSettings(json.GetString()!);
             if (frozen.ExternalEnvironmentMode != owner.Configuration.ExternalEnvironmentMode
                 || !SetupRouting.TargetsMatch(frozen, owner.Configuration, false))
                 throw new InvalidDataException(ReviewNotice);

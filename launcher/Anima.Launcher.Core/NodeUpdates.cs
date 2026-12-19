@@ -77,7 +77,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
     {
         if (string.IsNullOrWhiteSpace(config.ComfyRoot)) return null;
         var file = FileFor(config, "node-updates");
-        return File.Exists(file) ? JsonFile.Read<NodeUpdateBackup>(file) : null;
+        return File.Exists(file) ? JsonFile.ReadStrict<NodeUpdateBackup>(file) : null;
     }
     private NodeUpdatePlan SavePlan(LauncherConfig config, NodeUpdatePlan plan) { JsonFile.Write(FileFor(config, "node-update-plans"), plan); return plan; }
     private void SaveBackup(LauncherConfig config, NodeUpdateBackup backup)
@@ -477,8 +477,9 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         if (!Same(config.ComfyRoot, backup.Root) || !Same(config.Python, backup.Python)) throw new InvalidDataException("节点备份属于其他环境。");
         await new ComfyUpdateCoordinator(stateDir, git).EnsureStoppedAsync(config, ct);
         if (await CoreCommit(config, ct) != backup.CoreCommit) throw new InvalidOperationException("ComfyUI 本体在节点更新后已改变，请先回退本体更新。");
-        var saved = JsonSerializer.Deserialize<LauncherConfig>(backup.ConfigurationJson, JsonFile.Options) ?? throw new InvalidDataException("配置备份无效。");
+        var saved = JsonSerializer.Deserialize<LauncherConfig>(backup.ConfigurationJson, JsonFile.StrictOptions) ?? throw new InvalidDataException("配置备份无效。");
         saved.Validate(); if (!Same(saved.ComfyRoot, backup.Root) || !Same(saved.Python, backup.Python)) throw new InvalidDataException("配置备份身份不符。");
+        JsonFile.CheckLauncherConfiguration(Path.Combine(stateDir, "launcher.json"));
         var expectedBackupRoot = Path.Combine(InstallationPlanner.ResolveRuntimeRoot(config, stateDir), "node-backups");
         if (!Full(backup.Directory).StartsWith(Full(expectedBackupRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("节点备份位置不合法。");
@@ -509,6 +510,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
             foreach (var item in backup.ConfigurationPaths.Where(item => item.Existed)) CopyConfiguration(Path.Combine(backup.Directory, "configuration"), Path.Combine(stage, "configuration"), item, ct);
         }, ct);
         await new ComfyUpdateCoordinator(stateDir, git).EnsureStoppedAsync(config, ct); ct.ThrowIfCancellationRequested();
+        JsonFile.CheckLauncherConfiguration(Path.Combine(stateDir, "launcher.json"));
         SaveBackup(config, backup with { Status = "restoring" });
         void Exchange(string source, string destination, string retiredName)
         {

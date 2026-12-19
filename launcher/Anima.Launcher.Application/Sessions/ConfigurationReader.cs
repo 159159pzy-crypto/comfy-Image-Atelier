@@ -48,14 +48,14 @@ internal sealed class ConfigurationReader(string configFile, SessionRuntime host
         try
         {
             original = File.ReadAllText(configFile);
-            var loaded = System.Text.Json.JsonSerializer.Deserialize<LauncherConfig>(original, JsonFile.Options)
+            var loaded = System.Text.Json.JsonSerializer.Deserialize<LauncherConfig>(original, JsonFile.StrictOptions)
                 ?? throw new InvalidDataException("启动器配置无效。");
             loaded.Validate(validateArguments: false);
             return loaded;
         }
         catch (Exception ex)
         {
-            if (original is not null) ConfigurationRecovery.RequireSupportedProfile(original);
+            if (original is not null) ConfigurationRecovery.RequireCompatibleSettings(original);
             try
             {
                 var backup = configFile + ".corrupt-" + DateTime.Now.ToString("yyyyMMddHHmmssfff");

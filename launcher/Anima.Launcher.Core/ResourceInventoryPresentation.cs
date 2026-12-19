@@ -37,7 +37,7 @@ public static class ResourceInventoryPresentation
             {
                 if (owner.Configuration is null || owner.Fingerprint != DownloadTaskIdentity.Owner(owner))
                     throw new InvalidDataException("功能任务指纹不匹配。");
-                var plan = owner.Payload!.Value.Deserialize<InstallationPlan>(JsonFile.Options)
+                var plan = owner.Payload!.Value.Deserialize<InstallationPlan>(JsonFile.StrictOptions)
                     ?? throw new InvalidDataException("功能任务缺少冻结计划。");
                 if (plan.Features is null || plan.RequestedChoices is null || plan.FrozenModels is null
                     || plan.ModelIds.IsDefault || plan.ModelIds.Any(string.IsNullOrWhiteSpace)

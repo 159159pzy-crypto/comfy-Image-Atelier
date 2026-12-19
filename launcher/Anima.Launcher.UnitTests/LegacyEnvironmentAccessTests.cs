@@ -28,6 +28,164 @@ public sealed class LegacyEnvironmentAccessTests : IDisposable
     public void Dispose() => sandbox.Delete(true);
 
     [Theory]
+    [InlineData("""{"externalEnvironmentMode":"readOnly","externalEnvironmentMode":"repair"}""")]
+    [InlineData("""{"ExternalEnvironmentMode":"readOnly","EXTERNALENVIRONMENTMODE":"repair"}""")]
+    [InlineData("""{"schemaVersion":99,"SchemaVersion":1}""")]
+    [InlineData("""{"ComfyRoot":"first","comfyRoot":"second","webPort":1}""")]
+    [InlineData("""{"managedComfy":false,"managed\u0043omfy":true}""")]
+    public void AmbiguousLauncherSettingsNeverGrantAccessOrOverwriteTheOriginal(string original)
+    {
+        Directory.CreateDirectory(State);
+        File.WriteAllText(ConfigFile, original);
+        var error = Assert.Throws<InvalidDataException>(() => Reader().Load());
+        Assert.Contains("重复", error.Message);
+        Assert.Throws<JsonException>(() => JsonFile.ReadStrict<LauncherConfig>(ConfigFile));
+        Assert.Throws<InvalidDataException>(() => ConfigurationRecovery.Recover(original, out _));
+        Assert.Equal(original, File.ReadAllText(ConfigFile));
+        Assert.Single(Directory.EnumerateFiles(State));
+    }
+
+    [Theory]
+    [InlineData("""{"schemaVersion":99,"dataDir":"keep-me"}""")]
+    [InlineData("""{"SCHEMAVERSION":0,"externalEnvironmentMode":"readOnly"}""")]
+    [InlineData("""{"schemaVersion":"1","webPort":-1}""")]
+    public void IncompatibleSchemaIsNotARecoverableEdit(string original)
+    {
+        Directory.CreateDirectory(State);
+        File.WriteAllText(ConfigFile, original);
+        Assert.Throws<InvalidDataException>(() => Reader().Load());
+        Assert.Throws<InvalidDataException>(() => JsonFile.WriteLauncherConfiguration(ConfigFile, new()));
+        Assert.Throws<InvalidDataException>(() => ConfigurationRecovery.Recover(original, out _));
+        Assert.Equal(original, File.ReadAllText(ConfigFile));
+        Assert.Single(Directory.EnumerateFiles(State));
+    }
+
+    [Theory]
+    [InlineData("""{"externalEnvironmentMode":"readOnly","ExternalEnvironmentMode":"repair"}""")]
+    [InlineData("""{"schemaVersion":99,"SchemaVersion":1}""")]
+    [InlineData("""{"schemaVersion":2}""")]
+    public void FrozenInstallationCannotChooseBetweenConflictingSettings(string original)
+    {
+        var plan = Frozen(new()) with { ConfigurationJson = original };
+        Assert.Throws<InvalidDataException>(() => plan.CreateConfig());
+        Assert.Equal(original, plan.ConfigurationJson);
+        Assert.Empty(sandbox.GetFileSystemInfos());
+    }
+
+    [Theory]
+    [InlineData("fresh")]
+    [InlineData("payload")]
+    [InlineData("snapshot")]
+    public void ResumeCannotResolveContradictoryInstallationAuthority(string conflict)
+    {
+        var config = OldConfig();
+        if (conflict != "fresh") config.ExternalEnvironmentMode = "repair";
+        var original = Frozen(config).ConfigurationJson;
+        if (conflict == "snapshot") original = original.Insert(1, "\"externalEnvironmentMode\":\"readOnly\",");
+        var extra = conflict switch
+        {
+            "fresh" => "\"fresh\":false,\"fresh\":true,",
+            "payload" => "\"ConfigurationJson\":\"{}\",",
+            _ => ""
+        };
+        var payload = "{" + extra + "\"configurationJson\":" + JsonSerializer.Serialize(original) + "}";
+        var owner = new DownloadOwnerRecord { Kind = "setup", EnvironmentRoot = Root, Configuration = config,
+            Payload = JsonSerializer.Deserialize<JsonElement>(payload) };
+        Assert.Throws<InvalidDataException>(() => LegacyEnvironmentAccess.RequireReviewedOwner(owner));
+        Assert.Equal(payload, owner.Payload.Value.GetRawText());
+    }
+
+    [Fact]
+    public void DuplicateDownloadStateCannotReplaceThePriorOwnersWithAnEmptyList()
+    {
+        Directory.CreateDirectory(State);
+        var store = new DownloadTaskStore(State);
+        const string original = """{"owners":[{}],"Owners":[]}""";
+        File.WriteAllText(store.FilePath, original);
+        var empty = store.Load();
+        Assert.NotNull(store.LoadError);
+        Assert.Throws<IOException>(() => store.Save(empty));
+        Assert.Equal(original, File.ReadAllText(store.FilePath));
+    }
+
+    [Fact]
+    public async Task AConnectionCheckCannotCommitOverAnAmbiguousConfiguration()
+    {
+        var config = OldConfig();
+        config.ExternalEnvironmentMode = "readOnly";
+        JsonFile.Write(ConfigFile, config);
+        const string edited = """{"schemaVersion":99,"SchemaVersion":1}""";
+        await Assert.ThrowsAsync<InvalidDataException>(() => ExternalWorkbench.VerifyAndSaveConnectionAsync(
+            config, ConfigFile, _ =>
+            {
+                File.WriteAllText(ConfigFile, edited);
+                return Task.FromResult(new SetupRuntimeReadinessReport([], []));
+            }, TestContext.Current.CancellationToken));
+        Assert.Equal(edited, File.ReadAllText(ConfigFile));
+
+        var repair = config.Clone();
+        repair.ExternalEnvironmentMode = "repair";
+        var binding = ExternalRepairBinding.Begin(config, repair);
+        Assert.NotNull(binding);
+        var error = Assert.Throws<InvalidDataException>(() => binding.Publish(ConfigFile, repair, new([], []),
+            TestContext.Current.CancellationToken));
+        Assert.Contains("重复", error.Message);
+        Assert.False(binding.Published);
+        Assert.Equal(edited, File.ReadAllText(ConfigFile));
+    }
+
+    [Fact]
+    public void AConfigurationThatBecomesAmbiguousAfterLoadCannotBeSavedOver()
+    {
+        Directory.CreateDirectory(State);
+        JsonFile.Write(ConfigFile, new LauncherConfig());
+        var loaded = Reader().Load();
+        const string edited = """{"ExternalEnvironmentMode":"readOnly","externalEnvironmentMode":"repair"}""";
+        File.WriteAllText(ConfigFile, edited);
+        Assert.Throws<InvalidDataException>(() => ExternalRepairBinding.SaveActive(ConfigFile, loaded, null));
+        Assert.Equal(edited, File.ReadAllText(ConfigFile));
+        Assert.Single(Directory.EnumerateFiles(State));
+    }
+
+    [Theory]
+    [InlineData("launcher.json")]
+    [InlineData("launcher.previous.json")]
+    public async Task AmbiguousReferencesBlockCacheCollection(string file)
+    {
+        Directory.CreateDirectory(State);
+        var path = Path.Combine(State, file);
+        const string edited = """{"pinnedAppRoot":"first","PinnedAppRoot":"second"}""";
+        File.WriteAllText(path, edited);
+        var cache = new LauncherCache(State, inspectProcesses: _ => throw new InvalidOperationException("unexpected inspection"));
+        var result = await cache.MaintainAsync(new("", "", Path.Combine(State, "entry.exe"), "2.0.0"),
+            TestContext.Current.CancellationToken);
+        Assert.Contains("无法完整确认缓存引用", Assert.Single(result.Skipped));
+        Assert.Empty(result.DeletedDirectories);
+        Assert.Equal(edited, File.ReadAllText(path));
+        Assert.False(File.Exists(cache.ReportPath));
+    }
+
+    [Fact]
+    public async Task AConflictingBackupCannotRestoreAnEnvironment()
+    {
+        var config = OldConfig();
+        var target = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(config.ComfyRoot.ToUpperInvariant())));
+        var path = Path.Combine(State, "comfy-updates", target + ".json");
+        var backup = new ComfyUpdateBackup(Root, config.Python, "", "", State, [], [], "updating", DateTimeOffset.UtcNow)
+        {
+            ConfigurationJson = """{"externalEnvironmentMode":"readOnly","ExternalEnvironmentMode":"repair"}"""
+        };
+        JsonFile.Write(path, backup);
+        var original = File.ReadAllBytes(path);
+        var coordinator = new ComfyUpdateCoordinator(State, "", inspectStopped: (_, _) => Task.CompletedTask);
+        await Assert.ThrowsAsync<JsonException>(() => coordinator.RollbackAsync(config, TestContext.Current.CancellationToken));
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Root));
+        Assert.False(File.Exists(ConfigFile));
+    }
+
+    [Theory]
     [InlineData("\"future\"")]
     [InlineData("null")]
     [InlineData("0")]

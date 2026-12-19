@@ -42,7 +42,7 @@ internal partial class LauncherSession
         {
             try
             {
-                saved = JsonFile.Read<SetupRecord>(setupFile);
+                saved = JsonFile.ReadStrict<SetupRecord>(setupFile);
                 if (saved.SchemaVersion != 1 || saved.Draft is null || !Enum.IsDefined(saved.Step))
                     throw new InvalidDataException("无法识别安装向导记录。");
                 legacyReview = LegacyEnvironmentAccess.ProtectSetup(saved, setupFile, hostRuntime.StateDir);

@@ -301,7 +301,7 @@ public sealed partial class ComfyUpdateCoordinator
         Safety.Commit(backup.PreviousCommit); Safety.Commit(backup.TargetCommit);
         if (!Regex.IsMatch(backup.RecoveryRef, @"^refs/anima/comfy-recovery/[0-9]{8}T[0-9]{9}-[a-f0-9]{32}$"))
             throw new InvalidDataException("轻量恢复引用格式无效。");
-        var savedConfig = JsonSerializer.Deserialize<LauncherConfig>(backup.ConfigurationJson, JsonFile.Options)
+        var savedConfig = JsonSerializer.Deserialize<LauncherConfig>(backup.ConfigurationJson, JsonFile.StrictOptions)
             ?? throw new InvalidDataException("轻量恢复环境配置缺失。");
         savedConfig.Validate();
         if (!Same(savedConfig.ComfyRoot, backup.Root) || !Same(savedConfig.Python, backup.Python)) throw new InvalidDataException("恢复配置身份不匹配。");

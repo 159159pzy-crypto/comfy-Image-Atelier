@@ -157,7 +157,7 @@ internal static class Program
         {
             if ((file & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                 throw new InvalidDataException("启动器配置文件路径异常，请保留原有资料并核对 launcher.json。");
-            try { config = JsonFile.Read<LauncherConfig>(path); config.Validate(validateArguments: false); }
+            try { config = JsonFile.ReadStrict<LauncherConfig>(path); config.Validate(validateArguments: false); }
             catch (Exception error) when (error is not IOException and not UnauthorizedAccessException) { return null; }
         }
         RuntimePolicies.EnsureWorkbenchDefaults(config, "", Path.Combine(stateDirectory, "data"));
@@ -633,7 +633,7 @@ internal static class Program
         var python = Inventory.FindPython(root, Arg("--python"), args.Contains("--python"));
         var warnings = new List<string>();
         var configuration = new LauncherConfig();
-        try { if (File.Exists(Path.Combine(StateDir, "launcher.json"))) configuration = JsonFile.Read<LauncherConfig>(Path.Combine(StateDir, "launcher.json")); }
+        try { if (File.Exists(Path.Combine(StateDir, "launcher.json"))) configuration = JsonFile.ReadStrict<LauncherConfig>(Path.Combine(StateDir, "launcher.json")); }
         catch (Exception ex) { warnings.Add("启动器配置无法读取：" + ex.Message); }
         var portText = Arg("--comfy-port", configuration.ComfyPort.ToString());
         if (!int.TryParse(portText, out var port) || port is < 1024 or > 65535) throw new ArgumentException("无效的 ComfyUI 端口。");

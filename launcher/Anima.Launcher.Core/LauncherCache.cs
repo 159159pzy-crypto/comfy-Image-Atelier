@@ -227,9 +227,9 @@ public sealed class LauncherCache
         if (!string.IsNullOrWhiteSpace(context.CurrentVersion)) versions.Add(context.CurrentVersion);
         void Config(LauncherConfig config) { config.Validate(validateArguments: false); AddPath(paths, config.AppRoot); AddPath(paths, config.PinnedAppRoot); }
         foreach (var name in new[] { "launcher.json", "launcher.previous.json" })
-        { var path = Path.Combine(stateDirectory, name); if (File.Exists(path)) Config(JsonFile.Read<LauncherConfig>(path)); }
+        { var path = Path.Combine(stateDirectory, name); if (File.Exists(path)) Config(JsonFile.ReadStrict<LauncherConfig>(path)); }
         var onboarding = Path.Combine(stateDirectory, "onboarding.json");
-        if (File.Exists(onboarding)) { var value = JsonFile.Read<SetupRecord>(onboarding); if (value.SchemaVersion != 1) throw new InvalidDataException("未知向导记录版本。"); Config(value.Draft); }
+        if (File.Exists(onboarding)) { var value = JsonFile.ReadStrict<SetupRecord>(onboarding); if (value.SchemaVersion != 1) throw new InvalidDataException("未知向导记录版本。"); Config(value.Draft); }
         var store = new LauncherUpdateStore(stateDirectory); var state = store.Load();
         var retainedVersions = versions;
         var retainedHashes = hashes;

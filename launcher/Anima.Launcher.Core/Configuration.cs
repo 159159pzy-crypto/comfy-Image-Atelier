@@ -7,7 +7,36 @@ namespace Anima.Launcher.Core;
 public static class JsonFile
 {
     public static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+    public static readonly JsonSerializerOptions StrictOptions = new(Options) { AllowDuplicateProperties = false };
     public static T Read<T>(string path) => JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) ?? throw new InvalidDataException($"无效文件: {path}");
+    public static T ReadStrict<T>(string path) => JsonSerializer.Deserialize<T>(File.ReadAllText(path), StrictOptions) ?? throw new InvalidDataException($"无效文件: {path}");
+
+    // JsonElement and repaired settings are inspected before typed deserialization.
+    // Keep their name comparison consistent with StrictOptions.
+    public static void RequireUniqueFields(JsonElement value)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in value.EnumerateObject())
+            if (!names.Add(entry.Name))
+                throw new InvalidDataException($"配置中的 {entry.Name} 重复，请核对原文件后再打开。");
+    }
+
+    // The file can change while an asynchronous check, repair or setup is in
+    // progress. Do not publish a configuration over an ambiguous selection.
+    internal static void CheckLauncherConfiguration(string path)
+    {
+        string original;
+        try { original = File.ReadAllText(path); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return; }
+        ConfigurationRecovery.RequireCompatibleSettings(original);
+    }
+
+    public static void WriteLauncherConfiguration(string path, LauncherConfig value)
+    {
+        CheckLauncherConfiguration(path);
+        Write(path, value);
+    }
+
     public static void Write<T>(string path, T value)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);

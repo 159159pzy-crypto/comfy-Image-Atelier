@@ -28,7 +28,7 @@ public sealed class ExternalRepairBinding
 
     public static void SaveActive(string file, LauncherConfig config, ExternalRepairBinding? repair)
     {
-        if (repair is not { Published: false }) JsonFile.Write(file, config);
+        if (repair is not { Published: false }) JsonFile.WriteLauncherConfiguration(file, config);
     }
 
     public void Publish(string file, LauncherConfig candidate, SetupRuntimeReadinessReport report, CancellationToken ct)
@@ -37,7 +37,7 @@ public sealed class ExternalRepairBinding
         if (!report.RequiredReady || candidate.ExternalEnvironmentMode != "repair" || !SetupRouting.TargetsMatch(target, candidate, false)
             || !LauncherUpdateStore.SamePath(target.Python, candidate.Python)) throw new InvalidOperationException("环境修复及工作台身份尚未验证，保留原环境。");
         candidate.Validate();
-        JsonFile.Write(file, candidate);
+        JsonFile.WriteLauncherConfiguration(file, candidate);
         Published = true;
     }
 }
@@ -68,7 +68,7 @@ public static class ExternalWorkbench
         var report = await verify(ct);
         ct.ThrowIfCancellationRequested();
         if (!report.RequiredReady) throw new IOException("运行检查未通过：\n" + string.Join("\n", report.RequiredIssues.Select(issue => issue.Message)));
-        JsonFile.Write(configurationFile, candidate);
+        JsonFile.WriteLauncherConfiguration(configurationFile, candidate);
         return report;
     }
 
