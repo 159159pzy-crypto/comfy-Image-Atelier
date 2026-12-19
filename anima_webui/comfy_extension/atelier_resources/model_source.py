@@ -221,7 +221,11 @@ class ModelProof:
 
     def state_dict(self, torch):
         """Validate the safetensors layout before exposing any byte range to torch."""
-        with mmap.mmap(self.stream.fileno(), 0, access=mmap.ACCESS_READ) as source:
+        # Linux can reject even a read-only shared mapping after F_SEAL_WRITE.
+        fd = self.stream.fileno()
+        header = (mmap.mmap(fd, 0, access=mmap.ACCESS_READ) if os.name == "nt" else
+                  mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ))
+        with header as source:
             offset, ranges, metadata = _tensor_layout(source, torch)
         # Release the parent views even if an exception retains its traceback.
         # Torch owns the individual slices that back successfully loaded tensors.
