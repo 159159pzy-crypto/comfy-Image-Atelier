@@ -867,6 +867,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .32); backdrop-filter: blur(8px); o
 .import-row strong, .import-row small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .import-row small { color: var(--text-tertiary); }
 .import-row select { height: 32px; font-size: 10.5px; }
+.import-differences { grid-column: 1 / -1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.import-differences summary { cursor: pointer; color: var(--text-secondary); }
+.import-differences div { margin-block: 8px 4px; }
 .import-status { color: var(--success); font-weight: 650; }
 .import-row[data-status="error"] .import-status { color: var(--danger); }
 .import-row[data-status="conflict"] .import-status { color: var(--warning); }

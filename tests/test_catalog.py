@@ -564,8 +564,9 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({value["name"] for value in children}, {"Hands", "Daily"})
         self.assertEqual(bundle["count"], 1)
         group_names = {value["id"]: value["name"] for value in groups}
-        self.assertEqual({group_names[value] for value in store.list("pose")[0]["groupIds"]}, {"Hands", "Batch", "Daily"})
-        self.assertEqual(next(value for value in groups if value["name"] == "Legacy")["count"], 0)
+        self.assertEqual({group_names[value] for value in store.list("pose")[0]["groupIds"]},
+                         {"Hands", "Batch", "Daily", "Legacy"})
+        self.assertEqual(next(value for value in groups if value["name"] == "Legacy")["count"], 1)
 
         second = store.preview_import("json", json.dumps({"items": [
             {"section": "pose", "title": "Step", "prompt": "one step", "groups": ["Hands"]},

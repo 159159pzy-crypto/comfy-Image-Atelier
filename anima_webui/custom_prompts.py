@@ -18,6 +18,8 @@ from typing import Any
 from .async_utils import serialized_mutation
 from .catalog import SECTIONS, CatalogError, PromptCatalog, normalize_text
 from .creative_pools import PoolDocuments
+from .custom_import import check_review, clothing_triggers, decode_csv, differences, encode_csv, proof, supplied, validate_fields
+from .entry_identity import EntryConflict, revision
 from .persistence import StorageProtection, StorageReadOnlyError, backup_for_migration
 
 
@@ -67,6 +69,7 @@ TEMPLATE_EXAMPLES = {
     },
     "clothing": {
         "title": "休闲连帽衫", "prompt": "oversized hoodie, pleated skirt, casual outfit",
+        "trigger": ["casual_hoodie"],
         "natural_text": "An oversized hoodie and a pleated skirt.",
         "subtitle": "服装模板示例", "gender": "unknown", "hair": "", "eye": "",
         "copyright": "", "groups": ["日常服装"], "categories": ["casual"],
@@ -519,11 +522,36 @@ class CustomPromptStore(StorageProtection):
                 "groups": "|".join(example["groups"]),
                 "categories": "|".join(example["categories"]),
                 "traits": "|".join(example["traits"]),
-                "trigger": ", ".join(example.get("trigger", [])),
+                "trigger": ("|" if section == "clothing" else ", ").join(example.get("trigger", [])),
                 "tags": ", ".join(example.get("tags", [])),
             })
             return f"{filename}.csv", "text/csv", ("\ufeff" + buffer.getvalue()).encode("utf-8")
         raise CatalogError("导入模板只支持 json 或 csv")
+
+    def export(self, section: str, file_format: str) -> tuple[str, str, bytes]:
+        """Share authored text and group names without local identities or favorites."""
+        self._check_section(section)
+        self.ensure_writable()
+        labels = {group["id"]: group["name"] for group in self.groups[section]}
+        rows = []
+        for item in self.list(section):
+            item.pop("id")
+            item["groups"] = [labels[key] for key in item.pop("groupIds", [])]
+            rows.append(item)
+        name = f"custom-prompts-{section}"
+        if file_format == "json":
+            body = json.dumps({"version": 1, "items": rows}, ensure_ascii=False, indent=2) + "\n"
+            return f"{name}.json", "application/json", body.encode("utf-8")
+        if file_format == "csv":
+            fields = [*IMPORT_FIELDS, "natural_text"]
+            if section == "character":
+                fields.extend(["character_parts", "character_no_trigger", "character_status"])
+            buffer = io.StringIO(newline="")
+            writer = csv.DictWriter(buffer, fieldnames=[*fields, "json_columns"])
+            writer.writeheader()
+            writer.writerows(encode_csv(row) for row in rows)
+            return f"{name}.csv", "text/csv", buffer.getvalue().encode("utf-8-sig")
+        raise CatalogError("导出只支持 json 或 csv")
 
     def preview_import(
         self, file_format: str, content: str, section: str, bundle_name: str = ""
@@ -536,10 +564,13 @@ class CustomPromptStore(StorageProtection):
         rows: list[dict[str, Any]] = []
         pending_names: set[str] = set()
         import_keys: set[tuple[str, str]] = set()
-        existing_custom = {(item["section"], normalize_text(item["title"])): item for item in self.items}
+        existing_custom = {}
+        for item in self.items:
+            if item["section"] == section:
+                existing_custom.setdefault(normalize_text(item["title"]), []).append(item)
         builtin_names = {
             (section, normalize_text(item["title"]))
-            for section in SECTIONS for item in self.catalog.all_items(section) if item.get("builtin")
+            for item in self.catalog.selected_records(section, {"mode": "all"}) if item.get("builtin")
         }
         for row_number, raw in enumerate(raw_items, 2 if file_format == "csv" else 1):
             try:
@@ -552,14 +583,22 @@ class CustomPromptStore(StorageProtection):
                 if key in import_keys:
                     raise CatalogError("同一导入文件中存在重名项")
                 import_keys.add(key)
-                conflict = existing_custom.get(key)
+                matches = existing_custom.get(key[1], [])
+                if len(matches) > 1:
+                    raise CatalogError("有多个同名自定义项，无法确认目标，请先核对名称")
+                conflict = matches[0] if matches else None
+                if conflict and str(raw.get("id", "")).startswith("custom:") and raw["id"] != conflict["id"]:
+                    raise CatalogError("文件中指定的词条与本机同名项标识不一致")
                 status = "conflict" if conflict else "new"
-                for name in group_names or [UNGROUPED_NAME]:
+                fields = supplied(raw, prepared)
+                for name in group_names or ([] if conflict else [UNGROUPED_NAME]):
                     pending_names.add(self._group_name(name))
                 rows.append({
                     "row": row_number, "status": status,
                     "action": "skip" if conflict or prepared.get("character_status") == "needs_review" else "create",
                     "existingId": conflict["id"] if conflict else "", "item": prepared, "groups": group_names, "error": "",
+                    "existingRevision": revision(self.catalog.get(conflict["id"])) if conflict else "",
+                    "fields": fields, **differences(conflict, prepared, fields),
                 })
             except (CatalogError, ValueError) as error:
                 rows.append({"row": row_number, "status": "error", "action": "skip", "item": raw, "groups": [], "error": str(error)})
@@ -574,9 +613,12 @@ class CustomPromptStore(StorageProtection):
         new_child_names = sorted(
             name for name in pending_names if normalize_text(name) not in existing_children
         )
-        pending_nodes = (0 if bundle else 1) + len(new_child_names)
+        pending_nodes = (0 if bundle or not pending_names else 1) + len(new_child_names)
         if len(self.groups[section]) + pending_nodes > MAX_GROUPS_PER_SECTION:
             raise CatalogError(f"{section} 自定义分组数量已达到上限")
+        token = proof(section, rows, self.groups[section])
+        for row in rows:
+            row["review"] = token
         return {
             "rows": rows,
             "summary": {name: sum(row["status"] == name for row in rows) for name in ("new", "conflict", "error")},
@@ -591,6 +633,7 @@ class CustomPromptStore(StorageProtection):
         section: str,
         target_group_ids: Any = None,
         bundle_name: str = "",
+        *, require_review: bool = False,
     ) -> dict[str, Any]:
         self._check_section(section)
         bundle_name = self._group_name(bundle_name)
@@ -602,6 +645,8 @@ class CustomPromptStore(StorageProtection):
             raise CatalogError("目标分组必须是数组")
         target_group_ids = list(dict.fromkeys(value.strip() for value in target_group_ids if value.strip()))
         self._validate_group_ids(section, target_group_ids)
+        if require_review or any(isinstance(row, dict) and "review" in row for row in rows):
+            check_review(section, rows, self.groups[section])
         next_items = copy.deepcopy(self.items)
         next_groups = copy.deepcopy(self.groups)
         imported = updated = skipped = 0
@@ -609,7 +654,7 @@ class CustomPromptStore(StorageProtection):
             row for row in rows if isinstance(row, dict) and str(row.get("action") or "skip") != "skip"
         ]
         bundle = self._import_bundle(section, bundle_name, next_groups)
-        if actionable_rows and bundle is None:
+        if any(row["action"] == "create" or row.get("groups") for row in actionable_rows) and bundle is None:
             self._ensure_unique_group_name(
                 section, bundle_name, parent_id=None, groups=next_groups
             )
@@ -623,8 +668,13 @@ class CustomPromptStore(StorageProtection):
             next_groups[section].append(bundle)
         builtin_names = {
             (section, normalize_text(item["title"]))
-            for section in SECTIONS for item in self.catalog.all_items(section) if item.get("builtin")
+            for item in self.catalog.selected_records(section, {"mode": "all"}) if item.get("builtin")
         }
+        positions = {}
+        for index, item in enumerate(next_items):
+            if item["section"] == section:
+                positions.setdefault(normalize_text(item["title"]), []).append(index)
+        reviewed = set()
         for raw_row in rows:
             if not isinstance(raw_row, dict):
                 raise CatalogError("导入行无效")
@@ -640,7 +690,8 @@ class CustomPromptStore(StorageProtection):
             if prepared.get("character_status") == "needs_review":
                 raise CatalogError(f"角色“{prepared['title']}”的标签分类尚未确认，请完成确认或跳过此条目")
             group_names = self._list_value(raw_row.get("groups")) or embedded_group_names
-            group_names = [self._group_name(value) for value in group_names] or [UNGROUPED_NAME]
+            group_names = [self._group_name(value) for value in group_names] or (
+                [UNGROUPED_NAME] if action == "create" else [])
             group_ids: list[str] = list(target_group_ids)
             for name in group_names:
                 if bundle is None:
@@ -666,14 +717,27 @@ class CustomPromptStore(StorageProtection):
             key = (section, normalize_text(prepared["title"]))
             if key in builtin_names:
                 raise CatalogError("名称与内置条目冲突，内置条目不可覆盖")
-            position = next((index for index, item in enumerate(next_items) if (item["section"], normalize_text(item["title"])) == key), None)
+            matches = positions.get(key[1], [])
+            if len(matches) > 1 or key in reviewed:
+                raise EntryConflict("词条同名或重复，请先重新核对")
+            reviewed.add(key)
+            position = matches[0] if matches else None
             if position is not None and action != "overwrite":
+                if raw_row.get("review"):
+                    raise EntryConflict()
                 raise CatalogError(f"导入项已存在: {prepared['title']}")
             if position is None and action == "overwrite":
+                if raw_row.get("review"):
+                    raise EntryConflict()
                 raise CatalogError(f"没有可覆盖的自定义项: {prepared['title']}")
             item_id = next_items[position]["id"] if position is not None else f"custom:{uuid.uuid4().hex}"
-            if position is not None and "natural_text" not in prepared and "natural_text" in next_items[position]:
-                prepared["natural_text"] = next_items[position]["natural_text"]
+            if position is not None:
+                if (raw_row.get("existingId") != item_id or
+                        raw_row.get("existingRevision") != revision(self.catalog.get(item_id))):
+                    raise EntryConflict()
+                original = next_items[position]
+                group_ids = list(dict.fromkeys([*original.get("groupIds", []), *group_ids]))
+                prepared = {**original, **{key: prepared[key] for key in raw_row["fields"]}}
             item = self._normalize({**prepared, "id": item_id, "groupIds": group_ids})
             if position is None:
                 next_items.append(item)
@@ -725,6 +789,7 @@ class CustomPromptStore(StorageProtection):
         return {
             "id": str(payload.get("id") or ""), "section": section, "title": title,
             **({"natural_text": natural_text} if natural_text else {}),
+            **({"trigger": clothing_triggers(payload["trigger"])} if section == "clothing" and "trigger" in payload else {}),
             "subtitle": subtitle, "prompt": prompt, "gender": gender,
             "hair": str(payload.get("hair") or "").strip().lower() if section == "character" else "",
             "eye": str(payload.get("eye") or "").strip().lower() if section == "character" else "",
@@ -736,6 +801,7 @@ class CustomPromptStore(StorageProtection):
     def _prepare_import_item(self, raw: Any) -> tuple[dict[str, Any], list[str]]:
         if not isinstance(raw, dict):
             raise CatalogError("导入行必须是对象")
+        validate_fields(raw)
         groups = self._list_value(raw.get("groups"))
         item = self._normalize({**raw, "id": "custom:preview", "groupIds": []})
         if "natural_text" in raw and item["section"] in {"character", "clothing"}:
@@ -750,17 +816,27 @@ class CustomPromptStore(StorageProtection):
                 payload = json.loads(content.lstrip("\ufeff"))
             except json.JSONDecodeError as error:
                 raise CatalogError(f"JSON 无法解析: 第 {error.lineno} 行") from error
+            if isinstance(payload, dict) and "items" not in payload and "title" in payload:
+                payload = [payload]
             values = payload.get("items") if isinstance(payload, dict) else payload
             if not isinstance(values, list):
                 raise CatalogError("JSON 模板必须包含 items 数组")
             return [item for item in values]
         if file_format == "csv":
             try:
-                rows = [dict(row) for row in csv.DictReader(io.StringIO(content.lstrip("\ufeff")))]
+                reader = csv.DictReader(io.StringIO(content.lstrip("\ufeff"), newline=""), strict=True)
+                names = reader.fieldnames or []
+                if not names or len(set(names)) != len(names) or not all(names):
+                    raise CatalogError("CSV 表头为空或包含重复列")
+                rows = [dict(row) for row in reader]
                 for row in rows:
+                    if None in row or any(value is None for value in row.values()):
+                        raise CatalogError("CSV 列数与表头不一致")
+                    decode_csv(row)
                     # Empty optional columns in an old-style CSV do not mean
                     # the author explicitly classified every tag as empty.
-                    if not (row.get("trigger") or "").strip() and not (row.get("tags") or "").strip():
+                    if (row.get("section") != "clothing" and not str(row.get("trigger") or "").strip()
+                            and not str(row.get("tags") or "").strip() and "character_parts" not in row):
                         row.pop("trigger", None)
                         row.pop("tags", None)
                 return rows

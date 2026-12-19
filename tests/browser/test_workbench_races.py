@@ -1105,6 +1105,46 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(status).to_contain_text("新增 0 项")
         await self.expect(apply).to_be_disabled()
 
+    async def test_clothing_review_applies_only_the_selected_update_and_keeps_explicit_triggers(self):
+        page = self.page
+        url = self.origin + "/api/custom-prompts"
+        originals = []
+        for title in ("River jacket", "Hill jacket"):
+            response = await page.request.post(url, data={
+                "section": "clothing", "title": title, "prompt": "blue coat", "trigger": ["Jacket_v1"],
+                "subtitle": "initial", "natural_text": "A jacket."})
+            self.assertEqual(response.status, 201)
+            originals.append(await response.json())
+        await page.locator('[data-manage="clothing"]').click()
+        await page.locator("#importCustom").click()
+        content = [{"section": "clothing", "title": item["title"], "prompt": "green coat", "subtitle": ""}
+                   for item in originals]
+        upload = page.locator("#importFile")
+        await upload.set_input_files({"name": "changed.json", "mimeType": "application/json",
+                                      "buffer": json.dumps({"items": content}).encode()})
+        button = page.locator("#commitImport")
+        await self.expect(page.locator(".import-differences").first).to_contain_text("请复核适配正文")
+        await self.expect(page.locator(".import-differences").first).to_contain_text("将清空 说明")
+        await self.expect(button).to_be_disabled()
+        await page.get_by_role("checkbox", name="选择更新 River jacket").check()
+        await page.get_by_role("button", name="采用所选更新").click()
+        await self.expect(page.locator("#importSummary")).to_contain_text("更新 1")
+        await self.expect(button).to_be_enabled()
+        await button.click()
+        await self.expect(page.locator("#importDialog")).to_be_hidden()
+        values = (await (await page.request.get(url + "?section=clothing")).json())["items"]
+        self.assertEqual([item["prompt"] for item in values], ["green coat", "blue coat"])
+        self.assertEqual([item["subtitle"] for item in values], ["", "initial"])
+        self.assertEqual(values[0]["trigger"], ["Jacket_v1"])
+        self.assertEqual(values[0]["natural_text"], "A jacket.")
+        await page.locator(f'[data-item-id="{values[0]["id"]}"] .item-edit').click()
+        await self.expect(page.locator("#customClothingTrigger")).to_have_value("Jacket_v1")
+        await page.locator("#customClothingTrigger").fill("Jacket_v2\nLining")
+        await page.locator("#saveCustomEntry").click()
+        await self.expect(page.locator("#customDialog")).to_be_hidden()
+        self.assertEqual((await (await page.request.get(url + "?section=clothing")).json())["items"][0]["trigger"],
+                         ["Jacket_v2", "Lining"])
+
     async def test_import_change_disables_previous_rows_and_keeps_editable_destination(self):
         await self.open_import()
         await self.choose_file("A")

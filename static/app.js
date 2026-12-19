@@ -172,6 +172,8 @@ const ui = Object.fromEntries(
     "customPrompt",
     "customMetadata",
     "customNaturalField",
+    "customClothingTriggerField",
+    "customClothingTrigger",
     "customNaturalText",
     "customNaturalHint",
     "saveCustomEntry",
@@ -291,6 +293,8 @@ const ui = Object.fromEntries(
     "importBundleName",
     "importJsonTemplate",
     "importCsvTemplate",
+    "exportCustomJson",
+    "exportCustomCsv",
     "importTargetGroups",
     "closeImport",
     "cancelImport",
@@ -6011,7 +6015,8 @@ function updateImportCommitState() {
   const preview = importPreview;
   if (!preview) { ui.commitImport.disabled = true; return; }
   const selected = preview.rows.filter(row => row.status !== "error" && row.action !== "skip");
-  ui.commitImport.disabled = preview.saving || !ui.importBundleName.value.trim() || !selected.length || selected.some(row => !importCharacterReady(row));
+  ui.commitImport.disabled = preview.saving || !ui.importBundleName.value.trim() || !selected.length ||
+    preview.rows.some(row => row.status === "error") || selected.some(row => !importCharacterReady(row));
   const counter = ui.importSummary?.querySelector?.("[data-character-pending-count]");
   if (counter) {
     const pending = preview.rows.filter(row => row.status !== "error" && row.item?.section === "character" && !importCharacterReady(row)).length;
@@ -6081,6 +6086,8 @@ function openCustom(item = null) {
   ui.customPrompt.readOnly = builtin;
   ui.customMetadata.hidden = builtin;
   ui.customNaturalField.hidden = !["character", "clothing"].includes(activeSection);
+  ui.customClothingTriggerField.hidden = builtin || activeSection !== "clothing";
+  ui.customClothingTrigger.value = activeSection === "clothing" ? (item?.trigger || []).join("\n") : "";
   ui.customNaturalText.value = item?.natural_text || "";
   ui.customNaturalHint.textContent = activeSection === "character"
     ? "描述人物身份、外貌和标志性配饰。留空时使用角色标签转换。"
@@ -6166,6 +6173,15 @@ async function saveCustom(event) {
     };
     const sharedEntry = ["character", "clothing"].includes(context.section);
     if (sharedEntry) payload.natural_text = ui.customNaturalText.value;
+    if (context.section === "clothing") {
+      const triggers = ui.customClothingTrigger.value;
+      if (!editingCustom || triggers !== (editingCustom.trigger || []).join("\n"))
+        payload.trigger = triggers.split("\n").map(value => value.trim()).filter(Boolean);
+    }
+    if (editingCustom && context.section !== "pose") {
+      delete payload.categories;
+      delete payload.traits;
+    }
     if (classified) Object.assign(payload, CharacterClassification.fields(classified));
     const item = previousId
       ? await request(`/api/custom-prompts/${encodeURIComponent(previousId)}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "PUT", body: JSON.stringify({ ...payload, entry_revision: revision }) })
@@ -6337,6 +6353,8 @@ function openImportDialog() {
   ui.importJsonTemplate.textContent = `${label} JSON 模板`;
   ui.importCsvTemplate.href = `/api/custom-prompts/templates/${activeSection}/csv?model_profile=${encodeURIComponent(currentProfile(activeSection))}`;
   ui.importCsvTemplate.textContent = `${label} CSV 模板`;
+  ui.exportCustomJson.href = `/api/custom-prompts/export/${activeSection}/json`;
+  ui.exportCustomCsv.href = `/api/custom-prompts/export/${activeSection}/csv`;
   ui.importFile.value = "";
   ui.importBundleName.value = "";
   ui.importHint.textContent = `仅导入${label}池条目；选择文件后会先校验，不会立即写入。`;
@@ -6395,24 +6413,91 @@ function renderImportPreview() {
   const preview = importPreview;
   if (typeof disposeImportCharacters === "function") disposeImportCharacters();
   const summary = importPreview.summary || {};
-  ui.importHint.textContent = `${importPreview.filename} · 已完成校验`;
+  ui.importHint.textContent = summary.error
+    ? `${importPreview.filename} · 请先修正全部错误行，当前文件不会写入`
+    : `${importPreview.filename} · 已完成校验，未选更新会保留本地内容和原分组`;
   ui.importSummary.hidden = false;
   const pendingCharacters = preview.rows.filter(row => row.item?.section === "character" && !importCharacterReady(row)).length;
-  ui.importSummary.innerHTML = `<span>新增 ${summary.new || 0}</span><span>冲突 ${summary.conflict || 0}</span><span>错误 ${summary.error || 0}</span><span data-character-pending-count ${pendingCharacters ? "" : "hidden"}>角色分类待确认 ${pendingCharacters}</span>`;
-  const labels = { new: "新增", conflict: "冲突", error: "错误" };
+  const counts = (action) => preview.rows.filter(row => row.action === action).length;
+  const clears = preview.rows.filter(row => row.action === "overwrite").reduce((n, row) => n + (row.clears?.length || 0), 0);
+  ui.importSummary.innerHTML = `<span>新增 ${counts("create")}</span><span>更新 ${counts("overwrite")}</span><span>清空 ${clears} 个字段</span><span>跳过 ${counts("skip")}</span><span>错误 ${summary.error || 0}</span><span data-character-pending-count ${pendingCharacters ? "" : "hidden"}>角色分类待确认 ${pendingCharacters}</span>`;
+  const updatable = preview.rows.filter(row => row.status === "conflict" && importCharacterReady(row));
+  if (updatable.length) {
+    const all = document.createElement("label"), check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = updatable.every(row => row._selected);
+    check.indeterminate = !check.checked && updatable.some(row => row._selected);
+    check.disabled = preview.saving;
+    check.addEventListener("change", () => {
+      for (const row of updatable) row._selected = check.checked;
+      renderImportPreview();
+    });
+    all.className = "compact-check";
+    all.append(check, "选择全部更新");
+    const accept = document.createElement("button");
+    accept.type = "button";
+    accept.className = "button ghost compact";
+    accept.textContent = "采用所选更新";
+    accept.disabled = preview.saving || !updatable.some(row => row._selected);
+    accept.addEventListener("click", () => {
+      if (preview !== importPreview || preview.saving) return;
+      for (const row of updatable) if (row._selected) row.action = "overwrite";
+      renderImportPreview();
+    });
+    ui.importSummary.append(all, accept);
+  }
+  const labels = { new: "新增", conflict: "已有", error: "错误" };
   ui.importRows.replaceChildren(
     ...importPreview.rows.map((row, index) => {
       const element = document.createElement("div");
       element.className = "import-row";
       element.dataset.status = row.status;
       const title = row.item?.title || "无法读取";
-      const embeddedGroups = row.groups?.length ? row.groups : ["未分组"];
+      const embeddedGroups = row.groups?.length ? row.groups : row.existingId ? [] : ["未分组"];
       const bundleName = ui.importBundleName.value.trim() || "未命名大项";
       const importPaths = embeddedGroups.map((name) => `${bundleName} / ${name}`);
       const targetGroups = selectedImportGroupNames();
-      const detail = row.error || (row.action === "skip" ? "不导入" : [...importPaths, ...targetGroups].join("、"));
+      const detail = row.error || (row.action === "skip" ? "不导入" : [...importPaths, ...targetGroups].join("、") || "保留原分组");
       element.innerHTML = `<span>#${row.row}</span><span class="import-status">${labels[row.status]}</span><strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong><small title="${escapeHtml(detail)}">${escapeHtml(detail)}</small><select aria-label="导入操作" ${row.status === "error" ? "disabled" : ""}>${row.status === "new" ? '<option value="create">导入</option><option value="skip">跳过</option>' : row.status === "conflict" ? '<option value="skip">跳过</option><option value="overwrite">覆盖</option>' : '<option value="skip">跳过</option>'}</select>`;
       const select = element.querySelector("select");
+      if (row.status === "conflict") {
+        select.options[0].text = "保留本地";
+        select.options[1].text = "采用更新";
+        const choice = document.createElement("input");
+        choice.type = "checkbox";
+        choice.setAttribute("aria-label", `选择更新 ${title}`);
+        choice.checked = Boolean(row._selected);
+        choice.disabled = preview.saving || !importCharacterReady(row);
+        choice.addEventListener("change", () => {
+          row._selected = choice.checked;
+          renderImportPreview();
+        });
+        element.querySelector(".import-status").prepend(choice);
+        const review = document.createElement("details"), heading = document.createElement("summary");
+        review.className = "import-differences";
+        const names = {title:"名称", prompt:"提示词", subtitle:"说明", natural_text:"适配正文", trigger:"触发词", tags:"标签",
+          traits:"特征", categories:"分类", gender:"性别", hair:"发色", eye:"瞳色", copyright:"系列",
+          character_status:"分类状态", character_parts:"角色标签分类", character_no_trigger:"无触发词"};
+        const changes = Object.entries(row.changes || {});
+        const notes = [changes.length ? `查看 ${changes.length} 处差异` : "正文无差异",
+          row.clears?.length ? `将清空 ${row.clears.map(name => names[name] || name).join("、")}` : "",
+          row.adaptationWarning ? "原标签有变，请复核适配正文" : ""];
+        heading.textContent = notes.filter(Boolean).join(" · ");
+        review.append(heading);
+        const body = document.createElement("div");
+        const display = value => typeof value === "string" ? value || "（空）" : JSON.stringify(value);
+        const fields = changes.map(([name, change]) => `${names[name] || name}\n本地　${display(change.before)}\n文件　${display(change.after)}`);
+        body.textContent = [`本机 ${row.existingId} · 修订 ${row.existingRevision}`, ...fields].join("\n\n");
+        review.append(body);
+        review.open = Boolean(row._diffOpen);
+        review.addEventListener("toggle", () => { row._diffOpen = review.open; });
+        element.append(review);
+      } else if (row.status === "new" && row.item.section === "clothing" && row.item.trigger?.length) {
+        const note = document.createElement("div");
+        note.className = "import-differences";
+        note.textContent = `触发词　${row.item.trigger.join(" · ")}`;
+        element.append(note);
+      }
       select.value = row.action;
       select.disabled ||= preview.saving;
       select.addEventListener("change", () => {
@@ -6429,7 +6514,7 @@ function renderImportPreview() {
 async function commitCustomImport() {
   const preview = importPreview;
   if (!preview || preview.saving || !customImportCurrent(preview.context) || !ui.importBundleName.value.trim()
-    || !preview.rows.some(row => row.status !== "error" && row.action !== "skip")) return;
+    || preview.rows.some(row => row.status === "error") || !preview.rows.some(row => row.action !== "skip")) return;
   if (preview.rows.some(row => row.status !== "error" && row.action !== "skip" && row.item?.section === "character" && !importCharacterReady(row))) {
     toast("请先确认所选角色的标签分类，或将该条目设为跳过"); return;
   }

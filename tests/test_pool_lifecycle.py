@@ -67,8 +67,10 @@ def test_anima_edit_and_delete_preserve_alias_and_favorite_groups(world):
 def test_anima_import_overwrite_uses_same_lifecycle(world):
     async def run():
         saved = await save(world)
-        row = {"action": "overwrite", "existingId": saved["item_id"],
-               "item": {"section": "pose", "title": "Old", "prompt": "imported text"}}
+        row = world.custom.preview_import("json", json.dumps({"items": [
+            {"section": "pose", "title": "Old", "prompt": "imported text"}]}), "pose", "Updated pack")["rows"][0]
+        assert row["existingId"] == saved["item_id"] and row["action"] == "skip"
+        row["action"] = "overwrite"
         result = await world.lifecycle.source("anima", "pose", "commit_import", [row], "pose", [], "Updated pack")
         assert result["updated"] == 1
         assert (await world.favorites["anima"].get("pose"))["items"][0]["customContent"] == "imported text"

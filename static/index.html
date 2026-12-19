@@ -653,6 +653,9 @@
       </div>
       <label class="field"><span>提示词</span><textarea id="customPrompt" rows="6" maxlength="20000" required></textarea></label>
       <section id="customCharacterClassification" aria-label="角色标签分类" hidden></section>
+      <label id="customClothingTriggerField" class="field" hidden>
+        <span>服装触发词（每行一个）</span><textarea id="customClothingTrigger" rows="2"></textarea>
+      </label>
       <div id="customNaturalField" hidden>
         <label class="field"><span>Krea 2 / MOSS 自然语言适配正文</span><textarea id="customNaturalText" rows="4" maxlength="20000" aria-describedby="customNaturalHint"></textarea></label>
         <p id="customNaturalHint" class="field-hint"></p>
@@ -686,6 +689,8 @@
         <label class="button primary compact file-button" for="importFile">选择 JSON / CSV</label><input id="importFile" class="file-input" type="file" accept=".json,.csv,application/json,text/csv">
         <a id="importJsonTemplate" class="button ghost compact" href="/api/custom-prompts/templates/character/json" download>角色 JSON 模板</a>
         <a id="importCsvTemplate" class="button ghost compact" href="/api/custom-prompts/templates/character/csv" download>角色 CSV 模板</a>
+        <a id="exportCustomJson" class="button ghost compact" href="/api/custom-prompts/export/character/json" download>导出本池 JSON</a>
+        <a id="exportCustomCsv" class="button ghost compact" href="/api/custom-prompts/export/character/csv" download>导出本池 CSV</a>
       </div>
       <label class="field import-bundle-field"><span>导入大项名称</span><input id="importBundleName" type="text" maxlength="100" placeholder="选择文件后自动使用文件名" required></label>
       <fieldset class="import-group-fieldset"><legend>加入已有分组（可多选）</legend><div id="importTargetGroups" class="import-target-groups"></div></fieldset>

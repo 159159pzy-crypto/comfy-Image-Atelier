@@ -595,6 +595,8 @@ class PromptCatalog:
         }
         if section in {"character", "clothing"} and item.get("natural_text"):
             entry["natural_text"] = item["natural_text"]
+        if section == "clothing" and item.get("trigger"):
+            entry["trigger"] = list(item["trigger"])
         if section == "pose":
             entry["conflict_slots"] = pose_conflict_slots(entry)
         elif section == "character":

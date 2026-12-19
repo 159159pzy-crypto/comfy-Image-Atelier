@@ -893,13 +893,14 @@ def _configure_workbench(
         )
 
     async def custom_template(request: web.Request) -> web.Response:
-        filename, content_type, body = custom_prompts.template(
+        get_file = custom_prompts.export if request.match_info.get("kind") == "export" else custom_prompts.template
+        filename, content_type, body = get_file(
             request.match_info["section"], request.match_info["format"]
         )
         return web.Response(
             body=body,
             content_type=content_type,
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
         )
 
     async def preview_custom_import(request: web.Request) -> web.Response:
@@ -933,6 +934,7 @@ def _configure_workbench(
                 str(body.get("section") or ""),
                 body.get("targetGroupIds"),
                 str(body.get("bundleName") or ""),
+                require_review=True,
             )
         )
 
@@ -2360,7 +2362,7 @@ def _configure_workbench(
     app.router.add_post("/api/custom-prompts/character-analysis", analyze_custom_character)
     app.router.add_put("/api/custom-prompts/{item_id}", update_custom_prompt)
     app.router.add_delete("/api/custom-prompts/{item_id}", delete_custom_prompt)
-    app.router.add_get("/api/custom-prompts/templates/{section}/{format}", custom_template)
+    app.router.add_get("/api/custom-prompts/{kind:templates|export}/{section}/{format}", custom_template)
     app.router.add_post("/api/custom-prompts/import/preview", preview_custom_import)
     app.router.add_post("/api/custom-prompts/import", commit_custom_import)
     app.router.add_get("/api/custom-groups/{section}", list_custom_groups)
