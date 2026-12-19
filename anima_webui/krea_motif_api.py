@@ -1,6 +1,7 @@
 """HTTP operations on the independent Krea motif library."""
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -28,7 +29,7 @@ def register_krea_motif_routes(
         return web.json_response(item, status=200 if item_id else 201)
 
     async def delete_item(request: web.Request) -> web.Response:
-        await store.delete_item(request.match_info["id"])
+        await store.delete_item(request.match_info["id"], expected=request.query.get("entry_revision"))
         return web.json_response({"deleted": True})
 
     async def favorite_text(request: web.Request) -> web.Response:
@@ -46,8 +47,20 @@ def register_krea_motif_routes(
         removed = await store.delete_group(request.match_info["id"])
         return web.json_response({"deleted": True, "deletedGroupIds": removed})
 
+    async def folders(request: web.Request) -> web.Response:
+        return web.json_response({"folders": store.folders()})
+
+    async def save_folder(request: web.Request) -> web.Response:
+        folder_id = request.match_info.get("id")
+        folder = await store.save_group(await read_json(request), folder_id, personal=True)
+        return web.json_response(folder, status=200 if folder_id else 201)
+
+    async def delete_folder(request: web.Request) -> web.Response:
+        removed = await store.delete_group(request.match_info["id"], personal=True)
+        return web.json_response({"deleted": True, "deletedFolderIds": removed})
+
     async def preview(request: web.Request) -> web.Response:
-        return web.json_response(store.preview_import(await read_json(request)))
+        return web.json_response(await asyncio.to_thread(store.preview_import, await read_json(request)))
 
     async def commit(request: web.Request) -> web.Response:
         try:
@@ -74,6 +87,10 @@ def register_krea_motif_routes(
         web.post(prefix + "/groups", save_group),
         web.patch(prefix + "/groups/{id}", save_group),
         web.delete(prefix + "/groups/{id}", delete_group),
+        web.get(prefix + "/folders", folders),
+        web.post(prefix + "/folders", save_folder),
+        web.patch(prefix + "/folders/{id}", save_folder),
+        web.delete(prefix + "/folders/{id}", delete_folder),
         web.post(prefix + "/import/preview", preview),
         web.post(prefix + "/import", commit),
         web.get(prefix + "/template", template),

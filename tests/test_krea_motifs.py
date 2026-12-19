@@ -12,11 +12,17 @@ from PIL import Image
 
 from anima_webui.krea_motifs import DEFAULTS_DIR, KreaMotifStore
 from anima_webui.persistence import StorageReadOnlyError
-from anima_webui.server import create_app
+from anima_webui.server import CREATIVE_KEY, KREA_MOTIFS_KEY, create_app
 
 
 APP_DIR = Path(__file__).resolve().parents[1]
 ROUTE = "/api/krea-motifs"
+
+
+def assert_revised(case, original, result, **changes):
+    case.assertRegex(result["entry_revision"], "^[a-f0-9]{64}$")
+    case.assertNotEqual(result["entry_revision"], original["entry_revision"])
+    case.assertEqual(result, {**original, **changes, "entry_revision": result["entry_revision"]})
 
 
 class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
@@ -24,8 +30,21 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.temp.name) / "data"
         self.enterContext(patch("anima_webui.krea_motifs._read_defaults", return_value={}))
-        self.client = TestClient(TestServer(create_app(app_dir=APP_DIR, data_dir=self.data_dir)))
+        self.client = None
+        await self.reopen()
+
+    async def reopen(self):
+        if self.client:
+            await self.client.close()
+        self.app = create_app(app_dir=APP_DIR, data_dir=self.data_dir)
+        self.client = TestClient(TestServer(self.app))
         await self.client.start_server()
+        return self.app[KREA_MOTIFS_KEY]
+
+    async def stored(self):
+        self.assertFalse((self.data_dir / "krea_motifs.json").exists())
+        return await self.app[CREATIVE_KEY].read(lambda db: tuple(db.execute(
+            "SELECT version,content,sha256 FROM pool_documents WHERE name='krea_motifs'").fetchone()))
 
     async def asyncTearDown(self):
         await self.client.close()
@@ -38,7 +57,7 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         return data
 
     async def test_empty_and_full_library_lifecycle(self):
-        empty = {"items": [], "groups": [], "count": 0}
+        empty = {"items": [], "groups": [], "folders": [], "count": 0}
         self.assertEqual(await self.call("GET"), empty)
         self.assertFalse((self.data_dir / "krea_motifs.json").exists())
         group = await self.call("POST", "/groups", {"name": "日常"}, 201)
@@ -47,13 +66,13 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         second = await self.call("POST", "/items", {"title": "夜色", "text": "A lantern by the river."}, 201)
         first_path = "/items/" + first["id"]
         updates = await self.call("PATCH", first_path, {"favorite": True, "weight": 7})
-        self.assertEqual(updates, {**first, "favorite": True, "weight": 7})
+        assert_revised(self, first, updates, favorite=True, weight=7)
         await self.call("PATCH", first_path, {"text": text + "\nSoft light."})
         await self.call("PATCH", "/groups/" + group["id"], {"name": "夏季"})
         self.assertEqual([r["id"] for r in (await self.call("GET", "?q=CONSERVATORY"))["items"]], [first["id"]])
         self.assertEqual((await self.call("GET"))["groups"], [{**group, "name": "夏季"}])
         await self.call("DELETE", "/groups/" + group["id"])
-        records = KreaMotifStore(self.data_dir / "krea_motifs.json").resolve_records()
+        records = (await self.reopen()).resolve_records()
         self.assertEqual([r["id"] for r in records], [first["id"], second["id"]])
         self.assertTrue(records[0]["favorite"])
         self.assertEqual(records[0]["group_ids"], [])
@@ -63,7 +82,7 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bad_import_returns_each_error_without_committing_even_valid_rows(self):
         created = await self.call("POST", "/items", {"title": "更早的记录", "text": "Keep my original."}, 201)
-        payload = {"format": "json", "mode": "replace", "content": json.dumps([
+        payload = {"format": "json", "mode": "append", "content": json.dumps([
             {"title": "有效", "text": "Window light."},
             {"title": "错槽位", "text": "{{unknown}}"},
             {"title": "重复", "text": "{{cast}} with {{cast}}"},
@@ -74,36 +93,42 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(preview["valid"])
         self.assertEqual([r["row"] for r in preview["errors"]], [2, 3, 4, 5])
         self.assertIn("错槽位", preview["errors"][0]["message"])
-        before = (self.data_dir / "krea_motifs.json").read_bytes()
+        before = await self.stored()
         rejected = await self.call("POST", "/import", payload, 400)
         self.assertEqual(rejected["errors"], preview["errors"])
-        self.assertEqual((self.data_dir / "krea_motifs.json").read_bytes(), before)
+        self.assertEqual(await self.stored(), before)
         self.assertEqual((await self.call("GET"))["items"], [created])
         await self.call("PATCH", "/items/" + created["id"], {"text": "{{not_known}}"}, 400)
 
-    async def test_dual_text_and_compatibility_across_edit_search_and_replace_import(self):
+    async def test_dual_text_and_compatibility_across_edit_search_and_selective_import(self):
         fields = {"title": "塔楼", "text": "A clockmaker in the tower.", "composition_text": "At the bell, {{cast}}.",
                   "people_min": 2, "people_max": 3, "aspects": ["horizontal", "square"], "required_zones": ["upper"]}
         item = await self.call("POST", "/items", fields, 201)
         self.assertEqual(item["composition_version"], 2)
         self.assertEqual((await self.call("GET", "?q=bell"))["items"], [item])
         saved = await self.call("PATCH", "/items/" + item["id"], {"favorite": True})
-        self.assertEqual(saved, {**item, "favorite": True})
-        # A replace import from an old application preserves fields absent from its file.
-        body = {"format": "csv", "mode": "replace", "content": "title,text\n塔楼,A clockmaker in the tower.\n"}
-        replaced = (await self.call("POST", "/import", body))["items"][0]
-        self.assertEqual(replaced, item)
+        assert_revised(self, item, saved, favorite=True)
+        # An old application omits the new fields. Updating the title must not erase any of them.
+        body = {"format": "csv", "mode": "update", "content": "title,text\n钟楼,A clockmaker in the tower.\n"}
+        preview = await self.call("POST", "/import/preview", body)
+        changed = await self.call("POST", "/import", {**body, "preview_id": preview["preview_id"],
+                                                     "selected_ids": [item["id"]]})
+        assert_revised(self, saved, changed["items"][0], title="钟楼")
         # Constraints left out of a newer import still participate in validation.
         invalid = {**body, "content": "title,text,people_max\n塔楼,A clockmaker in the tower.,1\n"}
-        before = (self.data_dir / "krea_motifs.json").read_bytes()
+        before = await self.stored()
+        self.assertFalse((await self.call("POST", "/import/preview", invalid))["valid"])
         await self.call("POST", "/import", invalid, 400)
-        self.assertEqual(before, (self.data_dir / "krea_motifs.json").read_bytes())
-        changed = await self.call("POST", "/import", {**body,
-            "content": "title,text,composition_text,people_max,aspects,required_zones\n塔楼,A clockmaker in the tower.,,4,vertical|square,upper|shoes\n"})
+        self.assertEqual(before, await self.stored())
+        update = {**body,
+            "content": "title,text,composition_text,people_max,aspects,required_zones\n塔楼,A clockmaker in the tower.,,4,vertical|square,upper|shoes\n"}
+        preview = await self.call("POST", "/import/preview", update)
+        changed = await self.call("POST", "/import", {**update, "preview_id": preview["preview_id"],
+                                                     "selected_ids": [item["id"]]})
         row = changed["items"][0]
         self.assertEqual([row[k] for k in ("id", "composition_text", "people_min", "people_max", "aspects", "required_zones")],
                          [item["id"], "", 2, 4, ["vertical", "square"], ["upper", "shoes"]])
-        self.assertEqual(KreaMotifStore(self.data_dir / "krea_motifs.json").list()["items"], [row])
+        self.assertEqual((await self.reopen()).list()["items"], [row])
 
     async def test_legacy_template_and_validation_of_explicit_new_fields(self):
         legacy = await self.call("POST", "/items", {"title": "Legacy", "text": "{{character}} in a garden."}, 201)
@@ -117,7 +142,7 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         revised = await self.call("PATCH", path, {"composition_text": "{{cast}} by the gate."})
         self.assertEqual((revised["text"], revised["composition_version"]), (legacy["text"], 2))
         cleared = await self.call("PATCH", path, {"composition_text": ""})
-        self.assertEqual(KreaMotifStore(self.data_dir / "krea_motifs.json").resolve_records()[0], cleared)
+        self.assertEqual((await self.reopen()).resolve_records()[0], cleared)
         self.assertEqual(cleared["composition_text"], "")
 
     async def test_nested_folders_move_sibling_validation_and_recursive_delete_preserves_items(self):
@@ -141,8 +166,9 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(result["deletedGroupIds"]), {first, lake, leaf, other})
         library = await self.call("GET")
         self.assertEqual(library["groups"], [{"id": second, "name": "白垩光", "parentId": None}])
-        self.assertEqual(library["items"], [{**made, "group_ids": [second]}])
-        self.assertEqual(KreaMotifStore(self.data_dir / "krea_motifs.json").list(), library)
+        self.assertEqual(len(library["items"]), 1)
+        assert_revised(self, made, library["items"][0], group_ids=[second])
+        self.assertEqual((await self.reopen()).list(), library)
 
     async def test_flat_import_resolves_only_root_names_and_counts_all_folders(self):
         parent = (await self.call("POST", "/groups", {"name": "系列"}, 201))["id"]
@@ -156,7 +182,7 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(assigned, child["id"])
         self.assertIn({"id": assigned, "name": "自然", "parentId": None}, result["groups"])
 
-    async def test_quoted_csv_and_replace_keep_ids_and_other_groups(self):
+    async def test_quoted_csv_and_rejected_replace_keep_ids_and_other_groups(self):
         csv_content = 'title,text,weight,groups,favorite,author,adapted\r\n图书馆,"Window light, warm.\n{{cast}} reads.",8,夜景|镜头,true,辞雪沐春,true\r\n'
         body = {"format": "csv", "mode": "append", "content": csv_content}
         preview = await self.call("POST", "/import/preview", body)
@@ -173,12 +199,20 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(first["adapted"])
         self.assertEqual((await self.call("GET", "?q=辞雪沐春"))["items"], [first])
         self.assertEqual((await self.call("POST", "/import", body))["imported_ids"], [])
-        await self.call("POST", "/items", {"title": "其他", "text": "The city park."}, 201)
-        replaced = await self.call("POST", "/import", {**body, "mode": "replace"})
-        self.assertEqual(replaced["items"], [first])
-        self.assertEqual(KreaMotifStore(self.data_dir / "krea_motifs.json").list()["groups"], saved["groups"])
+        second = await self.call("POST", "/items", {"title": "其他", "text": "The city park."}, 201)
         old_format = json.dumps([{"title": first["title"], "text": first["text"]}])
-        legacy = await self.call("POST", "/import", {"format": "json", "mode": "replace", "content": old_format})
+        before = await self.stored()
+        for payload in (body, {"format": "json", "content": old_format}):
+            for endpoint in ("/import/preview", "/import"):
+                rejected = await self.call("POST", endpoint, {**payload, "mode": "replace"}, 400)
+                self.assertIn("整库替换", rejected["error"])
+        self.assertEqual(await self.stored(), before)
+        reopened = (await self.reopen()).list()
+        self.assertEqual(reopened["groups"], saved["groups"])
+        self.assertEqual(reopened["items"], [first, second])
+        self.assertEqual(await self.stored(), before)
+        legacy = await self.call("POST", "/import", {"format": "json", "mode": "append", "content": old_format})
+        self.assertEqual(legacy["items"], [first, second])
         self.assertEqual(legacy["items"][0]["id"], first["id"])
         self.assertEqual(legacy["items"][0]["author"], "辞雪沐春")
         self.assertTrue(legacy["items"][0]["adapted"])
@@ -207,7 +241,7 @@ class KreaMotifApiTests(unittest.IsolatedAsyncioTestCase):
         }, 201)
         body = {"title": "From the editor", "text": "  evening LIGHT. "}
         first, second = await asyncio.gather(*(self.call("POST", "/favorite-text", body) for _ in range(2)))
-        self.assertEqual(first, {**original, "favorite": True})
+        assert_revised(self, original, first, favorite=True)
         self.assertEqual(first, second)
         new = {"title": "Sea", "text": "Waves on the rocks.", "group_ids": [group["id"]]}
         results = await asyncio.gather(*(self.call("POST", "/favorite-text", new) for _ in range(3)))
@@ -234,7 +268,7 @@ class KreaMotifStoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(store.list()["items"], [existing])
             with patch("anima_webui.krea_motifs.MAX_PROMPTS", 1):
                 saved = await store.favorite_text({"title": "Typed", "text": "Scene."})
-            self.assertEqual(saved, {**existing, "favorite": True})
+            assert_revised(self, existing, saved, favorite=True)
             with patch.object(store, "_write", side_effect=AssertionError("duplicate write")):
                 self.assertEqual(await store.favorite_text({"title": "Retry", "text": "Scene."}), saved)
 
@@ -332,7 +366,7 @@ class BundledMotifTests(unittest.IsolatedAsyncioTestCase):
                 response = await client.patch(ROUTE + "/items/study_two", json=changes)
                 self.assertEqual(response.status, 400, await response.text())
             response = await client.patch(ROUTE + "/items/study_two", json={"favorite": True})
-            self.assertEqual(await response.json(), {**item, "favorite": True})
+            assert_revised(self, item, await response.json(), favorite=True)
 
     async def test_v2_upgrade_retires_only_listed_ids_and_respects_edits_and_folder_choices(self):
         first_id, second_id = "cisnow_dawn_1abe52e57e27", "cisnow_dawn_88e951eff604"

@@ -148,8 +148,12 @@ class PoolDocuments:
     def seed(self, values: dict[str, str], *, keep=()) -> None:
         """One-time ingestion before the workbench starts serving requests."""
         new = {key: value for key, value in values.items() if key not in self.documents}
-        if new or keep:
-            persist, publish = self._change(new, (), keep, None)
+        self.save_initial(new, keep=keep)
+
+    def save_initial(self, values: dict[str, str], *, keep=()) -> None:
+        """Publish a validated startup migration only after its transaction succeeds."""
+        if values or keep:
+            persist, publish = self._change(values, (), keep, None)
             self.creative.initialize(persist)
             publish()
 

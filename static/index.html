@@ -478,6 +478,10 @@
     <div class="pool-browser">
       <nav id="kreaMotifSidebar" class="pool-sidebar" aria-label="母题分组">
         <section class="facet-section">
+          <div class="facet-heading"><h3>个人收藏夹</h3><button id="kreaMotifFolders" type="button" class="button ghost compact">管理收藏夹</button></div>
+          <label class="field"><select id="kreaMotifFolderFilter" aria-label="按个人收藏夹筛选"><option value="">不限收藏夹</option></select></label>
+        </section>
+        <section class="facet-section">
           <div class="facet-heading"><h3>分组</h3><button id="kreaMotifGroups" type="button" class="button ghost compact">管理分组</button></div>
           <div id="kreaMotifGroupFilter" class="favorite-tree motif-folder-tree" role="tree" aria-label="母题目录"></div>
         </section>
@@ -540,6 +544,8 @@
           <label class="field"><span>抽选权重</span><input id="kreaMotifWeight" type="number" min="1" max="100" step="1" value="1" required></label>
           <fieldset class="motif-group-field"><legend>所属分组（可多选）</legend><div id="kreaMotifGroupChecks"></div></fieldset>
         </div>
+        <fieldset class="motif-group-field"><legend>个人收藏夹（可多选，选夹后自动收藏）</legend><div id="kreaMotifFolderChecks"></div></fieldset>
+        <label class="field"><span>母题 ID（按条更新时可复制）</span><input id="kreaMotifIdentity" readonly></label>
         <p id="kreaMotifEditorStatus" class="field-error" role="alert"></p>
       </div>
       <footer class="motif-form-footer">
@@ -556,7 +562,7 @@
       </header>
       <div class="motif-form-body">
         <label class="field"><span id="kreaMotifGroupSelectLabel">分组</span><select id="kreaMotifGroupSelect" aria-labelledby="kreaMotifGroupSelectLabel" autofocus></select></label>
-        <label class="field"><span>分组名称</span><input id="kreaMotifGroupName" maxlength="100" placeholder="输入分组名称" required></label>
+        <label class="field"><span id="kreaMotifGroupNameLabel">分组名称</span><input id="kreaMotifGroupName" maxlength="100" placeholder="输入分组名称" required></label>
         <label class="field"><span id="kreaMotifGroupParentLabel">上级目录</span><select id="kreaMotifGroupParent" aria-labelledby="kreaMotifGroupParentLabel"></select></label>
         <p id="kreaMotifGroupStatus" class="field-error" role="alert"></p>
       </div>
@@ -589,10 +595,12 @@
         </div>
         <div class="parameter-grid">
           <label class="field"><span>文件格式</span><select id="kreaMotifFormat"><option value="json">JSON</option><option value="csv">CSV</option></select></label>
-          <label class="field"><span>导入方式</span><select id="kreaMotifImportMode"><option value="append">追加</option><option value="replace">替换母题库</option></select></label>
+          <label class="field"><span>导入方式</span><select id="kreaMotifImportMode"><option value="append">追加</option><option value="update">追加并按条更新</option></select></label>
         </div>
+        <small>更新时用原母题 id 指定目标。没有 id 时按相同正文匹配。已有条目保留分组、收藏、权重和封面，只有勾选的内容会更新。</small>
         <label class="field"><span>导入内容</span><textarea id="kreaMotifImportText" rows="8" required placeholder="在这里粘贴 JSON 或 CSV，或修改已选文件的内容。"></textarea></label>
         <p id="kreaMotifImportStatus" role="status"></p>
+        <div id="kreaMotifImportPreview"></div>
       </div>
       <footer class="motif-form-footer">
         <button type="button" class="button ghost" data-motif-close="kreaMotifImportDialog">取消</button>
@@ -1030,7 +1038,7 @@
       <label class="field"><span>副标题 / 说明</span><input id="sharedFavoriteSubtitle" type="text" maxlength="300"></label>
       <label class="field"><span>提示词正文</span><textarea id="sharedFavoriteText" rows="6" required></textarea></label>
       <p id="sharedFavoriteTextHint" class="field-hint">保存后加入对应池并收藏，不自动勾选随机生成。</p>
-      <fieldset class="field group-fieldset"><legend>分组（可多选）</legend><div id="sharedFavoriteGroups" class="favorite-groups"></div></fieldset>
+      <fieldset class="field group-fieldset"><legend id="sharedFavoriteGroupLabel">分组（可多选）</legend><div id="sharedFavoriteGroups" class="favorite-groups"></div></fieldset>
       <div class="shared-favorite-create"><input id="sharedFavoriteNewGroup" type="text" maxlength="100" aria-label="新建收藏分组名称" placeholder="新分组名称"><button id="sharedFavoriteCreateGroup" type="button" class="button ghost compact">新建分组</button></div>
       <p id="sharedFavoriteError" class="field-error" role="alert" hidden></p>
       <div class="dialog-actions"><span></span><span></span><button type="button" class="button ghost" data-close-shared-favorite="sharedFavoriteDialog">取消</button><button id="sharedFavoriteSave" type="submit" class="button primary">保存收藏</button></div>

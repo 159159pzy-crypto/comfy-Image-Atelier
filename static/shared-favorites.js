@@ -108,14 +108,15 @@ function sharedFavoriteTarget(workbench) {
   if (remembered && document.contains(remembered)) return remembered;
   return document.getElementById(workbench === "single" ? "single_positive_prompt" : "extra_prompt");
 }
-function sharedFavoriteSource(target) {
+function sharedFavoriteSource(target, preserve = false) {
   if (!target) return "";
   const start = target.selectionStart ?? 0, end = target.selectionEnd ?? start;
-  return (end > start ? target.value.slice(start, end) : target.value).trim();
+  const text = end > start ? target.value.slice(start, end) : target.value;
+  return preserve ? text : text.trim();
 }
 function sharedFavoriteCapturedSource(workbench) {
   const target = sharedFavoritesState.saveTargets[workbench] || sharedFavoriteTarget(workbench);
-  const text = sharedFavoriteSource(target);
+  const text = sharedFavoriteSource(target, favoriteSourceProfile() === "krea2");
   const start = target?.selectionStart ?? 0, end = target?.selectionEnd ?? start;
   const whole = end === start || (start === 0 && end === target.value.length);
   const metadata = whole && typeof promptPoolMetadataForText === "function"
@@ -172,10 +173,10 @@ async function sharedFavoriteEditorGroups(editor, selected) {
   try {
     if (section !== "motif" && sharedFavoritesState.reconciled.get(`${editor.profile}:${section}`) !== true) await ensurePoolReconciled(editor.profile, section);
     if (sharedFavoritesState.editor !== editor || editor.profile !== favoriteSourceProfile() || token !== editor.request || section !== editor.section) return;
-    const data = await request(section === "motif" ? "/api/krea-motifs/groups" : sharedFavoriteUrl(section, "", editor.profile));
+    const data = await request(section === "motif" ? "/api/krea-motifs/folders" : sharedFavoriteUrl(section, "", editor.profile));
     if (sharedFavoritesState.editor !== editor || editor.profile !== favoriteSourceProfile() || token !== editor.request || section !== editor.section) return;
-    editor.data = data;
-    const groups = data.groups || [];
+    editor.data = section === "motif" ? { groups: data.folders } : data;
+    const groups = editor.data.groups || [];
     const available = selected?.filter(id => groups.some(group => group.id === id));
     sharedFavoriteRenderChecks(groups, available?.length ? available : section === "motif" ? [] : ["default"]);
     sharedFavoriteEditorError();
@@ -205,13 +206,18 @@ function sharedFavoriteOpen(workbench, { section = null, text = null, metadata =
   document.getElementById("sharedFavoriteHeading").textContent = section === "motif" ? "收藏为母题" : "收藏提示词 · Anima";
   const captured = text === null ? sharedFavoriteCapturedSource(workbench) : { text, metadata };
   const content = captured.text;
-  document.getElementById("sharedFavoriteName").value = captured.metadata?.title || content.split(/\r?\n/)[0].slice(0, 80);
+  document.getElementById("sharedFavoriteName").value = captured.metadata?.title || content.trim().split(/\r?\n/)[0].slice(0, 80);
   const subtitle = document.getElementById("sharedFavoriteSubtitle");
   subtitle.value = captured.metadata?.subtitle || ""; subtitle.closest("label").hidden = section === "motif";
   const textarea = document.getElementById("sharedFavoriteText"); textarea.value = content; textarea.readOnly = false;
   const hint = document.getElementById("sharedFavoriteTextHint");
   hint.hidden = false;
-  hint.textContent = section === "motif" ? "保存到母题库并收藏。已有相同正文时保留原母题资料。" : "保存后加入对应池并收藏，不自动勾选随机生成。";
+  hint.textContent = section === "motif" ? "收藏到个人收藏夹。已有相同正文时只增加收藏归属，保留原文与分组。" : "保存后加入对应池并收藏，不自动勾选随机生成。";
+  const label = section === "motif" ? "个人收藏夹" : "分组";
+  document.getElementById("sharedFavoriteGroupLabel").textContent = label + "（可多选）";
+  document.getElementById("sharedFavoriteCreateGroup").textContent = "新建" + label;
+  document.getElementById("sharedFavoriteNewGroup").placeholder = "新" + label + "名称";
+  document.getElementById("sharedFavoriteNewGroup").setAttribute("aria-label", "新建" + label + "名称");
   const category = document.getElementById("sharedFavoriteSection");
   category.replaceChildren(...(profile === "krea2" ? ["motif"] : SECTIONS).map(value => new Option(value === "motif" ? "母题" : SECTION_META[value]?.label || value, value)));
   category.value = section; category.disabled = profile === "krea2";
@@ -224,14 +230,15 @@ async function sharedFavoriteSave(event) {
   event.preventDefault();
   const editor = sharedFavoritesState.editor;
   if (!editor?.data || editor.profile !== favoriteSourceProfile() || editor.busy || editor.groupBusy) return;
-  const text = document.getElementById("sharedFavoriteText").value.trim(), title = document.getElementById("sharedFavoriteName").value.trim();
+  const rawText = document.getElementById("sharedFavoriteText").value;
+  const text = rawText.trim(), title = document.getElementById("sharedFavoriteName").value.trim();
   const subtitle = document.getElementById("sharedFavoriteSubtitle").value.trim();
   const groupIds = [...document.querySelectorAll("#sharedFavoriteGroups input:checked")].map(input => input.value);
   const motif = editor.section === "motif";
   if (!title || !text || (!motif && !groupIds.length)) { sharedFavoriteEditorError(!title ? "主标题不能为空" : !text ? "提示词内容不能为空" : "请选择至少一个收藏分组"); return; }
   editor.busy = true; sharedFavoriteValidate(); sharedFavoriteEditorError();
   try {
-    const body = motif ? { title, text, group_ids: groupIds } : { title, subtitle, text, groupIds };
+    const body = motif ? { title, text: rawText, folder_ids: groupIds } : { title, subtitle, text, groupIds };
     const url = motif ? "/api/krea-motifs/favorite-text" : sharedFavoriteUrl(editor.section, "/text", editor.profile);
     const result = await request(url, { method: "POST", body: JSON.stringify(body) });
     if (motif) sharedFavoritesChanged({ model_profile: "krea2", section: "motif", updatedItemIds: [result.id] });
@@ -249,7 +256,7 @@ async function sharedFavoriteCreateGroup() {
   try {
     const before = new Set((editor.data?.groups || []).map(group => group.id));
     const motif = section === "motif";
-    const result = await request(motif ? "/api/krea-motifs/groups" : sharedFavoriteUrl(section, "/groups", editor.profile), { method: "POST", body: JSON.stringify({ name }) });
+    const result = await request(motif ? "/api/krea-motifs/folders" : sharedFavoriteUrl(section, "/groups", editor.profile), { method: "POST", body: JSON.stringify({ name }) });
     if (motif) sharedFavoritesChanged({ model_profile: "krea2", section: "motif" });
     if (sharedFavoritesState.editor !== editor || editor.section !== section || editor.request !== token) return;
     const selected = [...document.querySelectorAll("#sharedFavoriteGroups input:checked")].map(input => input.value);

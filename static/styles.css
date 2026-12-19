@@ -1541,8 +1541,8 @@ dialog.pool-drawer[open] { transform: none; }
 .motif-metadata { display: grid; grid-template-columns: 116px minmax(0, 1fr); align-items: start; gap: 22px; }
 .motif-group-field { min-width: 0; margin: 0; padding: 0; border: 0; }
 .motif-group-field legend { margin-bottom: 8px; padding: 0; }
-#kreaMotifGroupChecks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 38px; color: var(--text-secondary); font-size: 12px; }
-#kreaMotifGroupChecks label {
+.motif-group-field > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 38px; color: var(--text-secondary); font-size: 12px; }
+.motif-group-field label {
   max-width: 100%;
   display: inline-flex;
   align-items: center;
@@ -1554,8 +1554,13 @@ dialog.pool-drawer[open] { transform: none; }
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-#kreaMotifGroupChecks input { flex: none; width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--accent); }
-#kreaMotifGroupChecks label:has(:checked) { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+.motif-group-field input { flex: none; width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--accent); }
+.motif-group-field label:has(:checked) { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+#kreaMotifImportPreview { overflow-wrap: anywhere; font-size: 13px; }
+#kreaMotifImportPreview:empty { display: none; }
+#kreaMotifImportPreview details { margin-block: 8px; }
+#kreaMotifImportPreview p { margin-block: 6px; white-space: pre-wrap; }
+#kreaMotifImportPreview button { margin-inline-end: 6px; }
 .motif-field-heading, .motif-template-links, .motif-file-picker { display: flex; align-items: center; }
 .motif-field-heading { justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .motif-template-links { gap: 6px; }

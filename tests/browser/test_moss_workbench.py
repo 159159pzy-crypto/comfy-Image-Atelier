@@ -457,6 +457,15 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
             await self.expect(page.locator("#sharedFavoriteText")).to_have_value(content)
             if source == "anima":
                 await page.locator("#sharedFavoriteSection").select_option("pose")
+            elif content == prose:
+                await self.expect(page.locator("#sharedFavoriteGroupLabel")).to_contain_text("个人收藏夹")
+                await page.locator("#sharedFavoriteNewGroup").fill("Coast")
+                async with page.expect_response(lambda r: r.request.method == "POST"
+                                               and r.url.endswith("/api/krea-motifs/folders")) as saved_folder:
+                    await page.locator("#sharedFavoriteCreateGroup").click()
+                folder = await (await saved_folder.value).json()
+                self.assertNotEqual(folder["id"], group_id)
+                await self.expect(page.locator("#sharedFavoriteGroups input")).to_be_checked()
             await page.locator("#sharedFavoriteName").fill(title)
             endpoint = ("/api/krea-motifs/favorite-text" if source == "motif"
                         else "/api/favorites/pose/text?model_profile=anima")
@@ -476,7 +485,10 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(page.locator("#kreaMotifList")).to_contain_text("Original lighthouse")
         library = await (await self.context.request.get(self.origin + "/api/krea-motifs")).json()
         self.assertEqual(library["count"], 2)
+        self.assertEqual(library["folders"], [folder])
         duplicate = next(item for item in library["items"] if item["text"] == prose)
-        self.assertEqual(duplicate, {**original, "favorite": True})
+        self.assertNotEqual(original["entry_revision"], duplicate["entry_revision"])
+        self.assertEqual(duplicate, {**original, "favorite": True, "entry_revision": duplicate["entry_revision"],
+                                     "folder_ids": [folder["id"]]})
         self.assertFalse(any(path.startswith(("/api/prompt-pools", "/api/favorites/prompt"))
                              for _, path in self.requests))

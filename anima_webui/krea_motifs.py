@@ -14,15 +14,18 @@ from pathlib import Path
 from typing import Any
 
 from .async_utils import serialized_mutation
+from .creative_pools import PoolDocuments
+from .entry_identity import EntryConflict, digest
 from .http_security import strict_json_loads
-from .persistence import StorageProtection, backup_for_migration
+from .persistence import StorageProtection, StorageReadOnlyError, backup_for_migration
 from .pool_entries import MAX_GROUPS, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, MAX_PROMPTS, normalize_group_names, normalize_prompt_entry
 from .workflow import WorkflowError
 
 
 COMPOSITION_FIELDS = ("composition_text", "composition_version", "people_min", "people_max", "aspects", "required_zones")
-ITEM_FIELDS = {"title", "text", "weight", "favorite", "group_ids", "author", "adapted", *COMPOSITION_FIELDS}
-IMPORT_FIELDS = ("title", "text", "weight", "groups", "favorite", "author", "adapted", *COMPOSITION_FIELDS)
+ITEM_FIELDS = {"title", "text", "weight", "favorite", "group_ids", "folder_ids", "author", "adapted", *COMPOSITION_FIELDS}
+IMPORT_FIELDS = ("title", "text", "weight", "groups", "favorite", "author", "adapted", *COMPOSITION_FIELDS, "id")
+UPDATE_FIELDS = ("title", "text", "author", "adapted", *COMPOSITION_FIELDS)
 DEFAULTS_DIR = Path(__file__).with_name("krea_defaults")
 DEFAULT_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 STORE_VERSION = 4
@@ -129,7 +132,10 @@ def _composition_fields(raw: dict, text: str, *, old_store: bool) -> dict[str, A
     body = raw.get("composition_text", text if legacy else "")
     if not isinstance(body, str):
         raise WorkflowError("组合正文必须是文本，留空表示仅独立使用")
-    body = body.strip()
+    if len(body) > 20000:
+        raise WorkflowError("组合正文不能超过 20000 个字符")
+    if not body.strip():
+        body = ""
     if body:
         try:
             body.encode("utf-8")
@@ -156,12 +162,17 @@ def _composition_fields(raw: dict, text: str, *, old_store: bool) -> dict[str, A
     return result
 
 
-def _item_fields(raw: Any, valid_groups: set[str], *, old_store: bool = False) -> dict[str, Any]:
+def _item_fields(raw: Any, valid_groups: set[str], *, valid_folders: set[str] | None = None,
+                 old_store: bool = False) -> dict[str, Any]:
     from .krea_cast import validate_template
 
     _check_fields(raw, ITEM_FIELDS)
     try:
         entry = normalize_prompt_entry({"title": raw.get("title"), "text": raw.get("text")}, require_title=True)
+        # Validation and duplicate matching may trim. The authored text itself is never trimmed.
+        if len(raw["text"]) > 20000:
+            raise ValueError("母题正文不能超过 20000 个字符")
+        entry["prompt"] = raw["text"]
         entry["title"].encode("utf-8")
         entry["prompt"].encode("utf-8")
         validate_template(entry["prompt"])
@@ -184,8 +195,16 @@ def _item_fields(raw: Any, valid_groups: set[str], *, old_store: bool = False) -
         not isinstance(key, str) or key not in valid_groups for key in groups
     ):
         raise WorkflowError("group_ids 必须是当前库中有效的分组 ID 数组")
+    folders = raw.get("folder_ids", [])
+    if not isinstance(folders, list) or len(folders) > MAX_GROUPS or any(
+        not isinstance(key, str) or not valid_folders or key not in valid_folders for key in folders
+    ):
+        raise WorkflowError("folder_ids 必须是当前母题库中有效的个人收藏夹 ID 数组")
+    if folders and not favorite:
+        raise WorkflowError("请先收藏母题，再选择个人收藏夹")
     return {"title": entry["title"], "text": entry["prompt"], "weight": weight,
-            "favorite": favorite, "group_ids": list(dict.fromkeys(groups)), "author": author.strip(), "adapted": adapted,
+            "favorite": favorite, "group_ids": list(dict.fromkeys(groups)), "folder_ids": list(dict.fromkeys(folders)),
+            "author": author.strip(), "adapted": adapted,
             **_composition_fields(raw, entry["prompt"], old_store=old_store)}
 
 
@@ -211,8 +230,9 @@ def _import_rows(file_format: str, content: Any) -> list[tuple[int, Any]]:
         raise WorkflowError("导入格式必须为 json 或 csv")
     reader = csv.DictReader(io.StringIO(content, newline=""), strict=True)
     headers = reader.fieldnames or []
-    if len(set(headers)) != len(headers) or not {"title", "text"}.issubset(headers) or set(headers) - set(IMPORT_FIELDS):
-        raise WorkflowError("CSV 表头需要 title 和 text；可用字段：" + "、".join(IMPORT_FIELDS))
+    if (len(set(headers)) != len(headers) or set(headers) - set(IMPORT_FIELDS)
+            or "id" not in headers and not {"title", "text"}.issubset(headers)):
+        raise WorkflowError("CSV 表头需要 title 和 text 或原条目 id；可用字段：" + "、".join(IMPORT_FIELDS))
     rows = []
     try:
         for row in reader:
@@ -230,9 +250,12 @@ def _import_entry(raw: Any, file_format: str, previous: dict | None = None) -> d
         raise WorkflowError("CSV 此行列数多于表头，含逗号或换行的正文请使用双引号")
     _check_fields(raw, set(IMPORT_FIELDS))
     fields = dict(raw)
+    fields.pop("id", None)
     groups = fields.pop("groups", [])
     if file_format == "csv":
-        for name in ("weight", "favorite", "author", "adapted"):
+        # A missing trailing column isn't an instruction to clear that value.
+        fields = {k: v for k, v in fields.items() if v is not None}
+        for name in ("weight", "favorite", "adapted"):
             if fields.get(name) in (None, ""):
                 fields.pop(name, None)
         if "weight" in fields:
@@ -262,15 +285,17 @@ def _import_entry(raw: Any, file_format: str, previous: dict | None = None) -> d
     elif not isinstance(groups, list):
         raise WorkflowError("JSON 的 groups 必须是分组名称数组")
     if previous:
-        for name in ("author", "adapted", *COMPOSITION_FIELDS):
-            if name in raw:
+        for name in UPDATE_FIELDS:
+            if name in fields:
                 continue
-            if name == "composition_version" and "composition_text" in raw and fields["composition_text"] != previous["composition_text"]:
+            if name == "composition_version" and fields["composition_text"] != previous["composition_text"]:
                 continue
             fields[name] = previous[name]
     names = [_group_name(name) for name in normalize_group_names(groups)]
     fields = _item_fields(fields, set())
     fields.pop("group_ids")
+    if previous:
+        return {key: fields[key] for key in UPDATE_FIELDS}
     return {**fields, "groups": names}
 
 
@@ -278,6 +303,105 @@ class MotifImportError(WorkflowError):
     def __init__(self, preview: dict[str, Any]):
         self.preview = preview
         super().__init__(preview["errors"][0]["message"])
+
+
+def _entry_revision(item: dict, revisions: dict) -> str:
+    return digest([item, revisions.get(item["id"])])
+
+
+class _ImportPlan:
+    """A preview is rebuilt at commit time. No draft changes reach the live library."""
+
+    def __init__(self, state: dict, source: dict):
+        _check_fields(source, {"format", "mode", "content"})
+        self.mode = source.get("mode", "append")
+        if self.mode == "replace":
+            raise WorkflowError("已停用母题整库替换。请选择追加或按条更新，原库未改动。")
+        if self.mode not in ("append", "update"):
+            raise WorkflowError("母题导入模式必须为 append 或 update")
+        self.source = source
+        self.revisions = state["revisions"]
+        items, groups = state["items"], state["groups"]
+        self.by_id = {r["id"]: r for r in items}
+        self.by_text = {r["text"].strip().casefold(): r for r in items}
+        self.roots = {g["name"].casefold(): g["id"] for g in groups if g["parentId"] is None}
+        self.group_count = len(groups)
+        self.group_targets: dict[str, str | None] = {}
+        self.checked: dict[str, str] = {}
+        self.claimed: dict[str, str | None] = {}
+        self.additions: list[dict] = []
+        self.changes: list[dict] = []
+        self.skipped: list[dict] = []
+
+    def _match(self, raw: Any) -> dict | None:
+        if not isinstance(raw, dict):
+            raise WorkflowError("母题记录必须是对象")
+        if "id" in raw and not (self.source["format"] == "csv" and raw["id"] in (None, "")):
+            if not isinstance(raw["id"], str) or raw["id"] not in self.by_id:
+                raise WorkflowError("母题 ID 不存在或已删除，请核对原条目")
+            return self.by_id[raw["id"]]
+        # Legacy files have no ID. A title never identifies a record.
+        value = raw.get("text")
+        return self.by_text.get(value.strip().casefold()) if isinstance(value, str) else None
+
+    def _row(self, number: int, raw: Any) -> None:
+        previous = self._match(raw)
+        entry = _import_entry(raw, self.source["format"], previous)
+        key = entry["text"].strip().casefold()
+        owner = previous["id"] if previous else None
+        if key in self.by_text and self.by_text[key] is not previous:
+            raise WorkflowError("正文与另一条本机母题重复")
+        if key in self.claimed and self.claimed[key] != owner:
+            raise WorkflowError("文件内不同母题不能采用相同正文")
+        repeated = key in self.claimed
+        self.claimed[key] = owner
+
+        if previous:
+            if owner in self.checked and self.mode == "update":
+                raise WorkflowError("同一条母题在更新文件中重复出现")
+            self.checked[owner] = _entry_revision(previous, self.revisions)
+            if self.mode == "update":
+                fields = [{"key": k, "before": previous[k], "after": v,
+                           "action": "clear" if v in (None, "", []) else "change"}
+                          for k, v in entry.items() if previous[k] != v]
+                if fields:
+                    self.changes.append({"row": number, "id": owner, "title": previous["title"],
+                                         "entry_revision": self.checked[owner], "fields": fields})
+                    return
+        elif not repeated:
+            for name in entry["groups"]:
+                self.group_targets[name.casefold()] = self.roots.get(name.casefold())
+            self.additions.append(entry)
+            return
+        self.skipped.append({"row": number, "id": owner, "title": entry["title"],
+                             "reason": "已存在" if previous else "文件内正文重复"})
+
+    def preview(self) -> dict:
+        total = 0
+        errors = []
+        try:
+            rows = _import_rows(self.source.get("format"), self.source.get("content"))
+            if not rows:
+                raise WorkflowError("导入文件内没有母题")
+            total = len(rows)
+            for number, raw in rows:
+                try:
+                    self._row(number, raw)
+                except ValueError as error:
+                    title = raw.get("title") if isinstance(raw, dict) else None
+                    label = f"「{title[:200]}」" if isinstance(title, str) and title else ""
+                    errors.append({"row": number, "message": f"第 {number} 行{label}：{error}"})
+            new_groups = sum(target is None for target in self.group_targets.values())
+            if len(self.by_id) + len(self.additions) > MAX_PROMPTS or self.group_count + new_groups > MAX_GROUPS:
+                raise WorkflowError(f"导入后最多 {MAX_PROMPTS} 条母题、{MAX_GROUPS} 个分组")
+        except (ValueError, csv.Error) as error:
+            errors.append({"row": 0, "message": str(error)})
+        result = {"valid": not errors, "errors": errors, "items": self.additions, "changes": self.changes,
+                  "skipped": self.skipped, "summary": {"total": total, "new": len(self.additions),
+                                                       "duplicates": len(self.skipped), "updates": len(self.changes)}}
+        if not errors:
+            result["preview_id"] = digest([self.source, self.checked, self.group_targets, result])
+        return result
 
 
 def _read_defaults(directory: Path) -> dict[str, dict[str, Any]]:
@@ -308,7 +432,7 @@ def _read_defaults(directory: Path) -> dict[str, dict[str, Any]]:
         ):
             raise WorkflowError(f"内置母题 {key} 的文件夹路径无效")
         fields["group_paths"] = [[_group_name(name) for name in path] for path in paths]
-        text_key = fields["text"].casefold()
+        text_key = fields["text"].strip().casefold()
         if not fields["author"] or text_key in texts:
             raise WorkflowError(f"内置母题 {key} 缺少作者或正文重复")
         texts.add(text_key)
@@ -332,23 +456,48 @@ def _read_defaults(directory: Path) -> dict[str, dict[str, Any]]:
 class KreaMotifStore(StorageProtection):
     store_name = "krea_motifs"
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, documents: PoolDocuments | None = None):
         self.path = Path(path)
+        self.documents = documents
+        self.cover_lookup = None
         self._lock = asyncio.Lock()
         self.load_warnings: list[str] = []
-        self._state: dict[str, Any] = {"version": STORE_VERSION, "items": [], "groups": [], "applied_defaults": []}
+        self._state: dict[str, Any] = {"version": STORE_VERSION, "items": [], "groups": [], "folders": [],
+                                       "applied_defaults": [], "revisions": {}, "deleted": {}}
         self._defaults: dict[str, dict[str, Any]] = {}
-        self._load()
-        if not self.read_only_reason:
+        try:
+            stored = documents.read(self.store_name) if documents else None
+            self._load(stored)
+            if self.read_only_reason:
+                return
             try:
                 self._defaults = _read_defaults(DEFAULTS_DIR)
                 self._apply_defaults()
             except (OSError, ValueError) as error:
                 self.load_warnings.append(f"内置母题未加入：{error}")
+            if documents:
+                encoded = self._encode(self._state)
+                if encoded != stored:
+                    documents.save_initial({self.store_name: encoded})
+        except (OSError, ValueError, TypeError, StorageReadOnlyError) as error:
+            self._protect_storage(f"无法载入本机母题库，已保留原资料 ({error})")
 
-    def _load(self) -> None:
+    @staticmethod
+    def _encode(state: dict[str, Any]) -> str:
+        return json.dumps({"schema": 1, "library": state}, ensure_ascii=False, allow_nan=False,
+                          sort_keys=True, separators=(",", ":"))
+
+    def _load(self, stored: str | None) -> None:
         try:
-            raw = strict_json_loads(self.path.read_text(encoding="utf-8"))
+            if stored is None:
+                raw = strict_json_loads(self.path.read_text(encoding="utf-8"))
+            else:
+                document = strict_json_loads(stored)
+                if not isinstance(document, dict) or type(document.get("schema")) is not int or document["schema"] != 1:
+                    raise WorkflowError("本机母题文档版本无效")
+                raw = document.get("library")
+                if not isinstance(raw, dict) or not {"folders", "revisions", "deleted"}.issubset(raw):
+                    raise WorkflowError("本机母题文档缺少个人资料")
             if not isinstance(raw, dict) or type(raw.get("version")) is not int:
                 raise WorkflowError("缺少有效的母题库版本号")
             if raw["version"] not in (1, 2, 3, STORE_VERSION):
@@ -357,8 +506,8 @@ class KreaMotifStore(StorageProtection):
             applied = raw.get("applied_defaults", []) if raw["version"] == 1 else raw.get("applied_defaults")
             if not isinstance(applied, list) or any(not isinstance(k, str) or not DEFAULT_ID.fullmatch(k) for k in applied):
                 raise WorkflowError("母题库缺少有效的内置条目记录")
-            groups, items = raw.get("groups"), raw.get("items")
-            for records, maximum in ((groups, MAX_GROUPS), (items, MAX_PROMPTS)):
+            groups, items, folders = raw.get("groups"), raw.get("items"), raw.get("folders", [])
+            for records, maximum in ((groups, MAX_GROUPS), (items, MAX_PROMPTS), (folders, MAX_GROUPS)):
                 if not isinstance(records, list) or len(records) > maximum:
                     raise WorkflowError("母题库记录数组无效")
                 if any(not isinstance(r, dict) or not isinstance(r.get("id"), str) or not r["id"].strip() for r in records):
@@ -367,24 +516,44 @@ class KreaMotifStore(StorageProtection):
                     raise WorkflowError("母题或分组 ID 重复")
             groups = [{"id": g["id"], "name": _group_name(g.get("name")), "parentId": g.get("parentId")} for g in groups]
             _validate_tree(groups)
+            folders = [{"id": g["id"], "name": _group_name(g.get("name")), "parentId": g.get("parentId")} for g in folders]
+            _validate_tree(folders)
             ids = {g["id"] for g in groups}
+            folder_ids = {g["id"] for g in folders}
+            if ids & folder_ids:
+                raise WorkflowError("母题分组与收藏夹标识冲突")
             items = [{"id": r["id"], **_item_fields({k: v for k, v in r.items() if k != "id"}, ids,
-                                                    old_store=raw["version"] < 4)} for r in items]
-            if len({r["text"].casefold() for r in items}) != len(items):
+                                                    valid_folders=folder_ids, old_store=raw["version"] < 4)} for r in items]
+            if len({r["text"].strip().casefold() for r in items}) != len(items):
                 raise WorkflowError("母题库正文重复")
-            self._state = {"version": raw["version"], "items": items, "groups": groups, "applied_defaults": applied}
+            revisions, deleted = raw.get("revisions", {}), raw.get("deleted", {})
+            active = {r["id"] for r in items}
+            if (not isinstance(revisions, dict) or not isinstance(deleted, dict) or not revisions.keys() <= active
+                    or deleted.keys() & active or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{32}", v)
+                                                      for v in revisions.values())
+                    or any(not k or not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v)
+                           for k, v in deleted.items())):
+                raise WorkflowError("母题修订或删除记录无效")
+            self._state = {"version": raw["version"], "items": items, "groups": groups, "folders": folders,
+                           "applied_defaults": applied, "revisions": revisions, "deleted": deleted}
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as error:
-            self._recover_load_failure(error)
+            if self.documents:
+                self._protect_storage(f"母题记录读取失败，原件未改动 ({error})")
+            else:
+                self._recover_load_failure(error)
 
     def _apply_defaults(self) -> None:
         state = self._state
         applied = set(state["applied_defaults"])
-        pending = [key for key in self._defaults if key not in applied]
-        if not pending and state["version"] == STORE_VERSION and not (applied & RETIRED_DEFAULTS):
+        # The archived file utility follows its historical retirement list. On
+        # ingestion an ID alone cannot prove that the user kept the original.
+        retired = RETIRED_DEFAULTS if self.documents is None else set()
+        pending = [key for key in self._defaults if key not in applied and key not in state["deleted"]]
+        if not pending and state["version"] == STORE_VERSION and not (applied & retired):
             return
-        items = [item for item in state["items"] if item["id"] not in RETIRED_DEFAULTS]
+        items = [item for item in state["items"] if item["id"] not in retired]
         groups = list(state["groups"])
         folders = _DefaultFolders(groups)
         if state["version"] < 3:
@@ -412,20 +581,21 @@ class KreaMotifStore(StorageProtection):
                     items[index] = {**item, **{k: default[k] for k in COMPOSITION_FIELDS}}
                 else:
                     items[index] = {**item, "composition_version": 2}
-        texts = {r["text"].casefold() for r in items}
+        texts = {r["text"].strip().casefold() for r in items}
         ids = {r["id"] for r in items}
         for key in pending:
             row = self._defaults[key]
-            if key in ids or row["text"].casefold() in texts:
+            if key in ids or row["text"].strip().casefold() in texts:
                 continue
             assigned = list(dict.fromkeys(folders.assign(path) for path in row["group_paths"]))
             items.append({"id": key, **{k: v for k, v in row.items() if k in ITEM_FIELDS}, "group_ids": assigned})
         if len(items) > MAX_PROMPTS or len(groups) > MAX_GROUPS:
             raise WorkflowError(f"加入后会超过 {MAX_PROMPTS} 条母题或 {MAX_GROUPS} 个分组，请整理母题库后重启")
-        updated = {"version": STORE_VERSION, "items": items, "groups": groups,
-                   "applied_defaults": [key for key in [*state["applied_defaults"], *pending] if key not in RETIRED_DEFAULTS]}
-        # A fresh library can be served directly from the bundle until its first edit.
-        if self.path.is_file():
+        updated = {**state, "version": STORE_VERSION, "items": items, "groups": groups,
+                   "revisions": {k: v for k, v in state["revisions"].items() if k not in retired},
+                   "applied_defaults": [key for key in [*state["applied_defaults"], *pending] if key not in retired]}
+        # Embedded legacy file tools retain their format. The WebUI never writes the source JSON.
+        if not self.documents and self.path.is_file():
             if state["version"] != STORE_VERSION:
                 backup_for_migration(self.path, state["version"])
             self._write(updated)
@@ -447,6 +617,26 @@ class KreaMotifStore(StorageProtection):
     async def _save(self, **changed: Any) -> None:
         self.ensure_writable()
         state = {**self._state, **changed}
+        if state == self._state:
+            return
+        if "items" in changed:
+            previous = {item["id"]: item for item in self._state["items"]}
+            revisions, deleted = dict(state["revisions"]), dict(state["deleted"])
+            for item in state["items"]:
+                key = item["id"]
+                if key in deleted:
+                    raise EntryConflict("已删除的母题标识不能重新使用")
+                if previous.pop(key, None) != item:
+                    revisions[key] = uuid.uuid4().hex
+            for key, item in previous.items():
+                deleted[key] = self._revision(item)
+                revisions.pop(key, None)
+            state.update(revisions=revisions, deleted=deleted)
+        if self.documents:
+            encoded = await asyncio.to_thread(self._encode, state)
+            await self.documents.save({self.store_name: encoded})
+            self._state = state
+            return
         # A failed v3 migration must be retried on restart after ordinary edits.
         # v1 has no authors/adaptation fields, so its first successful edit needs a v2 checkpoint.
         if self._state["version"] == 1:
@@ -456,7 +646,18 @@ class KreaMotifStore(StorageProtection):
         self._state = state
 
     def resolve_records(self) -> list[dict[str, Any]]:
-        return copy.deepcopy(self._state["items"])
+        return [{**copy.deepcopy(item), "entry_revision": self._revision(item)} for item in self._state["items"]]
+
+    def _revision(self, item: dict[str, Any]) -> str:
+        return _entry_revision(item, self._state["revisions"])
+
+    def get(self, item_id: str) -> dict[str, Any] | None:
+        item = next((item for item in self._state["items"] if item["id"] == item_id), None)
+        return self._public_item(item) if item else None
+
+    def cover_targets(self) -> list[dict[str, str]]:
+        return [{"id": item["id"], "title": item["title"], "entry_revision": self._revision(item)}
+                for item in self._state["items"]]
 
     def cover_path(self, filename: str) -> Path | None:
         key = filename.removesuffix(".webp")
@@ -465,22 +666,29 @@ class KreaMotifStore(StorageProtection):
 
     def _public_item(self, item: dict[str, Any]) -> dict[str, Any]:
         result = copy.deepcopy(item)
+        result["entry_revision"] = self._revision(item)
         entry = self._defaults.get(item["id"])
         if entry:
             result.update(sources=list(entry["sources"]), cover_url=f"/api/krea-motifs/covers/{item['id']}.webp")
             if entry["source_note"]:
                 result["source_note"] = entry["source_note"]
+        if self.cover_lookup and (url := self.cover_lookup(item["id"])):
+            result["cover_url"] = url
         return result
 
     def groups(self) -> list[dict[str, Any]]:
         return copy.deepcopy(self._state["groups"])
+
+    def folders(self) -> list[dict[str, Any]]:
+        return copy.deepcopy(self._state["folders"])
 
     def list(self, query: str = "") -> dict[str, Any]:
         query = query.strip().casefold()
         items = self._state["items"]
         if query:
             items = [r for r in items if any(query in r[k].casefold() for k in ("title", "text", "composition_text", "author"))]
-        return {"items": [self._public_item(r) for r in items], "groups": self.groups(), "count": len(items)}
+        return {"items": [self._public_item(r) for r in items], "groups": self.groups(),
+                "folders": self.folders(), "count": len(items)}
 
     @serialized_mutation
     async def save_item(self, fields: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
@@ -488,41 +696,48 @@ class KreaMotifStore(StorageProtection):
 
     @serialized_mutation
     async def favorite_text(self, fields: dict[str, Any]) -> dict[str, Any]:
-        _check_fields(fields, {"title", "text", "group_ids"})
+        _check_fields(fields, {"title", "text", "group_ids", "folder_ids"})
         return await self._save_item({**fields, "favorite": True}, favorite_by_text=True)
 
     async def _save_item(
         self, fields: dict[str, Any], item_id: str | None = None, *, favorite_by_text: bool = False,
     ) -> dict[str, Any]:
         self.ensure_writable()
-        _check_fields(fields, ITEM_FIELDS)
+        _check_fields(fields, ITEM_FIELDS | {"entry_revision"})
+        fields = dict(fields)
         items = self._state["items"]
         previous = {}
         if item_id is not None:
             previous = next((r for r in items if r["id"] == item_id), None)
             if previous is None:
                 raise KeyError(item_id)
+            if "entry_revision" in fields and fields.pop("entry_revision") != self._revision(previous):
+                raise EntryConflict()
             previous = {k: v for k, v in previous.items() if k != "id"}
         merged = {**previous, **fields}
+        if fields.get("favorite") is False and "folder_ids" not in fields:
+            merged["folder_ids"] = []
+        if fields.get("folder_ids") and "favorite" not in fields:
+            merged["favorite"] = True
         if ("composition_text" in fields and "composition_version" not in fields and
                 (not fields["composition_text"] or fields["composition_text"] != previous.get("composition_text"))):
             merged["composition_version"] = 2
         try:
-            values = _item_fields(merged, {g["id"] for g in self._state["groups"]})
+            values = _item_fields(merged, {g["id"] for g in self._state["groups"]},
+                                  valid_folders={g["id"] for g in self._state["folders"]})
         except WorkflowError as error:
             title = merged.get("title")
             if isinstance(title, str) and title.strip():
                 raise WorkflowError(f"母题「{title[:200]}」：{error}") from error
             raise
-        text_key = values["text"].casefold()
-        existing = next((r for r in items if r["id"] != item_id and r["text"].casefold() == text_key), None)
+        text_key = values["text"].strip().casefold()
+        existing = next((r for r in items if r["id"] != item_id and r["text"].strip().casefold() == text_key), None)
         if existing:
             if not favorite_by_text:
                 raise WorkflowError("母题库中已有相同正文")
-            if existing["favorite"]:
-                return self._public_item(existing)
             item_id = existing["id"]
-            item = {**existing, "favorite": True}
+            item = {**existing, "favorite": True,
+                    "folder_ids": list(dict.fromkeys(existing["folder_ids"] + values["folder_ids"]))}
         else:
             if item_id is None and len(items) >= MAX_PROMPTS:
                 raise WorkflowError(f"母题库最多支持 {MAX_PROMPTS} 条")
@@ -532,98 +747,74 @@ class KreaMotifStore(StorageProtection):
         return self._public_item(item)
 
     @serialized_mutation
-    async def delete_item(self, item_id: str) -> None:
+    async def delete_item(self, item_id: str, *, expected: str | None = None) -> None:
         self.ensure_writable()
         items = self._state["items"]
         updated = [r for r in items if r["id"] != item_id]
         if len(updated) == len(items):
             raise KeyError(item_id)
+        if expected is not None and self.get(item_id)["entry_revision"] != expected:
+            raise EntryConflict()
         await self._save(items=updated)
 
     @serialized_mutation
-    async def save_group(self, fields: dict[str, Any], group_id: str | None = None) -> dict[str, Any]:
+    async def save_group(self, fields: dict[str, Any], group_id: str | None = None, *, personal: bool = False) -> dict[str, Any]:
         self.ensure_writable()
         _check_fields(fields, {"name", "parentId"})
-        groups = self._state["groups"]
+        collection = "folders" if personal else "groups"
+        groups = self._state[collection]
         previous = next((g for g in groups if g["id"] == group_id), None)
         if group_id is not None and previous is None:
             raise KeyError(group_id)
         if group_id is None and len(groups) >= MAX_GROUPS:
             raise WorkflowError(f"母题分组最多 {MAX_GROUPS} 个")
-        group = {**(previous or {"id": f"motif_group_{uuid.uuid4().hex}", "parentId": None}), **fields}
+        prefix = "motif_folder_" if personal else "motif_group_"
+        group = {**(previous or {"id": prefix + uuid.uuid4().hex, "parentId": None}), **fields}
         group["name"] = _group_name(group.get("name"))
         updated = [group if g["id"] == group_id else g for g in groups] if group_id else [*groups, group]
         _validate_tree(updated)
-        await self._save(groups=updated)
+        await self._save(**{collection: updated})
         return dict(group)
 
     @serialized_mutation
-    async def delete_group(self, group_id: str) -> list[str]:
+    async def delete_group(self, group_id: str, *, personal: bool = False) -> list[str]:
         self.ensure_writable()
-        groups = self._state["groups"]
+        collection, field = ("folders", "folder_ids") if personal else ("groups", "group_ids")
+        groups = self._state[collection]
         if not any(g["id"] == group_id for g in groups):
             raise KeyError(group_id)
         removed = {group_id}
         while children := {g["id"] for g in groups if g["parentId"] in removed} - removed:
             removed.update(children)
         updated = [g for g in groups if g["id"] not in removed]
-        items = [{**r, "group_ids": [g for g in r["group_ids"] if g not in removed]} for r in self._state["items"]]
-        await self._save(items=items, groups=updated)
+        items = [{**r, field: [g for g in r[field] if g not in removed]} for r in self._state["items"]]
+        await self._save(items=items, **{collection: updated})
         return sorted(removed)
 
     def preview_import(self, body: dict[str, Any]) -> dict[str, Any]:
-        _check_fields(body, {"format", "mode", "content"})
-        file_format, mode = body.get("format"), body.get("mode", "append")
-        if mode not in ("append", "replace"):
-            raise WorkflowError("导入模式必须为 append 或 replace")
-        errors: list[dict[str, Any]] = []
-        entries: list[dict[str, Any]] = []
-        items = self._state["items"] if mode == "append" else []
-        replaced = {r["text"].casefold(): r for r in self._state["items"]} if mode == "replace" else {}
-        seen = {r["text"].casefold() for r in items}
-        root_names = {g["name"].casefold() for g in self._state["groups"] if g["parentId"] is None}
-        imported_names = set()
-        total = duplicates = 0
-        try:
-            rows = _import_rows(file_format, body.get("content"))
-            if not rows:
-                raise WorkflowError("导入文件内没有母题")
-            total = len(rows)
-            for row, raw in rows:
-                try:
-                    raw_text = raw.get("text") if isinstance(raw, dict) else None
-                    previous = replaced.get(raw_text.strip().casefold()) if isinstance(raw_text, str) else None
-                    entry = _import_entry(raw, file_format, previous)
-                except ValueError as error:
-                    title = raw.get("title") if isinstance(raw, dict) else None
-                    label = f"「{title[:200]}」" if isinstance(title, str) and title else ""
-                    errors.append({"row": row, "message": f"第 {row} 行{label}：{error}"})
-                    continue
-                key = entry["text"].casefold()
-                if key in seen:
-                    duplicates += 1
-                    continue
-                seen.add(key)
-                imported_names.update(name.casefold() for name in entry["groups"])
-                entries.append(entry)
-            if len(seen) > MAX_PROMPTS or len(self._state["groups"]) + len(imported_names - root_names) > MAX_GROUPS:
-                raise WorkflowError(f"导入后最多 {MAX_PROMPTS} 条母题、{MAX_GROUPS} 个分组")
-        except (ValueError, csv.Error) as error:
-            errors.append({"row": 0, "message": str(error)})
-        return {"valid": not errors, "errors": errors, "items": entries,
-                "summary": {"total": total, "new": len(entries), "duplicates": duplicates}}
+        return _ImportPlan(self._state, body).preview()
 
     @serialized_mutation
     async def import_items(self, body: dict[str, Any]) -> dict[str, Any]:
         self.ensure_writable()
-        preview = self.preview_import(body)
+        request = dict(body)
+        expected = request.pop("preview_id", None)
+        selected = request.pop("selected_ids", [])
+        preview = await asyncio.to_thread(self.preview_import, request)
+        if "preview_id" in body and (not expected or expected != preview.get("preview_id")):
+            raise EntryConflict("文件内容、分组或母题已变化，请重新预览")
         if not preview["valid"]:
             raise MotifImportError(preview)
-        existing = self._state["items"]
-        items = list(existing) if body.get("mode", "append") == "append" else []
+        if request.get("mode") == "update" and not expected:
+            raise WorkflowError("请先预览要更新的母题")
+        proposals = {r["id"]: r["fields"] for r in preview["changes"]}
+        if (not isinstance(selected, list) or any(not isinstance(k, str) or k not in proposals for k in selected)
+                or len(set(selected)) != len(selected)):
+            raise WorkflowError("只能选取预览列出的母题，不能重复")
+        accepted = {key: {f["key"]: f["after"] for f in proposals[key]} for key in selected}
+        items = [{**r, **accepted[r["id"]]} if r["id"] in accepted else r for r in self._state["items"]]
         groups = list(self._state["groups"])
         group_ids = {g["name"].casefold(): g["id"] for g in groups if g["parentId"] is None}
-        old_ids = {r["text"].casefold(): r["id"] for r in existing}
         imported = []
         for entry in preview["items"]:
             fields = dict(entry)
@@ -634,11 +825,11 @@ class KreaMotifStore(StorageProtection):
                     group_ids[key] = f"motif_group_{uuid.uuid4().hex}"
                     groups.append({"id": group_ids[key], "name": name, "parentId": None})
                 assigned.append(group_ids[key])
-            item_id = old_ids.get(entry["text"].casefold()) or f"motif_{uuid.uuid4().hex}"
+            item_id = f"motif_{uuid.uuid4().hex}"
             items.append({"id": item_id, **fields, "group_ids": assigned})
             imported.append(item_id)
         await self._save(items=items, groups=groups)
-        return {**self.list(), "imported_ids": imported}
+        return {**self.list(), "imported_ids": imported, "updated_ids": selected}
 
 
 def import_template(file_format: str) -> str:

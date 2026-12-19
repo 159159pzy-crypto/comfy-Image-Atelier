@@ -74,7 +74,7 @@ test("Krea and MOSS save selected text in the motif library even without a group
     ctx.sharedFavoritesChanged = change => changes.push(plain(change));
     run('sharedFavoritesState.editor={profile:"krea2",section:"motif",data:{groups:[]},busy:false}; sharedFavoriteValidate=()=>{}');
     await ctx.sharedFavoriteSave({ preventDefault() {} });
-    assert.deepEqual(calls, [["/api/krea-motifs/favorite-text", { title: "Scene", text: "A new scene.", group_ids: [] }]]);
+    assert.deepEqual(calls, [["/api/krea-motifs/favorite-text", { title: "Scene", text: " A new scene. ", folder_ids: [] }]]);
     assert.deepEqual(changes, [{ model_profile: "krea2", section: "motif", updatedItemIds: ["saved"] }]);
   }
 });
@@ -93,12 +93,12 @@ test("AI metadata follows full source text but never a partial selection", () =>
   assert.equal(calls[1][2], target);
 });
 
-test("creating a motif group uses the motif directory and blocks save until the group is selected", async () => {
+test("creating a personal motif folder uses its own directory and blocks save until the folder is selected", async () => {
   const calls = [], renders = [];
   let finish;
   const { ctx, elements, profile, run } = context({ request: async (path, options) => {
     calls.push([path, options?.method || "GET"]);
-    return options ? new Promise(resolve => finish = resolve) : { groups: [] };
+    return options ? new Promise(resolve => finish = resolve) : { folders: [] };
   } });
   profile("krea2");
   elements.sharedFavoriteGroups = { replaceChildren() {} };
@@ -113,7 +113,7 @@ test("creating a motif group uses the motif directory and blocks save until the 
   await ctx.sharedFavoriteCreateGroup();
   const group = { id: "g", name: "Scenes", parentId: null };
   finish(group); await creating;
-  assert.deepEqual(calls, [["/api/krea-motifs/groups", "GET"], ["/api/krea-motifs/groups", "POST"]]);
+  assert.deepEqual(calls, [["/api/krea-motifs/folders", "GET"], ["/api/krea-motifs/folders", "POST"]]);
   assert.deepEqual(renders, [[[], []], [[group], ["g"]]]);
   assert.equal(editor.groupBusy, false);
 });

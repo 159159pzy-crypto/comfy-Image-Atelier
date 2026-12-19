@@ -491,7 +491,7 @@ def _configure_workbench(
         style_presets_path or storage / "style_presets.json", prompt_rules
     )
     style_preset_covers = StylePresetCoverStore(storage / "style-preset-covers", style_presets)
-    krea_motifs = KreaMotifStore(storage / "krea_motifs.json")
+    krea_motifs = KreaMotifStore(storage / "krea_motifs.json", documents=documents)
     pool_lifecycle = LocalPools(storage, custom_prompts, profile_favorites)
     history_filters = HistoryFilterService(history, catalog, pool_lifecycle)
     # Deprecated argument retained for embedded callers. The legacy ownership

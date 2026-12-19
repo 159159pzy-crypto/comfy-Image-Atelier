@@ -180,3 +180,36 @@ test("fixed rows bind in order and disabled axes never need live catalog data", 
   draft.krea_cast.motif_fixed = "灯塔。{{cast}} {{cast}}";
   assert.match(env.kreaCastIssue(), /一次/);
 });
+
+test("personal folders are independent from same-name source folders and never change candidate scope", () => {
+  const {env} = setup();
+  const library = {
+    groups: [{id: "source", name: "Summer"}],
+    folders: [{id: "mine", name: "Summer"}, {id: "child", parentId: "mine", name: "Lake"}],
+    items: [
+      {id: "both", title: "Lake", text: "Water", favorite: true, group_ids: ["source"], folder_ids: ["child"]},
+      {id: "source-only", title: "Bay", text: "Blue", favorite: true, group_ids: ["source"], folder_ids: []},
+      {id: "folder-only", title: "Sand", text: "Coast", favorite: true, group_ids: [], folder_ids: ["mine"]},
+    ],
+  };
+  const source = env.kreaMotifFolders(library), personal = env.kreaMotifFolders(library, true);
+  assert.equal(source.byId.has("mine"), false);
+  assert.equal(personal.byId.has("source"), false);
+  assert.equal(personal.byId.get("child").label, "Summer / Lake");
+  for (const selection of [
+    {mode: "all", ids: [], excluded_ids: ["source-only", "unknown"]},
+    {mode: "include", ids: ["both", "folder-only", "unknown"], excluded_ids: []},
+  ]) {
+    const before = raw(selection);
+    const ids = filters => {
+      const result = env.kreaMotifResults(library, source, selection, {page: 1, ...filters});
+      assert.equal(result.selectedTotal, 2);
+      return raw(result.matches.map(item => item.id));
+    };
+    assert.deepEqual(ids({folder: "mine"}), ["both", "folder-only"]);
+    assert.deepEqual(ids({folder: "mine", group: "source"}), ["both"]);
+    assert.deepEqual(ids({group: "source"}), ["both", "source-only"]);
+    assert.deepEqual(ids({selectedOnly: true}), ["both", "folder-only"]);
+    assert.deepEqual(selection, before);
+  }
+});
