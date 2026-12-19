@@ -338,6 +338,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     /// <summary>Ensure ComfyUI then start (or reuse) the Anima WebUI and verify it reports online.</summary>
     private async Task<LauncherConfig> WorkbenchInterpreterAsync(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
     {
+        ExternalWorkbench.RequireWorkbenchRuntime(config);
         if (!ExternalWorkbench.UsesIsolatedRuntime(config))
         {
             await WorkbenchDependencies.ValidateAsync(config, ct);
@@ -372,6 +373,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         ExternalWorkbench.ValidateDataDirectory(config);
         WorkbenchDataPair.ValidateLaunch(config);
         RuntimePolicies.ValidateWorkbenchDirectory(config.AppRoot);
+        ExternalWorkbench.RequireWorkbenchRuntime(config);
         var supportsLocal = SupportsLocalWorkbench(config);
         var writer = await PreviousWriterAsync(change, config, manifest, ct);
         var existing = writer is null && supportsLocal && await PortOpen(config.WebPort, ct)

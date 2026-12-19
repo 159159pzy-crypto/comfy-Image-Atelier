@@ -30,13 +30,13 @@ public sealed partial class LauncherUpdateCoordinator
 
         var target = RuntimePolicies.NormalizeUpdateConfig(transaction.PreviousConfig, Store.StateDirectory);
         var review = NeedsAccessReview(transaction.PreviousConfig, target);
-        ServiceManager.ValidateWorkbenchHandover(target);
+        ServiceManager.ValidateStoredSelection(target);
         var managed = HasPairDirectory(target);
         if (transaction.PreviousConfigText is { } text)
         {
             var saved = EffectiveConfig(text, target, out var savedNeedsReview);
             review |= savedNeedsReview;
-            ServiceManager.ValidateWorkbenchHandover(saved);
+            ServiceManager.ValidateStoredSelection(saved);
             // On a subsequent launch the exact persisted config wins. Never
             // switch a second, unrelated library to reconcile differing drafts.
             if (!SameConnection(saved, target) || managed && WorkbenchDataPair.Supported(saved) != WorkbenchDataPair.Supported(target))

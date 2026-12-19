@@ -278,6 +278,14 @@ public sealed partial class ServiceManager
     /// <summary>Reject unsafe legacy targets before disrupting the currently active version.</summary>
     public static void ValidateWorkbenchHandover(LauncherConfig target)
     {
+        ValidateStoredSelection(target);
+        ExternalWorkbench.RequireWorkbenchRuntime(target);
+    }
+
+    // A stopped, unpaired installation can be restored without ever executing
+    // the draft interpreter. Actual data selection still needs a trusted runtime.
+    internal static void ValidateStoredSelection(LauncherConfig target)
+    {
         ExternalWorkbench.ValidateDataDirectory(target);
         LegacyFavoriteJournal.Validate(target);
     }

@@ -50,6 +50,14 @@ public static class ExternalWorkbench
     public static bool UsesIsolatedRuntime(LauncherConfig config) =>
         config.HasIsolatedWorkbench || config.ManagedComfy && ServiceManager.SupportsLocalWorkbench(config);
 
+    // Installation drafts may still name an interpreter from an earlier
+    // environment. A dependency probe already executes it.
+    internal static void RequireWorkbenchRuntime(LauncherConfig config)
+    {
+        if (config.InstallPending && (!UsesIsolatedRuntime(config) || RuntimePolicies.MissingEnvironmentDecision(config)))
+            throw new IOException("安装尚未完成，无法确认此工作台的运行环境。请先在安装向导中核对并完成设置，再重试。");
+    }
+
     public static (string Id, string Title)[] ConnectionStages() =>
         [("external-service", "确认已有 ComfyUI 服务身份"), ("workbench", "准备并验证独立工作台"), ("verify", "检查可用功能")];
     public static async Task<SetupRuntimeReadinessReport> VerifyAndSaveConnectionAsync(LauncherConfig candidate, string configurationFile,
@@ -173,6 +181,7 @@ public static class ExternalWorkbench
     internal static async Task<string> LocalPythonAsync(LauncherConfig config, RuntimeManifest manifest, string stateDirectory,
         CancellationToken ct)
     {
+        RequireWorkbenchRuntime(config);
         var probe = config.Clone();
         if (UsesIsolatedRuntime(config))
         {
