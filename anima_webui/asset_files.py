@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .comfy_extension.atelier_resources.inspection_cache import file_identity
+from .image_location import reserved_windows_name
 from .workflow import WorkflowError
 
 
@@ -21,7 +22,7 @@ def native_file_path(path: Path) -> Path:
     # The extended namespace disables normal Win32 path normalisation. Never
     # introduce it for a traversal, device path or ambiguous component.
     if (name.startswith("\\\\.\\") or any(part in (".", "..") or part.endswith((" ", "."))
-                                            or ":" in part or Path(part).is_reserved()
+                                            or ":" in part or reserved_windows_name(part)
                                             for part in path.parts[1:])):
         raise ValueError("长文件路径含有无法核对的特殊名称")
     return Path("\\\\?\\UNC\\" + name[2:] if name.startswith("\\\\") else "\\\\?\\" + name)

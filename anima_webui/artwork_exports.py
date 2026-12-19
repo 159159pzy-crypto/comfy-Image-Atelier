@@ -27,7 +27,7 @@ from .artwork_originals import artwork_references, check_content, require_origin
 from .comfy import ComfyImageReadError
 from .export_clean import CleanImageError, CleanOutputLimitError, clean_image
 from .history import HistoryStore
-from .image_location import ImageLocationError
+from .image_location import ImageLocationError, reserved_windows_name
 from .workflow import WorkflowError
 
 
@@ -55,8 +55,7 @@ def safe_filename(name: str, image_id: int) -> str:
     value = value.strip().rstrip(". ")
     if not value or value in {".", ".."}:
         return f"作品-{image_id}"
-    if re.fullmatch(r"(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:LPT|COM)[1-9¹²³])",
-                    value.split(".", 1)[0].rstrip(" "), re.I):
+    if reserved_windows_name(value):
         value = "_" + value
     return _short_name(value, "")
 

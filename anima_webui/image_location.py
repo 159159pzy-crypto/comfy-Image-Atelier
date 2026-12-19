@@ -75,6 +75,13 @@ def comfy_image_directory(stats: dict[str, Any], file_type: str) -> PureWindowsP
     return (override / "temp" if file_type == "temp" else override) if override is not None else base / file_type
 
 
+def reserved_windows_name(part: str) -> bool:
+    """Apply Windows device names even on a POSIX host reading a saved path."""
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(part)
+    return PureWindowsPath(part).is_reserved()
+
+
 def _record_parts(record: dict[str, Any]) -> tuple[str, ...]:
     filename, subfolder = record.get("filename"), record.get("subfolder") or ""
     if not isinstance(filename, str) or not filename or not isinstance(subfolder, str):
@@ -84,7 +91,7 @@ def _record_parts(record: dict[str, Any]) -> tuple[str, ...]:
     parts = tuple(subfolder.replace("\\", "/").split("/")) if subfolder else ()
     parts += (filename,)
     if any(not part or part in {".", ".."} or part.endswith((".", " "))
-           or PureWindowsPath(part).is_reserved()
+           or reserved_windows_name(part)
            or any(ord(char) < 32 or char in ':<>"|?*' for char in part) for part in parts):
         raise ImageLocationError("历史记录的图片路径无效", code="invalid_image_location", status=400)
     return parts

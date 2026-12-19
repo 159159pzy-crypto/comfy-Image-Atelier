@@ -108,7 +108,9 @@ class ImageLocationTests(unittest.TestCase):
 
     def test_untrusted_history_paths_are_rejected_before_filesystem_access(self):
         records = [
-            {"filename": name} for name in ("", "../x.png", "x/y.png", "x\\y.png", "x.png:stream", "NUL", "con.png", "name.png.", "name.png ", "x\0.png")
+            {"filename": name} for name in ("", "../x.png", "x/y.png", "x\\y.png", "x.png:stream", "NUL", "con.png",
+                                            "CONIN$", "conout$.png", "COM².jpg", "lpt¹", "CON .jpeg",
+                                            "name.png.", "name.png ", "x\0.png")
         ] + [{"filename": "x.png", "subfolder": folder} for folder in
              ("..", "a/../b", "/root", r"C:\root", "C:relative", r"\\host\share", "a//b", "a:stream", "a\\.\\b")]
         for record in records:

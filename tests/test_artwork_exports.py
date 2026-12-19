@@ -120,6 +120,9 @@ class ExportServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_partial_zip_names_manifest_and_retry_keep_parent(self):
         self.assertEqual(exports.safe_filename("../CON.png", 1), "_CON.png")
+        for name in ("CONIN$", "conout$.png", "COM².jpg", "lpt¹", "CON .jpeg"):
+            self.assertEqual(exports.safe_filename(name, 1), "_" + name)
+        self.assertEqual(exports.safe_filename("COM10.jpg", 1), "COM10.jpg")
         records = ((1, "_CON.png"), (2, "_con.PNG"), (3, "_con-2.png"), (4, "失败清单.json"),
                    (5, "不可读取.png"), (8, "损坏.png"))
         self.source.add(3, records[2][1], self.body)
