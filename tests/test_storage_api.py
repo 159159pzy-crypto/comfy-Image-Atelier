@@ -97,7 +97,8 @@ def state(store):
 class StorageApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        # The workbench resolves its data root, including Windows 8.3 aliases.
+        self.root = Path(self.temp.name).resolve()
         self.data = self.root / "data"
         self.data.mkdir()
         self.original = b"{corrupt but valuable original contents"

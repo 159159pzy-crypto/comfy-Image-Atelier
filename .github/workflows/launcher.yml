@@ -21,6 +21,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      - name: Keep temporary wheel and fixture paths within Windows limits
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.405'
@@ -67,7 +72,7 @@ jobs:
       - name: Run xUnit and all isolated Windows fixture groups
         run: dotnet test launcher/Anima.Launcher.UnitTests -c Release --no-restore --logger "trx;LogFileName=launcher.trx" --results-directory "${{ runner.temp }}/launcher-results"
         env:
-          ANIMA_LAUNCHER_TEST_ROOT: ${{ runner.temp }}/anima-launcher-tests
+          ANIMA_LAUNCHER_TEST_ROOT: ${{ runner.temp }}/a
       - name: Retain Windows test results
         if: always()
         uses: actions/upload-artifact@v6
@@ -119,6 +124,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
       - uses: actions/download-artifact@v7
         with:
           name: AnimaRandomStudio-win-x64

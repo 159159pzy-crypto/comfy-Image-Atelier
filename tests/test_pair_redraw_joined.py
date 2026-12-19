@@ -57,6 +57,7 @@ class PairRedrawIntegrationTests(HistoryFixture):
             self.assertEqual(db.execute("SELECT count(*) FROM batch_sources").fetchone(), (0,))
 
         before = _files(self.data)
+        legacy = self.data.resolve()
         current = _switch(self.data)
         manifest = json.loads((current.parent / "verification.json").read_bytes())
         self.assertEqual(manifest["references"]["released_sources"], 1)
@@ -93,6 +94,6 @@ class PairRedrawIntegrationTests(HistoryFixture):
         await self.previews.idle()
         self.assertEqual(await self.history.get_image(self.item["id"]), reopened)
         await self.close()
-        self.assertEqual(_switch(self.data, "legacy"), self.data)
+        self.assertEqual(_switch(self.data, "legacy"), legacy)
         self.assertEqual(_files(self.data), before)
         self.assertEqual(_switch(self.data), current)
