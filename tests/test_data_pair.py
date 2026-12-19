@@ -412,6 +412,50 @@ def test_empty_legacy_name_reserved_only_while_new_program_is_running(tmp_path):
     assert not database.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file description lock")
+def test_legacy_name_is_not_exposed_before_its_write_lock_is_held(tmp_path, monkeypatch):
+    path = tmp_path / "history.sqlite3"
+    observed = []
+
+    def unavailable(*_args):
+        observed.append(path.exists())
+        raise OSError("lock unavailable")
+
+    monkeypatch.setattr(data_pair, "_lock_posix", unavailable)
+    with pytest.raises(data_pair.PairError):
+        _switch(tmp_path)
+    assert observed == [False]
+    assert not path.exists() and not (tmp_path / ".atelier-pairs/pair.json").exists()
+
+
+@pytest.mark.parametrize("journal", ["delete", "wal"])
+def test_legacy_sqlite_stays_locked_after_readback_for_other_connections_and_processes(tmp_path, journal):
+    _old(tmp_path)
+    path = tmp_path / "history.sqlite3"
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA journal_mode=" + journal).fetchone()[0] == journal
+    assert not path.with_suffix(".sqlite3-shm").exists()
+    before = _files(tmp_path)
+    attempt = """
+import sqlite3, sys
+from contextlib import closing
+with closing(sqlite3.connect(sys.argv[1], timeout=0)) as db, db:
+    db.execute("UPDATE images SET prompt_seed=123 WHERE id=1")
+"""
+    with directory_writer(tmp_path), data_pair.paired_directory(tmp_path):
+        # The verifier and backup code open and close their own descriptors.
+        # A process-scoped POSIX lock would disappear after this read.
+        assert path.read_bytes() == before[Path("history.sqlite3")]
+        other = subprocess.run([sys.executable, "-B", "-c", attempt, str(path)], capture_output=True, timeout=15)
+        assert other.returncode != 0 and b"sqlite3.OperationalError" in other.stderr
+        with pytest.raises(sqlite3.OperationalError):
+            with closing(sqlite3.connect(path, timeout=0)) as db, db:
+                db.execute("UPDATE images SET prompt_seed=456 WHERE id=1")
+    assert _files(tmp_path) == before
+    with closing(sqlite3.connect(path, timeout=0)) as db, db:
+        db.execute("UPDATE images SET prompt_seed=789 WHERE id=1")
+
+
 @pytest.mark.parametrize("phase", ["verification.json", "pair.json", "activated"])
 def test_abrupt_exit_does_not_require_finally_to_publish_the_right_copy(tmp_path, phase):
     original = _old(tmp_path)

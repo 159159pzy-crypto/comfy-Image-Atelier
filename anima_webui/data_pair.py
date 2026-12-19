@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import sys
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -157,6 +158,64 @@ def _desktop_handover(root: Path) -> Iterator[None]:
             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+# SQLite's PENDING, RESERVED and SHARED range. A WAL connection also
+# takes SHARED on the database before creating its own -wal and -shm files.
+# https://github.com/sqlite/sqlite/blob/master/src/os.h
+_SQLITE_LOCK_OFFSET = 0x40000000
+_SQLITE_LOCK_LENGTH = 512
+
+
+def _lock_posix(stream, database: bool, shm: bool) -> None:
+    """Keep the lock even when a hasher or immutable reader closes the same file."""
+    import fcntl
+    import struct
+
+    # POSIX process locks (lockf) silently vanish on *any* close. Some
+    # standalone Python builds omit F_OFD_SETLK even on modern kernels.
+    flag = fcntl.F_WRLCK if database else fcntl.F_RDLCK
+    start, length = (_SQLITE_LOCK_OFFSET, _SQLITE_LOCK_LENGTH) if database else (120 if shm else 0, 1)
+    if sys.platform == "linux" and struct.calcsize("P") == 8:
+        # https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/fcntl.h
+        command = getattr(fcntl, "F_OFD_SETLK", 37)
+        lock = struct.pack("hhqqi4x", flag, os.SEEK_SET, start, length, 0)
+    elif sys.platform == "darwin":
+        # https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/fcntl.h
+        command = getattr(fcntl, "F_OFD_SETLK", 90)
+        lock = struct.pack("qqihh", start, length, 0, flag, os.SEEK_SET)
+    else:
+        raise PairError("当前系统无法可靠保持数据库文件锁，未切换资料")
+    fcntl.fcntl(stream.fileno(), command, lock)
+
+
+def _guard_windows_database(path: Path, lifetime: ExitStack) -> None:
+    """Deny even a read-only SQLite fallback that could recreate WAL sidecars."""
+    import msvcrt
+
+    try:
+        stream = lifetime.enter_context(native_file_path(path).open("rb"))
+        stream.seek(_SQLITE_LOCK_OFFSET)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, _SQLITE_LOCK_LENGTH)
+    except OSError as error:
+        raise PairError(f"无法确认旧资料已停写，请关闭旧工作台：{path.name}") from error
+
+
+def _reserve_legacy_name(path: Path):
+    """Publish an already locked empty file, without replacing an intervening database."""
+    private = path.parent / PAIRS / (".reserve-" + uuid.uuid4().hex)
+    stream = private.open("xb")
+    try:
+        try:
+            _lock_posix(stream, True, False)
+            os.link(private, path)
+        finally:
+            if os.path.samestat(private.lstat(), os.fstat(stream.fileno())):
+                private.unlink()
+    except BaseException:
+        stream.close()
+        raise
+    return stream
+
+
 @contextmanager
 def _deny_legacy_write(path: Path, *, reserve: bool = False):
     """Do not trust an older program to know about the new .atelier.lock."""
@@ -179,20 +238,13 @@ def _deny_legacy_write(path: Path, *, reserve: bool = False):
                       create(str(path), 0x80000000, 1, None, 3, 0, None))
             if handle == win.HANDLE(-1).value:
                 raise ctypes.WinError(ctypes.get_last_error())
+        elif reserve:
+            stream = _reserve_legacy_name(path)
         else:
-            import fcntl
-            stream = path.open("xb") if reserve else path.open("rb")
+            database = path.name in (HISTORY, CREATIVE)
+            stream = path.open("r+b" if database else "rb")
             try:
-                # A process lock is lost when *any* descriptor of the same file
-                # is closed. Use a separate open-file description on Linux.
-                offset = 120 if path.name.endswith("-shm") else 0x40000001
-                if hasattr(fcntl, "F_OFD_SETLK"):
-                    import struct
-                    lock = struct.pack("hhqqi", fcntl.F_WRLCK if reserve else fcntl.F_RDLCK, 0, offset, 1, 0)
-                    fcntl.fcntl(stream.fileno(), fcntl.F_OFD_SETLK, lock)
-                else:
-                    flag = fcntl.LOCK_EX if reserve else fcntl.LOCK_SH
-                    fcntl.lockf(stream, flag | fcntl.LOCK_NB, 1, offset)
+                _lock_posix(stream, database, path.name.endswith("-shm"))
             except BaseException:
                 stream.close()
                 raise
@@ -523,6 +575,12 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
                 raise PairError("无法确认旧资料已停写，升级期间源目录发生变化")
             if switching and not create:
                 _handover(root, slot, record, target, guard, original)
+            if os.name == "nt":
+                # Keep deny-write sharing throughout. Add the byte range after
+                # hashing, since raw reads of files >1 GiB cross the lock page.
+                for name in (HISTORY, CREATIVE):
+                    if name in locked:
+                        _guard_windows_database(root / name, stack)
             if switching and locked != {name for name in SQLITE_FILES if os.path.lexists(root / name)}:
                 raise PairError("无法确认旧资料已停写，配对时数据库文件集合已变化")
             if target == "current" and HISTORY not in locked and (switching or not record["had_history"]):
