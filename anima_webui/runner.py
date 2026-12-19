@@ -12,9 +12,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .comfy import ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyResultUnavailable, extract_images, extract_positive_prompt
+from .comfy import (ComfyAborted, ComfyCleanupSkipped, ComfyError, ComfyExecutionError, ComfyHTTPError,
+                    ComfyResultUnavailable, extract_images, extract_positive_prompt)
 from .five_pool_tags import MOSS_PERSON_TAGS
 from .catalog import PromptCatalog, normalize_text, resolve_history_selection, split_prompt
+from .async_utils import finish_mutation
+from .batch_attempts import Attempt, BatchAttempts, check_reply, valid_prompt_id
 from .batch_inputs import BatchCatalog, freeze_candidates, relevant_recent
 from .batch_requests import BatchConflict, BatchRequest, BatchRequests, MAX_QUEUE
 from .draw import DrawSession
@@ -125,6 +128,7 @@ class BatchManager:
         self._starting_reverse: set[str] = set()
         self.prompt_tagger = PromptTagger(comfy)
         self.requests = BatchRequests(history)
+        self.attempts = BatchAttempts(self.requests)
         # Only entries accepted by this process are eligible for automatic dispatch.
         self.recovery: list[dict[str, Any]] = []
         self.queue: list[dict[str, Any]] = []
@@ -146,8 +150,10 @@ class BatchManager:
         self._prompt_cancel_states: dict[str, dict[str, str]] = {}
         # start 里的资源校验要 await 多次 ComfyUI 请求,期间若不上锁,
         # 第二个并发 start 也能通过 active() 检查并启动重复批次。
+        self._preflight_lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
         self._dispatch_lock = asyncio.Lock()
+        self._queue_epoch = 0
         self._shutdown_lock = asyncio.Lock()
 
     def active(self) -> bool:
@@ -161,7 +167,7 @@ class BatchManager:
 
     async def begin_idle_shutdown(self, export_busy: Callable[[], bool] | None = None) -> None:
         """Reserve an idle manager for a launcher update without a start race."""
-        async with self._start_lock:
+        async with self._preflight_lock, self._start_lock:
             if self.shutting_down:
                 return
             if export_busy and export_busy():
@@ -178,7 +184,7 @@ class BatchManager:
         self.stop_requested = True
         async with self._shutdown_lock:
             await self.ai_queue.shutdown()
-            async with self._start_lock:
+            async with self._preflight_lock, self._start_lock:
                 self.stop_requested = True
                 queued, self.queue = self.queue, []
             try:
@@ -847,10 +853,13 @@ class BatchManager:
             return job
         queued = next((entry for entry in self.queue if entry.get("job_id") == job_id), None)
         if queued:
-            self.queue.remove(queued)
-            return await self.prompt_jobs.update(job_id, status="cancelled", error="提示词预览已取消")
+            async def remove():
+                job = await self.prompt_jobs.update(job_id, status="cancelled", error="提示词预览已取消")
+                self.queue.remove(queued)
+                return job
+            return await finish_mutation(remove())
         if self.state and (self.state.get("id") == job_id or self.state.get("prompt_job_id") == job_id):
-            await self._request_stop(self.state["id"], clear_queue=False)
+            await finish_mutation(self._request_stop(self.state["id"], clear_queue=False))
         return await self.prompt_jobs.get(job_id)
 
     async def _prepare_single_runtime(self, settings: dict[str, Any], regeneration: dict[str, Any] | None) -> dict[str, Any]:
@@ -907,7 +916,8 @@ class BatchManager:
             submitted.pop("request_id", None)
             submitted.pop("input_revision", None)
             overrides = submitted
-        async with self._start_lock:
+        admission_epoch = self._queue_epoch
+        async with self._preflight_lock:
             existing = await self.recall(request)
             if existing is not None:
                 return existing
@@ -1066,33 +1076,30 @@ class BatchManager:
                     characters = {item["id"] for item in candidates.get("character", ())}
                     binding_snapshot["bindings"] = {key: value for key, value in binding_snapshot["bindings"].items()
                                                     if key in characters}
-            queued = self.active()
             entry = {
                 "candidates": candidates,
                 "settings": settings, "seeds": seeds, "regeneration": regeneration,
                 "binding_snapshot": binding_snapshot, "cast_sources": cast_sources, "rules": rules,
                 "kind": "generation", "resource_resolution": resource_resolution, "environment_id": environment_id,
             }
-            # Random batches share their actual start folder. Each single
-            # image, including each variant, uses its own submission date.
-            folder = self._random_folder() if settings["workbench"] == "random" and not queued else None
-            # Once an admission starts, a disconnected client cannot leave a
-            # committed row without the corresponding scheduler transition.
-            accepting = asyncio.create_task(self.requests.accept(request, entry, queued=queued, folder=folder))
-            try:
-                receipt = await asyncio.shield(accepting)
-            except asyncio.CancelledError:
-                while not accepting.done():
-                    try:
-                        await asyncio.shield(accepting)
-                    except asyncio.CancelledError:
-                        continue
-                    except Exception:
-                        break
-                if not accepting.cancelled() and accepting.exception() is None:
-                    self._publish(entry, accepting.result(), queued)
-                raise
-            return self._publish(entry, receipt, queued)
+            encoded = await self.requests.encode_input(request, entry)
+            async with self._start_lock:
+                self._ensure_accepting()
+                if admission_epoch != self._queue_epoch:
+                    raise BatchConflict("队列已清空，本次准备已失效")
+                if only_if_idle and (self.active() or self.queue):
+                    raise BatchConflict("有任务正在运行或等待，请在队列空闲后再试生成。")
+                queued = self.active()
+                if queued and len(self.queue) >= MAX_QUEUE:
+                    raise BatchConflict(f"队列已满(最多 {MAX_QUEUE} 个)")
+                # Singles retain their individual submission date, even across midnight.
+                folder = self._random_folder() if settings["workbench"] == "random" and not queued else None
+
+                async def accept():
+                    receipt = await self.requests.accept(request, entry, encoded=encoded, queued=queued, folder=folder)
+                    return self._publish(entry, receipt, queued)
+
+                return await finish_mutation(accept())
 
     async def _verify_environment(self, expected: str | None = None) -> str:
         verify = getattr(self.comfy, "verify_environment", None)
@@ -1167,7 +1174,7 @@ class BatchManager:
         self.task = asyncio.create_task(self._run(
             batch_id, settings, entry["seeds"], entry["regeneration"], entry["binding_snapshot"],
             resource_resolution, entry["cast_sources"], entry["rules"], candidates=entry["candidates"],
-            random_folder=random_folder,
+            random_folder=random_folder, input_digest=entry["input_digest"],
         ))
 
     def queue_snapshot(self) -> list[dict[str, Any]]:
@@ -1218,8 +1225,12 @@ class BatchManager:
         async with self._start_lock:
             for entry in self.queue:
                 if entry["queue_id"] == queue_id and entry["kind"] == "generation":
-                    await self.requests.remove([entry["id"]])
-                    self.queue.remove(entry)
+                    async def remove():
+                        await self.requests.remove([entry["id"]])
+                        self.queue.remove(entry)
+                        self._wake_prompt_cache()
+
+                    await finish_mutation(remove())
                     return True
             return False
 
@@ -1228,34 +1239,32 @@ class BatchManager:
 
     async def request_stop(self, batch_id: str, clear_queue: bool = True) -> dict[str, Any]:
         async with self._start_lock:
-            return await self._request_stop(batch_id, clear_queue, release_memory=True)
+            return await finish_mutation(self._request_stop(batch_id, clear_queue, release_memory=True))
 
     async def _request_stop(self, batch_id: str, clear_queue: bool = True,
                             *, release_memory: bool = False) -> dict[str, Any]:
-        if not self.state or self.state["id"] != batch_id:
-            raise KeyError(batch_id)
-        stopping = self.active() and self.state.get("status") in {"running", "stopping"}
-        if stopping:
-            async with self._dispatch_lock:
+        async with self._dispatch_lock:
+            if not self.state or self.state["id"] != batch_id:
+                raise KeyError(batch_id)
+            stopping = self.active() and self.state.get("status") in {"running", "stopping"}
+            preview = self.state.get("kind") == "prompt_preview"
+            pending = self.queue if clear_queue else []
+            await self.requests.remove(
+                [item["id"] for item in pending if item["kind"] == "generation"],
+                previews=[item["job_id"] for item in pending if item["kind"] == "prompt_preview"],
+                stop_id=batch_id if stopping else None, stop_preview=preview,
+            )
+            if clear_queue:
+                self._queue_epoch += 1
+                self.queue.clear()
+                self._wake_prompt_cache()
+            if stopping and self.state.get("status") in {"running", "stopping"}:
                 self.stop_requested = True
                 self.state["status"] = "stopping"
-        if clear_queue:
-            await self.requests.remove([entry["id"] for entry in self.queue if entry.get("kind") == "generation"])
-            for entry in self.queue:
-                if entry.get("kind") == "prompt_preview":
-                    await self.prompt_jobs.update(entry["job_id"], status="cancelled", error="队列已清空")
-            self.queue.clear()
-            self._wake_prompt_cache()
-        if stopping and self.state.get("status") == "stopping":
-            if (release_memory and self.state.get("kind", "generation") == "generation"
-                    and self.state.get("memory_release", "not_requested") == "not_requested"):
-                self.state.update(memory_release="pending", memory_release_message="任务停止后将清缓存与垃圾回收")
-            if self.state.get("kind") == "prompt_preview":
-                await self.prompt_jobs.update(batch_id, status="stopping")
-            else:
-                await self.history.update_batch(batch_id, status="stopping")
-            if self.state.get("prompt_id"):
-                await self._interrupt_current()
+                if release_memory and not preview and self.state.get("memory_release") == "not_requested":
+                    self.state.update(memory_release="pending", memory_release_message="任务停止后将清缓存与垃圾回收")
+        if stopping and self.state.get("prompt_id") and self.state.get("attempt_status") != "completed":
+            await self._interrupt_current()
         return self.snapshot()
 
     async def wait(self) -> dict[str, Any] | None:
@@ -1339,8 +1348,12 @@ class BatchManager:
         *,
         random_folder: str | None,
         candidates: dict | None = None,
+        input_digest: str,
     ) -> None:
         draw_session = None
+        attempt = None
+        stage = "preparing"
+        environment_id = self.state["environment_id"]
         try:
             catalog = BatchCatalog(candidates) if candidates is not None else self.catalog
             prompt_settings = settings
@@ -1360,7 +1373,8 @@ class BatchManager:
             async with self._dispatch_lock:
                 if self.stop_requested:
                     raise ComfyAborted("收到停止请求")
-                await self.requests.advance_draw(batch_id, 0, start)
+                await self.requests.start_draw(batch_id, start)
+            previous_draw = start
             # V2 pipelines and the original embedded template can cache SaveImage
             # without executing it again when an identical prefix is submitted.
             reserve_single_prefix = random_folder is None and (
@@ -1370,6 +1384,7 @@ class BatchManager:
             for sequence in range(1, settings["count"] + 1):
                 if self.stop_requested:
                     break
+                self.state["prompt_id"] = ""
                 spectrum_inputs = (resource_resolution or {}).get("spectrum_inputs")
                 frozen = (regeneration or {}).get("frozen_spectrum")
                 if settings.get("spectrum_enabled") and spectrum_inputs is None:
@@ -1533,7 +1548,6 @@ class BatchManager:
                 if resource_resolution:
                     metadata["resource_resolution"] = copy.deepcopy(resource_resolution)
                 self.state["current"] = sequence
-                self.state["prompt_id"] = ""
                 self._clear_preview()
                 self._submitted_node_stages = {
                     str(node_id): (str(meta["pipeline_stage"]), STAGE_LABELS.get(meta["pipeline_stage"], str(meta.get("title") or meta["pipeline_stage"])))
@@ -1546,101 +1560,137 @@ class BatchManager:
                 self.state["preview_status"] = "waiting"
                 # Dynamic bindings, reference uploads and the renderer can change the
                 # graph after admission. Check the actual object headed to /prompt.
+                checked, resource_versions = {}, {}
+                get_version = getattr(self.comfy, "classification_generation", None)
                 if self.resource_resolver is not None:
                     checked = await self.resource_resolver(
                         effective_settings, refresh=True, submission=payload,
                         frozen_spectrum=spectrum_inputs if spectrum_inputs is not None else frozen,
                     )
+                    if get_version:
+                        kinds = {item["kind"] for item in checked.get("resources", [])
+                                 if item.get("kind") in ("models", "loras") and item.get("fingerprint")}
+                        resource_versions = {kind: get_version(kind) for kind in kinds}
                     frozen_files = {"resources": [item for item in (resource_resolution or {}).get("resources", [])
                                                   if item.get("fingerprint")]}
                     changes = await compare_frozen_resources(self.comfy, frozen_files, checked)
                     if checked["issues"] or checked["replacements"] or changes:
                         detail = "；".join(item["message"] for item in checked["issues"] + changes)
                         raise WorkflowError("入队后资源已变化，请重新提交任务：" + (detail or "已冻结的模型不可用或文件已变化"))
-                record = await self.requests.prepare_draw(batch_id, sequence, trial)
-                async with self._dispatch_lock:
-                    if self.stop_requested:
-                        break
-                    await self.requests.advance_draw(batch_id, sequence, record)
-                    draw_session = trial
-                # The monitor belongs to granted work, never a speculative trial.
-                self._ensure_monitor()
-                prompt_id = await self.comfy.submit(payload)
-                self.state["prompt_id"] = prompt_id
-                try:
-                    entry = await self.comfy.wait_for_history(
-                        prompt_id, should_abort=lambda: self.stop_requested
-                    )
-                except ComfyAborted:
-                    await self._interrupt_current()
-                    break
-                images = extract_images(entry)
-                if not images:
-                    raise ComfyError("任务完成但未返回保存图片")
                 frozen_positive = (regeneration or {}).get("frozen_positive_prompt", "")
                 active_pipeline = "primary"
                 if single_runtime:
-                    active_pipeline = settings["single"]["dual"]["second_pipeline"] if settings.get("base_mode") == "dual_sampler" else settings["single"]["normal_pipeline"]
-                if single_runtime:
-                    positive = single_runtime["effective_positive"][active_pipeline]
-                elif resolved.get("assembly") or lora_runtime or settings["krea_cast"]["enabled"] or settings["model_profile"] == "moss_image":
-                    # These paths submit the exact resolved text to the encoder. External
-                    # Comfy nodes may report unrelated prompt metadata in their history.
-                    positive = frozen_positive or resolved["full_prompt"]
-                else:
-                    positive = frozen_positive or extract_positive_prompt(entry)
+                    active_pipeline = (settings["single"]["dual"]["second_pipeline"]
+                                       if settings.get("base_mode") == "dual_sampler"
+                                       else settings["single"]["normal_pipeline"])
                 recorded = {row["slot"]: row["text"] for row in encoders if row["pipeline"] == active_pipeline}
+                positive = (single_runtime["effective_positive"][active_pipeline] if single_runtime
+                            else frozen_positive or resolved["full_prompt"])
+                history_positive = not (single_runtime or frozen_positive or resolved.get("assembly") or lora_runtime
+                                        or settings["krea_cast"]["enabled"] or settings["model_profile"] == "moss_image"
+                                        or "positive" in recorded)
                 positive = recorded.get("positive", positive)
-                negative = recorded.get("negative", (regeneration or {}).get("frozen_negative_prompt", effective_settings["negative_prompt"]))
+                negative = recorded.get("negative", (regeneration or {}).get(
+                    "frozen_negative_prompt", effective_settings["negative_prompt"]))
                 bound_resources = self._bound_resources(effective_settings)
                 if resource_resolution:
                     bound_resources["resource_resolution"] = copy.deepcopy(resource_resolution)
+                details = {
+                    "positive_prompt": positive, "negative_prompt": negative, "resolved_prompt": positive or resolved["full_prompt"],
+                    "settings": {**effective_settings, **natural_fields} if natural_fields is not None else effective_settings,
+                    "resolved_selection": resolved["selected"], "bound_resources": bound_resources,
+                    **({"prompt_assembly": assembly} if assembly else {}),
+                    **({"single_runtime": single_runtime} if single_runtime is not None else {}),
+                    **({"execution_context": execution_context} if execution_context is not None else {}),
+                    **({"lora_runtime": lora_runtime} if lora_runtime else {}),
+                }
+                record = await self.requests.prepare_draw(batch_id, sequence, trial)
+                proposal = await asyncio.to_thread(
+                    Attempt.prepare, batch_id=batch_id, sequence=sequence, environment_id=environment_id,
+                    input_digest=input_digest, sample_seed=sample_seed, prompt_seed=prompt_seed,
+                    prefix=prefix, payload=payload, details=details, use_history_positive=history_positive,
+                    resources=checked.get("resources", []),
+                )
+                if self.stop_requested:
+                    break
+                await self._verify_environment(environment_id)
+
+                async def grant():
+                    nonlocal attempt, draw_session, previous_draw, stage
+                    async with self._dispatch_lock:
+                        if (self.stop_requested or self.shutting_down or self.state.get("id") != batch_id
+                                or self.state.get("status") != "running"):
+                            return False
+                        if getattr(self.comfy, "environment_id", environment_id) != environment_id:
+                            raise ComfyError("生成环境在派发前已变化")
+                        if any(get_version(kind) != stamp for kind, stamp in resource_versions.items()):
+                            raise WorkflowError("生成资源已刷新，原检查结果过期，请重新核对")
+                        await self.attempts.grant(proposal, record, previous_draw)
+                        attempt, draw_session, previous_draw = proposal, trial, record
+                        stage = "sending"
+                        self.state.update(attempt_id=attempt.attempt_id, attempt_status=stage)
+                        return True
+
+                if not await finish_mutation(grant()):
+                    break
+                if isinstance(payload.get("extra_data"), dict):
+                    payload["extra_data"]["atelier_attempt_id"] = attempt.attempt_id
+                self._ensure_monitor()
+                prompt_id = await self.comfy.submit(payload)
+                if not valid_prompt_id(prompt_id):
+                    raise BatchConflict("远端未返回有效任务编号，结果待核对")
+                self.state["prompt_id"] = prompt_id
+                await finish_mutation(self.attempts.acknowledge(attempt.attempt_id, prompt_id))
+                stage = self.state["attempt_status"] = "submitted"
+                if self.stop_requested:
+                    await self._interrupt_current()
+                entry = await self.comfy.wait_for_history(prompt_id, should_abort=lambda: self.stop_requested)
+                check_reply(entry, prompt_id, attempt.attempt_id)
+                images = extract_images(entry)
+                if not images:
+                    raise ComfyError("任务完成但未返回保存图片")
+                stage = "saving"
+                if history_positive:
+                    actual = extract_positive_prompt(entry)
+                    details.update(positive_prompt=actual, resolved_prompt=actual or resolved["full_prompt"])
                 for image in images:
-                    await self.history.add_image(
-                        batch_id=batch_id,
-                        sequence=sequence,
-                        prompt_id=prompt_id,
-                        image=image,
-                        positive_prompt=positive,
-                        negative_prompt=negative,
-                        sample_seed=sample_seed,
-                        prompt_seed=prompt_seed,
-                        settings={**effective_settings, **natural_fields} if natural_fields is not None else effective_settings,
-                        resolved_selection=resolved["selected"],
-                        resolved_prompt=positive or resolved["full_prompt"],
-                        bound_resources=bound_resources,
-                        **({"prompt_assembly": assembly} if assembly else {}),
-                        **({"single_runtime": single_runtime} if single_runtime is not None else {}),
-                        **({"execution_context": execution_context} if execution_context is not None else {}),
-                        **({"lora_runtime": lora_runtime} if lora_runtime else {}),
-                    )
-                self.state["completed"] = sequence
+                    await self.history.add_image(batch_id=batch_id, sequence=sequence, prompt_id=prompt_id, image=image,
+                                                 sample_seed=sample_seed, prompt_seed=prompt_seed, **details)
+                await self.attempts.settle(attempt.attempt_id, "completed")
+                attempt = None
+                stage = "preparing"
+                self.state.update(completed=sequence, attempt_status="completed")
                 await self.history.update_batch(batch_id, completed=sequence)
                 if self.stop_requested:
                     break
 
-            status = "stopped" if self.stop_requested else "completed"
-            self.state["status"] = status
-            await self.history.update_batch(batch_id, completed=self.state["completed"], status=status)
+            await self._finish_batch(batch_id, "completed")
         except (ComfyAborted, asyncio.CancelledError):
-            await self._interrupt_current()
-            self.state["status"] = "stopped"
-            await self.history.update_batch(batch_id, completed=self.state["completed"], status="stopped")
+            if attempt is not None:
+                await self._interrupt_current()
+                if self.state.get("cancel_state") != "confirmed" or stage == "saving":
+                    error = self.state.get("cancel_warning") or "派发后中断，结果待核对"
+                    await self._finish_batch(batch_id, "unknown", error, attempt)
+                else:
+                    await self._finish_batch(batch_id, "stopped", "", attempt)
+            else:
+                await self._finish_batch(batch_id, "stopped")
         except Exception as error:
             logger.warning("批次 %s 出错: %s", batch_id, error)
-            self.state["status"] = "error"
             error_text = str(error)
             failed_stage = self._submitted_node_stages.get(str(getattr(error, "node_id", "")))
             if failed_stage:
                 self.state["failed_stage"], self.state["failed_stage_label"] = failed_stage
                 error_text = f"{failed_stage[1]}失败：{error_text}"
-            self.state["error"] = error_text
-            await self.history.update_batch(
-                batch_id,
-                completed=self.state["completed"],
-                status="error",
-                error=error_text,
-            )
+            # Older adapters report execution failures on the base exception with a concrete node.
+            definite = (isinstance(error, ComfyExecutionError)
+                        or (type(error) is ComfyError and bool(error.node_id) and stage == "submitted")
+                        or (stage == "sending" and isinstance(error, ComfyHTTPError)
+                            and error.status in {400, 401, 403, 404, 422}))
+            status = "unknown" if attempt is not None and not definite else "error"
+            if status == "unknown":
+                error_text = "远端结果待核对，未重新派发：" + error_text
+            await self._finish_batch(batch_id, status, error_text, attempt)
         finally:
             try:
                 if self.draw_store and draw_session and (updates := draw_session.recent_updates()):
@@ -1648,50 +1698,80 @@ class BatchManager:
             finally:
                 await self._advance_queue()
 
-    async def _advance_queue(self) -> None:
-        """当前批次收尾后自动接续队列中的下一个;关闭时不再接续。
+    async def _finish_batch(self, batch_id: str, status: str, error: str = "", attempt: Attempt | None = None) -> None:
+        async with self._dispatch_lock:
+            if status == "completed" and self.stop_requested:
+                status = "stopped"
+            if attempt is not None:
+                result = {"unknown": "unknown", "stopped": "cancelled", "error": "failed"}[status]
+                await self.attempts.settle(attempt.attempt_id, result, error, prompt_id=self.state.get("prompt_id") or None)
+                self.state["attempt_status"] = result
+            self.state.update(status=status, error=error)
+            await self.history.update_batch(batch_id, completed=self.state["completed"], status=status, error=error)
+            if status == "unknown":
+                self.recovery = await self.requests.recovery()
 
-        stop_requested 只作用于当前批次:clearQueue=true 的停止已经清空了队列,
-        clearQueue=false(只停当前)则应继续接续,_begin_batch 会复位该标志。
-        """
+    async def _advance_queue(self) -> None:
+        """Only a still-present queue head can start after a slow restore or environment check."""
         self._clear_preview()
         self._wake_prompt_cache()
         async with self._start_lock:
             await self._release_stopped_memory()
-            while not self.shutting_down and self.queue:
-                entry = self.queue[0]
-                try:
-                    if entry.get("kind") == "prompt_preview":
-                        # Keep the profile visible to the independent vision
-                        # scheduler until the tagger can take over immediately.
-                        try:
-                            job = await self.prompt_jobs.get(entry["job_id"])
-                        finally:
-                            self.queue.pop(0)
-                        if job["status"] == "cancelled":
-                            continue
-                        await self._begin_prompt_preview(job)
-                    else:
-                        entry = await self.requests.waiting_input(entry)
-                        await self._verify_environment(entry["environment_id"])
-                        folder = self._random_folder() if entry["settings"]["workbench"] == "random" else None
-                        entry["output_folder"] = await self.requests.begin(entry, folder)
-                        self.queue.pop(0)
-                        self._begin_batch(entry)
+            if self.stop_requested and self.state and self.state.get("status") == "unknown":
+                ids = [row["id"] for row in self.queue if row["kind"] == "generation"]
+                if ids:
+                    await self.requests.remove(ids, pause=True)
+                    self.queue[:] = [row for row in self.queue if row["kind"] != "generation"]
+                    self.recovery = await self.requests.recovery()
+
+        while True:
+            async with self._start_lock:
+                if self.shutting_down or not self.queue:
+                    self._stop_monitor()
                     return
+                head = self.queue[0]
+                if head.get("kind") == "prompt_preview":
+                    # Leave the profile visible to the independent vision scheduler until takeover.
+                    try:
+                        job = await self.prompt_jobs.get(head["job_id"])
+                    except Exception as error:
+                        await self.prompt_jobs.update(head["job_id"], status="error", error=str(error))
+                        self.queue.pop(0)
+                        continue
+                    self.queue.pop(0)
+                    if job["status"] == "cancelled":
+                        continue
+                    await self._begin_prompt_preview(job)
+                    return
+
+            failure = None
+            try:
+                entry = await self.requests.waiting_input(head)
+                await self._verify_environment(entry["environment_id"])
+            except Exception as error:
+                failure = error
+            async with self._start_lock:
+                if self.shutting_down or not self.queue or self.queue[0] is not head:
+                    continue
+                try:
+                    if failure is not None:
+                        raise failure
+                    folder = self._random_folder() if entry["settings"]["workbench"] == "random" else None
+                    entry["output_folder"] = await self.requests.begin(entry, folder)
                 except Exception as error:
                     logger.warning("队列任务启动失败: %s", error)
-                    if entry.get("kind") == "prompt_preview":
-                        await self.prompt_jobs.update(entry["job_id"], status="error", error=str(error))
-                    else:
-                        try:
-                            await self.history.update_batch(entry["id"], status="paused", error=str(error))
-                            self.recovery = await self.requests.recovery()
-                        except Exception as failure:
-                            logger.error("等待批次状态保存失败，停止派发: %s", failure)
-                            break
-                        self.queue.pop(0)
-            self._stop_monitor()
+                    try:
+                        await self.history.update_batch(head["id"], status="paused", error=str(error))
+                        self.recovery = await self.requests.recovery()
+                    except Exception as problem:
+                        logger.error("等待批次状态保存失败，停止派发: %s", problem)
+                        self._stop_monitor()
+                        return
+                    self.queue.pop(0)
+                    continue
+                self.queue.pop(0)
+                self._begin_batch(entry)
+                return
 
     async def _release_stopped_memory(self) -> None:
         """Finish manual-stop cleanup under _start_lock before any new dispatch.
@@ -1935,9 +2015,13 @@ class BatchManager:
         warning = ""
         try:
             async with asyncio.timeout(CANCEL_PROMPT_TIMEOUT):
+                if state.get("environment_id"):
+                    await self._verify_environment(state["environment_id"])
                 await self._cancel_current_prompt(prompt_id, state.get("kind", "generation"))
-        except (ComfyError, asyncio.TimeoutError):
+        except (ComfyError, OSError, asyncio.TimeoutError) as error:
             warning = "取消请求未确认，远端任务可能继续执行；请在 ComfyUI 中检查"
+            if "不支持" in str(error):
+                warning = "当前环境不支持安全的定向取消。" + warning
             logger.warning("ComfyUI 任务取消未确认；本地任务将继续收尾: %s", warning)
         outcome = {"cancel_state": "unconfirmed" if warning else "confirmed"}
         if warning:
@@ -1954,15 +2038,9 @@ class BatchManager:
         cancel = getattr(self.comfy, "cancel_prompt", None)
         if cancel is not None:
             await cancel(prompt_id)
-        elif kind == "prompt_preview":
-            # Text jobs must never fall back to a global interrupt, even with
-            # an older/custom client that cannot cancel a specific prompt.
-            raise ComfyError("当前客户端不支持按任务取消")
         else:
-            interrupt = getattr(self.comfy, "interrupt", None)
-            if interrupt is None:
-                raise ComfyError("当前客户端不支持取消任务")
-            await interrupt()
+            # A legacy global interrupt could stop someone else's active task.
+            raise ComfyError("当前客户端不支持按任务取消，远端正在执行的任务可能继续")
         queued = getattr(self.comfy, "prompt_queued", None)
         if queued is None:
             raise ComfyError("当前客户端不能确认 ComfyUI 队列状态")

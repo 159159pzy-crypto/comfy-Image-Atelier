@@ -404,6 +404,13 @@ class HistoryStore(StorageProtection):
         self.ensure_writable()
         connection = self.connection
         if batch_requests.supported(connection):
+            connection.execute("""UPDATE batch_attempts SET status='unknown',updated_at=CURRENT_TIMESTAMP,
+                error='工作台重启，远端结果尚未核对' WHERE status IN ('sending','submitted')""")
+            connection.execute("""UPDATE batches SET status='unknown',error='工作台重启，远端结果尚未核对',updated_at=?
+                WHERE status IN ('running','stopping','interrupted') AND EXISTS(
+                    SELECT 1 FROM batch_attempts a JOIN batch_requests r ON r.batch_id=a.batch_id
+                    AND r.environment_id=a.environment_id AND r.input_digest=a.input_digest
+                    WHERE a.batch_id=batches.id AND r.request_id=batches.request_key AND a.status='unknown')""", (_now(),))
             connection.execute(
                 "UPDATE batches SET status = 'interrupted', error = 'WebUI 重启，未完成批次未自动恢复', updated_at = ? "
                 "WHERE status IN ('running', 'stopping') AND (request_key IS NULL OR EXISTS("

@@ -4,14 +4,14 @@ import unittest
 import uuid
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import AsyncMock, call, patch
 
 import sys
 
 APP_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP_DIR))
 
-from anima_webui.comfy import ComfyAborted  # noqa: E402
+from anima_webui.comfy import ComfyAborted, ComfyExecutionError  # noqa: E402
 from anima_webui.history import HistoryStore  # noqa: E402
 from anima_webui.runner import BatchConflict, BatchManager, MAX_EXECUTION_NONCE, new_execution_context  # noqa: E402
 from anima_webui.workflow import DEFAULT_SETTINGS, MAX_SAMPLE_SEED  # noqa: E402
@@ -85,7 +85,7 @@ class FakeComfy:
             else:
                 await self.block.wait()
         if self.error_at == sequence:
-            raise RuntimeError("render failed")
+            raise ComfyExecutionError("render failed")
         return {
             "outputs": {
                 "12": {
@@ -410,6 +410,8 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
         # _advance_queue 直接返回,队列中的批次被永久卡死。
         self.comfy.block = asyncio.Event()
         self.comfy.honor_abort = True
+        self.comfy.cancel_prompt = AsyncMock()
+        self.comfy.prompt_queued = AsyncMock(return_value=False)
         seeds = {"sample_seed": 123, "prompt_seed": 456}
         state = await self.manager.start({**DEFAULT_SETTINGS, "count": 3}, seeds=seeds)
         while not self.comfy.submissions:
@@ -595,6 +597,8 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
         # 回归 #P1-3:等待渲染期间请求停止,应立即中断 ComfyUI 而不是等当前图完成。
         self.comfy.block = asyncio.Event()
         self.comfy.honor_abort = True
+        self.comfy.cancel_prompt = AsyncMock()
+        self.comfy.prompt_queued = AsyncMock(return_value=False)
         state = await self.manager.start({**DEFAULT_SETTINGS, "count": 3})
         while not self.comfy.submissions:
             await asyncio.sleep(0)
@@ -602,7 +606,8 @@ class BatchManagerTests(unittest.IsolatedAsyncioTestCase):
         result = await self.manager.wait()
         self.assertEqual(result["status"], "stopped")
         self.assertEqual(result["completed"], 0)
-        self.assertTrue(self.comfy.interrupted)
+        self.comfy.cancel_prompt.assert_awaited_once_with("prompt-1")
+        self.assertFalse(self.comfy.interrupted)
         self.assertEqual((await self.history.get_batch(state["id"]))["status"], "stopped")
 
     async def test_stop_finishes_current_image_then_stops(self):

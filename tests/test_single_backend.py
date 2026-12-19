@@ -483,17 +483,17 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         current_id = self.manager.snapshot()["id"]
         queued = await self.manager.start_prompt_preview(self.settings())
         entered, release = asyncio.Event(), asyncio.Event()
-        original = self.app[HISTORY_KEY].update_batch
+        original = self.manager.requests.remove
 
-        async def delayed_update(batch_id, **kwargs):
-            if kwargs.get("status") == "stopping":
+        async def delayed_stop(ids, **kwargs):
+            if kwargs.get("stop_id") == current_id:
                 entered.set()
                 await release.wait()
-            return await original(batch_id, **kwargs)
+            return await original(ids, **kwargs)
 
-        self.app[HISTORY_KEY].update_batch = delayed_update
+        self.manager.requests.remove = delayed_stop
         stopping = asyncio.create_task(self.manager.request_stop(current_id, clear_queue=False))
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), 4)
         self.comfy.block.set()
         await asyncio.sleep(0.01)
         self.assertEqual(self.manager.snapshot()["id"], current_id)
@@ -502,6 +502,27 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         await stopping
         await self.manager.wait()
         self.assertTrue(all(value == "1" for value in self.comfy.cancelled))
+        self.assertEqual((await self.manager.prompt_jobs.get(queued["id"]))["status"], "completed")
+
+    async def test_preview_cancel_storage_failure_keeps_queued_preview(self):
+        self.comfy.block = asyncio.Event()
+        await self.manager.start(self.settings())
+        try:
+            queued = await self.manager.start_prompt_preview(self.settings())
+            original = self.manager.prompt_jobs.update
+
+            async def reject(job_id, **kwargs):
+                if job_id == queued["id"] and kwargs.get("status") == "cancelled":
+                    raise OSError("storage error")
+                return await original(job_id, **kwargs)
+
+            self.manager.prompt_jobs.update = reject
+            with self.assertRaises(OSError):
+                await self.manager.cancel_prompt_preview(queued["id"])
+            self.assertEqual([entry["job_id"] for entry in self.manager.queue], [queued["id"]])
+        finally:
+            self.comfy.block.set()
+        await self.manager.wait()
         self.assertEqual((await self.manager.prompt_jobs.get(queued["id"]))["status"], "completed")
 
     async def test_preview_cancel_during_dequeue_is_not_lost(self):

@@ -23,6 +23,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_server import APP_DIR, FakeComfy, _write_fake_tools  # noqa: E402
+from anima_webui.comfy import ComfyAborted  # noqa: E402
 from anima_webui.server import CATALOG_KEY, CUSTOM_PROMPTS_KEY, MANAGER_KEY, PROMPT_RULES_KEY, STYLE_PRESETS_KEY, create_app  # noqa: E402
 
 
@@ -293,7 +294,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.page.wait_for_function("resourceResolutionState.result !== null")
         return catalog
 
-    async def test_lost_admission_reply_and_explicit_retry_submit_once(self):
+    async def configure_geometry(self):
         await self.resource_fixture([])
         await self.page.evaluate("""() => {
             const settings = readSettings();
@@ -306,6 +307,59 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
               loras:[], lora_managed_triggers:[], female_count:0, male_count:0,
               quality_prompt:'', manual_artist:'', extra_prompt:'blue cube on gray stone'});
         }""")
+
+    async def test_keep_waiting_queue_from_keyboard_cancels_only_the_granted_attempt(self):
+        await self.configure_geometry()
+        running, cancelled = asyncio.Event(), asyncio.Event()
+        history = self.comfy.wait_for_history
+        seen = []
+
+        async def controlled(prompt_id, **kwargs):
+            if len(self.comfy.submissions) == 1:
+                running.set()
+                await cancelled.wait()
+                if kwargs["should_abort"]():
+                    raise ComfyAborted("only the first")
+            return await history(prompt_id, **kwargs)
+
+        async def cancel(prompt_id):
+            seen.append(prompt_id)
+            cancelled.set()
+
+        async def queued(_):
+            return False
+
+        self.comfy.wait_for_history = controlled
+        self.comfy.cancel_prompt = cancel
+        self.comfy.prompt_queued = queued
+        try:
+            receipts = []
+            for index in range(2):
+                async with self.page.expect_response(lambda r: r.url.endswith("/api/batches")) as sent:
+                    await self.page.locator("#startButton").click()
+                response = await sent.value
+                receipt = await response.json()
+                self.assertEqual(response.status, 201, receipt)
+                receipts.append(receipt)
+                self.expected_fake_submissions = index + 1
+                await self.page.wait_for_function("!submitInFlight")
+                await asyncio.wait_for(running.wait(), 5)
+            self.assertEqual(receipts[1]["status"], "queued")
+            await self.page.locator("#queueBadge").click()
+            button = self.page.locator("#stopCurrentOnly")
+            await self.expect(button).to_be_visible()
+            await button.focus()
+            async with self.page.expect_response(lambda r: r.url.endswith("/stop?clearQueue=false")) as stopped:
+                await button.press("Enter")
+            self.assertEqual((await stopped.value).status, 200)
+            last = await self.app[MANAGER_KEY].wait()
+            self.assertEqual((last["id"], last["status"]), (receipts[1]["id"], "completed"))
+            self.assertEqual(seen, ["prompt-id"])
+        finally:
+            cancelled.set()
+
+    async def test_lost_admission_reply_and_explicit_retry_submit_once(self):
+        await self.configure_geometry()
         first = []
         intercepted = asyncio.Event()
 

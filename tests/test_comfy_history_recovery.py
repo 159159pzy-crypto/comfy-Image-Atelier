@@ -34,7 +34,8 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.server.start_server()
         self.client = ComfyClient(str(self.server.make_url('/')), poll_interval=.001)
         # This fixture is an aiohttp poll responder, not a Comfy installation.
-        self.client.verify_environment = AsyncMock(return_value='history-recovery-fixture')
+        self.client.environment_id = 'history-recovery-fixture'
+        self.client.verify_environment = AsyncMock(return_value=self.client.environment_id)
 
     async def asyncTearDown(self):
         await self.client.close()
@@ -93,6 +94,12 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ComfyError):
                 await self.client.wait_for_history('owned')
             self.assertEqual(len(self.calls), 1)
+
+    async def test_execution_error_on_another_prompt_is_not_a_definite_failure(self):
+        self.replies = [{'owned': {'prompt': [1, 'other'], 'status': {'status_str': 'error'}}}]
+        with self.assertRaisesRegex(ComfyError, '任务编号'):
+            await self.client.wait_for_history('owned')
+        self.assertEqual(self.calls, [('GET', '/history/owned')])
 
     async def test_malformed_queue_and_history_shapes_fail_without_retry(self):
         cases = [
@@ -281,7 +288,7 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(queued['status'], 'queued')
                         await manager.wait()
                     first_batch = await history.get_batch(first['id'])
-                    self.assertEqual(first_batch['status'], 'error' if exhaust else 'completed')
+                    self.assertEqual(first_batch['status'], 'unknown' if exhaust else 'completed')
                     if exhaust:
                         self.assertIn('prompt-1', first_batch['error'])
                         self.assertIn('结果未确认', first_batch['error'])
@@ -339,7 +346,9 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(queued['status'], 'queued')
                     await manager.wait()
                 failed = await history.get_batch(first['id'])
-                self.assertEqual((failed['total'], failed['completed'], failed['status']), (2, 1, 'error'))
+                self.assertEqual((failed['total'], failed['completed'], failed['status']), (2, 1, 'unknown'))
+                pending, = await manager.requests.recovery()
+                self.assertEqual((pending['id'], pending['unknown_count']), (first['id'], 1))
                 self.assertIn('prompt-2', failed['error'])
                 images = (await history.list_images())['items']
                 self.assertEqual({item['prompt_id'] for item in images}, {'prompt-1', 'prompt-3'})

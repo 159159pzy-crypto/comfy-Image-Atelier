@@ -123,7 +123,7 @@ class RunnerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 state = await self.stoppable_batch()
                 await self.manager.request_stop(state["id"])
                 result = await self.manager.wait()
-                self.assertEqual(result["status"], "stopped")
+                self.assertEqual(result["status"], "unknown" if cancel_error else "stopped")
                 self.assertEqual(result["memory_release"], "skipped")
                 client.cleanup_memory.assert_not_awaited()
                 if cancel_error:
@@ -309,6 +309,7 @@ class RunnerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.manager.shutting_down)
 
     async def test_shutdown_stops_current_and_cancels_durable_queued_text_jobs(self):
+        self.memory_client()
         self.comfy.block = asyncio.Event()
         self.comfy.honor_abort = True
         state = await self.manager.start({**DEFAULT_SETTINGS, "count": 2})
@@ -329,6 +330,7 @@ class RunnerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.manager.prompt_jobs.get(job["id"]))["status"], "cancelled")
 
     async def test_shutdown_waits_for_cancelled_worker_database_finalization(self):
+        self.memory_client()
         self.comfy.block = asyncio.Event()  # This fake ignores should_abort.
         state = await self.manager.start({**DEFAULT_SETTINGS, "count": 1})
         await self.submitted()

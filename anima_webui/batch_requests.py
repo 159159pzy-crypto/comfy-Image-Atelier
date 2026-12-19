@@ -82,7 +82,7 @@ def _has_columns(db: sqlite3.Connection, table: str, names: str) -> bool:
 
 def _protocol(db: sqlite3.Connection) -> int | None:
     tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
-                        AND name IN ('batch_protocol','batch_requests','batch_progress')""")}
+                        AND name IN ('batch_protocol','batch_requests','batch_progress','batch_attempts')""")}
     if not tables:
         return None if _has_keys(db) else 0
     if (not {"batch_protocol", "batch_requests"} <= tables
@@ -92,19 +92,25 @@ def _protocol(db: sqlite3.Connection) -> int | None:
                                 "input_version input_json input_digest asset_refs_json refs_digest output_folder")):
         return None
     versions = [r[0] for r in db.execute("SELECT version FROM batch_protocol LIMIT 2")]
-    if versions == [1] and "batch_progress" not in tables:
+    if versions == [1] and len(tables) == 2:
         return 1
-    if (versions == [2] and "batch_progress" in tables and _has_keys(db)
-            and _has_columns(db, "batch_progress", "batch_id sequence state_json state_digest")
-            and any(row[1] == "batch_request_keys" and row[2] for row in db.execute("PRAGMA index_list(batches)"))):
+    if ("batch_progress" not in tables or not _has_keys(db)
+            or not _has_columns(db, "batch_progress", "batch_id sequence state_json state_digest")
+            or not any(row[1] == "batch_request_keys" and row[2] for row in db.execute("PRAGMA index_list(batches)"))):
+        return None
+    if versions == [2] and "batch_attempts" not in tables:
         return 2
+    if (versions == [3] and "batch_attempts" in tables and _has_columns(db, "batch_attempts",
+            "attempt_id batch_id sequence environment_id input_digest sample_seed prompt_seed evidence_json "
+            "evidence_digest status prompt_id cancel_requested error created_at updated_at")):
+        return 3
     return None
 
 
 def initialize(db: sqlite3.Connection) -> None:
     # Partial restores and future protocol versions stay readable and never dispatch.
     current = _protocol(db)
-    if current not in (0, 1):
+    if current not in (0, 1, 2):
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -124,16 +130,27 @@ def initialize(db: sqlite3.Connection) -> None:
             )""")
         # Existing snapshots identified as v1 lack the actual pool candidates.
         # They keep their receipts and references without gaining a fictitious cursor.
-        db.execute("""CREATE TABLE batch_progress (
-            batch_id TEXT PRIMARY KEY REFERENCES batch_requests(batch_id),
-            sequence INTEGER NOT NULL DEFAULT 0,
-            state_json TEXT, state_digest TEXT
+        if current < 2:
+            db.execute("""CREATE TABLE batch_progress (
+                batch_id TEXT PRIMARY KEY REFERENCES batch_requests(batch_id),
+                sequence INTEGER NOT NULL DEFAULT 0,
+                state_json TEXT, state_digest TEXT
+            )""")
+        db.execute("""CREATE TABLE batch_attempts (
+            attempt_id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES batch_requests(batch_id),
+            sequence INTEGER NOT NULL CHECK(sequence>0), environment_id TEXT NOT NULL,
+            input_digest TEXT NOT NULL, sample_seed INTEGER NOT NULL, prompt_seed INTEGER NOT NULL,
+            evidence_json TEXT NOT NULL, evidence_digest TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('sending','submitted','completed','failed','cancelled','unknown')),
+            prompt_id TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )""")
-        db.execute("UPDATE batch_protocol SET version=2")
+        db.execute("CREATE INDEX attempt_history ON batch_attempts(batch_id,sequence)")
+        db.execute("UPDATE batch_protocol SET version=3")
 
 
 def supported(db: sqlite3.Connection) -> bool:
-    return _protocol(db) == 2
+    return _protocol(db) == 3
 
 
 def active_asset_ids(db: sqlite3.Connection) -> set[str]:
@@ -193,14 +210,24 @@ def _restore_draw(batch_id: str, sequence: int, encoded: str | None, checksum: s
         raise BatchConflict(f"无法可靠续抽：{error}") from error
 
 
+# A cursor only represents a contiguous prefix of grants from this environment.
+# Later explicit retries can share a sequence, but must never fill a different slot.
+_COMPLETE_PROGRESS = """p.sequence BETWEEN 0 AND b.total
+    AND p.sequence=(SELECT COUNT(DISTINCT a.sequence) FROM batch_attempts a
+        WHERE a.batch_id=r.batch_id AND a.sequence BETWEEN 1 AND p.sequence
+        AND a.input_digest=r.input_digest AND a.environment_id=r.environment_id)
+    AND NOT EXISTS(SELECT 1 FROM batch_attempts a WHERE a.batch_id=r.batch_id
+        AND (a.sequence>p.sequence OR a.input_digest<>r.input_digest OR a.environment_id<>r.environment_id))"""
+
+
 class BatchRequests:
     def __init__(self, history):
         self.history = history
         self.admission = asyncio.Lock()
 
-    async def _call(self, function, *args):
+    async def _call(self, function, *args, require_batches=True):
         def checked():
-            if not supported(self.history.connection):
+            if require_batches and not supported(self.history.connection):
                 raise BatchUnavailable("批次回执缺失或版本不支持，请先核对完整的历史库")
             return function(*args)
 
@@ -229,9 +256,12 @@ class BatchRequests:
             raise BatchConflict("此请求标识已用于另一份内容，请先核对原批次")
         return {**receipt, "kind": "generation", "count": receipt["total"]}
 
-    async def accept(self, request: BatchRequest, entry: dict, *, queued: bool, folder: str | None) -> dict:
-        encoded, refs = await asyncio.to_thread(batch_inputs.encode, entry, request.entries)
-        return await self._call(self._accept, request, entry, encoded, refs, queued, folder)
+    async def encode_input(self, request: BatchRequest, entry: dict) -> tuple[str, str]:
+        return await asyncio.to_thread(batch_inputs.encode, entry, request.entries)
+
+    async def accept(self, request: BatchRequest, entry: dict, *, queued: bool,
+                     folder: str | None, encoded: tuple[str, str]) -> dict:
+        return await self._call(self._accept, request, entry, *encoded, queued, folder)
 
     def _accept(self, request, entry, encoded, refs, queued, folder):
         history = self.history
@@ -280,7 +310,8 @@ class BatchRequests:
         row = self.history.connection.execute("""SELECT r.batch_id AS id,r.queue_id,r.request_id,r.admission_order,
             r.environment_id,r.input_version,r.input_digest,r.input_json,r.output_folder
             FROM batch_requests r JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
-            JOIN batch_progress p ON p.batch_id=r.batch_id WHERE r.batch_id=?""", (batch_id,)).fetchone()
+            JOIN batch_progress p ON p.batch_id=r.batch_id WHERE r.batch_id=?
+            AND """ + _COMPLETE_PROGRESS, (batch_id,)).fetchone()
         if row is None or row["input_version"] != INPUT_VERSION:
             raise BatchConflict("缺少完整批次输入或版本不支持，无法可靠续抽")
         return {**dict(row), "kind": "generation"}
@@ -318,7 +349,7 @@ class BatchRequests:
         row = self.history.connection.execute("""SELECT p.sequence,p.state_json,p.state_digest
             FROM batch_progress p JOIN batch_requests r ON r.batch_id=p.batch_id
             JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
-            WHERE p.batch_id=? AND r.input_version=?""", (batch_id, INPUT_VERSION)).fetchone()
+            WHERE p.batch_id=? AND r.input_version=? AND """ + _COMPLETE_PROGRESS, (batch_id, INPUT_VERSION)).fetchone()
         if row is None:
             raise BatchConflict("缺少抽取进度或当前版本无法可靠续抽")
         return tuple(row)
@@ -326,38 +357,60 @@ class BatchRequests:
     async def prepare_draw(self, batch_id: str, sequence: int, session: DrawSession | None):
         return await asyncio.to_thread(_draw_record, batch_id, sequence, session)
 
-    async def advance_draw(self, batch_id: str, sequence: int, record: tuple[str, str]) -> None:
-        await self._call(self._advance_draw, batch_id, sequence, record)
 
-    def _advance_draw(self, batch_id, sequence, record):
+    async def start_draw(self, batch_id: str, record: tuple[str, str]) -> None:
+        await self._call(self._start_draw, batch_id, record)
+
+    def _start_draw(self, batch_id, record):
         self.history.ensure_writable()
         with self.history.connection as db:
             db.execute("BEGIN IMMEDIATE")
             self.history.check_identity()
-            if not db.execute("""UPDATE batch_progress SET sequence=?,state_json=?,state_digest=?
-                    WHERE batch_id=? AND sequence=? AND (state_json IS NULL) = ?
+            if not db.execute("""UPDATE batch_progress SET state_json=?,state_digest=?
+                    WHERE batch_id=? AND sequence=0 AND state_json IS NULL AND state_digest IS NULL
                     AND EXISTS(SELECT 1 FROM batches b JOIN batch_requests r
                         ON b.id=r.batch_id AND b.request_key=r.request_id
-                        WHERE b.id=? AND b.status='running' AND b.total>=? AND r.input_version=?)""",
-                    (sequence, *record, batch_id, max(0, sequence - 1), sequence == 0,
-                     batch_id, sequence, INPUT_VERSION)).rowcount:
-                raise BatchConflict("批次或抽取进度已变化，已停止派发")
+                        WHERE b.id=? AND b.status='running' AND r.input_version=?)
+                    AND NOT EXISTS(SELECT 1 FROM batch_attempts WHERE batch_id=?)""",
+                    (*record, batch_id, batch_id, INPUT_VERSION, batch_id)).rowcount:
+                raise BatchConflict("批次状态或抽取进度已变化，已停止派发")
 
-    async def remove(self, ids: list[str]) -> None:
-        if ids:
-            await self._call(self._remove, ids)
+    async def remove(self, ids: list[str], *, stop_id: str | None = None,
+                     stop_preview: bool = False, previews=(), pause: bool = False) -> None:
+        """Stop and clear share one durable decision, including queued local previews."""
+        if ids or stop_id or previews:
+            await self._call(self._remove, ids, stop_id, stop_preview, previews, pause,
+                             require_batches=bool(ids or (stop_id and not stop_preview)))
 
-    def _remove(self, ids):
+    def _remove(self, ids, stop_id, stop_preview, previews, pause):
         self.history.ensure_writable()
         with self.history.connection as db:
             db.execute("BEGIN IMMEDIATE")
             self.history.check_identity()
+            if stop_id:
+                if stop_preview:
+                    db.execute("""UPDATE prompt_jobs SET status='stopping',updated_at=CURRENT_TIMESTAMP
+                                  WHERE id=? AND status IN ('queued','running','stopping')""", (stop_id,))
+                else:
+                    if not db.execute("""UPDATE batches SET status='stopping',updated_at=CURRENT_TIMESTAMP
+                            WHERE id=? AND status IN ('running','stopping') AND EXISTS(
+                                SELECT 1 FROM batch_requests r WHERE r.batch_id=batches.id
+                                AND r.request_id=batches.request_key)""", (stop_id,)).rowcount:
+                        raise BatchConflict("当前批次状态已变化，请重新核对")
+                    db.execute("""UPDATE batch_attempts SET cancel_requested=1,updated_at=CURRENT_TIMESTAMP
+                                  WHERE batch_id=? AND status IN ('sending','submitted')""", (stop_id,))
+            for job_id in previews:
+                if not db.execute("""UPDATE prompt_jobs SET status='cancelled',error='队列已清空',
+                        updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='queued'""", (job_id,)).rowcount:
+                    raise BatchConflict("提示词等待任务已变化，请先刷新队列")
             for batch_id in ids:
-                if not db.execute("""UPDATE batches SET status='cancelled',error='等待批次已取消'
-                                     WHERE id=? AND status='queued' AND EXISTS(
-                                         SELECT 1 FROM batch_requests r WHERE r.batch_id=batches.id
-                                         AND r.request_id=batches.request_key)""", (batch_id,)).rowcount:
+                if not db.execute("""UPDATE batches SET status=?,error=?,updated_at=CURRENT_TIMESTAMP
+                        WHERE id=? AND status='queued' AND EXISTS(SELECT 1 FROM batch_requests r
+                            WHERE r.batch_id=batches.id AND r.request_id=batches.request_key)""",
+                        ("paused" if pause else "cancelled",
+                         "上个任务尚未确认停止，等待核对" if pause else "等待批次已取消", batch_id)).rowcount:
                     raise BatchConflict("排队记录已变化，请先刷新批次状态")
+            self.history.check_identity()
 
     async def recovery(self) -> list[dict[str, Any]]:
         if not self.history.available:
@@ -368,6 +421,8 @@ class BatchRequests:
         return [{**dict(row), "kind": "generation", "can_resume": False,
                  **({"error": "旧批次缺少抽取进度，无法可靠续抽"} if row["input_version"] != INPUT_VERSION else {})}
                 for row in self.history.connection.execute("""SELECT b.id,b.status,b.total,b.completed,b.error,
-                    r.request_id,r.queue_id,r.admission_order,r.environment_id,r.input_version
+                    r.request_id,r.queue_id,r.admission_order,r.environment_id,r.input_version,
+                    (SELECT COUNT(DISTINCT a.sequence) FROM batch_attempts a
+                        WHERE a.batch_id=b.id AND a.status IN ('sending','submitted','unknown')) AS unknown_count
                     FROM batches b JOIN batch_requests r ON b.id=r.batch_id AND b.request_key=r.request_id
                     WHERE b.status IN ('paused','interrupted','unknown') ORDER BY r.admission_order""")]

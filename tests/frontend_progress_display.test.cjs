@@ -371,3 +371,22 @@ test('new completed output invalidates stale page and fullscreen reads once per 
   ctx.renderBatch({ ...completed, id: 'next' });
   assert.equal(invalidations, 2);
 });
+
+test('keep-queue stop posts an explicit false and unknown never claims successful cancellation', async () => {
+  const { ctx, ui } = stopSetup();
+  ui.stopCurrentOnly = {disabled: false};
+  const queued = [{queue_id: "stored"}];
+  ctx.currentQueue = queued;
+  ctx.renderBatch(batch(), queued);
+  assert.equal(ui.stopButton.textContent, '停止并清队');
+  const calls = [];
+  ctx.request = async (path, options) => {
+    calls.push([path, options.method]);
+    return {batch: batch({status: 'unknown', cancel_state:'unconfirmed'}), queue: queued};
+  };
+  await ctx.stopCurrentBatch(false);
+  assert.deepEqual(calls, [['/api/batches/krea-batch/stop?clearQueue=false', 'POST']]);
+  assert.match(ui.batchState.textContent, /待核对/);
+  assert.doesNotMatch(ui.batchState.textContent, /已停止/);
+  assert.equal(ui.stopCurrentOnly.disabled, true);
+});

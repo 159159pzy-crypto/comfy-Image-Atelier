@@ -42,6 +42,10 @@ class ComfyError(RuntimeError):
         self.node_type = node_type
 
 
+class ComfyExecutionError(ComfyError):
+    """Comfy positively recorded a failed execution for the requested prompt."""
+
+
 class ComfyTransportError(ComfyError):
     """A failed connection/read, distinct from a reported execution failure."""
 
@@ -1000,6 +1004,10 @@ class ComfyClient:
         entry = data[prompt_id]
         if not isinstance(entry, dict):
             raise ComfyError("ComfyUI 返回了无效的历史条目")
+        prompt = entry.get("prompt")
+        if prompt is not None and (not isinstance(prompt, (list, tuple))
+                                   or len(prompt) < 2 or str(prompt[1]) != prompt_id):
+            raise ComfyError("ComfyUI 历史记录与原任务编号不符")
         # Older histories may omit status/outputs. Explicit incompatible
         # types must not become an empty queue, successful result or retry.
         status = entry.get("status", {})
@@ -1080,7 +1088,7 @@ class ComfyClient:
                                 break
                         elif isinstance(message, str):
                             detail = message[:600]
-                    raise ComfyError(f"ComfyUI 执行失败: {detail}", node_id=failed_node_id, node_type=failed_node_type)
+                    raise ComfyExecutionError(f"ComfyUI 执行失败: {detail}", node_id=failed_node_id, node_type=failed_node_type)
                 return entry
             # 任务既不在 history 也不在队列时(历史被清空、ComfyUI 重启丢任务),
             # 持续 missing_timeout 秒即放弃,避免批次永久卡死。

@@ -38,6 +38,7 @@ const ui = Object.fromEntries(
     "connection",
     "startButton",
     "stopButton",
+    "stopCurrentOnly",
     "batchState",
     "progressCount",
     "progressFill",
@@ -2526,7 +2527,9 @@ function renderQueue(queue) {
   if (queue.length === 0) {
     setQueuePanelOpen(false);
   }
-  const existing = new Map([...ui.queuePanel.children].map(row => [row.dataset.queueId, row]));
+  if (ui.stopCurrentOnly) ui.stopCurrentOnly.hidden = queue.length === paused || currentBatch?.status !== "running";
+  const existing = new Map([...ui.queuePanel.children].filter(row => row.dataset.queueId)
+    .map(row => [row.dataset.queueId, row]));
   const retained = new Set();
   queue.forEach((entry, index) => {
       const key = String(entry.queue_id);
@@ -2641,6 +2644,7 @@ function renderBatch(batch, queue = currentQueue) {
     stopping: "正在取消当前任务",
     completed: "批次完成",
     stopped: "本地批次已停止",
+    unknown: "远端结果待核对，未重新派发",
     error: "执行失败",
   };
   ui.batchState.textContent = batch ? labels[batch.status] || batch.status : "等待任务";
@@ -2664,14 +2668,16 @@ function renderBatch(batch, queue = currentQueue) {
     }
   }
   ui.stopButton.disabled = !active || stopping || releasePending;
-  ui.stopButton.textContent = stopping ? "正在停止…" : "停止";
+  const waiting = queue.some(entry => entry.can_resume !== false);
+  ui.stopButton.textContent = stopping ? "正在停止…" : waiting ? "停止并清队" : "停止";
+  if (ui.stopCurrentOnly) ui.stopCurrentOnly.disabled = ui.stopButton.disabled;
   // 运行中仍可加入队列，但分类有效性与连接状态共用同一守卫。
   updateGenerationAvailability();
   if (releasePending) ui.startButton.disabled = true;
   ui.startButton.textContent = releasePending ? (active ? "正在停止…" : "正在清理…") : active ? "加入队列" : "开始生成";
   const failurePrefix = batch?.failed_stage_label ? `${batch.failed_stage_label}失败：` : "";
   const cancelMessage = cancelUnconfirmed ? batch?.cancel_warning || "取消请求未确认，远端任务可能继续执行；请在 ComfyUI 中检查" : "";
-  const batchMessage = [batch?.error && (failurePrefix && !String(batch.error).startsWith(failurePrefix) ? `${failurePrefix}${batch.error}` : batch.error), cancelMessage].filter(Boolean).join("\n");
+  const batchMessage = [...new Set([batch?.error && (failurePrefix && !String(batch.error).startsWith(failurePrefix) ? `${failurePrefix}${batch.error}` : batch.error), cancelMessage].filter(Boolean))].join("\n");
   ui.batchError.hidden = !batchMessage;
   ui.batchError.textContent = batchMessage;
   const loraNotice = typeof document !== "undefined" ? document.getElementById("loraBatchNotice") : null;
@@ -2704,13 +2710,14 @@ function renderBatch(batch, queue = currentQueue) {
     }
   }
 }
-async function stopCurrentBatch() {
+async function stopCurrentBatch(clearQueue = true) {
   const batch = currentBatch;
   if (!batch || batch.status !== "running" || batch.memory_release === "pending" || stopRequestId === batch.id) return;
   stopRequestId = batch.id;
   renderBatch(currentBatch);
   try {
-    const payload = await request(`/api/batches/${batch.id}/stop`, { method: "POST" });
+    const path = "/api/batches/" + batch.id + "/stop" + (clearQueue ? "" : "?clearQueue=false");
+    const payload = await request(path, { method: "POST" });
     const releaseFinished = currentBatch?.memory_release && !["not_requested", "pending"].includes(currentBatch.memory_release);
     if (currentBatch?.id === batch.id && !(releaseFinished && payload.batch?.memory_release === "pending")
         && (["running", "stopping"].includes(currentBatch.status)
@@ -7668,7 +7675,8 @@ document.addEventListener("input", (event) => {
   if (field) promptNormalizationRequests.set(field, (promptNormalizationRequests.get(field) || 0) + 1);
   else if (event.target.matches?.("[data-single-prompt]")) invalidatePromptNormalization();
 });
-ui.stopButton.addEventListener("click", stopCurrentBatch);
+ui.stopButton.addEventListener("click", () => stopCurrentBatch());
+ui.stopCurrentOnly.addEventListener("click", () => stopCurrentBatch(false));
 ui.queueBadge?.addEventListener("click", () => {
   const open = !ui.queuePanel.classList.contains("open") && currentQueue.length > 0;
   setQueuePanelOpen(open);
