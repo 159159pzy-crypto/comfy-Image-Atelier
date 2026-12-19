@@ -32,6 +32,9 @@ public sealed partial class LauncherUpdateCoordinator
         var review = NeedsAccessReview(transaction.PreviousConfig, target);
         ServiceManager.ValidateStoredSelection(target);
         var managed = HasPairDirectory(target);
+        bool RecoveryGeneration(LauncherConfig config) =>
+            WorkbenchDataPair.RecoverySupported(config, transaction.Previous.Version, Store.StateDirectory);
+        var currentGeneration = managed && RecoveryGeneration(target);
         if (transaction.PreviousConfigText is { } text)
         {
             var saved = EffectiveConfig(text, target, out var savedNeedsReview);
@@ -39,7 +42,7 @@ public sealed partial class LauncherUpdateCoordinator
             ServiceManager.ValidateStoredSelection(saved);
             // On a subsequent launch the exact persisted config wins. Never
             // switch a second, unrelated library to reconcile differing drafts.
-            if (!SameConnection(saved, target) || managed && WorkbenchDataPair.Supported(saved) != WorkbenchDataPair.Supported(target))
+            if (!SameConnection(saved, target) || managed && RecoveryGeneration(saved) != currentGeneration)
                 throw new InvalidDataException("更新前保存的配置与运行中的工作台不一致。请保留完整资料并核对目录、端口和环境。");
         }
 
@@ -52,10 +55,15 @@ public sealed partial class LauncherUpdateCoordinator
             Recheck();
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8));
             await new ServiceManager(Store.StateDirectory, log).RestoreWorkbenchDataAsync(
-                target, bundle.AppRoot, bundle.Runtime, deadline.Token);
+                target, bundle.AppRoot, bundle.Runtime, transaction.Previous.Version, currentGeneration, deadline.Token);
         }
         WorkbenchDataPair.ValidateLaunch(target);
-        if (managed) WorkbenchDataPair.ValidateSelection(target);
+        if (managed)
+        {
+            if (RecoveryGeneration(target) != currentGeneration)
+                throw new InvalidDataException("恢复期间上一版本工作台已发生变化，请核对安装包后再重试。");
+            WorkbenchDataPair.ValidateSelection(target);
+        }
         return (Recheck(), review);
     }
 

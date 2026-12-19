@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Anima.Launcher.Core;
@@ -10,6 +12,71 @@ internal static class WorkbenchDataPair
 
     internal static bool Supported(LauncherConfig config) =>
         !string.IsNullOrWhiteSpace(config.AppRoot) && File.Exists(Path.Combine(config.AppRoot, "anima_webui", "data_pair.py"));
+
+    // Recovery can publish a legacy writer before the previous launcher has
+    // repaired its extracted resources. A missing module alone proves nothing.
+    // Both generations can identify as 2.0.0. Match the actual snapshot,
+    // which can also be pinned to a different version from the executable.
+    internal static bool RecoverySupported(LauncherConfig config, string previousVersion, string stateDirectory)
+    {
+        const string message = "无法确认上一版本工作台使用的资料格式。请恢复完整的原工作台快照和配套的 payload.zip，再重试恢复。";
+        if (string.IsNullOrWhiteSpace(config.AppRoot))
+        {
+            // A first update of the original 1.x packages may have no extracted
+            // path at all. Only those versions unambiguously predate pairing.
+            var version = LauncherUpdates.ParseVersion(previousVersion);
+            if (version.Major == 1 && version <= new Version(1, 9, 0)) return false;
+            throw new InvalidDataException(message);
+        }
+
+        if (!Path.IsPathFullyQualified(config.AppRoot)) throw new InvalidDataException(message);
+        var app = new DirectoryInfo(config.AppRoot);
+        if (app.Parent is not { Parent: { } versions } bundle
+            || !LauncherUpdateStore.SamePath(versions.FullName, Path.Combine(stateDirectory, "versions")))
+            throw new InvalidDataException(message);
+        try
+        {
+            LauncherUpdateStore.RequireNoLinks(Path.Combine(app.FullName, "anima_webui"));
+            using var payload = OpenFile(Path.Combine(bundle.FullName, "payload.zip"));
+            var id = Convert.ToHexString(SHA256.HashData(payload))[..16];
+            if (!app.Name.Equals("app-" + id, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException(message);
+            payload.Position = 0;
+            using var zip = new ZipArchive(payload, ZipArchiveMode.Read);
+            Match("run.py");
+            Match("anima_webui/server.py");
+            return Match("anima_webui/data_pair.py", optional: true);
+
+            bool Match(string name, bool optional = false)
+            {
+                var entries = zip.Entries.Where(entry => entry.FullName.Replace('\\', '/')
+                    .Equals(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+                var file = Path.Combine(app.FullName, name);
+                if (optional && entries.Length == 0)
+                {
+                    try { File.GetAttributes(file); }
+                    catch (FileNotFoundException) { return false; }
+                    throw new InvalidDataException(message);
+                }
+                if (entries.Length != 1) throw new InvalidDataException(message);
+                using var installed = OpenFile(file);
+                using var original = entries[0].Open();
+                if (entries[0].Length != installed.Length
+                    || !SHA256.HashData(original).AsSpan().SequenceEqual(SHA256.HashData(installed)))
+                    throw new InvalidDataException(message);
+                return true;
+            }
+
+            static FileStream OpenFile(string path)
+            {
+                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    throw new InvalidDataException(message);
+                return File.OpenRead(path);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { throw new InvalidDataException(message, error); }
+    }
 
     // A launcher can be updated before the first setup. With no previous
     // installation or data there is nothing to convert; Python will own the
@@ -321,7 +388,7 @@ public sealed partial class ServiceManager
     // During package recovery the bundled program is the only trusted
     // verifier. Never install a runtime or start ComfyUI to perform this check.
     internal async Task RestoreWorkbenchDataAsync(LauncherConfig target, string appRoot, RuntimeManifest runtime,
-        CancellationToken ct)
+        string previousVersion, bool expectedCurrent, CancellationToken ct)
     {
         ValidateWorkbenchHandover(target);
         var verifier = target.Clone();
@@ -329,15 +396,18 @@ public sealed partial class ServiceManager
         RuntimePolicies.ValidateWorkbenchDirectory(appRoot);
         if (!WorkbenchDataPair.Supported(verifier))
             throw new IOException("请从支持资料配对的新版启动器重新打开，以便恢复上一版本。");
-        var requirePointer = WorkbenchDataPair.Supported(target) || File.Exists(WorkbenchDataPair.Pointer(target));
         var python = await ExternalWorkbench.LocalPythonAsync(verifier, runtime, stateDir, ct);
-        await RunSelectionAsync(verifier, target, python, requirePointer, ct);
+        if (WorkbenchDataPair.RecoverySupported(target, previousVersion, stateDir) != expectedCurrent)
+            throw new InvalidDataException("恢复期间上一版本工作台已发生变化，请核对安装包后再重试。");
+        var requirePointer = expectedCurrent || File.Exists(WorkbenchDataPair.Pointer(target));
+        await RunSelectionAsync(verifier, target, python, requirePointer, ct, expectedCurrent);
     }
 
     private async Task RunSelectionAsync(LauncherConfig verifier, LauncherConfig target, string python, bool requirePointer,
-        CancellationToken ct)
+        CancellationToken ct, bool? recoveryCurrent = null)
     {
-        var current = WorkbenchDataPair.Supported(target);
+        // Never retarget an authenticated rollback on a fresh File.Exists result.
+        var current = recoveryCurrent ?? WorkbenchDataPair.Supported(target);
         var generation = current ? "current" : "legacy";
         try
         {

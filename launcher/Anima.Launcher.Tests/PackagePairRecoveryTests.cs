@@ -1,9 +1,35 @@
 using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Anima.Launcher.Core;
 
 internal static class PackagePairRecoveryTests
 {
+    // Match the desktop's content-addressed workbench snapshots. The test
+    // must never run any of these scripts, including the previous run.py.
+    private static string Snapshot(string state, string version, string entryPoint, bool paired)
+    {
+        var bundle = Directory.CreateDirectory(Path.Combine(state, "versions",
+            version + "-" + Guid.NewGuid().ToString("N")[..16]));
+        var payload = Path.Combine(bundle.FullName, "payload.zip");
+        using (var zip = ZipFile.Open(payload, ZipArchiveMode.Create))
+        {
+            zip.CreateEntryFromFile(entryPoint, "run.py");
+            using (var server = new StreamWriter(zip.CreateEntry("anima_webui/server.py").Open()))
+                server.Write(paired ? "from .data_pair import paired_directory" : "# legacy");
+            if (paired)
+            {
+                using var pair = new StreamWriter(zip.CreateEntry("anima_webui/data_pair.py").Open());
+                pair.Write("# support paired directories");
+            }
+        }
+        var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(payload)))[..16].ToLowerInvariant();
+        var app = Path.Combine(bundle.FullName, "app-" + hash);
+        ZipFile.ExtractToDirectory(payload, app);
+        return app;
+    }
+
     // Real --select-data and Python file locks, with no old executable launched.
     public static async Task<int> Run(string state, LauncherConfig old, LauncherConfig next, RuntimeManifest runtime,
         string pointer, string current)
@@ -13,6 +39,7 @@ internal static class PackagePairRecoveryTests
         using var owner = Process.GetCurrentProcess();
         var hash = new string('c', 64);
         var config = Path.Combine(state, "launcher.json");
+        var entryPoint = Path.Combine(old.AppRoot, "run.py");
         var count = 0;
         void Check(bool ok, string message)
         {
@@ -36,6 +63,7 @@ internal static class PackagePairRecoveryTests
         using (var registry = new LauncherUpdates(unreviewed, previous, "1.0.0"))
         {
             var external = old.Clone();
+            external.AppRoot = Snapshot(unreviewed, "1.0.0", entryPoint, paired: false);
             external.ComfyRoot = Directory.CreateDirectory(Path.Combine(unreviewed, "external")).FullName;
             external.ExternalEnvironmentMode = null;
             external.ManagedComfy = false;
@@ -58,8 +86,61 @@ internal static class PackagePairRecoveryTests
 
         var standalone = old.Clone();
         standalone.ComfyRoot = "";
+        standalone.AppRoot = Snapshot(state, "1.0.0", entryPoint, paired: false);
         var local = next.Clone();
         local.ComfyRoot = "";
+        async Task VerifyGeneration(string scenario, string appRoot, string? expected = null,
+            Action? prepare = null, string version = "2.0.0")
+        {
+            var snapshot = standalone.Clone();
+            snapshot.AppRoot = appRoot;
+            var interrupted = Interrupted(updates, snapshot, appRoot.Length == 0);
+            interrupted.Previous = interrupted.Previous with { Version = version };
+            interrupted.Candidate = new("2.1.0", updates.Store.CandidatePath("2.1.0", hash), 1, hash);
+            updates.Store.WriteTransaction(interrupted);
+            updates.Store.Save(new() { Active = interrupted.Previous, PendingTransactionId = interrupted.Id });
+            JsonFile.Write(config, local);
+            var before = File.ReadAllBytes(config);
+            var marker = File.ReadAllBytes(pointer);
+            var recovery = new LauncherUpdateCoordinator(updates, recoveryBundle: () =>
+            {
+                prepare?.Invoke();
+                return (next.AppRoot, runtime);
+            });
+            await Task.Run(() => recovery.Run(interrupted.Id, interrupted.Token, recoverOnly: true));
+            var result = updates.Store.ReadTransaction(interrupted.Id);
+            var pending = updates.Store.Load().PendingTransactionId;
+            var success = expected is null
+                ? result.Phase == "recovery-required" && pending == interrupted.Id && result.ProtocolVersion == 2
+                    && File.ReadAllBytes(config).SequenceEqual(before) && File.ReadAllBytes(pointer).SequenceEqual(marker)
+                : result.Phase == "failed" && pending is null && Selection() == expected
+                    && File.ReadAllText(config) == interrupted.PreviousConfigText;
+            Check(success, $"{scenario}: phase={result.Phase}, active={Selection()}, expected={expected ?? "preserved"}");
+        }
+
+        // 2.0.0 existed before and after the pair format was introduced.
+        // Losing the installed marker is not evidence for a legacy rollback.
+        var paired = Snapshot(state, "2.0.0", entryPoint, paired: true);
+        var script = Path.Combine(paired, "anima_webui", "data_pair.py");
+        File.Move(script, script + ".offline");
+        await VerifyGeneration("missing installed data_pair.py", paired);
+        File.Move(script + ".offline", script);
+        await VerifyGeneration("data_pair.py disappears during recovery", paired,
+            prepare: () => File.Move(script, script + ".offline"));
+        File.Move(script + ".offline", script);
+        await VerifyGeneration("missing workbench snapshot",
+            Path.Combine(state, "versions", "2.0.0-0000000000000000", "app-0000000000000000"));
+        await VerifyGeneration("ambiguous first run after a paired release", "");
+        await VerifyGeneration("an editable checkout cannot be classified by launcher version", next.AppRoot,
+            version: "1.9.0");
+        var legacy = Snapshot(state, "2.0.0", entryPoint, paired: false);
+        await VerifyGeneration("verified pre-pair 2.0.0", legacy, "legacy");
+        await VerifyGeneration("verified paired 2.0.0", paired, "current");
+        File.AppendAllText(Path.Combine(legacy, "anima_webui", "server.py"), "# changed locally");
+        await VerifyGeneration("partially replaced legacy workbench", legacy);
+        File.AppendAllText(Path.Combine(Directory.GetParent(paired)!.FullName, "payload.zip"), "changed");
+        await VerifyGeneration("archive identity disagrees with extraction path", paired);
+
         foreach (var firstRun in new[] { false, true })
         {
             var transaction = Interrupted(updates, standalone, firstRun);
@@ -105,6 +186,7 @@ internal static class PackagePairRecoveryTests
                 && (firstRun ? !File.Exists(config) : File.ReadAllText(config) == transaction.PreviousConfigText),
                 $"a retry restores the actual legacy selection before returning a v1 transaction (firstRun={firstRun}): {recovered.Error}");
             Check(PromptEditorStore.ForWorkbench(old).ReadSettings().MaxResults == 4 && File.Exists(Path.Combine(current, "increment"))
+                && !File.Exists(Path.Combine(standalone.AppRoot, "should-never-start"))
                 && !File.Exists(Path.Combine(old.AppRoot, "should-never-start")), "old reader and candidate-only increments remain isolated");
             await new ServiceManager(state, _ => { }).SelectWorkbenchDataAsync(old, next, runtime, default);
             Check(Selection() == "current" && PromptEditorStore.ForWorkbench(next).ReadSettings().MaxResults == 9,
