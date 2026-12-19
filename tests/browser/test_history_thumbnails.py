@@ -43,6 +43,7 @@ class HistoryThumbnailBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.page.route(re.compile(r"/api/history\?"), self.serve_history)
         await self.page.route(re.compile(r"/api/images/\d+(?:/thumbnail)?(?:\?|$)"), self.serve_image)
         await self.page.route("**/api/artwork-folders", lambda route: route.fulfill(json={
+            "collection_id": "a" * 32 + "." + "b" * 32,
             "folders": [{"id": "browser-favorites", "name": "验收收藏", "count": 2}], "total": 2}))
 
     async def asyncTearDown(self):

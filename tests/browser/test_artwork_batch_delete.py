@@ -97,6 +97,59 @@ class ArtworkBatchDeleteBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator(f'#artworkFolderStrip [data-folder-id="{self.folder}"]')).to_have_text(f"验收收藏 {count}")
         self.assertEqual((await self.history.list_artwork_folders())["folders"][0]["count"], count)
 
+    async def test_stale_star_cannot_unfavorite_a_replacement_that_reuses_the_same_id(self):
+        await self.seed(2)
+        await self.page.locator('#gallery .image-card[data-record-id="2"] .artwork-star').click()
+        button = self.page.locator(f'#artworkPopover [data-member-folder="{self.folder}"]')
+        await self.expect(button).to_have_attribute("aria-pressed", "true")
+
+        def restore_another_identity():
+            self.history.connection.execute("UPDATE images SET work_id=? WHERE id=2", ("f" * 32,))
+            self.history.connection.commit()
+
+        await self.history._call(restore_another_identity)
+        async with self.page.expect_response(lambda res: res.url.endswith("/api/artwork-folders/members")) as sent:
+            await button.click()
+        response = await sent.value
+        self.assertEqual(response.status, 409)
+        self.assertEqual(response.request.post_data_json["artworks"], {"2": self.records[1]["artwork_ref"]})
+        self.assertRegex(response.request.headers["x-atelier-collection"], rf"^{self.history.library_id}\.[a-f0-9]{{32}}$")
+        await self.expect(self.page.locator("#artworkPopover [role=status]")).to_contain_text("作品版本已变化")
+        await self.check_count(2)
+
+    async def test_folder_removed_in_another_tab_keeps_filter_until_explicitly_removed(self):
+        await self.seed(2)
+        await self.history.update_artwork_memberships([1], [self.folder], "remove")
+        toggle = self.page.locator("#artworkFoldersToggle")
+        if await toggle.get_attribute("aria-expanded") != "true":
+            await toggle.click()
+        chip = self.page.locator(f'#artworkFolderStrip [data-folder-id="{self.folder}"]')
+        await chip.click()
+        await self.expect(self.page.locator("#gallery .image-card")).to_have_count(1)
+        other = await self.context.new_page()
+        other.on("pageerror", lambda error: self.page_errors.append(str(error)))
+        await other.route(re.compile(r"/api/images/\d+(?:/thumbnail)?(?:\?|$)"),
+                          lambda route: route.fulfill(body=self.png, content_type="image/png"))
+        try:
+            await other.goto(self.origin)
+            await other.wait_for_function("typeof initialized !== 'undefined' && initialized")
+            await other.locator("#artworkManage").click()
+            row = other.locator(f'#artworkPopover [data-folder-id="{self.folder}"]')
+            await row.locator(".artwork-manager-name").click()
+            await row.locator(".artwork-rename-form input").fill("改名")
+            await row.locator(".artwork-rename-form input").press("Enter")
+            await self.expect(chip).to_contain_text("改名")
+            await row.locator(".artwork-folder-delete").click()
+            await row.locator(".artwork-delete-confirm .danger-text").click()
+            await self.expect(chip).to_contain_text("已失效")
+            self.assertEqual(await self.page.evaluate("artworkFolderQuery()"), self.folder)
+            await self.expect(self.card(1)).to_have_count(0)
+            await chip.click()
+            await self.expect(self.page.locator("#gallery .image-card")).to_have_count(2)
+            self.assertEqual(await self.page.evaluate("artworkFolderQuery()"), "")
+        finally:
+            await other.close()
+
     async def test_record_delete_across_pages_and_sources_cancel_busy_and_stale_read(self):
         await self.seed(26)
         await self.page.locator("#artworkSelect").click()

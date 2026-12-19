@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import sys
@@ -1849,41 +1850,62 @@ def _configure_workbench(
         headers["X-Preview-Id"] = str(seq)
         return web.Response(body=body, content_type=content_type, headers=headers)
 
+    def collection_response(payload: dict, *, status: int = 200) -> web.Response:
+        collection = f"{history.library_id}.{instance_id}" if history.library_id else None
+        return web.json_response({**payload, "collection_id": collection}, status=status)
+
+    def require_collection(request: web.Request, *, deleting: bool = False) -> None:
+        history.ensure_writable()
+        # A selection is valid across restarts of the same library. Deleting
+        # an entire folder requires a current view of its affected members.
+        headers = request.headers.getall("X-Atelier-Collection", [])
+        token = headers[0] if len(headers) == 1 else ""
+        if (not re.fullmatch(r"[a-f0-9]{32}\.[a-f0-9]{32}", token)
+                or token[:32] != history.library_id or (deleting and token[33:] != instance_id)):
+            raise ArtworkCollectionConflict("请刷新当前资料库的作品收藏后再操作")
+
     async def list_artwork_folders(_: web.Request) -> web.Response:
-        return web.json_response(await history.list_artwork_folders())
+        return collection_response(await history.list_artwork_folders())
 
     async def create_artwork_folder(request: web.Request) -> web.Response:
         body = await _json_body(request)
         if set(body) != {"name"}:
             raise WorkflowError("收藏夹只接受 name")
-        return web.json_response(await history.create_artwork_folder(body["name"]), status=201)
+        require_collection(request)
+        return collection_response(await history.create_artwork_folder(body["name"]), status=201)
 
     async def rename_artwork_folder(request: web.Request) -> web.Response:
         body = await _json_body(request)
         if set(body) != {"name"}:
             raise WorkflowError("收藏夹只接受 name")
-        return web.json_response(await history.rename_artwork_folder(request.match_info["folder_id"], body["name"]))
+        require_collection(request)
+        return collection_response(await history.rename_artwork_folder(request.match_info["folder_id"], body["name"]))
 
     async def delete_artwork_folder(request: web.Request) -> web.Response:
-        return web.json_response(await history.delete_artwork_folder(request.match_info["folder_id"]))
+        require_collection(request, deleting=True)
+        return collection_response(await history.delete_artwork_folder(request.match_info["folder_id"]))
 
     async def reorder_artwork_folders(request: web.Request) -> web.Response:
         body = await _json_body(request)
         if set(body) != {"folder_ids"}:
             raise WorkflowError("收藏夹排序只接受 folder_ids")
-        return web.json_response(await history.reorder_artwork_folders(body["folder_ids"]))
+        require_collection(request)
+        return collection_response(await history.reorder_artwork_folders(body["folder_ids"]))
 
     async def update_artwork_members(request: web.Request) -> web.Response:
         body = await _json_body(request)
-        if set(body) != {"image_ids", "folder_ids", "action"}:
-            raise WorkflowError("收藏请求需要 image_ids、folder_ids 和 action")
-        return web.json_response(await history.update_artwork_memberships(body["image_ids"], body["folder_ids"], body["action"]))
+        if set(body) - {"artworks"} != {"image_ids", "folder_ids", "action"}:
+            raise WorkflowError("收藏请求需要 image_ids、artworks、folder_ids 和 action")
+        require_collection(request)
+        return collection_response(await history.update_artwork_memberships(
+            body["image_ids"], body["folder_ids"], body["action"], artworks=body.get("artworks") or {},
+        ))
 
     async def read_artwork_members(request: web.Request) -> web.Response:
         body = await _json_body(request)
         if set(body) != {"image_ids"}:
             raise WorkflowError("收藏归属查询只接受 image_ids")
-        return web.json_response(await history.read_artwork_memberships(body["image_ids"]))
+        return collection_response(await history.read_artwork_memberships(body["image_ids"]))
 
     async def list_history(request: web.Request) -> web.Response:
         try:

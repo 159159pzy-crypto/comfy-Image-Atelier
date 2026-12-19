@@ -67,7 +67,7 @@ class HistoryThumbnailHttpCacheTests(unittest.IsolatedAsyncioTestCase):
                 return web.json_response({"page": 1, "pages": 1, "total": len(self.records),
                                           "items": self.records}, headers={"Cache-Control": "no-store"})
             if request.path == "/api/artwork-folders":
-                return web.json_response({"folders": [], "total": 0}, headers={"Cache-Control": "no-store"})
+                return web.json_response({"folders": [], "total": 0, "collection_id": "a" * 32 + "." + "b" * 32}, headers={"Cache-Control": "no-store"})
             if request.path.startswith("/api/images/"):
                 return self.serve_thumbnail(request)
             return await handler(request)

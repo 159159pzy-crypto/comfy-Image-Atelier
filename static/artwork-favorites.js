@@ -1,7 +1,7 @@
 /* Artwork memberships are shared by both workbenches; selection belongs to the
  * home archive. Destructive actions use the shared history confirmation dialog. */
 const artworkFavoritesState = {
-  ready: false, loaded: false, loading: false, loadToken: 0, revision: 0,
+  ready: false, loaded: false, loading: false, loadToken: 0, revision: 0, collectionId: "",
   folders: [], records: new Map(), memberships: new Map(), selected: new Map(), targets: new Set(), missingRecords: new Set(),
   selecting: false, expanded: false, busy: false, loadError: "", menuError: "",
   popover: null, popoverNode: null, popoverToken: 0, refreshNeeded: false,
@@ -35,7 +35,7 @@ function artworkPresence(node, visible, options = {}) {
 function artworkRememberRecord(record) {
   if (!record || record.id == null) return null;
   const state = artworkFavoritesState, id = String(record.id);
-  const previous = state.records.get(id);
+  const previous = state.records.get(id) || state.selected.get(id);
   if (previous && previous.artwork_ref !== record.artwork_ref) {
     state.selected.delete(id);
     state.memberships.delete(id);
@@ -49,7 +49,9 @@ function artworkRememberRecord(record) {
   return record;
 }
 function artworkRecordFolders(record) {
-  return artworkFavoritesState.memberships.get(String(record?.id)) || (record?.folder_ids || []).map(String);
+  const state = artworkFavoritesState, id = String(record?.id);
+  if (state.records.get(id)?.artwork_ref === record?.artwork_ref && state.memberships.has(id)) return state.memberships.get(id);
+  return (record?.folder_ids || []).map(String);
 }
 function artworkStarState(button, record) {
   if (!button || !record) return;
@@ -127,7 +129,7 @@ function artworkHistoryRendered(view) {
   for (const record of view?.items || []) artworkRememberRecord(record);
   const folder = state.folders.find(item => String(item.id) === artworkFolderQuery());
   const title = document.querySelector("#randomArchive .history-title h1");
-  if (title) title.textContent = folder?.name || "作品库";
+  if (title) title.textContent = folder?.name || (artworkFolderQuery() && state.loaded ? "收藏夹已失效" : "作品库");
   if (folder && view?.elements?.emptyState && !view.items.length) {
     view.elements.emptyState.querySelector("strong").textContent = "这里还没有作品";
     view.elements.emptyState.querySelector("small").textContent = view.query?.source ? "可切换作品来源，或从作品库收藏图片" : "点击作品上的星星，将喜欢的图片收入这里";
@@ -255,11 +257,20 @@ function artworkRenderToolbar() {
   toggle.setAttribute("aria-expanded", String(state.expanded));
   strip.setAttribute("role", "group"); strip.setAttribute("aria-label", state.selecting ? "选择要收入的收藏夹，可多选" : "按收藏夹浏览作品");
   const entries = state.selecting ? state.folders : [{ id: "", name: "全部作品" }, ...state.folders];
+  const expired = !state.selecting && state.loaded && active && !entries.some(folder => String(folder.id) === active);
+  if (expired) {
+    entries.push({ id: active, name: "收藏夹已失效，点击移除" });
+  }
   const existing = new Map([...strip.children].map(node => [node.dataset.folderId, node]));
   const keep = new Set();
   for (const [index, folder] of entries.entries()) {
     const id = String(folder.id); let button = existing.get(id);
-    if (!button) { button = artworkButton("", "artwork-folder-chip", () => artworkSetFolder(id)); button.dataset.folderId = id; }
+    if (!button) {
+      button = artworkButton("", "artwork-folder-chip", () => artworkSetFolder(button.dataset.expired ? "" : id));
+      button.dataset.folderId = id;
+    }
+    if (expired && id === active) button.dataset.expired = "true";
+    else delete button.dataset.expired;
     button.textContent = `${folder.name}${folder.count == null ? "" : ` ${folder.count}`}`;
     button.title = folder.name;
     const selected = state.selecting ? state.targets.has(id) : active === id;
@@ -291,29 +302,40 @@ function artworkRenderToolbar() {
   root.classList.toggle("is-selecting", state.selecting);
   artworkLayoutToolbar(before);
 }
+function artworkCheckFolderTargets() {
+  const state = artworkFavoritesState, valid = new Set(state.folders.map(folder => String(folder.id)));
+  state.targets = new Set([...state.targets].filter(id => valid.has(id)));
+  if (artworkFolderQuery() && !valid.has(artworkFolderQuery())) {
+    state.expanded = true;
+    artworkNotify("当前收藏夹已失效，请移除筛选或选择其他收藏夹");
+  }
+}
 async function artworkLoadFolders() {
   const state = artworkFavoritesState, token = ++state.loadToken, revision = state.revision;
   state.loading = true; state.loadError = "";
   try {
     const data = await request("/api/artwork-folders", { cache: "no-store" });
     if (token !== state.loadToken || revision !== state.revision) return;
-    state.folders = data.folders || []; state.loaded = true;
-    const valid = new Set(state.folders.map(folder => String(folder.id)));
-    state.targets = new Set([...state.targets].filter(id => valid.has(id)));
-    if (artworkFolderQuery() && !valid.has(artworkFolderQuery())) {
-      historyDetailState.homeQuery = { ...historyDetailState.homeQuery, folderId: "" };
-      invalidateHistoryView(); void loadHistory(1);
-    }
+    state.collectionId = artworkLinks.collectionVersion(data.collection_id, state.collectionId);
+    if (state.popover && !state.popover.collectionId) state.popover.collectionId = state.collectionId;
+    state.folders = data.folders || []; state.loaded = true; artworkCheckFolderTargets();
   } catch (error) { if (token === state.loadToken) state.loadError = error.message || "收藏夹加载失败"; }
   finally { if (token === state.loadToken) { state.loading = false; artworkRenderToolbar(); artworkRenderPopover(); } }
 }
 function artworkApplyPayload(data, { broadcast = true } = {}) {
   const state = artworkFavoritesState;
+  const { id: collectionId, patches } = artworkLinks.membershipUpdates(data, state.collectionId);
+  state.collectionId = collectionId;
   ++state.revision; ++state.loadToken; state.loading = false; state.loadError = ""; state.loaded = true;
   if (Array.isArray(data.folders)) state.folders = data.folders;
-  const patches = new Map((data.items || []).map(item => [String(item.id), (item.folder_ids || []).map(String)]));
-  for (const [id, folders] of patches) state.memberships.set(id, [...folders]);
-  const update = record => { if (record && patches.has(String(record.id))) record.folder_ids = [...patches.get(String(record.id))]; };
+  for (const [id, patch] of patches) {
+    if (state.records.get(id)?.artwork_ref === patch.ref) state.memberships.set(id, [...patch.folders]);
+    if (!broadcast && state.selected.has(id) && state.selected.get(id).artwork_ref !== patch.ref) state.selected.delete(id);
+  }
+  const update = record => {
+    const patch = patches.get(String(record?.id));
+    if (patch && record?.artwork_ref === patch.ref) record.folder_ids = [...patch.folders];
+  };
   state.records.forEach(update); state.selected.forEach(update);
   if (typeof historyItems !== "undefined") historyItems.forEach(update);
   if (typeof historyCache !== "undefined") for (const page of historyCache.values()) (page.items || []).forEach(update);
@@ -333,10 +355,11 @@ function artworkRefreshHistory() {
   // after the menu closes because membership changes can move its anchor away.
   if (artworkFolderQuery() && typeof loadHistory === "function" && !(typeof singleWorkbenchActive === "function" && singleWorkbenchActive())) void loadHistory(typeof historyPage === "undefined" ? 1 : historyPage);
 }
-async function artworkMutateMembership(imageIds, folderIds, action) {
-  const ids = [...new Set(imageIds.map(String))], folders = [...new Set(folderIds.map(String))];
-  if (!ids.length || !folders.length) throw new Error("请选择作品和收藏夹");
-  const data = await request("/api/artwork-folders/members", { method: "POST", body: JSON.stringify({ image_ids: ids.map(Number), folder_ids: folders, action }) });
+async function artworkMutateMembership(records, folderIds, action, collectionId) {
+  const folders = [...new Set(folderIds.map(String))];
+  if (!records.length || !folders.length) throw new Error("请选择作品和收藏夹");
+  const payload = { ...artworkLinks.selection(records), folder_ids: folders, action };
+  const data = await request("/api/artwork-folders/members", artworkLinks.collectionWrite(collectionId, "POST", payload));
   artworkApplyPayload(data); return data;
 }
 async function artworkBatchMembership(action) {
@@ -344,9 +367,9 @@ async function artworkBatchMembership(action) {
   if (state.busy || !state.selected.size || !artworkWritable()) return;
   const folders = action === "remove" ? [artworkFolderQuery()].filter(Boolean) : [...state.targets];
   if (!folders.length) return;
-  const ids = [...state.selected.keys()]; state.busy = true; artworkRenderToolbar();
+  const records = [...state.selected.values()]; state.busy = true; artworkRenderToolbar();
   try {
-    const data = await artworkMutateMembership(ids, folders, action);
+    const data = await artworkMutateMembership(records, folders, action, state.collectionId);
     state.busy = false; artworkSetSelecting(false); artworkRefreshHistory();
     artworkNotify(data.changed_count ? (action === "remove" ? `已从此收藏夹移出 ${data.updated_count} 张作品` : `已将 ${data.updated_count} 张作品加入收藏夹`) : action === "remove" ? "所选作品已不在此收藏夹中" : "所选作品已在这些收藏夹中");
   } catch (error) {
@@ -391,7 +414,8 @@ function openArtworkPopover(mode, anchor, record = null) {
     node.addEventListener("keydown", artworkPopoverKeydown); state.popoverNode = node;
   }
   const token = ++state.popoverToken;
-  state.popover = { mode, anchor, recordId: record ? String(record.id) : null, token };
+  state.popover = { mode, anchor, recordId: record ? String(record.id) : null, token, collectionId: state.collectionId,
+    record: record ? { id: record.id, artwork_ref: record.artwork_ref, folder_ids: artworkRecordFolders(record) } : null };
   state.menuError = ""; state.newName = ""; state.editing = null; state.deleting = null;
   artworkPopoverHost(anchor).append(state.popoverNode); anchor.setAttribute("aria-expanded", "true"); anchor.setAttribute("aria-controls", "artworkPopover");
   state.popoverNode.hidden = false; artworkRenderPopover(); positionArtworkPopover();
@@ -466,7 +490,7 @@ function artworkRenderPopover() {
   node.scrollTop = scrollTop; positionArtworkPopover();
 }
 function artworkRenderMembershipList(content) {
-  const state = artworkFavoritesState, current = state.popover, ids = state.memberships.get(current.recordId) || [];
+  const state = artworkFavoritesState, current = state.popover, ids = artworkRecordFolders(current.record);
   const list = artworkNode("div", "artwork-membership-list"); list.setAttribute("role", "group"); list.setAttribute("aria-label", "此作品的收藏夹");
   for (const folder of state.folders) {
     const id = String(folder.id), selected = ids.includes(id);
@@ -484,9 +508,9 @@ async function artworkToggleMembership(folderId) {
   const state = artworkFavoritesState, current = state.popover;
   if (!current || current.mode !== "members" || state.busy) return;
   if (state.externalPending || state.externalSyncing) { void artworkSyncExternal(); return; }
-  const action = (state.memberships.get(current.recordId) || []).includes(folderId) ? "remove" : "add";
+  const action = artworkRecordFolders(current.record).includes(folderId) ? "remove" : "add";
   state.busy = true; state.menuError = ""; artworkRenderPopover(); artworkRenderToolbar();
-  try { await artworkMutateMembership([current.recordId], [folderId], action); }
+  try { await artworkMutateMembership([current.record], [folderId], action, current.collectionId); }
   catch (error) { if (state.popover?.token === current.token) state.menuError = error.message; else artworkNotify(`收藏保存失败：${error.message}`); }
   finally {
     state.busy = false; artworkRenderPopover(); artworkRenderToolbar();
@@ -507,9 +531,9 @@ async function artworkCreateFolder() {
   if (!name) { state.menuError = "请输入收藏夹名称"; artworkRenderPopover(); return; }
   state.busy = true; state.menuError = ""; artworkRenderPopover(); artworkRenderToolbar();
   try {
-    const data = await request("/api/artwork-folders", { method: "POST", body: JSON.stringify({ name }) });
+    const data = await request("/api/artwork-folders", artworkLinks.collectionWrite(current.collectionId, "POST", { name }));
     artworkApplyPayload(data); state.newName = "";
-    if (current.mode === "members" && data.folder?.id) await artworkMutateMembership([current.recordId], [String(data.folder.id)], "add");
+    if (current.mode === "members" && data.folder?.id) await artworkMutateMembership([current.record], [String(data.folder.id)], "add", current.collectionId);
     else if (state.selecting && data.folder?.id) state.targets.add(String(data.folder.id));
     if (state.popover === current) current.focusKey = "new-folder";
   } catch (error) { if (state.popover?.token === current.token) state.menuError = error.message; else artworkNotify(error.message); }
@@ -557,7 +581,7 @@ async function artworkRenameFolder(id) {
   if (!name) { state.menuError = "请输入收藏夹名称"; artworkRenderPopover(); return; }
   state.busy = true; state.menuError = ""; artworkRenderPopover();
   try {
-    const data = await request(`/api/artwork-folders/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name }) });
+    const data = await request(`/api/artwork-folders/${encodeURIComponent(id)}`, artworkLinks.collectionWrite(current?.collectionId || state.collectionId, "PATCH", { name }));
     artworkApplyPayload(data); state.editing = null;
     if (current && state.popover === current) current.focusKey = `name:${id}`;
     if (typeof historyViewState === "function") artworkHistoryRendered(historyViewState());
@@ -569,9 +593,8 @@ async function artworkDeleteFolder(id) {
   if (state.busy) return;
   state.busy = true; state.menuError = ""; artworkRenderPopover();
   try {
-    const data = await request(`/api/artwork-folders/${encodeURIComponent(id)}`, { method: "DELETE" });
-    const items = data.items || [...state.memberships].filter(([, folders]) => folders.includes(id)).map(([key, folders]) => ({ id: key, folder_ids: folders.filter(folder => folder !== id) }));
-    artworkApplyPayload({ ...data, items }); state.targets.delete(id); state.deleting = null;
+    const data = await request(`/api/artwork-folders/${encodeURIComponent(id)}`, artworkLinks.collectionWrite(current?.collectionId || state.collectionId, "DELETE"));
+    artworkApplyPayload(data); state.targets.delete(id); state.deleting = null;
     if (current && state.popover === current) current.focusKey = "new-folder";
     if (artworkFolderQuery() === id) {
       historyDetailState.homeQuery = { ...historyDetailState.homeQuery, folderId: "" };
@@ -587,7 +610,7 @@ async function artworkSaveOrder(ids) {
   const previous = state.folders, byId = new Map(previous.map(folder => [String(folder.id), folder]));
   state.folders = ids.map(id => byId.get(id)).filter(Boolean);
   state.busy = true; state.menuError = ""; artworkRenderPopover(); artworkRenderToolbar();
-  try { artworkApplyPayload(await request("/api/artwork-folders/reorder", { method: "POST", body: JSON.stringify({ folder_ids: ids }) })); }
+  try { artworkApplyPayload(await request("/api/artwork-folders/reorder", artworkLinks.collectionWrite(state.popover?.collectionId || state.collectionId, "POST", { folder_ids: ids }))); }
   catch (error) { state.folders = previous; state.menuError = `排序未保存：${error.message}`; }
   finally { state.busy = false; artworkRenderPopover(); artworkRenderToolbar(); void artworkSyncExternal(); }
 }
@@ -743,14 +766,9 @@ async function artworkSyncExternal() {
   try {
     const data = await request("/api/artwork-folders/members/query", { method: "POST", body: JSON.stringify({ image_ids: [...ids].map(Number) }) });
     if (revision !== state.revision || state.busy) { state.externalPending = true; return; }
-    artworkForgetMissing(data.missing_image_ids || []);
     artworkApplyPayload(data, { broadcast: false }); state.menuError = "";
-    const valid = new Set(state.folders.map(folder => String(folder.id)));
-    state.targets = new Set([...state.targets].filter(id => valid.has(id)));
-    if (artworkFolderQuery() && !valid.has(artworkFolderQuery())) {
-      historyDetailState.homeQuery = { ...historyDetailState.homeQuery, folderId: "" };
-      state.refreshNeeded = false; invalidateHistoryView(); void loadHistory(1);
-    }
+    artworkForgetMissing(data.missing_image_ids || []);
+    artworkCheckFolderTargets();
     artworkRenderCards(); artworkRenderToolbar(); artworkRenderPopover();
     if ((data.missing_image_ids || []).length && !(typeof singleWorkbenchActive === "function" && singleWorkbenchActive())) void loadHistory(typeof historyPage === "undefined" ? 1 : historyPage);
     else if (!state.popover) artworkRefreshHistory();

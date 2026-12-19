@@ -30,6 +30,7 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         await self.history.create_batch("artwork", 3, {"model_profile": "anima"})
         self.ids = []
         self.refs = {}
+        self.collection = (await self.json("GET", "/api/artwork-folders"))["collection_id"]
         for i, (workbench, profile) in enumerate((("single", "anima"), ("single", "krea2"), ("random", "anima"))):
             item = await self.history.add_image(
                 batch_id="artwork", sequence=i + 1, prompt_id=f"p-{i}",
@@ -73,6 +74,12 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
                             {"image_id": row["id"], "artwork": ref}, status=503)
             read.assert_not_awaited()
         self.assertEqual((await self.history.list_images())["total"], 4)
+
+    async def collect(self, method, path, body=None, status=200, **kwargs):
+        kwargs.setdefault("headers", {"X-Atelier-Collection": self.collection})
+        if path == "/api/artwork-folders/members":
+            body = {"artworks": {str(i): self.refs.get(i, self.refs[self.ids[0]]) for i in body["image_ids"]}, **body}
+        return await self.json(method, path, body, status=status, **kwargs)
 
     async def test_removed_cleanup_routes_remain_unavailable(self):
         routes = (("GET", "/api/image-cleanup"), ("PUT", "/api/image-cleanup"),
@@ -189,8 +196,8 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
 
         view_app = web.Application()
         view_app.router.add_get("/view", view)
-        folder = (await self.json("POST", "/api/artwork-folders", {"name": "Mixed"}, status=201))["folder"]["id"]
-        await self.json("POST", "/api/artwork-folders/members", {
+        folder = (await self.collect("POST", "/api/artwork-folders", {"name": "Mixed"}, status=201))["folder"]["id"]
+        await self.collect("POST", "/api/artwork-folders/members", {
             "image_ids": list(originals), "folder_ids": [folder], "action": "add"})
         headers = {"Origin": str(self.client.make_url("/")).rstrip("/")}
         async with TestServer(view_app) as view_server:
@@ -215,17 +222,19 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({item["id"] for item in favorites["items"]}, set(originals))
 
     async def test_collection_crud_order_memberships_and_recent_history_contract(self):
-        self.assertEqual(await self.json("GET", "/api/artwork-folders"), {"folders": [], "total": 0})
-        first = (await self.json("POST", "/api/artwork-folders", {"name": "First"}, status=201))["folder"]
-        second = (await self.json("POST", "/api/artwork-folders", {"name": "Second"}, status=201))["folder"]
+        self.assertRegex(self.collection, rf"^{self.history.library_id}\.[0-9a-f]{{32}}$")
+        self.assertEqual(await self.json("GET", "/api/artwork-folders"),
+                         {"folders": [], "total": 0, "collection_id": self.collection})
+        first = (await self.collect("POST", "/api/artwork-folders", {"name": "First"}, status=201))["folder"]
+        second = (await self.collect("POST", "/api/artwork-folders", {"name": "Second"}, status=201))["folder"]
         self.assertFalse(first["is_system"])
-        renamed = await self.json("PATCH", f"/api/artwork-folders/{first['id']}", {"name": "Renamed"})
+        renamed = await self.collect("PATCH", f"/api/artwork-folders/{first['id']}", {"name": "Renamed"})
         self.assertEqual(renamed["folder"]["name"], "Renamed")
-        ordered = await self.json("POST", "/api/artwork-folders/reorder", {"folder_ids": [second["id"], first["id"]]})
+        ordered = await self.collect("POST", "/api/artwork-folders/reorder", {"folder_ids": [second["id"], first["id"]]})
         self.assertEqual([item["id"] for item in ordered["folders"]], [second["id"], first["id"]])
         folders = [first["id"], second["id"]]
-        await self.json("POST", "/api/artwork-folders/members", {"image_ids": self.ids[1:], "folder_ids": folders, "action": "add"})
-        result = await self.json("POST", "/api/artwork-folders/members", {"image_ids": self.ids[:1], "folder_ids": folders, "action": "add"})
+        await self.collect("POST", "/api/artwork-folders/members", {"image_ids": self.ids[1:], "folder_ids": folders, "action": "add"})
+        result = await self.collect("POST", "/api/artwork-folders/members", {"image_ids": self.ids[:1], "folder_ids": folders, "action": "add"})
         self.assertEqual(result["changed_count"], 2)
         self.assertEqual(result["items"], [{"id": self.ids[0], "folder_ids": sorted(folders)}])
         listing = await self.json("GET", f"/api/history?folder_id={first['id']}&limit=2")
@@ -237,34 +246,106 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         filtered = await self.json("GET", f"/api/history?folder_id={first['id']}&workbench=single")
         self.assertEqual([item["id"] for item in filtered["items"]], self.ids[:2])
         await self.json("GET", f"/api/history?folder_id={first['id']}&before_id=3", status=400)
-        deleted = await self.json("DELETE", f"/api/artwork-folders/{first['id']}")
+        deleted = await self.collect("DELETE", f"/api/artwork-folders/{first['id']}")
         self.assertEqual(deleted["affected_image_ids"], self.ids)
         self.assertTrue(all(item["folder_ids"] == [second["id"]] for item in deleted["items"]))
         self.assertEqual((await self.json("GET", "/api/history"))["total"], 3)
 
+    async def test_collection_writes_recheck_the_open_library_even_with_current_references(self):
+        folders = "/api/artwork-folders"
+        folder = (await self.collect("POST", folders, {"name": "Keep"}, status=201))["folder"]["id"]
+        before = await self.json("GET", folders)
+        db = self.history.path
+        db.with_name(f".{db.name}.atelier").write_bytes(b"not the expected library")
+        operations = [
+            ("POST", folders + "/members", {"image_ids": self.ids, "folder_ids": [folder], "action": "add"}),
+            ("POST", folders, {"name": "New"}),
+            ("PATCH", f"{folders}/{folder}", {"name": "Renamed"}),
+            ("POST", folders + "/reorder", {"folder_ids": [folder]}),
+            ("DELETE", f"{folders}/{folder}", None),
+        ]
+        for method, url, body in operations:
+            error = await self.collect(method, url, body, status=503)
+            self.assertEqual(error["store"], "history")
+        self.assertEqual(before, await self.json("GET", folders))
+        self.assertEqual((await self.json("GET", f"/api/history?folder_id={folder}"))["total"], 0)
+
+    async def test_reused_image_ids_cannot_add_or_remove_other_artworks_even_in_a_batch(self):
+        folders = "/api/artwork-folders"
+        folder = (await self.collect("POST", folders, {"name": "Keep"}, status=201))["folder"]["id"]
+        body = {"image_ids": self.ids, "folder_ids": [folder], "action": "add"}
+        await self.json("POST", folders + "/members", body, status=409,
+                        headers={"X-Atelier-Collection": self.collection})
+        result = await self.collect("POST", folders + "/members", body)
+        saved = {str(i): self.refs[i] for i in self.ids}
+        self.assertEqual(result["artworks"], saved)
+
+        def restored():
+            self.history.connection.execute("UPDATE images SET work_id=? WHERE id=?", ("f" * 32, self.ids[1]))
+            self.history.connection.commit()
+
+        await self.history._call(restored)
+        query = await self.json("POST", folders + "/members/query", {"image_ids": self.ids})
+        self.assertNotEqual(query["artworks"][str(self.ids[1])], saved[str(self.ids[1])])
+        for action, count in (("remove", 3), ("add", 0)):
+            change = {**body, "action": action}
+            for supplied in (saved, {}, None):
+                failure = await self.collect("POST", folders + "/members",
+                                             {**change, "artworks": supplied}, status=409)
+                self.assertEqual(failure["code"], "artwork_changed")
+                self.assertEqual((await self.json("GET", folders))["total"], count)
+            valid = await self.collect("POST", folders + "/members", {**change, "artworks": query["artworks"]})
+            self.assertEqual(valid["changed_count"], 3)
+
+    async def test_folders_reject_another_library_or_ambiguous_header_and_recheck_delete_after_restart(self):
+        path = "/api/artwork-folders"
+        header = "X-Atelier-Collection"
+        token = self.collection
+        wrong = "f" * 32 + "." + "d" * 32
+        for headers in ({}, {header: wrong}, {header: token + " " + token},
+                        [(header, token), (header, token)]):
+            await self.json("POST", path, {"name": "Stale"}, status=409, headers=headers)
+        for extra in ({"Origin": "https://other.invalid"}, {"Sec-Fetch-Site": "cross-site"}):
+            await self.json("POST", path, {"name": "Foreign"}, status=403, headers={header: token, **extra})
+        self.assertEqual((await self.json("GET", path))["folders"], [])
+        previous = {header: self.history.library_id + "." + "b" * 32}
+        folder = (await self.collect("POST", path, {"name": "Same"}, status=201, headers=previous))["folder"]["id"]
+        body = {"image_ids": self.ids, "folder_ids": [folder], "action": "add"}
+        await self.collect("POST", path + "/members", body, headers=previous)
+        for method, suffix, payload in (
+            ("POST", "/reorder", {"folder_ids": [folder]}), ("PATCH", "/" + folder, {"name": "Other"}),
+            ("DELETE", "/" + folder, None), ("POST", "/members", {**body, "action": "remove"}),
+        ):
+            await self.collect(method, path + suffix, payload, headers={header: wrong}, status=409)
+        await self.collect("DELETE", path + "/" + folder, headers=previous, status=409)
+        current = await self.json("GET", path)
+        self.assertEqual((current["total"], current["folders"][0]["name"]), (3, "Same"))
+        deleted = await self.collect("DELETE", path + "/" + folder)
+        self.assertEqual(deleted["artworks"], {str(i): self.refs[i] for i in self.ids})
+
     async def test_collection_input_validation_and_atomic_conflicts(self):
-        folder = (await self.json("POST", "/api/artwork-folders", {"name": "Folder"}, status=201))["folder"]["id"]
+        folder = (await self.collect("POST", "/api/artwork-folders", {"name": "Folder"}, status=201))["folder"]["id"]
         for name in ("folder", "", "x" * 81, "bad\nname", None):
-            await self.json("POST", "/api/artwork-folders", {"name": name}, status=400)
-        await self.json("POST", "/api/artwork-folders", {"name": "Extra", "path": "x"}, status=400)
+            await self.collect("POST", "/api/artwork-folders", {"name": name}, status=400)
+        await self.collect("POST", "/api/artwork-folders", {"name": "Extra", "path": "x"}, status=400)
         for body in ({"image_ids": self.ids, "folder_ids": [folder]},
                      {"image_ids": [True], "folder_ids": [folder], "action": "add"},
                      {"image_ids": self.ids, "folder_ids": [], "action": "add"},
                      {"image_ids": self.ids, "folder_ids": [folder], "action": "clear"}):
-            await self.json("POST", "/api/artwork-folders/members", body, status=400)
-        failure = await self.json("POST", "/api/artwork-folders/members", {
+            await self.collect("POST", "/api/artwork-folders/members", body, status=400)
+        failure = await self.collect("POST", "/api/artwork-folders/members", {
             "image_ids": [*self.ids, 9999], "folder_ids": [folder, "gone"], "action": "add"}, status=409)
         self.assertEqual(failure["code"], "artwork_collection_changed")
         self.assertEqual(failure["missing_image_ids"], [9999])
         self.assertEqual(failure["missing_folder_ids"], ["gone"])
         self.assertEqual((await self.json("GET", "/api/artwork-folders"))["total"], 0)
-        await self.json("POST", "/api/artwork-folders/reorder", {"folder_ids": [folder, folder]}, status=400)
-        mismatch = await self.json("POST", "/api/artwork-folders/reorder", {"folder_ids": []}, status=409)
+        await self.collect("POST", "/api/artwork-folders/reorder", {"folder_ids": [folder, folder]}, status=400)
+        mismatch = await self.collect("POST", "/api/artwork-folders/reorder", {"folder_ids": []}, status=409)
         self.assertEqual(mismatch["current_folder_ids"], [folder])
-        await self.json("DELETE", "/api/artwork-folders/missing", status=404)
+        await self.collect("DELETE", "/api/artwork-folders/missing", status=404)
 
     async def test_read_only_collections_keep_reads_and_reject_all_mutations(self):
-        folder = (await self.json("POST", "/api/artwork-folders", {"name": "Folder"}, status=201))["folder"]["id"]
+        folder = (await self.collect("POST", "/api/artwork-folders", {"name": "Folder"}, status=201))["folder"]["id"]
         self.history._protect_storage("test protection")
         await self.json("GET", "/api/artwork-folders")
         await self.json("GET", f"/api/history?folder_id={folder}")
@@ -279,8 +360,8 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
             await self.json(method, path, body, status=503)
 
     async def test_membership_query_is_authoritative_read_only_and_reports_missing_images(self):
-        folder = (await self.json("POST", "/api/artwork-folders", {"name": "Folder"}, status=201))["folder"]["id"]
-        await self.json("POST", "/api/artwork-folders/members", {"image_ids": self.ids[:1], "folder_ids": [folder], "action": "add"})
+        folder = (await self.collect("POST", "/api/artwork-folders", {"name": "Folder"}, status=201))["folder"]["id"]
+        await self.collect("POST", "/api/artwork-folders/members", {"image_ids": self.ids[:1], "folder_ids": [folder], "action": "add"})
         before = (await self.history._call(lambda: self.history.connection.total_changes))
         result = await self.json("POST", "/api/artwork-folders/members/query", {"image_ids": [self.ids[1], 9999, self.ids[0], self.ids[0]]})
         self.assertEqual(result["items"], [{"id": self.ids[1], "folder_ids": []}, {"id": self.ids[0], "folder_ids": [folder]}])
@@ -305,8 +386,8 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         await self.json("DELETE", f"/api/history/{self.ids[0]}", status=404)
 
     async def test_batch_record_delete_updates_favorites_and_accepts_missing_ids(self):
-        folder = (await self.json("POST", "/api/artwork-folders", {"name": "Folder"}, status=201))["folder"]["id"]
-        await self.json("POST", "/api/artwork-folders/members", {
+        folder = (await self.collect("POST", "/api/artwork-folders", {"name": "Folder"}, status=201))["folder"]["id"]
+        await self.collect("POST", "/api/artwork-folders/members", {
             "image_ids": self.ids, "folder_ids": [folder], "action": "add"})
         payload = await self.json("POST", "/api/history/delete", {
             "image_ids": [self.ids[2], 9999, self.ids[0], self.ids[2]], "mode": "record",

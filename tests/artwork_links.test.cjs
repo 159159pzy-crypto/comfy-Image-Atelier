@@ -12,11 +12,23 @@ test('all original requests carry the displayed version and cannot address a num
   assert.deepEqual(links.selection([a, b]), { image_ids: [7, 8], artworks: { 7: ref, 8: b.artwork_ref } });
   const restored = work(7, { artwork_ref: ref.replace(/^a+/, 'b'.repeat(32)) });
   assert.notEqual(links.image(restored), links.image(a));
+  assert.throws(() => links.selection([a, restored]), /作品版本/);
   for (const stale of [{ id: 7 }, { id: '../8', artwork_ref: ref }, work(7, { artwork_ref: ref + '&mode=file' })]) {
     assert.equal(links.image(stale), '');
     assert.throws(() => links.selection([a, stale]), /作品版本/);
     assert.throws(() => links.history(stale, 'record'), /作品版本/);
     assert.throws(() => links.asInput(stale), /作品版本/);
+  }
+});
+
+test('folder writes and membership responses must carry the collection and the matching work identity', () => {
+  const id = 'a'.repeat(32) + '.' + 'e'.repeat(32), record = work(4);
+  const response = { collection_id: id, items: [{ id: record.id, folder_ids: ['one'] }] };
+  assert.throws(() => links.membershipUpdates(response, id), /作品版本/);
+  const other = 'f'.repeat(32) + record.artwork_ref.slice(32);
+  assert.throws(() => links.membershipUpdates({ ...response, artworks: { 4: other } }, id), /资料库/);
+  for (const bad of [undefined, null, '', id.slice(1), id + '&x=1']) {
+    assert.throws(() => links.collectionWrite(bad, 'DELETE'), /资料库/);
   }
 });
 

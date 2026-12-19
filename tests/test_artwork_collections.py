@@ -196,6 +196,17 @@ class ArtworkCollectionTests(unittest.IsolatedAsyncioTestCase):
     async def folder(self, name="Favorites"):
         return (await self.store.create_artwork_folder(name))["folder"]["id"]
 
+    async def test_membership_selection_can_be_reused_after_the_same_library_reopens(self):
+        folder = await self.folder()
+        row = await add_image(self.store, "saved")
+        ids = [row["id"]]
+        selection = (await self.store.read_artwork_memberships(ids))["artworks"]
+        await self.store.close()
+        self.store = HistoryStore(self.path)
+        added = await self.store.update_artwork_memberships(ids, [folder], artworks=selection)
+        self.assertEqual((added["updated_count"], added["artworks"]), (1, selection))
+        self.assertEqual((await self.store.delete_artwork_folder(folder))["artworks"], selection)
+
     async def test_recent_membership_order_source_filter_and_page_contract(self):
         folder = await self.folder()
         ids = [(await add_image(self.store, str(index), "single" if index % 2 else "random"))["id"] for index in range(6)]

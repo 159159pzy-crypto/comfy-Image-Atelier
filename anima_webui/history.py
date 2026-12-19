@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from . import batch_outputs, batch_requests, history_search
-from .artwork_originals import attach_artwork_identity, recorded_original
+from .artwork_originals import artwork_references, attach_artwork_identity, recorded_original
+from .image_location import ImageLocationError
 from .persistence import StorageProtection, atomic_write_bytes
 from .model_profiles import get_model_profile
 from .workflow import WorkflowError, migrate_settings, normalize_lora_path, validate_settings
@@ -1021,22 +1022,30 @@ class HistoryStore(StorageProtection):
                 memberships[row[0]].append(row[1])
         return memberships
 
-    def _existing_artwork_image_ids(self, image_ids: list[int]) -> set[int]:
-        found: set[int] = set()
+    def _artwork_versions(self, image_ids: list[int]) -> dict[int, str]:
+        found: dict[int, str] = {}
         for chunk in self._artwork_id_chunks(image_ids):
             placeholders = ",".join("?" for _ in chunk)
-            found.update(row[0] for row in self.connection.execute(f"SELECT id FROM images WHERE id IN ({placeholders})", chunk))
+            for row in self.connection.execute(
+                "SELECT id, batch_id, prompt_id, filename, subfolder, file_type, work_id, original_json "
+                f"FROM images WHERE id IN ({placeholders})", chunk
+            ):
+                found[row["id"]] = attach_artwork_identity(dict(row), self.library_id)["artwork_ref"]
         return found
+
+    @staticmethod
+    def _membership_payload(memberships: dict[int, list[str]], versions: dict[int, str]) -> dict:
+        return {"artworks": {str(image_id): versions[image_id] for image_id in memberships},
+                "items": [{"id": image_id, "folder_ids": folders} for image_id, folders in memberships.items()]}
 
     async def read_artwork_memberships(self, image_ids: list[int]) -> dict[str, Any]:
         ids = [] if image_ids == [] else self.artwork_image_ids(image_ids)
         return await self._call(self._read_artwork_memberships, ids)
 
     def _read_artwork_memberships(self, image_ids: list[int]) -> dict[str, Any]:
-        found = self._existing_artwork_image_ids(image_ids)
+        found = self._artwork_versions(image_ids)
         memberships = self._artwork_memberships([image_id for image_id in image_ids if image_id in found])
-        return {**self._list_artwork_folders(),
-                "items": [{"id": image_id, "folder_ids": memberships[image_id]} for image_id in image_ids if image_id in found],
+        return {**self._list_artwork_folders(), **self._membership_payload(memberships, found),
                 "missing_image_ids": [image_id for image_id in image_ids if image_id not in found]}
 
     @staticmethod
@@ -1087,9 +1096,13 @@ class HistoryStore(StorageProtection):
         self.ensure_writable()
         return await self._call(self._create_artwork_folder, name)
 
-    def _create_artwork_folder(self, name: str) -> dict[str, Any]:
+    def _begin_collection_write(self) -> None:
         self.ensure_writable()
         self.connection.execute("BEGIN IMMEDIATE")
+        self.check_identity()
+
+    def _create_artwork_folder(self, name: str) -> dict[str, Any]:
+        self._begin_collection_write()
         name = self._artwork_folder_name(name)
         folder_id = uuid.uuid4().hex
         position = self.connection.execute("SELECT COALESCE(MAX(sort_position),-1)+1 FROM artwork_folders").fetchone()[0]
@@ -1104,8 +1117,7 @@ class HistoryStore(StorageProtection):
         return await self._call(self._rename_artwork_folder, folder_id, name)
 
     def _rename_artwork_folder(self, folder_id: str, name: str) -> dict[str, Any]:
-        self.ensure_writable()
-        self.connection.execute("BEGIN IMMEDIATE")
+        self._begin_collection_write()
         self._require_artwork_folder(folder_id)
         name = self._artwork_folder_name(name, folder_id)
         self.connection.execute("UPDATE artwork_folders SET name=? WHERE id=?", (name, folder_id))
@@ -1121,8 +1133,7 @@ class HistoryStore(StorageProtection):
         return await self._call(self._reorder_artwork_folders, ids)
 
     def _reorder_artwork_folders(self, folder_ids: list[str]) -> dict[str, Any]:
-        self.ensure_writable()
-        self.connection.execute("BEGIN IMMEDIATE")
+        self._begin_collection_write()
         current = [row[0] for row in self.connection.execute("SELECT id FROM artwork_folders ORDER BY sort_position,id")]
         if set(current) != set(folder_ids):
             raise ArtworkCollectionConflict("收藏夹列表已变化，请刷新后重新排序", current_folder_ids=current,
@@ -1136,37 +1147,41 @@ class HistoryStore(StorageProtection):
         return await self._call(self._delete_artwork_folder, folder_id)
 
     def _delete_artwork_folder(self, folder_id: str) -> dict[str, Any]:
-        self.ensure_writable()
-        self.connection.execute("BEGIN IMMEDIATE")
+        self._begin_collection_write()
         self._require_artwork_folder(folder_id)
         affected = [row[0] for row in self.connection.execute(
             "SELECT image_id FROM artwork_memberships WHERE folder_id=? ORDER BY image_id", (folder_id,)
         )]
         self.connection.execute("DELETE FROM artwork_folders WHERE id=?", (folder_id,))
+        versions = self._artwork_versions(affected)
         self.connection.commit()
         memberships = self._artwork_memberships(affected)
         return {**self._list_artwork_folders(), "deleted": True, "affected_image_ids": affected,
                 "changed_image_ids": affected, "changed_count": len(affected),
-                "items": [{"id": image_id, "folder_ids": memberships[image_id]} for image_id in affected]}
+                **self._membership_payload(memberships, versions)}
 
-    async def update_artwork_memberships(self, image_ids: list[int], folder_ids: list[str], action: str = "add") -> dict[str, Any]:
+    async def update_artwork_memberships(self, image_ids: list[int], folder_ids: list[str], action: str = "add",
+                                         *, artworks: dict | None = None) -> dict[str, Any]:
         self.ensure_writable()
         ids = self.artwork_image_ids(image_ids)
         folders = self._artwork_folder_ids(folder_ids)
         if not isinstance(action, str) or action not in {"add", "remove"}:
             raise WorkflowError("收藏操作必须为 add 或 remove")
-        return await self._call(self._update_artwork_memberships, ids, folders, action)
+        expected = artwork_references(ids, artworks) if artworks is not None else None
+        return await self._call(self._update_artwork_memberships, ids, folders, action, expected)
 
-    def _update_artwork_memberships(self, image_ids: list[int], folder_ids: list[str], action: str) -> dict[str, Any]:
-        self.ensure_writable()
-        self.connection.execute("BEGIN IMMEDIATE")
+    def _update_artwork_memberships(self, image_ids: list[int], folder_ids: list[str], action: str,
+                                    expected: dict[int, str] | None) -> dict[str, Any]:
+        self._begin_collection_write()
         available_folders = {row[0] for row in self.connection.execute("SELECT id FROM artwork_folders")}
         missing_folders = [folder_id for folder_id in folder_ids if folder_id not in available_folders]
-        found = self._existing_artwork_image_ids(image_ids)
+        found = self._artwork_versions(image_ids)
         missing_images = [image_id for image_id in image_ids if image_id not in found]
         if missing_folders or missing_images:
             raise ArtworkCollectionConflict("部分作品或收藏夹已不存在，本次收藏未修改，请刷新后重试",
                                             missing_image_ids=missing_images, missing_folder_ids=missing_folders)
+        if expected is not None and expected != found:
+            raise ImageLocationError("作品版本已变化，收藏未修改，请重新选择作品", code="artwork_changed")
         before = self._artwork_memberships(image_ids)
         change_start = self.connection.total_changes
         if action == "add":
@@ -1184,7 +1199,7 @@ class HistoryStore(StorageProtection):
         self.connection.commit()
         memberships = self._artwork_memberships(image_ids)
         changed_image_ids = [image_id for image_id in image_ids if before[image_id] != memberships[image_id]]
-        return {**self._list_artwork_folders(), "items": [{"id": image_id, "folder_ids": memberships[image_id]} for image_id in image_ids],
+        return {**self._list_artwork_folders(), **self._membership_payload(memberships, found),
                 "changed_count": changed_count, "updated_count": len(changed_image_ids),
                 "changed_image_ids": changed_image_ids}
 

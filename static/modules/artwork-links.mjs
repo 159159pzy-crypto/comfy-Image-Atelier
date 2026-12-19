@@ -5,6 +5,7 @@
  */
 
 const version = /^[0-9a-f]{32}\.[0-9a-f]{32}\.[0-9a-f]{64}$/;
+const collection = /^[0-9a-f]{32}\.[0-9a-f]{32}$/;
 
 /** @param {Artwork} record */
 function reference(record) {
@@ -42,7 +43,48 @@ export function history(record, action) {
 
 /** @param {Artwork[]} records */
 export function selection(records) {
-  return { image_ids: records.map(row => row.id), artworks: Object.fromEntries(records.map(row => [row.id, required(row)])) };
+  /** @type {Map<number, string>} */
+  const refs = new Map();
+  for (const row of records) {
+    const ref = required(row);
+    if (refs.has(row.id) && refs.get(row.id) !== ref) throw new Error("作品版本已变化，请重新选择。");
+    refs.set(row.id, ref);
+  }
+  return { image_ids: [...refs.keys()], artworks: Object.fromEntries(refs) };
+}
+
+/** @param {unknown} incoming @param {string} [current] */
+export function collectionVersion(incoming, current = "") {
+  if (typeof incoming !== "string" || !collection.test(incoming)
+      || (current && current.slice(0, 32) !== incoming.slice(0, 32))) {
+    throw new Error("无法核对当前资料库，请刷新作品收藏后再操作。");
+  }
+  return incoming;
+}
+
+/** @param {string} id @param {"POST"|"DELETE"|"PATCH"} method @param {object} [data] */
+export function collectionWrite(id, method, data) {
+  const headers = { "X-Atelier-Collection": collectionVersion(id) };
+  return data ? { method, headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(data) }
+    : { method, headers };
+}
+
+/**
+ * A query may contain a row restored under an old numeric id. Apply patches
+ * only to records that still have the exact version returned by the server.
+ * @param {{collection_id:string, artworks?:Record<string,string>, items?:{id:number,folder_ids:string[]}[]}} data
+ * @param {string} current
+ */
+export function membershipUpdates(data, current) {
+  const id = collectionVersion(data.collection_id, current);
+  /** @type {Map<string, {ref: string, folders: string[]}>} */
+  const patches = new Map();
+  for (const item of data.items || []) {
+    const ref = required({ id: item.id, artwork_ref: data.artworks?.[item.id] });
+    if (!ref.startsWith(id.slice(0, 33))) throw new Error("收藏资料库已变化，请刷新作品列表。");
+    patches.set(String(item.id), { ref, folders: item.folder_ids.map(String) });
+  }
+  return { id, patches };
 }
 
 /** @param {Artwork} record */
