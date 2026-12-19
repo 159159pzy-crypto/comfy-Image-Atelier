@@ -142,12 +142,12 @@ test('details load the original for both workbenches and release it only after t
       detailNegative: { closest: () => negativeLabel }, detailStats: element('dl'), detailSelection: element('section'),
       detailMain: { append() {} }, detailScroll: {}, variantButton: {}, reproduceImage: {}, redrawSections: {},
       variantModes: { querySelectorAll: () => [] }, replayDrawer: { querySelector: () => ({}) } },
-    artworkFacts, selectedRecord: null, resetRevealImageFile() {}, closeRegenerationDrawers() {},
+    artworkFacts, initialized: true, selectedRecord: null, resetRevealImageFile() {}, closeRegenerationDrawers() {},
     normalizeSettings: () => { throw Error('editor defaults cannot supply historical facts'); }, escapeHtml: String,
     detailContext: { origin: 'random' }, closeImagePreview() {}, regenerationRequest: 0, regenerationOptions: {}, document: { getElementById: () => null, querySelector: () => null },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-details.js'), 'utf8'), ctx);
-  load(ctx, 'loraRuntimeMarkup', 'clearDetailImage', 'prepareDetailImage', 'renderDetail', 'finishDetailClose');
+  load(ctx, 'loraRuntimeMarkup', 'clearDetailImage', 'prepareDetailImage', 'updateHistoryEditActions', 'renderDetail', 'finishDetailClose');
   for (const zero of [true, false]) {
     const item = record(7); item.settings.zero_negative = zero; item.negative_prompt = 'original negative';
     ctx.renderDetail(item);

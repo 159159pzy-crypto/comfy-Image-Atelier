@@ -132,6 +132,34 @@ test("an initial read failure retains edits across profile switches and retries 
   assert.equal(writes[0].draft.settings.profiles.moss_image, undefined);
 });
 
+test("a retry uses only the exact legacy revision imported from this open window as its edit base", async () => {
+  for (const changed of ["none", "later revision", "other draft", "other origin"]) {
+    const original = entry("anima", ["north"], "", "Before");
+    const writes = [];
+    let offline = true;
+    const editor = createRandomDraft({change() {}, storage: () => ({}), request: async (path, options) => {
+      if (offline) throw new Error("offline");
+      const head = {database_id: "db", revision: 0, candidates: [], draft: null};
+      if (!options.body) return head;
+      const command = JSON.parse(options.body);
+      writes.push(command);
+      if (command.action === "import") {
+        return {...head, revision:changed === "later revision" ? 2 : 1,
+          draft:changed === "other draft" ? {settings:{}} : command.draft,
+          receipt:{operation:command.operation, revision:1, outcome:changed === "other origin" ? "unchanged" : "imported"}};
+      }
+      return {...head, revision:3, draft:command.draft, receipt:{operation:command.operation, outcome:"saved"}};
+    }});
+    await assert.rejects(editor.open({anima: original}, origin), /offline/);
+    editor.baseline("anima", original);
+    editor.edit("anima", entry("anima", ["north"], "", "After"));
+    offline = false;
+    await editor.retry();
+    assert.deepEqual(writes.map(item => item.action), ["import", "edit"]);
+    assert.equal(writes[1].base, changed === "none" ? 1 : 0, changed);
+  }
+});
+
 test("migration distinguishes a missing range from a saved empty range and isolates malformed nested snapshots", async () => {
   const {restoreDrafts} = await import("../static/modules/draft-recovery.mjs");
   const moss = entry("moss_image", ["m"], "From MOSS", "M");

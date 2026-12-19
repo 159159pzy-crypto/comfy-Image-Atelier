@@ -272,6 +272,20 @@ async def local_only_middleware(request: web.Request, handler: Any) -> web.Strea
     return await handler(request)
 
 
+class _CurrentWorkbenchFile(web.FileResponse):
+    """The launcher fixes ZIP times. A file's mtime and size cannot identify this build."""
+
+    async def prepare(self, request: web.Request):
+        # aiohttp evaluates file conditions here, after all middleware has returned.
+        # Serve current bytes even to browsers revalidating an older installation.
+        headers = request.headers.copy()
+        headers.popall("If-None-Match", None)
+        headers.popall("If-Modified-Since", None)
+        if headers.popall("If-Range", None):
+            headers.popall("Range", None)
+        return await super().prepare(request.clone(headers=headers))
+
+
 @web.middleware
 async def error_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
     try:
@@ -350,6 +364,12 @@ async def error_middleware(request: web.Request, handler: Any) -> web.StreamResp
     if request.path == "/" or request.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
         response.headers["Pragma"] = "no-cache"
+        if isinstance(response, web.FileResponse) and any(
+            field in request.headers for field in ("If-None-Match", "If-Modified-Since", "If-Range")
+        ):
+            # Use only the path already resolved and allowed by aiohttp's StaticResource.
+            # Keep its file sender, including compressed variants and ordinary ranges.
+            return _CurrentWorkbenchFile(response._path, headers=response.headers)
     return response
 
 

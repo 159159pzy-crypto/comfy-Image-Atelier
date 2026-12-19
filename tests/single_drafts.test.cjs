@@ -68,3 +68,52 @@ test('navigation and browser-only controls do not create active edits', async ()
   await session.settled();
   assert.equal(f.calls.length, 0);
 });
+
+test('a focus read cannot consume a failed first import and an explicit retry saves the displayed single draft', async () => {
+  const {createSingleDraft} = await import('../static/modules/single-drafts.mjs');
+  const legacy = text('legacy');
+  const writes = [];
+  const head = {database_id:'db', revision:0, candidates:[], draft:null};
+  let offline = true;
+  const session = createSingleDraft({profile:'anima', storage:()=>({}), change() {}, request:async (url, options) => {
+    if (offline) throw new Error('offline');
+    if (!options.body) return {...head};
+    const command = JSON.parse(options.body);
+    writes.push(command);
+    head.draft = command.draft;
+    head.revision++;
+    return {...head, receipt:{operation:command.operation, revision:head.revision,
+      outcome:command.action === 'import' ? 'imported' : 'saved'}};
+  }});
+  await assert.rejects(session.open(legacy, {key:'anima-studio:workbenches:v1', version:1}), /offline/);
+  session.baseline(legacy);
+  session.edit(text('first keystroke'));
+  session.edit(text('typed while offline'));
+  // Switching away and back renders the cached input as its new baseline.
+  session.baseline(text('typed while offline'));
+  offline = false;
+  await session.refresh();
+  assert.match(session.problem, /offline/);
+  assert.equal(writes.length, 0);
+  await session.retry();
+  assert.equal(session.problem, '');
+  assert.deepEqual(session.head.draft, text('typed while offline'));
+  assert.deepEqual(writes[0].draft, legacy);
+  assert.deepEqual(writes.map(item => [item.action, item.base]), [['import', 0], ['edit', 1]]);
+});
+
+test('an initial read and a retry both require the database known when the editor opened', async () => {
+  const {createSingleDraft} = await import('../static/modules/single-drafts.mjs');
+  for (const databaseId of ['original database', null]) {
+    const writes = [];
+    const session = createSingleDraft({profile:'anima', databaseId, storage:()=>({}), change() {},
+      request: async (url, options) => {
+        if (options.body) writes.push(options.body);
+        return {database_id:'replacement database', revision:0, draft:null, candidates:[]};
+      }});
+    await assert.rejects(session.open(text('local only'), {key:'anima-studio:workbenches:v1', version:1}), /创作库/);
+    await assert.rejects(session.retry(), /创作库/);
+    assert.equal(session.head, null);
+    assert.deepEqual(writes, []);
+  }
+});

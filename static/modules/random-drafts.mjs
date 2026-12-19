@@ -185,19 +185,13 @@ export function randomEntry(doc, profile, fallback, activeSource) {
 export function createRandomDraft(dependencies) {
   const transport = createDraftSession({...dependencies, profile:"@random"});
   let doc = blank();
-  /** @type {(()=>Promise<Entry|null>)|undefined} */
-  let reopen;
-  /** @type {{before:Document, after:Document, target?:string}[]} */
-  const waiting = [];
   /** @type {{profile:string, state:ReturnType<typeof project>}|undefined} */
   let visible;
   /** @param {Slots} legacy @param {Origin} origin @param {Record<string,Fields>} [sources] */
   async function open(legacy, origin, sources) {
     const {primary, alternatives} = collectRandomLegacy(legacy, origin, sources);
     doc = primary ?? blank();
-    reopen = () => transport.open(primary, origin, alternatives);
-    const remote = await reopen();
-    reopen = undefined;
+    const remote = await transport.open(primary, origin, alternatives);
     doc = /** @type {Document} */ (remote ?? blank());
     return doc;
   }
@@ -237,12 +231,6 @@ export function createRandomDraft(dependencies) {
   /** @param {Document} before @param {Document} next @param {string} [target] */
   function submit(before, next, target) {
     doc = next;
-    if (reopen || !transport.head) {
-      const previous = waiting.at(-1);
-      if (previous && !previous.target && !target && canonical(previous.after) === canonical(before)) previous.after = next;
-      else waiting.push({before, after:next, target});
-      return;
-    }
     transport.baseline(before);
     transport.edit(doc, Boolean(target), target);
   }
@@ -274,24 +262,12 @@ export function createRandomDraft(dependencies) {
     if (authored) submit(doc, next);
     else doc = next;
   }
-  async function retry() {
-    if (reopen) {
-      await reopen();
-      reopen = undefined;
-    } else await transport.retry();
-    if (!transport.head || transport.problem) return;
-    for (const item of waiting.splice(0)) {
-      transport.baseline(item.before);
-      transport.edit(item.after, Boolean(item.target), item.target);
-    }
-    await transport.settled();
-  }
   function adopt() {
     doc = /** @type {Document} */ (transport.adopt() ?? blank());
     visible = undefined;
     return doc;
   }
-  return {open, baseline, edit, removeCandidates, adopt, retry, transport,
+  return {open, baseline, edit, removeCandidates, adopt, retry: transport.retry, transport,
     /** @param {string} profile @param {Entry} entry */
     differs(profile, entry) { return visible?.profile === profile && canonical(visible.state) !== canonical(project(entry, profile)); },
     /** @param {string} profile @param {Entry} fallback @param {string} [source] */

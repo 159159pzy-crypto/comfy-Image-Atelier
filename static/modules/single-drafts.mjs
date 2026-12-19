@@ -13,7 +13,7 @@
  * @typedef {{action:Action, database_id:string, window:string, sequence:number, operation:string, base:number,
  *   before?:Entry, draft?:Entry, candidate?:string, origin?:Origin, target?:string}} Command
  * @typedef {(url:string, options:RequestInit) => Promise<Head>} Request
- * @typedef {{profile:string, request:Request, change:()=>void, storage:()=>Storage}} Dependencies
+ * @typedef {{profile:string, databaseId?:string|null, request:Request, change:()=>void, storage:()=>Storage}} Dependencies
  */
 
 /** @param {unknown} error */
@@ -52,7 +52,7 @@ export {createDraftSession as createSingleDraft};
 /** The same receipts, retries and pending-command journal protect both workbenches.
  * @param {Dependencies} dependencies
  */
-export function createDraftSession({profile, request, change, storage}) {
+export function createDraftSession({profile, databaseId, request, change, storage}) {
   const random = profile === "@random";
   const url = random ? "/api/drafts/random" : "/api/drafts/single/" + encodeURIComponent(profile);
   const source = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
@@ -62,8 +62,13 @@ export function createDraftSession({profile, request, change, storage}) {
   let displayed = null;
   let base = 0, sequence = 0, problem = "", backupWarning = "";
   let opened = false;
+  /** @type {(() => Promise<Entry|null>)|undefined} */
+  let reopen;
   let localConflict = false;
   let rejected = false;
+  /** Edits before the first read have no verified database or operation id.
+   * @type {{before: Entry, draft: Entry, replace: boolean, target?: string}[]} */
+  const waiting = [];
   /** @type {Command[]} */
   const pending = [];
   /** @type {Promise<void>|null} */
@@ -74,7 +79,11 @@ export function createDraftSession({profile, request, change, storage}) {
     const result = await request(url + "?window=" + encodeURIComponent(window), {signal: AbortSignal.timeout(8000)});
     if (!result.database_id || !Number.isSafeInteger(result.revision) || !Array.isArray(result.candidates))
       throw new Error("草稿响应无效");
-    if (head && head.database_id !== result.database_id) throw new Error("创作库已更换，请保留当前输入并重新打开。");
+    // Never learn a replacement database from the first successful retry.
+    // An unavailable store has an explicit null identity until the page reopens.
+    const expected = head?.database_id ?? databaseId;
+    if (expected === null) throw new Error("打开页面时未能确认创作库，请保留当前输入并重新打开。");
+    if (expected !== undefined && expected !== result.database_id) throw new Error("创作库已更换，请保留当前输入并重新打开。");
     return result;
   }
 
@@ -157,6 +166,7 @@ export function createDraftSession({profile, request, change, storage}) {
   async function importLegacy(legacy, origin) {
     const draft = singleDraftValue(legacy);
     const item = command("import", {draft, origin});
+    let previous;
     if (crypto.subtle) {
       const bytes = new TextEncoder().encode(comparable({draft, origin}));
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -165,9 +175,12 @@ export function createDraftSession({profile, request, change, storage}) {
       item.sequence = 1;
       const result = await read(item.window);
       remember(result);
-      if (result.receipt?.operation === item.operation) return;
+      if (result.receipt?.operation === item.operation) previous = result;
     }
-    remember(await send(item));
+    const result = previous ?? await send(item);
+    remember(result);
+    if (result.receipt?.outcome === "imported" && result.receipt.revision === result.revision
+        && comparable(result.draft) === comparable(draft)) return result.revision;
   }
 
   /** @param {Entry|undefined} legacy @param {Origin} origin
@@ -176,14 +189,18 @@ export function createDraftSession({profile, request, change, storage}) {
     try {
       head = await read();
       await resume();
-      if (legacy) await importLegacy(legacy, origin);
+      const imported = legacy && await importLegacy(legacy, origin);
       for (const item of alternatives) await importLegacy(item.draft, item.origin);
-      // A retry after a failed initial read has not shown that remote head.
-      if (!displayed) base = head.revision;
+      // A retry has not shown an unseen remote draft. It can acknowledge
+      // only the unchanged import of the exact legacy copy already on screen.
+      if (!displayed || imported === head.revision) base = head.revision;
       opened = true;
+      reopen = undefined;
       problem = "";
       return head.draft;
     } catch (error) {
+      opened = false;
+      reopen = () => open(legacy, origin, alternatives);
       problem = reason(error);
       throw error;
     }
@@ -237,7 +254,14 @@ export function createDraftSession({profile, request, change, storage}) {
   /** @param {Entry} input @param {boolean} [replace] @param {string} [target] */
   function edit(input, replace = false, target) {
     const value = singleDraftValue(input);
-    if (!displayed || !head || (!replace && comparable(displayed) === comparable(value))) return;
+    if (!displayed || (!replace && comparable(displayed) === comparable(value))) return;
+    if (!opened) {
+      const last = waiting.at(-1);
+      if (last && !last.replace && !replace && comparable(last.draft) === comparable(displayed)) last.draft = value;
+      else waiting.push({before: displayed, draft: value, replace, target});
+      displayed = value;
+      return;
+    }
     // Coalesce keystrokes, but keep a newly opened model's rendered defaults
     // in its own baseline. Otherwise they would claim unrelated edit clocks.
     const last = pending.at(-1);
@@ -252,14 +276,25 @@ export function createDraftSession({profile, request, change, storage}) {
   }
 
   async function refresh() {
-    // The random editor may still hold pre-connection edits and legacy imports.
+    // Both editors may still hold pre-connection edits and legacy imports.
     // A focus refresh cannot drain them or turn a failed open into a success.
-    if (random && !opened) return;
+    if (!opened) return;
     try {
       const actual = await read();
       remember(actual);
       if (!pending.length) problem = "";
     } catch (error) { problem = reason(error); }
+    change();
+  }
+
+  async function retry() {
+    if (!reopen) return pending.length ? drain() : refresh();
+    await reopen();
+    for (const item of waiting.splice(0)) {
+      baseline(item.before);
+      edit(item.draft, item.replace, item.target);
+    }
+    if (saving) await saving;
     change();
   }
 
@@ -287,10 +322,9 @@ export function createDraftSession({profile, request, change, storage}) {
     change();
   }
 
-  return {open, baseline, edit, refresh, resolve, adopt, settled: async () => { if (saving) await saving; },
+  return {open, baseline, edit, refresh, retry, resolve, adopt, settled: async () => { if (saving) await saving; },
     /** @param {Entry} entry */
     differs(entry) { return Boolean(displayed && comparable(displayed) !== comparable(singleDraftValue(entry))); },
-    retry: () => pending.length ? drain() : refresh(),
     get head() { return head; },
     get problem() { return problem; },
     get warning() { return backupWarning; },

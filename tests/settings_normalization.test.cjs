@@ -99,6 +99,34 @@ test('invalid inactive workbench drafts stay intact and block pagehide autosave'
   assert.equal(h.writes.length, 0);
 });
 
+test('autosave cannot fall back to writing v4 or deleting v1-v3 when the editor declines a save', () => {
+  const calls = [], writes = [];
+  const ctx = vm.createContext({initialized: true, DRAFT_KEY: 'v4', LEGACY_DRAFT_KEYS: ['v3', 'v2', 'v1'],
+    singleWorkbenchPersist() { calls.push('editor'); return false; },
+    localStorage: { setItem: k => writes.push(k), removeItem: k => writes.push(k) },
+    readSettings: () => ({}), clone, profileDrafts: {}, ui: {draftStatus: {}},
+    pipelineContractState: {persistenceBlocked: false}});
+  install(ctx, 'persistNow');
+  ctx.persistNow();
+  assert.deepEqual(calls, ['editor']);
+  assert.deepEqual(writes, []);
+  assert.equal(ctx.ui.draftStatus.textContent, undefined);
+});
+
+test('opening a legacy draft preserves its raw source and any earlier backup', async () => {
+  const value = JSON.stringify({version: 2, settings: {extra_prompt: 'newer text'}});
+  const storage = new Map([['old', value], ['backup:v2', 'earlier text']]);
+  const ctx = vm.createContext({DRAFT_KEY: 'v4', LEGACY_DRAFT_KEYS: ['old'], DRAFT_BACKUP_KEY_PREFIX: 'backup:v',
+    pipelineContractState: {}, profileDrafts: {}, clone, copyPoolSettings: clone,
+    localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k,v) => storage.set(k, v) },
+    canonicalizeWorkflowSettings: async value => value, applySettings() {}, formatSavedTime() {}, ui: {draftStatus: {}}});
+  install(ctx, 'loadStoredDraft');
+  const origin = {};
+  assert.equal(await ctx.loadStoredDraft(undefined, undefined, [], origin), true);
+  assert.deepEqual(origin, {key: 'old', version: 2});
+  assert.deepEqual([...storage], [['old', value], ['backup:v2', 'earlier text']]);
+});
+
 test('a rejected legacy draft is neither deleted nor replaced', async () => {
   for (const value of ['{invalid-json', JSON.stringify({ version: 4, settings: { pipeline_version: 2, count: 0 } })]) {
     const storage = new Map([['draft', value]]), writes = [];

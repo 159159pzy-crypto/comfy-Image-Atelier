@@ -51,6 +51,11 @@ class SingleDraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, status, payload)
         return payload
 
+    async def test_config_pins_the_database_even_before_the_first_draft_read(self):
+        config = await self.read("/api/config")
+        self.assertEqual(config["storage_status"]["creative"]["database_id"], self.library)
+        self.assertEqual((await self.read("/api/drafts/random"))["database_id"], self.library)
+
     async def test_edit_survives_restart_with_verbatim_text_missing_image_and_zero_seeds(self):
         edited = draft("  同一个  词\n两次, 两次  ", image="a" * 64)
         edited["poolText"] = {"single_positive_prompt": [

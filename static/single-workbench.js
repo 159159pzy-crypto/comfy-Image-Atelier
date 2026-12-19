@@ -1120,7 +1120,7 @@ async function singleWorkbenchApplyPreset(item, { isCurrent = () => true } = {})
   if (resolved.notice) toast(resolved.notice);
   return true;
 }
-async function initializeSingleWorkbench({ legacyRestored = false, independentProfiles, source, issues, restoreDrafts,
+async function initializeSingleWorkbench({ legacyRestored = false, independentProfiles, source, issues, restoreDrafts, databaseId,
   createSingleDraft, createRandomDraft, legacyOrigin, legacyEvidence, layoutVersions }) {
   singleWorkbenchState.initializing = true;
   // Bootstrap from the settings that were applied, not transient DOM values
@@ -1154,7 +1154,7 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
   issues.push(...restored.issues);
   const openRandom = async () => {
     if (!createRandomDraft) return;
-    const editor = state.randomDraft = createRandomDraft({request, storage:() => localStorage,
+    const editor = state.randomDraft = createRandomDraft({request, databaseId, storage:() => localStorage,
       change:() => { if (!singleWorkbenchActive()) singleDraftStatus(); }});
     const origin = saved ? {key:WORKBENCH_DRAFT_KEY, version:1, savedAt:saved.savedAt} : legacyOrigin;
     const migrating = saved ? !saved.randomDatabase : legacyRestored || independentProfiles;
@@ -1181,7 +1181,7 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
   if (createSingleDraft) {
     state.sessions = Object.create(null);
     await Promise.all(modelProfileDirectory.choices.map(async ({id}) => {
-      const slot = state.sessions[id] = createSingleDraft({profile: id, request, storage: () => localStorage,
+      const slot = state.sessions[id] = createSingleDraft({profile: id, request, databaseId, storage: () => localStorage,
         change: () => { if (singleWorkbenchActive() && id === currentProfile()) singleDraftStatus(); }});
       const local = state.drafts.single[id];
       try {

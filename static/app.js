@@ -603,7 +603,9 @@ async function request(path, options = {}) {
   const owner = typeof refreshConnection === "function" && refreshConnection.session;
   const guarded = owner && (/^\/api\/(?:resources|resource-ownership|loras|history\/\d+\/regenerat)/.test(path)
     || (options.method && (path.startsWith("/api/batches") || path === "/api/prompt-jobs")));
-  if (guarded && refreshConnection.foreign) throw new Error("资料库已变化，请回到原工作台重新核对");
+  // Drafts are tied to the creative database, independent of ComfyUI restarts.
+  if (owner && refreshConnection.foreign && (guarded || path.startsWith("/api/drafts/")))
+    throw new Error("资料库已变化，请回到原工作台重新核对");
   if (guarded) options = { ...options, headers: {
     ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers,
     "X-Atelier-Workbench": owner.instance_id + "." + owner.switch_epoch,
@@ -1574,17 +1576,7 @@ function formatSavedTime(timestamp) {
 
 function persistNow() {
   if (!initialized) return;
-  if (typeof singleWorkbenchPersist === "function" && singleWorkbenchPersist()) return;
-  if (pipelineContractState.persistenceBlocked) return;
-  const savedAt = new Date().toISOString();
-  try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({ version: 4, savedAt, settings: readSettings(), profileDrafts: clone(profileDrafts) }));
-    for (const key of LEGACY_DRAFT_KEYS) localStorage.removeItem(key);
-    localStorage.setItem(VIEW_KEY, JSON.stringify({ version: 1, activeSection: characterPickerSession()?.generationSection || activeSection, views: poolViews }));
-    ui.draftStatus.textContent = `本地草稿已保存 ${formatSavedTime(savedAt)}`;
-  } catch {
-    ui.draftStatus.textContent = "浏览器未允许保存草稿";
-  }
+  singleWorkbenchPersist();
 }
 
 function schedulePersist() {
@@ -1622,9 +1614,10 @@ async function loadStoredDraft(signal, restoreEditorProfiles, issues, origin = {
     let settings = clone(payload.settings);
     if (payload.version < 4) {
       try {
-        localStorage.setItem(`${DRAFT_BACKUP_KEY_PREFIX}${payload.version}`, JSON.stringify(payload));
+        const backup = DRAFT_BACKUP_KEY_PREFIX + payload.version;
+        if (localStorage.getItem(backup) === null) localStorage.setItem(backup, raw);
       } catch {
-        // Keep startup available if browser storage is full; the old source key remains until migration writes.
+        // Keep the original key untouched even when a backup cannot be made.
       }
     }
     if (payload.version === 1 && isLegacyDefaultLoras(settings.loras)) settings.loras = [];
@@ -3229,14 +3222,21 @@ function prepareDetailImage(record, sourceImage) {
   });
 }
 
+function updateHistoryEditActions(record) {
+  const input = document.getElementById("useAsInputImage");
+  for (const action of [ui.restoreSettings, document.getElementById("sendToSingle"), input]) {
+    if (!action) continue;
+    action.disabled = !initialized || (action === input && Boolean(artworkLinks.unavailable(record)));
+    action.title = initialized ? "" : "草稿尚未就绪，仍可查阅作品。";
+  }
+}
 function renderDetail(record, sourceImage = null) {
   if (typeof renderArtworkDetail === "function") renderArtworkDetail(record);
   if (typeof ArtworkExports !== "undefined") ArtworkExports.showRecord(record);
   resetRevealImageFile();
   const unavailable = artworkLinks.unavailable(record);
   ui.revealImageFile.disabled = Boolean(unavailable);
-  const input = document.getElementById("useAsInputImage");
-  if (input) input.disabled = Boolean(unavailable);
+  updateHistoryEditActions(record);
   prepareDetailImage(record, sourceImage);
   ui.detailImage.alt = record.filename ? `生成结果：${record.filename}` : "生成结果";
   ui.detailMeta.textContent = [record.created_at, record.filename].filter(Boolean).join(" · ");
@@ -8098,7 +8098,7 @@ for (const button of document.querySelectorAll("[data-detail-action]")) {
   button.addEventListener("click", () => toggleDetailActionPanel(button.dataset.detailAction));
 }
 ui.restoreSettings.addEventListener("click", async () => {
-  if (!selectedRecord) return;
+  if (!initialized || !selectedRecord) return;
   try {
     if (await singleWorkbenchRestoreHistory(selectedRecord) === false) return;
     suppressDetailReturnFocus();
@@ -8480,16 +8480,16 @@ document.addEventListener("keydown", (event) => {
   if (ui.poolDrawer.classList.contains("open")) closePool();
 });
 
-async function initialize(startupModule = import("./modules/startup.mjs")) {
+async function initialize(startupModule = import("./modules/startup-core.mjs"), loadEditor = () => import("./modules/startup.mjs")) {
   try {
     applyTheme(initialTheme());
     const startup = await startupModule;
     artworkFacts = startup.artworkFacts;
     artworkLinks = startup.artworkLinks;
-    artworkEdits = startup.artworkEdits;
     attachPreviewView = startup.attachPreviewView;
     if (typeof initializeResourceScans === "function") initializeResourceScans(startup);
     const payload = await request("/api/config");
+    const databaseId = payload.storage_status?.creative?.database_id ?? null;
     config = payload;
     defaults = payload.defaults;
     if (payload.instance_id) adoptWorkbenchSession(payload);
@@ -8523,8 +8523,20 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
         return refreshConnection();
       },
       async drafts() {
+        // History and task reads are independent of the editor module graph.
+        // Detect incomplete offline packages before touching a migration source.
+        const editor = await loadEditor();
+        if (typeof initializeSingleWorkbench !== "function" || typeof singleWorkbenchPersist !== "function"
+            || typeof initializeSingleInput !== "function" || typeof initializeSharedParameters !== "function"
+            || typeof initializeMossWorkbench !== "function" || typeof kreaCastSettings !== "function"
+            || typeof singleWorkbenchLayout !== "function" || typeof initializeSharedFavorites !== "function"
+            || typeof editor.createSingleDraft !== "function" || typeof editor.createRandomDraft !== "function"
+            || !editor.artworkEdits || !editor.layoutVersions) {
+          throw new Error("编辑器资源不完整，请刷新页面或检查本机安装。");
+        }
+        artworkEdits = editor.artworkEdits;
         loadStoredView();
-        const source = startup.openDraftSource({
+        const source = editor.openDraftSource({
           read: () => localStorage.getItem(WORKBENCH_DRAFT_KEY),
           write: value => localStorage.setItem(WORKBENCH_DRAFT_KEY, value),
           remove: () => localStorage.removeItem(WORKBENCH_DRAFT_KEY),
@@ -8535,7 +8547,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
         let independentProfiles = null;
         if (!source.saved) {
           try {
-            restored = await loadStoredDraft(AbortSignal.timeout(10000), startup.restoreEditorProfiles, issues, legacyOrigin, legacyEvidence);
+            restored = await loadStoredDraft(AbortSignal.timeout(10000), editor.restoreEditorProfiles, issues, legacyOrigin, legacyEvidence);
           } catch (error) {
             issues.push(error.message);
             if (Object.keys(profileDrafts).length) independentProfiles = profileDrafts;
@@ -8546,22 +8558,26 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
           applySettings(typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(defaults.model_profile) : defaults, { freshResources: !source.saved });
           ui.draftStatus.textContent = "使用模板默认设置";
         }
-        if (typeof initializeSingleWorkbench === "function") {
-          await initializeSingleWorkbench({ legacyRestored: restored, independentProfiles, source, issues,
-            restoreDrafts: startup.restoreDrafts, createSingleDraft: startup.createSingleDraft,
-            createRandomDraft: startup.createRandomDraft, legacyOrigin, legacyEvidence, layoutVersions: startup.layoutVersions });
-        }
+        await initializeSingleWorkbench({ legacyRestored: restored, independentProfiles, source, issues, databaseId,
+          restoreDrafts: editor.restoreDrafts, createSingleDraft: editor.createSingleDraft,
+          createRandomDraft: editor.createRandomDraft, legacyOrigin, legacyEvidence, layoutVersions: editor.layoutVersions });
         initializeLoraManager();
         if (typeof StudioMotion !== "undefined") {
           StudioMotion.bindDisclosures(document);
           StudioMotion.bindDialogs(document);
         }
         initialized = true;
+        try { updateGenerationAvailability(); }
+        catch (error) { initialized = false; throw error; }
         for (const element of [ui.settingsForm, ui.count, document.getElementById("workbenchSwitch")]) element.inert = false;
-        updateGenerationAvailability();
+        if (selectedRecord) updateHistoryEditActions(selectedRecord);
         await Promise.all([loadResources(), loadLoraInventory(), loadArtistFavorites(), loadStylePresets()]);
       },
     }, (part, error) => {
+      if (part === "drafts" && !initialized) {
+        if (typeof singleWorkbenchState !== "undefined") singleWorkbenchState.ready = false;
+        ui.draftStatus.textContent = "编辑器未就绪，未覆盖原草稿。";
+      }
       const name = { history: "作品库", tasks: "任务", environment: "环境", drafts: "草稿" }[part];
       ui.appError.textContent += `${name}初始化失败：${error?.message || error} `;
       ui.appError.hidden = false;

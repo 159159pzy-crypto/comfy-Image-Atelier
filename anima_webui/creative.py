@@ -133,7 +133,7 @@ class CreativeStore(StorageProtection):
         atomic_write_bytes(self.path.with_name(MARKER), f"v1:{self.library_id}:{identity}".encode("ascii"))
 
     def storage_status(self) -> dict:
-        return {**super().storage_status(), "available": self.available}
+        return {**super().storage_status(), "available": self.available, "database_id": self.database_id}
 
     def _validate_identity(self) -> None:
         marker = self.path.with_name(MARKER)
