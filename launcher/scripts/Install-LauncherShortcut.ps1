@@ -19,18 +19,32 @@ function Test-OwnedTarget([string]$Path) {
     } catch { return $false }
     return $false
 }
+function Test-ShortcutFile([string]$Path) {
+    try { $attributes = [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException] { return $false }
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+        throw "Cannot confirm shortcut ownership: $Path"
+    }
+    return $true
+}
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = Join-Path $directory 'Comfy Image Atelier.lnk'
+$existing = Test-ShortcutFile $shortcut
 $link = $shell.CreateShortcut($shortcut)
-if ((Test-Path -LiteralPath $shortcut) -and -not (Test-OwnedTarget $link.TargetPath)) { throw 'The new shortcut name is already used by another program.' }
+if ($existing -and ($link.Arguments -cne '' -or !(Test-OwnedTarget $link.TargetPath))) {
+    throw 'The new shortcut name has custom arguments or an unknown target. Rename it before creating a launcher shortcut.'
+}
 $link.TargetPath = $target
 $link.WorkingDirectory = Split-Path $target -Parent
 $link.IconLocation = "$target,0"
 $link.Save()
+if (!(Test-ShortcutFile $shortcut)) { throw 'The launcher shortcut was not saved.' }
+$saved = $shell.CreateShortcut($shortcut)
+if ($saved.Arguments -cne '' -or $saved.TargetPath -ine $target) { throw 'Cannot verify the saved launcher shortcut.' }
 $legacyPath = Join-Path $directory 'Anima Random Studio.lnk'
-if (Test-Path -LiteralPath $legacyPath) {
+if (Test-ShortcutFile $legacyPath) {
     $legacy = $shell.CreateShortcut($legacyPath)
-    if ((Test-OwnedTarget $legacy.TargetPath) -and [string]::IsNullOrWhiteSpace($legacy.Arguments)) {
+    if ($legacy.Arguments -ceq '' -and (Test-OwnedTarget $legacy.TargetPath)) {
         Remove-Item -LiteralPath $legacyPath
     }
 }

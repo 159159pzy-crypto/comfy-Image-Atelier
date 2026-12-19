@@ -1184,27 +1184,49 @@ internal partial class LauncherSession : IDisposable
     {
         var exe = Environment.ProcessPath!;
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        WriteDesktopShortcut(desktop, exe, new LauncherUpdateStore(hostRuntime.StateDir).Load().EntryPaths);
+        SetStatus("桌面快捷方式已创建。");
+    }
+
+    internal static void WriteDesktopShortcut(string desktop, string exe, IEnumerable<string> knownEntries)
+    {
+        if (!Path.IsPathFullyQualified(desktop) || !Directory.Exists(desktop))
+            throw new IOException("无法确认桌面目录，请核对后再创建快捷方式。");
         var shortcut = Path.Combine(desktop, ProductBranding.DisplayName + ".lnk");
         var legacyShortcut = Path.Combine(desktop, ProductBranding.LegacyDisplayName + ".lnk");
-        var entries = new LauncherUpdateStore(hostRuntime.StateDir).Load().EntryPaths.Append(exe).ToArray();
+        var entries = knownEntries.Append(exe).ToArray();
+        static bool ExistingLink(string path)
+        {
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(path); }
+            catch (FileNotFoundException) { return false; }
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new IOException("快捷方式路径异常，已保留原文件。");
+            return true;
+        }
+
         // COM arguments are supplied as data, never interpolated into a shell command.
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("桌面快捷方式需要 Windows。");
         var type = Type.GetTypeFromProgID("WScript.Shell")!;
         dynamic shell = Activator.CreateInstance(type)!;
+        var existing = ExistingLink(shortcut);
         dynamic link = shell.CreateShortcut(shortcut);
-        if (File.Exists(shortcut) && !ProductBranding.MatchesEntry((string)link.TargetPath, entries))
-            throw new IOException("桌面已存在指向其他程序的同名快捷方式，请先将其改名。");
+        if (existing && ((string)link.Arguments != "" || !ProductBranding.MatchesEntry((string)link.TargetPath, entries)))
+            throw new IOException("桌面同名快捷方式带有自定义参数或指向未知程序，请先将其改名。");
         link.TargetPath = exe;
         link.WorkingDirectory = Path.GetDirectoryName(exe);
         link.IconLocation = exe + ",0";
         link.Save();
-        if (File.Exists(legacyShortcut))
+        if (!ExistingLink(shortcut)) throw new IOException("未找到新建的快捷方式。");
+        dynamic saved = shell.CreateShortcut(shortcut);
+        if ((string)saved.Arguments != "" || !ProductBranding.MatchesEntry((string)saved.TargetPath, [exe]))
+            throw new IOException("未能确认新快捷方式的目标，已保留旧入口。");
+        if (ExistingLink(legacyShortcut))
         {
             dynamic legacy = shell.CreateShortcut(legacyShortcut);
             if (ProductBranding.MatchesEntry((string)legacy.TargetPath, entries)
-                && string.IsNullOrWhiteSpace((string)legacy.Arguments)) File.Delete(legacyShortcut);
+                && (string)legacy.Arguments == "") File.Delete(legacyShortcut);
         }
-        SetStatus("桌面快捷方式已创建。");
     }
 
     public void OfferUpgradeIfNeeded()
