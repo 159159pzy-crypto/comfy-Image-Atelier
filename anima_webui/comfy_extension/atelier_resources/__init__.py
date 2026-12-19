@@ -14,7 +14,7 @@ NODE_CLASS_MAPPINGS = CLASSES
 NODE_DISPLAY_NAME_MAPPINGS = {}
 
 
-def register_routes() -> None:
+def register_routes() -> bool:
     import folder_paths
     import nodes
     from aiohttp import web
@@ -22,7 +22,7 @@ def register_routes() -> None:
     from server import PromptServer
     from .capabilities import inspect_capabilities, probe_native
 
-    register_load_routes(PromptServer.instance.routes, web, folder_paths, nodes)
+    guarded = register_load_routes(PromptServer.instance, web, folder_paths, nodes)
 
     @PromptServer.instance.routes.post("/anima/resources/sha256")
     @PromptServer.instance.routes.post("/anima/resources/lora-sha256")
@@ -95,6 +95,8 @@ def register_routes() -> None:
         return web.json_response({"version": 1, "supported": True, "items": items, "lora_detection_version": 1,
                                   "selection_version": 1, "lora_files": lora_files, "capabilities": capabilities})
 
+    return guarded
+
 
 # The workbench also imports the inspector as a library. Only a ComfyUI
 # custom-node import owns the running PromptServer and may register routes.
@@ -104,4 +106,6 @@ if not __name__.startswith("anima_webui."):
     except ImportError:
         pass
     else:
-        register_routes()
+        if not register_routes():
+            # Keep inspect v1 available without making imported proof graphs executable.
+            NODE_CLASS_MAPPINGS = {}

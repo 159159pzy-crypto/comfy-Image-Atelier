@@ -93,9 +93,11 @@ def runtime(monkeypatch, tmp_path):
     return SimpleNamespace(folders=folders, calls=calls, sd=sd, torch=torch)
 
 
-def routes(monkeypatch):
+def routes(monkeypatch, handlers=None):
     table = web.RouteTableDef()
-    server = SimpleNamespace(instance=SimpleNamespace(routes=table))
+    handlers = [] if handlers is None else handlers
+    server = SimpleNamespace(instance=SimpleNamespace(
+        routes=table, on_prompt_handlers=handlers, add_on_prompt_handler=handlers.append))
     monkeypatch.setitem(sys.modules, "server", SimpleNamespace(PromptServer=server))
     atelier_resources.register_routes()
     app = web.Application()
@@ -135,19 +137,51 @@ def test_nodes_and_negotiated_cold_target(runtime, monkeypatch):
     asyncio.run(with_client(routes(monkeypatch), run))
 
 
-def test_standalone_install_registers_both_protocols(runtime, monkeypatch):
-    routes_table = web.RouteTableDef()
-    monkeypatch.setitem(sys.modules, "server", SimpleNamespace(
-        PromptServer=SimpleNamespace(instance=SimpleNamespace(routes=routes_table))))
+def install_extension(monkeypatch, host):
+    monkeypatch.setitem(sys.modules, "server", SimpleNamespace(PromptServer=SimpleNamespace(instance=host)))
     name = "ComfyUI-Atelier-Resources"
     spec = importlib.util.spec_from_file_location(name, atelier_resources.__file__)
     node_package = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, name, node_package)
     spec.loader.exec_module(node_package)
+    sys.modules["nodes"].NODE_CLASS_MAPPINGS = node_package.NODE_CLASS_MAPPINGS
+    return node_package
+
+
+def test_standalone_install_registers_both_protocols(runtime, monkeypatch):
+    handlers = []
+    host = SimpleNamespace(routes=web.RouteTableDef(), on_prompt_handlers=handlers,
+                           add_on_prompt_handler=handlers.append)
+    node_package = install_extension(monkeypatch, host)
+    assert len(handlers) == 1
     assert set(node_package.NODE_CLASS_MAPPINGS) >= {CHECK, LOADER}
-    assert {route.path for route in routes_table} >= {
+    assert {route.path for route in host.routes} >= {
         "/anima/resources/inspect", "/anima/model-load", "/anima/model-load/target", "/anima/memory/cleanup",
     }
+    endpoints = {route.path: route.handler for route in host.routes}
+    assert json.loads(asyncio.run(endpoints["/anima/model-load"](None)).text)["supported"] is True
+    handlers.clear()
+    assert json.loads(asyncio.run(endpoints["/anima/model-load"](None)).text)["supported"] is False
+    assert asyncio.run(endpoints["/anima/model-load/target"](None)).status == 501
+
+
+@pytest.mark.parametrize("hook", ["missing", "ignored", "unavailable", "partial"])
+def test_install_without_prompt_guard_preserves_inspection_but_cannot_verify(runtime, monkeypatch, hook):
+    def unavailable(handler):
+        if hook == "partial":
+            host.on_prompt_handlers.append(handler)
+        raise RuntimeError("prompt handlers unsupported")
+
+    host = SimpleNamespace(routes=web.RouteTableDef(), on_prompt_handlers=[])
+    if hook != "missing":
+        host.add_on_prompt_handler = (lambda handler: None) if hook == "ignored" else unavailable
+    package = install_extension(monkeypatch, host)
+    assert not {CHECK, LOADER}.intersection(package.NODE_CLASS_MAPPINGS)
+    handlers = {route.path: route.handler for route in host.routes}
+    assert "/anima/resources/inspect" in handlers
+    assert "/anima/memory/cleanup" in handlers
+    assert json.loads(asyncio.run(handlers["/anima/model-load"](None)).text)["supported"] is False
+    assert asyncio.run(handlers["/anima/model-load/target"](None)).status == 501
 
 
 def test_unique_rename_requires_original_content_and_current_registration(runtime, monkeypatch):
@@ -502,6 +536,51 @@ def test_attempt_gate_blocks_ambiguous_and_replaced_objects_on_a_hot_cache(runti
     with pytest.raises(ValueError, match="变化"):
         sample_once("three")
     assert samples == [b"abc"]
+
+
+def test_raw_png_resubmission_checks_again_without_discarding_the_hot_loader(runtime, monkeypatch):
+    handlers = []
+    routes(monkeypatch, handlers)
+    fields = target_fields(runtime.folders)
+    gate = {"source": ["loader", 0], **fields, "attempt_id": "same-attempt"}
+    source = load(fields)
+    check(source, fields, gate["attempt_id"])
+    # Comfy writes these runtime values into the PNG prompt and trusts them
+    # before calling IS_CHANGED on an API resubmission, even after a seed edit.
+    old_loader = [signature(LOADER, fields)]
+    old_check = [signature(CHECK, gate)]
+    request = {"prompt": {
+        "other": {"class_type": "UNETLoader", "inputs": {}, "is_changed": ["keep"]},
+        "loader": {"class_type": LOADER, "inputs": fields, "is_changed": old_loader},
+        "check": {"class_type": CHECK, "inputs": gate, "is_changed": old_check},
+        "sample": {"class_type": "KSampler", "inputs": {"seed": 42, "model": ["check", 0]}},
+    }, "extra_data": {"extra_pnginfo": {"workflow": {"is_changed": "keep"}}}}
+    expected = copy.deepcopy(request)
+    for key in ("loader", "check"):
+        del expected["prompt"][key]["is_changed"]
+    for handler in handlers:
+        request = handler(request)
+    assert request == expected
+    assert [signature(LOADER, fields)] == old_loader
+    assert [signature(CHECK, gate)] != old_check
+    runtime.folders.path.rename(runtime.folders.path.with_name("old.safetensors"))
+    runtime.folders.path.write_bytes(tiny(b"new"))
+    with pytest.raises(ValueError, match="变化"):
+        check(source, fields, gate["attempt_id"])
+    assert len(runtime.calls) == 1
+
+
+def test_preprocessing_preserves_other_prompts_and_skips_malformed_entries(runtime, monkeypatch):
+    handlers = []
+    routes(monkeypatch, handlers)
+    guard, = handlers
+    for request in (None, [], {}, {"prompt": None}, {"prompt": {"x": {"class_type": "UNETLoader",
+                                                                    "is_changed": ["untouched"]}}}):
+        old = copy.deepcopy(request)
+        assert guard(request) == old
+    request = {"prompt": {"bad": [], "unknown": {"class_type": []},
+                          "check": {"class_type": CHECK, "is_changed": False}}}
+    assert guard(request)["prompt"]["check"] == {"class_type": CHECK}
 
 
 def test_http_cold_then_cached_attempts_yield_checked_receipts_and_keep_seeds(runtime, monkeypatch):

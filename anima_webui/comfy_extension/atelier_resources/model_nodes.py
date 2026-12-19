@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict, dataclass
 import inspect
+import logging
 import uuid
 
 from .model_cache import Source, Sources
@@ -133,8 +134,10 @@ class CheckModelLoad:
 CLASSES = {LOADER: VerifiedLoader, CHECK: CheckModelLoad}
 
 
-def capability(folders, nodes):
+def capability(folders, nodes, *, guarded: bool):
     unavailable = {"version": VERSION, "supported": False}
+    if not guarded:
+        return unavailable
     if not all(getattr(nodes, "NODE_CLASS_MAPPINGS", {}).get(name) is cls for name, cls in CLASSES.items()):
         return unavailable
     if not protection_available() or not all(callable(getattr(folders, name, None)) for name in
@@ -152,16 +155,53 @@ def capability(folders, nodes):
             "formats": list(FORMATS), "scope": "attempt"}
 
 
-def register_load_routes(routes, web, folders, nodes):
+def reset_model_cache_stamps(request):
+    """Discard runtime cache stamps carried back by a PNG or history prompt.
+
+    Comfy trusts an existing is_changed before asking the node. Recomputing
+    both stamps keeps a live loader reusable but always reruns the check.
+    """
+    graph = request.get("prompt") if isinstance(request, dict) else None
+    if isinstance(graph, dict):
+        for node in graph.values():
+            if isinstance(node, dict) and node.get("class_type") in (LOADER, CHECK):
+                node.pop("is_changed", None)
+    return request
+
+
+def _guard_active(server):
+    handlers = getattr(server, "on_prompt_handlers", None)
+    return isinstance(handlers, (list, tuple)) and any(h is reset_model_cache_stamps for h in handlers)
+
+
+def _install_guard(server) -> bool:
+    register = getattr(server, "add_on_prompt_handler", None)
+    if not callable(register):
+        return False
+    if not _guard_active(server):
+        try:
+            register(reset_model_cache_stamps)
+        except Exception:
+            logging.getLogger(__name__).exception("无法注册主模型核验保护")
+            return False
+    return _guard_active(server)
+
+
+def register_load_routes(server, web, folders, nodes) -> bool:
+    registered = _install_guard(server)
+    routes = server.routes
     budget = asyncio.Semaphore(1)
+
+    def current_capability():
+        return capability(folders, nodes, guarded=registered and _guard_active(server))
 
     @routes.get("/anima/model-load")
     async def model_load(request):
-        return web.json_response(capability(folders, nodes))
+        return web.json_response(current_capability())
 
     @routes.post("/anima/model-load/target")
     async def target(request):
-        if not capability(folders, nodes)["supported"]:
+        if not current_capability()["supported"]:
             return web.json_response({"error": "当前 ComfyUI 缺少主模型核验能力"}, status=501)
         try:
             body = await request.json()
@@ -178,3 +218,5 @@ def register_load_routes(routes, web, folders, nodes):
             return web.json_response({"error": str(error)}, status=409)
         except (KeyError, OSError, RuntimeError):
             return web.json_response({"error": "无法核验当前主模型文件，请刷新后重试"}, status=409)
+
+    return registered
