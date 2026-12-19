@@ -206,6 +206,11 @@ class PoolDeselectionTests(unittest.IsolatedAsyncioTestCase):
                 grid, status = drawer.locator("#kreaMotifList"), drawer.locator("#kreaMotifListStatus")
                 await drawer.locator("#kreaMotifSelectedOnly").uncheck()
                 await drawer.locator("#kreaMotifSearch").fill("Station")
+                if profile == "moss_image":
+                    # The previous Krea page excluded exactly the last Station.
+                    # MOSS shares that exclusion, including after re-opening.
+                    await self.assert_stats(status, 33, 32, 33)
+                    await self.press_action(drawer, "使用全库")
                 await self.assert_stats(status, 33, 33, 34)
                 scroll = await self.scroll_list(grid)
                 first_card = await grid.locator("article").first.element_handle()

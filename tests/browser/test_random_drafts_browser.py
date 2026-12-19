@@ -1,0 +1,227 @@
+"""Local workbench profiles use the same selections, even when some IDs are offline."""
+import importlib
+import os
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+_fixture = importlib.import_module("test_workbench_races")
+
+
+@unittest.skipUnless(os.environ.get("ANIMA_BROWSER_TESTS") == "1", "requires Chromium")
+class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = _fixture.WorkbenchRaceTests.asyncSetUp
+    asyncTearDown = _fixture.WorkbenchRaceTests.asyncTearDown
+    switch_profile = _fixture.WorkbenchRaceTests.switch_profile
+    resource_fixture = _fixture.WorkbenchRaceTests.resource_fixture
+    hold = _fixture.WorkbenchRaceTests.hold
+    entered = _fixture.WorkbenchRaceTests.entered
+    release = _fixture.WorkbenchRaceTests.release
+    path = "/api/drafts/random"
+
+    async def test_twenty_minus_five_and_inactive_text_survive_switches_without_leaking_model_fields(self):
+        page = self.page
+        ids = [f"temporarily_offline_{i}" for i in range(20)]
+        phrase = "  first line\n  second line  "
+        await page.evaluate("""([ids, phrase]) => {
+            draft.modes.character = "off";
+            draft.fixed.character = phrase;
+            draft.counts.character = 2;
+            Object.assign(draft.pools.character, {mode:"include", ids:[], excluded_ids:[]});
+            setPoolItemsSelected(draft.pools.character, ids, true);
+            renderDimensions();
+        }""", [ids, phrase])
+        await page.locator("details.advanced-section:has(#extra_prompt) > summary").click()
+        await page.locator("#extra_prompt").fill("Only Anima")
+        await page.locator("#count").fill("7")
+        await self.switch_profile("moss_image")
+        await self.expect(page.locator("#mossPromptSource")).to_have_value("anima_tags")
+        self.assertEqual(await page.evaluate("draft.pools.character.ids"), ids)
+        self.assertEqual(await page.evaluate("draft.fixed.character"), phrase)
+        self.assertEqual(await page.evaluate("draft.counts.character"), 2)
+        self.assertEqual(await page.evaluate("draft.modes.character"), "off")
+        self.assertEqual(await page.evaluate("readSettings().fixed_character"), "")
+        await self.expect(page.locator("#extra_prompt")).not_to_have_value("Only Anima")
+        await page.evaluate("ids => setPoolItemsSelected(draft.pools.character, ids, false)", ids[:5])
+        await page.locator("#extra_prompt").fill("Only MOSS")
+        await page.locator("#count").fill("3")
+        await self.switch_profile("anima")
+        self.assertEqual(await page.evaluate("draft.pools.character.ids"), ids[5:])
+        self.assertEqual(await page.evaluate("draft.fixed.character"), phrase)
+        await self.expect(page.locator("#extra_prompt")).to_have_value("Only Anima")
+        await self.expect(page.locator("#count")).to_have_value("7")
+        await self.resource_fixture([])
+        submitted = []
+
+        async def capture(route):
+            submitted.append(route.request.post_data_json)
+            await route.fulfill(status=400, json={"error": "captured in the browser"})
+
+        await page.route("**/api/batches", capture)
+        async with page.expect_response(lambda r: r.url.endswith("/api/batches") and r.request.method == "POST"):
+            await page.locator("#startButton").click()
+        self.assertEqual(len(submitted), 1)
+        payload = submitted[0]
+        self.assertEqual(payload["model_profile"], "anima")
+        self.assertEqual(payload["extra_prompt"], "Only Anima")
+        self.assertEqual(payload["count"], 7)
+        self.assertFalse(payload["random_character"])
+        self.assertEqual(payload["fixed_character"], "")
+        self.assertEqual(payload["pools"]["character"]["ids"], ids[5:])
+        self.assertNotIn("krea_cast", payload)
+        await self.switch_profile("krea2")
+        await page.locator('#kreaCastAxis-character [data-mode="fixed"]').click()
+        await page.locator("#kreaCastAxis-character [data-fixed]").fill("Character in a blue coat")
+        await self.switch_profile("moss_image")
+        await self.expect(page.locator("#mossPromptSource")).to_have_value("krea_cards")
+        await self.expect(page.locator("#kreaCastAxis-character [data-fixed]")).to_have_value("Character in a blue coat")
+        await self.expect(page.locator("#extra_prompt")).to_have_value("Only MOSS")
+        await self.expect(page.locator("#count")).to_have_value("3")
+        await page.locator("#kreaCastAxis-character [data-fixed]").fill("Shared Krea and MOSS")
+        await page.evaluate("async () => {singleWorkbenchPersist(); await singleWorkbenchState.randomDraft.transport.settled()}")
+        await page.reload()
+        await page.wait_for_function("initialized")
+        await self.expect(page.locator("#mossPromptSource")).to_have_value("krea_cards")
+        await self.expect(page.locator("#kreaCastAxis-character [data-fixed]")).to_have_value("Shared Krea and MOSS")
+        await page.locator("#mossPromptSource").select_option("anima_tags")
+        self.assertEqual(await page.evaluate("draft.pools.character.ids"), ids[5:])
+        await self.expect(page.locator("#extra_prompt")).to_have_value("Only MOSS")
+        await self.switch_profile("krea2")
+        await self.expect(page.locator("#kreaCastAxis-character [data-fixed]")).to_have_value("Shared Krea and MOSS")
+        self.assertEqual(await page.evaluate("readSettings().krea_cast.character_fixed"), "Shared Krea and MOSS")
+        await self.expect(page.locator("#extra_prompt")).not_to_have_value("Only MOSS")
+
+    async def other(self, script=None):
+        context = await self.browser.new_context(reduced_motion="reduce")
+        self.addAsyncCleanup(context.close)
+
+        async def local_only(route):
+            if route.request.url.startswith(self.origin + "/"):
+                await route.continue_()
+            else:
+                await route.abort()
+        await context.route("**/*", local_only)
+        page = await context.new_page()
+        page.on("pageerror", lambda error: self.page_errors.append(str(error)))
+        if script:
+            await page.add_init_script(script)
+        await page.goto(self.origin)
+        await page.wait_for_function("typeof initialized !== 'undefined' && initialized")
+        await self.expect(page.locator("#appError")).to_be_hidden()
+        return page
+
+    async def extra(self, page):
+        box = page.locator("#extra_prompt")
+        if not await box.is_visible():
+            await page.locator("details.advanced-section:has(#extra_prompt) > summary").click()
+        return box
+
+    async def read(self):
+        response = await self.context.request.get(self.origin + self.path)
+        self.assertTrue(response.ok, await response.text())
+        return await response.json()
+
+    async def test_cross_browser_concurrent_edits_and_choosing_an_earlier_revision(self):
+        first = await self.extra(self.page)
+        async with self.page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(self.path)):
+            await first.fill("  Local text\n  preserved  ")
+        other = await self.other()
+        second = await self.extra(other)
+        await self.expect(second).to_have_value("  Local text\n  preserved  ")
+        async with other.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(self.path)):
+            await second.fill("Second browser")
+        await first.fill("First browser")
+        await self.expect(self.page.locator("#draftStatus")).to_contain_text("已另存副本")
+        await self.expect(first).to_have_value("First browser")
+        conflict = await self.read()
+        self.assertEqual(conflict["draft"]["settings"]["profiles"]["anima"]["settings"]["extra_prompt"], "Second browser")
+        self.assertEqual(len(conflict["candidates"]), 1)
+        await self.page.locator("#reviewSingleDraft").click()
+        dialog = self.page.locator("#singleDraftDialog")
+        await self.expect(dialog).to_contain_text("First browser")
+        await self.expect(dialog).to_contain_text("Second browser")
+        self.page.once("dialog", lambda confirm: confirm.accept())
+        await dialog.get_by_role("button", name="恢复这份内容").click()
+        await self.expect(dialog).to_be_hidden()
+        after = await self.read()
+        self.assertEqual(after["draft"]["settings"]["profiles"]["anima"]["settings"]["extra_prompt"], "First browser")
+        self.assertEqual(after["candidates"][0]["reason"], "previous")
+        await other.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        self.assertEqual((await self.read())["revision"], after["revision"])
+        await other.reload()
+        await other.wait_for_function("initialized")
+        await self.expect(other.locator("#extra_prompt")).to_have_value("First browser")
+
+    async def test_lost_response_composition_and_caret_never_turn_a_delayed_ack_into_an_edit(self):
+        field = await self.extra(self.page)
+        await field.dispatch_event("compositionstart")
+        await field.fill("composing")
+        await self.page.evaluate("singleWorkbenchPersist()")
+        self.assertIsNone((await self.read())["draft"])
+        gate = self.hold("POST", self.path, error=True)
+        await field.dispatch_event("compositionend")
+        await self.entered(gate)
+        await field.fill("  之后的输入  ")
+        await field.evaluate("field => field.setSelectionRange(2, 5)")
+        await self.page.evaluate("singleWorkbenchPersist()")
+        await self.release(gate)
+        await self.page.evaluate("singleWorkbenchState.randomDraft.transport.settled()")
+        await self.expect(field).to_have_value("  之后的输入  ")
+        self.assertEqual(await field.evaluate("field => [field.selectionStart,field.selectionEnd]"), [2, 5])
+        head = await self.read()
+        self.assertEqual(head["draft"]["settings"]["profiles"]["anima"]["settings"]["extra_prompt"], "  之后的输入  ")
+        self.assertEqual(head["revision"], 2)
+        self.assertEqual(self.requests.count(("POST", self.path)), 2)
+
+    async def test_late_local_slots_offer_recovery_and_reviewing_does_not_replace_current_choices(self):
+        script = """(() => {
+            const entry = (profile, ids, extra) => ({
+              settings: {model_profile: profile, workbench:"random", pipeline_version:5, count:12,
+                pools:{character:{mode:"include", ids, excluded_ids:[]}}, extra_prompt: extra},
+              profileDrafts:{[profile]:{modes:{character:"off"}, fixed:{character:"  kept  "},
+                counts:{character:2}, pools:{character:{mode:"include",ids,excluded_ids:[]}}}}
+            });
+            localStorage.setItem("anima-studio:workbenches:v1", JSON.stringify({version:1, profile:"moss_image",
+              mode:"random", drafts:{single:{},random:{
+                anima:entry("anima", [], "A"), moss_image:entry("moss_image", ["off-grid"], "M")
+              }}}));
+        })()"""
+        imported = await self.other(script)
+        await self.expect(imported.locator("#model_profile")).to_have_value("moss_image")
+        self.assertEqual(await imported.evaluate("draft.pools.character.ids"), [])
+        self.assertEqual(await imported.evaluate("draft.fixed.character"), "  kept  ")
+        await self.expect(imported.locator("#extra_prompt")).to_have_value("M")
+        state = await self.read()
+        self.assertTrue(any(item["draft"]["settings"].get("five", {}).get("character", {})
+                            .get("pool", {}).get("ids") == ["off-grid"] for item in state["candidates"]))
+        late = await self.other(script.replace('"A"', '"Another"').replace("off-grid", "elsewhere"))
+        await late.locator("#model_profile").select_option("anima")
+        await self.expect(late.locator("#extra_prompt")).to_have_value("A")
+        later = await self.read()
+        self.assertEqual(later["draft"], state["draft"])
+        self.assertGreater(len(later["candidates"]), len(state["candidates"]))
+        await late.locator("#reviewSingleDraft").click()
+        await self.expect(late.locator("#singleDraftDialog")).to_contain_text("Another")
+        await late.keyboard.press("Escape")
+        self.assertEqual((await self.read())["draft"], state["draft"])
+
+    async def test_legacy_profile_without_a_range_does_not_preempt_a_real_implicit_all(self):
+        legacy = await self.other("""(() => {
+          localStorage.setItem("anima-random-studio:draft:v4", JSON.stringify({
+            version:4, settings:{model_profile:"moss_image", prompt_source:"anima_tags", pipeline_version:5,
+             count:8, random_character:true, extra_prompt:"MOSS legacy"},
+            profileDrafts:{anima:{sourceSettings:{model_profile:"anima"}, pipeline_version:5, extra_prompt:"Anima legacy"}}
+          }));
+        })()""")
+        await self.expect(legacy.locator("#model_profile")).to_have_value("moss_image")
+        self.assertEqual(await legacy.evaluate("draft.modes.character"), "pool")
+        self.assertEqual(await legacy.evaluate("draft.pools.character.mode"), "all")
+        saved = await self.read()
+        character = saved["draft"]["settings"]["five"]["character"]
+        self.assertEqual((character["mode"], character["pool"]["mode"]), ("pool", "all"))
+        self.assertEqual(saved["candidates"], [])
+        await legacy.locator("#model_profile").select_option("anima")
+        await self.expect(legacy.locator("#extra_prompt")).to_have_value("Anima legacy")
+        self.assertEqual(await legacy.evaluate("draft.modes.character"), "pool")
+        self.assertEqual(await legacy.evaluate("draft.pools.character.mode"), "all")

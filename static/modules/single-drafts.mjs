@@ -3,7 +3,7 @@
  * displayed base past someone else's edits. A late reply cannot move it back.
  * @typedef {Record<string,unknown>} Fields
  * @typedef {Fields & {settings: Fields}} Entry
- * @typedef {{key:string, version:1, savedAt?:string}} Origin
+ * @typedef {{key:string, version:number, savedAt?:string, source?:string}} Origin
  * @typedef {{draft: Entry, groups:string[], source:string, reason:string,
  *   operation:string, base:number, revision:number, origin?:Origin}} Candidate
  * @typedef {{operation:string, outcome:string, revision:number, sequence:number}} Receipt
@@ -11,7 +11,7 @@
  *   receipt: Receipt|null, candidates:Candidate[]}} Head
  * @typedef {"edit"|"replace"|"import"|"restore"|"dismiss"|"clear"} Action
  * @typedef {{action:Action, database_id:string, window:string, sequence:number, operation:string, base:number,
- *   before?:Entry, draft?:Entry, candidate?:string, origin?:Origin}} Command
+ *   before?:Entry, draft?:Entry, candidate?:string, origin?:Origin, target?:string}} Command
  * @typedef {(url:string, options:RequestInit) => Promise<Head>} Request
  * @typedef {{profile:string, request:Request, change:()=>void, storage:()=>Storage}} Dependencies
  */
@@ -47,15 +47,21 @@ function comparable(value) {
     ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : part);
 }
 
-/** @param {Dependencies} dependencies */
-export function createSingleDraft({profile, request, change, storage}) {
-  const url = "/api/drafts/single/" + encodeURIComponent(profile);
+export {createDraftSession as createSingleDraft};
+
+/** The same receipts, retries and pending-command journal protect both workbenches.
+ * @param {Dependencies} dependencies
+ */
+export function createDraftSession({profile, request, change, storage}) {
+  const random = profile === "@random";
+  const url = random ? "/api/drafts/random" : "/api/drafts/single/" + encodeURIComponent(profile);
   const source = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
   /** @type {Head|null} */
   let head = null;
   /** @type {Entry|null} */
   let displayed = null;
   let base = 0, sequence = 0, problem = "", backupWarning = "";
+  let opened = false;
   let localConflict = false;
   let rejected = false;
   /** @type {Command[]} */
@@ -67,7 +73,7 @@ export function createSingleDraft({profile, request, change, storage}) {
   async function read(window = source) {
     const result = await request(url + "?window=" + encodeURIComponent(window), {signal: AbortSignal.timeout(8000)});
     if (!result.database_id || !Number.isSafeInteger(result.revision) || !Array.isArray(result.candidates))
-      throw new Error("单图草稿响应无效");
+      throw new Error("草稿响应无效");
     if (head && head.database_id !== result.database_id) throw new Error("创作库已更换，请保留当前输入并重新打开。");
     return result;
   }
@@ -80,7 +86,7 @@ export function createSingleDraft({profile, request, change, storage}) {
 
   /** @param {Action} action @param {Partial<Command>} details @returns {Command} */
   function command(action, details) {
-    if (!head) throw new Error("尚未读到单图草稿，未覆盖本机资料。");
+    if (!head) throw new Error("尚未读到草稿，未覆盖本机资料。");
     sequence++;
     return {database_id: head.database_id, window: source, sequence, operation: source + ":" + sequence,
       base, action, ...details};
@@ -106,7 +112,7 @@ export function createSingleDraft({profile, request, change, storage}) {
   }
 
   function prefix() {
-    return "atelier:pending:single:v1:" + head?.database_id + ":" + profile + ":";
+    return (random ? "atelier:pending:random:v1:" : "atelier:pending:single:v1:") + head?.database_id + ":" + profile + ":";
   }
 
   function cache() {
@@ -133,7 +139,7 @@ export function createSingleDraft({profile, request, change, storage}) {
       const queue = JSON.parse(raw);
       if (!Array.isArray(queue) || !queue.every(item => item?.database_id === head?.database_id
         && key === prefix() + item.window && ["edit", "replace"].includes(item.action)))
-        throw new Error("未确认的单图稿格式异常，已保留浏览器原内容。");
+        throw new Error("未确认的草稿格式异常，已保留浏览器原内容。");
       const actual = await read(key.slice(prefix().length));
       remember(actual);
       for (const item of queue) {
@@ -164,13 +170,18 @@ export function createSingleDraft({profile, request, change, storage}) {
     remember(await send(item));
   }
 
-  /** @param {Entry|undefined} legacy @param {Origin} origin */
-  async function open(legacy, origin) {
+  /** @param {Entry|undefined} legacy @param {Origin} origin
+   * @param {{draft:Entry, origin:Origin}[]} alternatives */
+  async function open(legacy, origin, alternatives = []) {
     try {
       head = await read();
       await resume();
       if (legacy) await importLegacy(legacy, origin);
-      base = head.revision;
+      for (const item of alternatives) await importLegacy(item.draft, item.origin);
+      // A retry after a failed initial read has not shown that remote head.
+      if (!displayed) base = head.revision;
+      opened = true;
+      problem = "";
       return head.draft;
     } catch (error) {
       problem = reason(error);
@@ -200,7 +211,10 @@ export function createSingleDraft({profile, request, change, storage}) {
           if (!rejected || pending.length === 1) throw error;
           pending.shift();
           pending[0].before = item.before;
-          if (item.action === "replace") pending[0].action = "replace";
+          if (item.action === "replace") {
+            pending[0].action = "replace";
+            if (item.target) pending[0].target = item.target;
+          }
           cache();
           continue;
         }
@@ -220,21 +234,27 @@ export function createSingleDraft({profile, request, change, storage}) {
     return saving;
   }
 
-  /** @param {Entry} input @param {boolean} [replace] */
-  function edit(input, replace = false) {
+  /** @param {Entry} input @param {boolean} [replace] @param {string} [target] */
+  function edit(input, replace = false, target) {
     const value = singleDraftValue(input);
     if (!displayed || !head || (!replace && comparable(displayed) === comparable(value))) return;
-    // There is at most one in-flight command and one unsent, coalesced edit.
-    const next = pending.length > 1 || (rejected && !saving) ? pending.pop() : null;
+    // Coalesce keystrokes, but keep a newly opened model's rendered defaults
+    // in its own baseline. Otherwise they would claim unrelated edit clocks.
+    const last = pending.at(-1);
+    const coalesce = !random || !replace && last?.action === "edit" && comparable(last.draft) === comparable(displayed);
+    const next = pending.length > 1 && coalesce || (rejected && !saving) ? pending.pop() : null;
     rejected = false;
     pending.push(command(replace || next?.action === "replace" ? "replace" : "edit",
-      {before: next?.before ?? displayed, draft: value}));
+      {before: next?.before ?? displayed, draft: value, ...(target || next?.target ? {target: target || next?.target} : {})}));
     displayed = value;
     cache();
     void drain();
   }
 
   async function refresh() {
+    // The random editor may still hold pre-connection edits and legacy imports.
+    // A focus refresh cannot drain them or turn a failed open into a success.
+    if (random && !opened) return;
     try {
       const actual = await read();
       remember(actual);
@@ -244,7 +264,7 @@ export function createSingleDraft({profile, request, change, storage}) {
   }
 
   function adopt() {
-    if (!head || problem || pending.length) throw new Error("请先核对单图稿保存结果。");
+    if (!head || problem || pending.length) throw new Error("请先核对草稿保存结果。");
     base = head.revision;
     displayed = null;
     localConflict = false;

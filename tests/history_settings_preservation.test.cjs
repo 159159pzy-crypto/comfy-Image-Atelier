@@ -217,3 +217,35 @@ for (const mode of ['trigger_tags', 'trigger', 'trigger_tags_no_clothing']) {
     assert.equal(JSON.parse(loaded.storage.get('anima-studio:workbenches:v1')).drafts.random.anima.settings.character_detail, mode);
   });
 }
+
+test("immediate cross-model history import sees pending shared choices before projecting the target", async () => {
+  const {createRandomDraft} = await import("../static/modules/random-drafts.mjs");
+  const h = setup();
+  h.ctx.normalizeProfileId = id => id;
+  h.ctx.singleDraftStatus = () => {};
+  const sent = [], head = {database_id:"db", revision:0, draft:null, candidates:[]};
+  const editor = h.state.randomDraft = createRandomDraft({change:()=>{}, storage:()=>({}),
+    request: async (url, options) => {
+      if (!options.body) return {...head};
+      const cmd = JSON.parse(options.body);
+      sent.push(cmd);
+      return {...head, revision:sent.length, draft:cmd.draft, receipt:{outcome:"saved", operation:cmd.operation}};
+    }});
+  await editor.open({}, {key:"anima-studio:workbenches:v1", version:1});
+  h.setCurrent({model_profile:"anima", workbench:"random", count:17});
+  editor.baseline("anima", h.ctx.singleWorkbenchCapture());
+  Object.assign(h.ctx.draft, composition());
+  const original = record("moss_image");
+  original.settings.prompt_source = "anima_tags";
+  await h.ctx.singleWorkbenchRestoreHistory(original);
+  await editor.transport.settled();
+  assert.deepEqual(plain(h.ctx.draft.pools.character), composition().pools.character);
+  assert.equal(h.ctx.draft.fixed.pose, "hidden pose");
+  assert.equal(sent.at(-1).action, "replace");
+  const settings = sent.at(-1).draft.settings;
+  assert.equal(settings.profiles.moss_image.settings.count, 4);
+  assert.equal(settings.profiles.moss_image.settings.extra_prompt, "historical prompt");
+  assert.equal(settings.profiles.moss_image.promptSeed, 12);
+  assert.equal(Number(settings.profiles.moss_image.seed), 0);
+  assert.deepEqual(settings.five.background.pool.excluded_ids, ["excluded-background"]);
+});

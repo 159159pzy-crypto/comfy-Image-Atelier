@@ -1573,17 +1573,19 @@ function loadStoredView() {
   } catch { /* An invalid or inaccessible view must not prevent draft recovery. */ }
 }
 
-async function loadStoredDraft(signal, restoreEditorProfiles, issues) {
+async function loadStoredDraft(signal, restoreEditorProfiles, issues, origin = {}, evidence = {}) {
   try {
     let raw;
     for (const key of [DRAFT_KEY, ...LEGACY_DRAFT_KEYS]) {
       raw = localStorage.getItem(key);
-      if (raw != null) break;
+      if (raw != null) { origin.key = key; break; }
     }
     if (raw == null) return false;
     const payload = JSON.parse(raw);
     if (!payload) throw new Error("旧草稿内容无效");
     if (![1, 2, 3, 4].includes(payload.version) || !payload.settings || typeof payload.settings !== "object") throw new Error("草稿格式无效");
+    origin.version = payload.version;
+    if (typeof payload.savedAt === "string") origin.savedAt = payload.savedAt;
     let settings = clone(payload.settings);
     if (payload.version < 4) {
       try {
@@ -1598,6 +1600,9 @@ async function loadStoredDraft(signal, restoreEditorProfiles, issues) {
     if (payload.profileDrafts !== undefined) {
       profileDrafts = copyPoolSettings(restoreEditorProfiles(payload.profileDrafts, normalizeProfileId, issues));
     }
+    // Capture authored choices before applySettings creates editor defaults.
+    evidence.settings = copyPoolSettings(settings);
+    evidence.editors = clone(profileDrafts);
     settings = await canonicalizeWorkflowSettings(settings, signal);
     applySettings(settings, { useProfileDraft: true });
     ui.draftStatus.textContent = `已恢复草稿 ${formatSavedTime(payload.savedAt)}`;
@@ -8075,7 +8080,10 @@ ui.closePromptRules.addEventListener("click", () => motionDialog(ui.promptRuleDi
 ui.cancelPromptRules.addEventListener("click", () => motionDialog(ui.promptRuleDialog, false));
 ui.model_profile.addEventListener("change", () => {
   const next = normalizeProfileId(ui.model_profile.value);
-  if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.ready) { singleWorkbenchSwitch(singleWorkbenchState.mode, next); return; }
+  if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.ready) {
+    singleWorkbenchSwitch(singleWorkbenchState.mode, next, { fromProfile: currentProfile() });
+    return;
+  }
   switchProfileDraft(next);
   updateProfileResources();
   updateRepairControls();
@@ -8191,6 +8199,10 @@ ui.clearDraft.addEventListener("click", () => {
     void clearSingleDraft();
     return;
   }
+  if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.randomDraft && !pipelineContractState.persistenceBlocked) {
+    void clearRandomDraft();
+    return;
+  }
   if (!confirm("清除此浏览器的草稿与浏览位置？本机已保存的单图稿和收藏仍会保留。")) return;
   const restart = pipelineContractState.persistenceBlocked;
   try {
@@ -8283,11 +8295,12 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
           remove: () => localStorage.removeItem(WORKBENCH_DRAFT_KEY),
         });
         const issues = source.issue ? [source.issue] : [];
+        const legacyOrigin = {}, legacyEvidence = {};
         let restored = false;
         let independentProfiles = null;
         if (!source.saved) {
           try {
-            restored = await loadStoredDraft(AbortSignal.timeout(10000), startup.restoreEditorProfiles, issues);
+            restored = await loadStoredDraft(AbortSignal.timeout(10000), startup.restoreEditorProfiles, issues, legacyOrigin, legacyEvidence);
           } catch (error) {
             issues.push(error.message);
             if (Object.keys(profileDrafts).length) independentProfiles = profileDrafts;
@@ -8300,7 +8313,8 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
         }
         if (typeof initializeSingleWorkbench === "function") {
           await initializeSingleWorkbench({ legacyRestored: restored, independentProfiles, source, issues,
-            restoreDrafts: startup.restoreDrafts, createSingleDraft: startup.createSingleDraft, layoutVersions: startup.layoutVersions });
+            restoreDrafts: startup.restoreDrafts, createSingleDraft: startup.createSingleDraft,
+            createRandomDraft: startup.createRandomDraft, legacyOrigin, legacyEvidence, layoutVersions: startup.layoutVersions });
         }
         initializeLoraManager();
         if (typeof StudioMotion !== "undefined") {

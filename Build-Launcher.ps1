@@ -61,7 +61,7 @@ try {
     foreach ($required in @('static/atelier.svg','static/index.html','static/styles.css','static/modules/startup.mjs',
         'static/modules/draft-recovery.mjs','static/modules/model-profiles.mjs','static/modules/artwork-details.mjs',
         'static/modules/single-drafts.mjs','static/modules/layout-versions.mjs','static/modules/artwork-links.mjs',
-        'static/modules/batch-receipts.mjs','static/modules/resource-scans.mjs',
+        'static/modules/batch-receipts.mjs','static/modules/resource-scans.mjs','static/modules/random-drafts.mjs',
         'static/modules/motif-import.mjs','static/modules/entry-covers.mjs')) {
         if ($required -notin ($files -replace '\\','/')) { throw "Missing workbench resource: $required" }
     }

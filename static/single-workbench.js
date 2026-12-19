@@ -361,26 +361,46 @@ function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
 }
 function singleDraftStatus() {
   const state = singleWorkbenchState;
-  const session = singleWorkbenchActive() && state.sessions?.[currentProfile()];
+  const single = singleWorkbenchActive(), kind = single ? "单图稿" : "随机稿";
+  const session = single ? state.sessions?.[currentProfile()] : state.randomDraft?.transport;
   const button = document.getElementById("reviewSingleDraft");
   button.hidden = !session;
   if (!session) return;
   const head = session.head, count = head?.candidates.length || 0;
-  const label = session.problem ? "单图稿未保存，当前输入已保留 · " + session.problem
-    : session.pending ? "正在保存单图稿…"
+  const label = session.problem ? kind + "未保存，当前输入已保留 · " + session.problem
+    : session.pending ? "正在保存" + kind + "…"
     : session.conflict ? "其他窗口也有修改，当前输入已另存副本"
     : session.changed ? "其他窗口有修改，请核对本机稿"
-    : head?.revision ? (head.draft ? "本机单图稿已保存" : "本机单图稿已清空") + " · 第 " + head.revision + " 版" : "单图稿尚未编辑";
+    : head?.revision ? "本机" + kind + (head.draft ? "已保存" : "已清空") + " · 第 " + head.revision + " 版" : kind + "尚未编辑";
   button.textContent = session.problem ? "保存与重试" : count ? `恢复副本 (${count})` : "核对草稿";
   ui.draftStatus.textContent = [label, session.warning, state.browserIssue].filter(Boolean).join(" · ");
   ui.draftStatus.title = session.problem || session.changed || state.browserIssue ? ui.draftStatus.textContent : "";
 }
 
 function applySavedSingleDraft(profile, session) {
+  if (session === singleWorkbenchState.randomDraft?.transport) {
+    singleWorkbenchState.randomDraft.adopt();
+    singleWorkbenchState.drafts.random = {};
+    singleWorkbenchState.localRandomPreviews = {};
+    singleWorkbenchSwitch("random", profile, {save:false});
+    return;
+  }
   const entry = session.adopt();
   if (entry) singleWorkbenchState.drafts.single[profile] = entry;
   else delete singleWorkbenchState.drafts.single[profile];
   singleWorkbenchSwitch("single", profile, {save: false});
+}
+
+async function clearRandomDraft() {
+  const profile = currentProfile(), session = singleWorkbenchState.randomDraft.transport;
+  if (!confirm("清除所有模型的本机随机稿和共享的五池、三卡搭配？单图稿、收藏及未处理的恢复副本仍会保留。")) return;
+  singleWorkbenchPersist();
+  ui.settingsForm.inert = true;
+  try {
+    await session.resolve("clear");
+    applySavedSingleDraft(profile, session);
+  } catch (error) { toast("随机稿未清除 · " + error.message); }
+  finally { ui.settingsForm.inert = false; }
 }
 
 async function clearSingleDraft() {
@@ -395,9 +415,33 @@ async function clearSingleDraft() {
   finally { ui.settingsForm.inert = false; }
 }
 
+function describeRandomDraft(settings) {
+  const lines = [];
+  for (const [profile, entry] of Object.entries(settings.profiles || {})) {
+    lines.push(`${profile} · ${entry.settings.count ?? "未记录"} 张 · 额外词　${entry.settings.extra_prompt || "（空）"}`);
+  }
+  const scope = pool => pool?.mode === "all" ? "全库，排除 " + (pool.excluded_ids?.length || 0)
+    : "已选 " + (pool?.ids?.length || 0);
+  const mode = value => ({off:"关闭", pool:"随机池", fixed:"固定"})[value] || "未记录";
+  for (const [axis, item] of Object.entries(settings.five || {})) {
+    lines.push(`五池 · ${SECTION_META[axis]?.label || axis} · ${mode(item.mode)} · ${scope(item.pool)} · 每张 ${item.count} · 固定词　${item.fixed || "（空）"}`);
+  }
+  const cards = settings.cards;
+  if (cards) {
+    lines.push("三卡 · " + (cards.people_count ?? "未记录") + " 人");
+    for (const [axis, label] of [["character","人物"], ["clothing","服装"], ["motif","母题"]]) {
+      lines.push(`${label} · ${mode(cards[axis + "_mode"])} · ${scope(cards[axis + "_pool"])} · 固定词　${cards[axis + "_fixed"] || "（空）"}`);
+    }
+    lines.push("组合正文　" + (cards.motif_composition_fixed || "（空）"));
+  }
+  return lines.join("\n");
+}
+
 async function reviewSingleDraft() {
-  const profile = currentProfile(), session = singleWorkbenchState.sessions[profile];
+  const profile = currentProfile(), single = singleWorkbenchActive();
+  const session = single ? singleWorkbenchState.sessions[profile] : singleWorkbenchState.randomDraft.transport;
   const dialog = document.getElementById("singleDraftDialog");
+  document.getElementById("singleDraftHeading").textContent = single ? "核对单图稿" : "核对随机稿";
   const notice = document.getElementById("singleDraftNotice"), versions = document.getElementById("singleDraftVersions");
   singleWorkbenchPersist();
   versions.replaceChildren();
@@ -425,7 +469,8 @@ async function reviewSingleDraft() {
   if (session.problem) {
     notice.textContent = session.problem + " 当前输入仍在本窗口。";
     action(versions, "重试保存", async () => {
-      await session.retry();
+      if (single) await session.retry();
+      else await singleWorkbenchState.randomDraft.retry();
       if (session.problem) throw new Error(session.problem);
       singleWorkbenchPersist();
     });
@@ -438,7 +483,7 @@ async function reviewSingleDraft() {
     heading.textContent = name;
     const preview = document.createElement("pre");
     const settings = entry?.settings;
-    preview.textContent = settings
+    preview.textContent = !single && settings ? describeRandomDraft(settings) : settings
       ? `画面描述　${settings.single.positive_prompt || "（空）"}\n负面词　${settings.negative_prompt || "（空）"}\n图像种子　${entry.seed ?? "未记录"}`
       : "已清空";
     const all = document.createElement("details"), summary = document.createElement("summary"), data = document.createElement("pre");
@@ -452,7 +497,8 @@ async function reviewSingleDraft() {
   const current = showVersion(`本机稿 · 第 ${head.revision} 版`, head.draft);
   if (session.changed) action(current, "接续本机稿", () => applySavedSingleDraft(profile, session));
   for (const item of head.candidates) {
-    const source = item.reason === "legacy" ? "旧浏览器稿 " + (item.origin.savedAt || "v1")
+    const source = item.reason === "legacy" ? "旧浏览器稿 " + (item.origin.savedAt || "v" + item.origin.version)
+      + (item.origin.source ? " · " + item.origin.source : "")
       : item.reason === "previous" ? "恢复前的本机稿" : "窗口 " + item.source.slice(0, 8);
     const scope = item.groups.includes("*") ? "整份草稿" : item.groups.join("、");
     const card = showVersion(`${source} · 第 ${item.revision} 版（基于第 ${item.base} 版） · ${scope}`, item.draft);
@@ -472,17 +518,21 @@ function singleWorkbenchPersist(event) {
   if (singleWorkbenchState.restoring || singleWorkbenchState.initializing) return true;
   const state = singleWorkbenchState;
   const blocked = typeof pipelineContractState !== "undefined" && pipelineContractState.persistenceBlocked;
-  const session = state.mode === "single" && state.sessions?.[currentProfile()];
+  const random = state.mode === "random" && state.randomDraft;
+  const session = random ? random.transport : state.mode === "single" && state.sessions?.[currentProfile()];
   if (blocked && !session && event?.type === "pagehide") return true;
   // Keep unsaved work in this window across switches, even in recovery mode.
   const entry = singleWorkbenchCapture();
   state.drafts[state.mode][currentProfile()] = entry;
-  if (session && !state.composing) session.edit(entry, event?.replace === true);
+  if (session && !state.composing) {
+    if (random) random.edit(currentProfile(), entry, event?.replace === true);
+    else session.edit(entry, event?.replace === true);
+  }
   if (blocked) return true;
   try {
     const savedAt = new Date().toISOString();
     const value = JSON.stringify({ version: 1, mode: state.mode, profile: currentProfile(), drafts: state.drafts, savedAt,
-      singleDatabase: state.singleDatabase });
+      singleDatabase: state.singleDatabase, randomDatabase: state.randomDatabase });
     if (state.source) state.source.save(value);
     else localStorage.setItem(WORKBENCH_DRAFT_KEY, value);
     if (session) singleDraftStatus();
@@ -492,7 +542,7 @@ function singleWorkbenchPersist(event) {
     }
   } catch (error) {
     if (session) {
-      state.browserIssue = error.message?.includes("其他窗口") ? "其他窗口已更新浏览器记录，浏览位置或随机稿未同步。" : "浏览器未允许暂存。";
+      state.browserIssue = error.message?.includes("其他窗口") ? "其他窗口已更新浏览器记录，浏览位置未同步。" : "浏览器未允许暂存。";
       singleDraftStatus();
     } else ui.draftStatus.title = ui.draftStatus.textContent = `草稿未保存：${error.message || "浏览器未允许保存草稿"}`;
     return true;
@@ -502,7 +552,7 @@ function singleWorkbenchPersist(event) {
   } catch { ui.draftStatus.textContent = "草稿已保存，词池浏览位置未保存"; }
   return true;
 }
-function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, settings = null, poolDraft = null } = {}) {
+function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, settings = null, poolDraft = null, fromProfile = null } = {}) {
   if (!singleWorkbenchState.ready) return;
   if (singleWorkbenchState.initializing && save) return false;
   if (typeof modelProfileDirectory !== "undefined" && modelProfileDirectory) {
@@ -515,7 +565,13 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   }
   if (globalThis.SinglePoolUI?.active()) SinglePoolUI.close();
   if (save) singleWorkbenchPersist();
-  const target = singleWorkbenchState.drafts[mode]?.[profile];
+  const random = mode === "random" && singleWorkbenchState.randomDraft;
+  const original = singleWorkbenchState.drafts[mode]?.[profile];
+  const fresh = !settings && !original?.settings && !random?.hasProfile?.(profile);
+  const target = random ? random.entry(profile, original || {settings:randomWorkbenchDefaultSettings(profile),
+    profileDrafts:{[profile]:{promptPreviews:singleWorkbenchState.localRandomPreviews?.[profile]}}}) : original;
+  const source = random && !settings && profile === "moss_image" &&
+    (fromProfile === "anima" ? "anima_tags" : fromProfile === "krea2" ? "krea_cards" : null);
   const layout = profile === "moss_image" && mode === "single" && typeof mossRestoreVersions === "function";
   const versions = layout && settings && target ? mossHistoryVersions(target, settings) : target;
   if (versions === false) return false;
@@ -534,8 +590,8 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   state.restoring = true;
   profileDrafts = singleWorkbenchClone(target?.profileDrafts || {});
   const next = settings || target?.settings || (mode === "single" ? singleWorkbenchDefaultSettings(profile) : randomWorkbenchDefaultSettings(profile));
-  applySettings({ ...next, workbench: mode, model_profile: profile }, {
-    freshResources: !settings && !target?.settings,
+  applySettings({ ...next, workbench: mode, model_profile: profile, ...(source ? {prompt_source:source} : {}) }, {
+    freshResources: fresh,
     promptPreviews: !settings && mode === "random" ? target?.profileDrafts?.[profile]?.promptPreviews : null,
   });
   if (!settings && mode === "single" && target?.manualPromptPreviews) singleWorkbenchRestoreManualSources(target);
@@ -550,7 +606,8 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   if (preservedPools) {
     for (const key of ["modes", "counts", "fixed", "pools"]) {
       if (preservedPools[key] !== undefined) {
-        draft[key] = key === "pools" ? normalizeAnimaPools(preservedPools.pools) : singleWorkbenchClone(preservedPools[key]);
+        const merged = {...draft[key], ...singleWorkbenchClone(preservedPools[key])};
+        draft[key] = key === "pools" ? normalizeAnimaPools(merged) : merged;
       }
     }
     if (preservedPools.krea_cast && ["krea2", "moss_image"].includes(profile)) draft.krea_cast = kreaCastSettings(preservedPools.krea_cast);
@@ -572,7 +629,15 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
     if (!settings) session.baseline(singleWorkbenchCapture());
     else session.baseline(target || {settings: singleWorkbenchDefaultSettings(profile)});
   }
-  if (!session || !settings) singleWorkbenchPersist();
+  if (random) {
+    if (settings) random.baseline(profile, target);
+    else {
+      const current = singleWorkbenchCapture();
+      if (source) current.settings.prompt_source = target.settings.prompt_source || "anima_tags";
+      random.baseline(profile, current);
+    }
+  }
+  if (!(session || random) || !settings) singleWorkbenchPersist();
   if (state.sessions) singleDraftStatus();
   if (mode !== "single" && typeof historyDirty !== "undefined" && historyDirty) void loadHistory(historyPage);
   // applySettings refreshes a changed model profile; same-profile workbench
@@ -775,7 +840,7 @@ function singleWorkbenchBeginSettingsImport(record = null) {
     record: typeof selectedRecord !== "undefined" && selectedRecord === record ? record : null };
 }
 function singleWorkbenchSettingsImportCurrent(owner) {
-  return owner.token === singleWorkbenchState.settingsImportRequest
+  return !singleWorkbenchState.composing && owner.token === singleWorkbenchState.settingsImportRequest
     && owner.mode === singleWorkbenchState.mode && owner.profile === currentProfile()
     && owner.settings === JSON.stringify(readSettings())
     && owner.seed === document.getElementById("singleSampleSeed")?.value && owner.seedMode === document.getElementById("singleSeedMode")?.value
@@ -789,14 +854,21 @@ async function singleWorkbenchRestoreHistory(record) {
   if (!singleWorkbenchSettingsImportCurrent(owner)) return false;
   const mode = record.settings?.workbench === "single" ? "single" : "random";
   const profile = record.settings?.model_profile || "anima";
-  const target = singleWorkbenchState.mode === mode && currentProfile() === profile
-    ? singleWorkbenchCapture() : singleWorkbenchState.drafts[mode]?.[profile];
   const fallback = mode === "single" ? singleWorkbenchDefaultSettings(profile) : randomWorkbenchDefaultSettings(profile);
+  const active = singleWorkbenchState.mode === mode && currentProfile() === profile;
+  // The current DOM may be ahead of the debounced shared draft. Project the
+  // inactive target only after collecting those choices, before history can
+  // replace settings on the other profile.
+  if (!active && mode === "random" && singleWorkbenchState.mode === "random" && singleWorkbenchState.randomDraft)
+    singleWorkbenchPersist();
+  const stored = singleWorkbenchState.drafts[mode]?.[profile];
+  const target = active ? singleWorkbenchCapture() : mode === "random" && singleWorkbenchState.randomDraft
+    ? singleWorkbenchState.randomDraft.entry(profile, stored || {settings:fallback}) : stored;
   const current = target?.settings || fallback;
   const poolDraft = profileStateFrom(current);
   const storedPools = target?.profileDrafts?.[profile];
   for (const key of ["modes", "counts", "fixed", "pools"]) {
-    if (storedPools?.[key] !== undefined) poolDraft[key] = singleWorkbenchClone(storedPools[key]);
+    if (storedPools?.[key] !== undefined) poolDraft[key] = {...poolDraft[key], ...singleWorkbenchClone(storedPools[key])};
   }
   if (["krea2", "moss_image"].includes(profile) && (storedPools?.krea_cast || current.krea_cast)) poolDraft.krea_cast = singleWorkbenchClone(storedPools?.krea_cast || current.krea_cast);
   const settings = { ...singleWorkbenchClone(record.settings || {}),
@@ -992,7 +1064,8 @@ async function singleWorkbenchApplyPreset(item, { isCurrent = () => true } = {})
   if (resolved.notice) toast(resolved.notice);
   return true;
 }
-async function initializeSingleWorkbench({ legacyRestored = false, independentProfiles, source, issues, restoreDrafts, createSingleDraft, layoutVersions }) {
+async function initializeSingleWorkbench({ legacyRestored = false, independentProfiles, source, issues, restoreDrafts,
+  createSingleDraft, createRandomDraft, legacyOrigin, legacyEvidence, layoutVersions }) {
   singleWorkbenchState.initializing = true;
   // Bootstrap from the settings that were applied, not transient DOM values
   // while the shared controls are being built or moved into their workbench.
@@ -1012,6 +1085,7 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
     state.drafts.random = singleWorkbenchLegacyDrafts({}, independentProfiles);
   } else if (!saved) {
     const legacy = bootstrap || singleWorkbenchCapture();
+    if (legacyRestored && legacyEvidence?.editors) legacy.profileDrafts = legacyEvidence.editors;
     state.drafts.random = singleWorkbenchLegacyDrafts(legacy.settings, legacy.profileDrafts);
     state.drafts.random[currentProfile()] = legacy;
   }
@@ -1022,6 +1096,32 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
   });
   state.drafts = restored.drafts;
   issues.push(...restored.issues);
+  const openRandom = async () => {
+    if (!createRandomDraft) return;
+    const editor = state.randomDraft = createRandomDraft({request, storage:() => localStorage,
+      change:() => { if (!singleWorkbenchActive()) singleDraftStatus(); }});
+    const origin = saved ? {key:WORKBENCH_DRAFT_KEY, version:1, savedAt:saved.savedAt} : legacyOrigin;
+    const migrating = saved ? !saved.randomDatabase : legacyRestored || independentProfiles;
+    try {
+      if (!saved && migrating && restored.randomSources) {
+        for (const [id, slot] of Object.entries(state.drafts.random)) {
+          restored.randomSources[id] = id === currentProfile() && legacyRestored
+            ? legacyEvidence?.settings ?? slot.settings : slot.profileDrafts?.[id]?.sourceSettings ?? {};
+        }
+      }
+      await editor.open(migrating ? state.drafts.random : {}, origin, restored.randomSources);
+      const head = editor.transport.head;
+      state.randomDatabase = head.database_id;
+      if (!saved?.randomDatabase || saved.randomDatabase === head.database_id) {
+        state.localRandomPreviews = Object.fromEntries(Object.entries(state.drafts.random)
+          .map(([id, entry]) => [id, entry.profileDrafts?.[id]?.promptPreviews]));
+      }
+      if (head.revision || saved?.randomDatabase && saved.randomDatabase !== head.database_id) state.drafts.random = {};
+    } catch (error) {
+      if (migrating) issues.push("随机稿 · " + error.message);
+    }
+  };
+  const openingRandom = openRandom();
   if (createSingleDraft) {
     state.sessions = Object.create(null);
     await Promise.all(modelProfileDirectory.choices.map(async ({id}) => {
@@ -1039,7 +1139,8 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
       }
     }));
   }
-  if (saved || independentProfiles) {
+  await openingRandom;
+  if (saved || independentProfiles || state.randomDraft) {
     let mode = "random", profile = currentProfile();
     if (saved) {
       try {
@@ -1128,8 +1229,9 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
     ui.settingsForm.addEventListener("compositionend", () => { state.composing = false; schedulePersist(); });
     document.getElementById("reviewSingleDraft").addEventListener("click", reviewSingleDraft);
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && singleWorkbenchActive() && !document.getElementById("singleDraftDialog").open) {
-        void state.sessions[currentProfile()]?.refresh();
+      if (!document.hidden && !document.getElementById("singleDraftDialog").open) {
+        const session = singleWorkbenchActive() ? state.sessions[currentProfile()] : state.randomDraft?.transport;
+        void session?.refresh();
       }
     });
     singleDraftStatus();

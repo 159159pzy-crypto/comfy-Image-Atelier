@@ -1,4 +1,4 @@
-"""Revisioned single-workbench edits. Never re-use generation validation to mutate a draft."""
+"""Revisioned workbench edits. Never re-use generation validation to mutate a draft."""
 from __future__ import annotations
 
 import hashlib
@@ -10,6 +10,7 @@ from typing import Any
 
 from aiohttp import web
 
+from . import random_drafts
 from .creative import CreativeStore, replace_asset_references
 from .model_profiles import normalize_model_profile
 from .moss_layout import validate_layout
@@ -19,6 +20,10 @@ from .workflow import WorkflowError
 Draft = dict[str, Any]
 _WINDOW = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 _MAX_DRAFT_BYTES = 2 * 1024 * 1024
+# Two complete 50,000-item selections can exceed 6 MiB. Leave room for
+# both editor snapshots in a single bounded request (21 MiB server limit).
+_MAX_RANDOM_DRAFT_BYTES = 8 * 1024 * 1024
+_MAX_COMMAND_BYTES = 2 * _MAX_RANDOM_DRAFT_BYTES + _MAX_DRAFT_BYTES
 
 
 def _initialize(db: sqlite3.Connection) -> None:
@@ -46,7 +51,7 @@ def _encode(value: Any) -> str:
         raise WorkflowError("草稿格式无效") from error
 
 
-def _digest(text: str, limit: int = _MAX_DRAFT_BYTES * 3) -> str:
+def _digest(text: str, limit: int = _MAX_COMMAND_BYTES) -> str:
     try:
         encoded = text.encode()
     except UnicodeError as error:
@@ -70,6 +75,12 @@ def _valid_keys(value: Any, depth: int = 0) -> bool:
 def _validate(profile: str, value: Any) -> Draft:
     if not isinstance(value, dict) or not _valid_keys(value):
         raise WorkflowError("草稿格式无效")
+    if profile == random_drafts.SCOPE:
+        random_drafts.validate(value)
+        for entry in value["settings"].get("profiles", {}).values():
+            _validate_seed(entry)
+        _digest(_encode(value), _MAX_RANDOM_DRAFT_BYTES)
+        return value
     settings = value.get("settings")
     if (not isinstance(settings, dict) or settings.get("model_profile") != profile
             or settings.get("workbench") != "single" or not isinstance(settings.get("single"), dict)):
@@ -93,14 +104,18 @@ def _validate(profile: str, value: Any) -> Draft:
         validate_layout(settings["moss_layout"])
     if "previousLayout" in value or "layoutFrame" in value:
         _validate_versions(profile, value)
+    _validate_seed(value)
+    _digest(_encode(value), _MAX_DRAFT_BYTES)
+    return value
+
+
+def _validate_seed(value: Draft) -> None:
     if (value.get("seedMode", "fixed") not in ("fixed", "random")
             or type(value.get("seed", "")) not in (str, int)
             or type(value.get("promptSeed", 0)) not in (str, int)
             or not re.fullmatch(r"[0-9]{0,16}", str(value.get("seed", "")))
             or not re.fullmatch(r"[0-9]{1,10}", str(value.get("promptSeed", 0)))):
-        raise WorkflowError("单图稿种子格式无效")
-    _digest(_encode(value), _MAX_DRAFT_BYTES)
-    return value
+        raise WorkflowError("草稿种子格式无效")
 
 
 def _validate_versions(profile: str, draft: Draft) -> None:
@@ -122,7 +137,7 @@ def _validate_versions(profile: str, draft: Draft) -> None:
 
 
 def _references(value: Draft | None) -> list[tuple[str, str]]:
-    image = value["settings"]["single"].get("input_image_id") if value else None
+    image = value["settings"].get("single", {}).get("input_image_id") if value else None
     return [("input", image)] if image else []
 
 
@@ -148,6 +163,8 @@ Parts = dict[str, dict[tuple[str, ...], Any]]
 
 
 def _parts(draft: Draft) -> Parts:
+    if draft.get("settings", {}).get("workbench") == "random":
+        return random_drafts.parts(draft, _FIELD_GROUP)
     parts = defaultdict(dict)
 
     def visit(value: Draft, path: tuple[str, ...]) -> None:
@@ -164,7 +181,10 @@ def _parts(draft: Draft) -> Parts:
 
 def _combine(current: Draft, incoming: Draft, groups: set[str]) -> Draft:
     result: Draft = {}
-    for parts, take in ((_parts(current), False), (_parts(incoming), True)):
+    saved, proposed = _parts(current), _parts(incoming)
+    if incoming["settings"]["workbench"] == "random":
+        groups = groups | random_drafts.missing_defaults(saved, proposed, groups)
+    for parts, take in ((saved, False), (proposed, True)):
         for group, values in parts.items():
             if (group in groups) != take:
                 continue
@@ -178,7 +198,7 @@ def _combine(current: Draft, incoming: Draft, groups: set[str]) -> Draft:
 
 def _decode(row: sqlite3.Row) -> Draft:
     if _digest(row["contents"]) != row["checksum"]:
-        raise WorkflowError("单图草稿校验失败，原内容已保留")
+        raise WorkflowError("草稿校验失败，原内容已保留")
     return json.loads(row["contents"])
 
 
@@ -188,7 +208,7 @@ def _read(db: sqlite3.Connection, profile: str) -> Draft:
         if db.execute("""SELECT 1 FROM single_draft_branches WHERE profile=?
                           UNION ALL SELECT 1 FROM single_draft_receipts WHERE profile=? AND revision>0 LIMIT 1""",
                       (profile, profile)).fetchone():
-            raise WorkflowError("单图主稿缺失，已保留现有副本，请核对备份")
+            raise WorkflowError("主稿缺失，已保留现有副本，请核对备份")
         return {"revision": 0, "operation": "", "draft": None, "clocks": {}, "candidates": []}
     current = _decode(row)
     candidates = [_decode(item) for item in db.execute(
@@ -229,8 +249,12 @@ def _edit(db: sqlite3.Connection, profile: str, state: Draft, command: Draft) ->
     whole = command["action"] == "replace"
     if not changed and not whole:
         return "unchanged"
+    random = profile == random_drafts.SCOPE
     if whole:
-        changed.update(saved.keys() | proposed.keys())
+        if random:
+            changed.update(random_drafts.replacement(command.get("target"), value, saved, proposed))
+        else:
+            changed.update(saved.keys() | proposed.keys())
     conflicts = set()
     for key in changed:
         revision, author = clocks.get(key, clocks.get("*", (0, "")))
@@ -246,7 +270,8 @@ def _edit(db: sqlite3.Connection, profile: str, state: Draft, command: Draft) ->
     accepted = changed - conflicts
     if accepted:
         current = state["draft"]
-        state["draft"] = _validate(profile, value if current is None or whole else _combine(current, value, accepted))
+        merged = value if current is None or whole and not random else _combine(current, value, accepted)
+        state["draft"] = _validate(profile, merged)
         for key in accepted:
             clocks[key] = (state["revision"], source)
     if conflicts:
@@ -267,11 +292,17 @@ def _replace(state: Draft, value: Draft | None) -> None:
 
 def _import(db: sqlite3.Connection, profile: str, state: Draft, command: Draft) -> str:
     origin = command.get("origin")
-    if (not isinstance(origin, dict) or origin.get("key") != "anima-studio:workbenches:v1"
-            or type(origin.get("version")) is not int or origin["version"] != 1
+    permitted = {"key", "version", "savedAt"}
+    versions = {"anima-studio:workbenches:v1": 1}
+    if profile == random_drafts.SCOPE:
+        permitted.add("source")
+        versions.update({f"anima-random-studio:draft:v{n}": n for n in range(1, 5)})
+    if (not isinstance(origin, dict) or not isinstance(origin.get("key"), str)
+            or type(origin.get("version")) is not int or origin["version"] != versions.get(origin["key"])
             or not isinstance(origin.get("savedAt", ""), str) or len(origin.get("savedAt", "")) > 80
-            or set(origin) - {"key", "version", "savedAt"}):
-        raise WorkflowError("旧单图稿的来源或版本无效")
+            or set(origin) - permitted or not isinstance(origin.get("source", ""), str)
+            or len(origin.get("source", "")) > 100):
+        raise WorkflowError("旧稿的来源或版本无效")
     value = _validate(profile, command.get("draft"))
     fingerprint = _digest(_encode(value))
     inserted = db.execute("INSERT OR IGNORE INTO single_draft_imports VALUES(?,?)", (profile, fingerprint))
@@ -280,7 +311,13 @@ def _import(db: sqlite3.Connection, profile: str, state: Draft, command: Draft) 
     if state["revision"] == 1:
         _replace(state, value)
         return "imported"
-    _keep(db, profile, state, "legacy:" + fingerprint, command, {"*"}, "legacy")
+    groups = {"*"}
+    if profile == random_drafts.SCOPE and state["draft"]:
+        saved = _parts(state["draft"])
+        groups = {key for key, section in _parts(value).items() if saved.get(key) != section}
+        if not groups:
+            return "unchanged"
+    _keep(db, profile, state, "legacy:" + fingerprint, command, groups, "legacy")
     return "conflict"
 
 
@@ -328,7 +365,7 @@ def _write(db: sqlite3.Connection, profile: str, command: Draft) -> Draft:
     elif command.get("action") in ("restore", "dismiss", "clear"):
         outcome = _resolve(db, profile, current, command)
     else:
-        raise WorkflowError("未知的单图草稿操作")
+        raise WorkflowError("未知的草稿操作")
     if outcome == "unchanged":
         current["revision"] -= 1
     else:
@@ -348,7 +385,8 @@ def register_single_drafts(app: web.Application, store: CreativeStore, json_body
             failure = str(error)
 
     async def drafts(request: web.Request) -> web.Response:
-        profile = normalize_model_profile(request.match_info["profile"])
+        profile = (normalize_model_profile(request.match_info["profile"]) if "profile" in request.match_info
+                   else random_drafts.SCOPE)
         if failure:
             raise StorageReadOnlyError(store.path, "single_drafts", failure)
         if request.method == "GET":
@@ -361,7 +399,7 @@ def register_single_drafts(app: web.Application, store: CreativeStore, json_body
                     or type(sequence) is not int or not 0 < sequence < 2**53
                     or command.get("operation") != f"{window}:{sequence}"
                     or type(command.get("base")) is not int or not 0 <= command["base"] < 2**53):
-                raise WorkflowError("单图稿的操作标识、顺序或修订无效")
+                raise WorkflowError("草稿的操作标识、顺序或修订无效")
             if command.get("database_id") != store.database_id:
                 raise web.HTTPConflict(reason="创作库已更换，请保留当前输入并重新打开")
             result = await store.write(lambda db: _write(db, profile, command))
@@ -370,3 +408,5 @@ def register_single_drafts(app: web.Application, store: CreativeStore, json_body
 
     app.router.add_get("/api/drafts/single/{profile}", drafts, allow_head=False)
     app.router.add_post("/api/drafts/single/{profile}", drafts)
+    app.router.add_get("/api/drafts/random", drafts, allow_head=False)
+    app.router.add_post("/api/drafts/random", drafts)

@@ -276,6 +276,9 @@ function sharedFavoritesChanged(change = {}, broadcast = true) {
   const state = sharedFavoritesState;
   if (model_profile === "krea2" && section !== "motif") return;
   if (deletedItemIds.length) globalThis.SinglePoolText?.forget(model_profile, section, deletedItemIds);
+  if (deletedItemIds.length && typeof singleWorkbenchState !== "undefined") {
+    singleWorkbenchState.randomDraft?.removeCandidates(section, deletedItemIds, broadcast);
+  }
   prunePoolSourceSelections(model_profile, section, deletedItemIds);
   if (typeof kreaCastCatalogChanged === "function" && model_profile === "anima" && ["character", "clothing"].includes(section)) kreaCastCatalogChanged(section, deletedItemIds, refresh);
   if (broadcast) {

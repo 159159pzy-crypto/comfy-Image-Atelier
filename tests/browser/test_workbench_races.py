@@ -4,10 +4,13 @@ Opt in with ANIMA_BROWSER_TESTS=1; the ordinary quality matrix needs no browser.
 Response gates control ordering without timing sleeps or replacing app functions.
 """
 import asyncio
+import errno
 import importlib
 import io
 import json
 import os
+import secrets
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -51,6 +54,22 @@ def empty_motif_fixture(test):
     return test
 
 
+def browser_socket(host, port, family):
+    """Bind once in the dynamic/private range. On some hosts port zero
+    yields a service port such as 6667 that Chromium refuses to navigate to.
+    The bound socket goes directly to aiohttp, with no probe/rebind race.
+    """
+    for attempt in range(32):
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            sock.bind((host, port or 49152 + secrets.randbelow(16384)))
+            return sock
+        except OSError as error:
+            sock.close()
+            if port or attempt == 31 or error.errno not in (errno.EADDRINUSE, errno.EACCES):
+                raise
+
+
 @unittest.skipUnless(os.environ.get("ANIMA_BROWSER_TESTS") == "1", "set ANIMA_BROWSER_TESTS=1 for Chromium integration")
 class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -91,7 +110,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
             return response
 
         self.app.middlewares.insert(0, gate_responses)
-        self.server = TestServer(self.app)
+        self.server = TestServer(self.app, socket_factory=browser_socket)
         await self.server.start_server()
         self.addAsyncCleanup(self.server.close)
         self.origin = str(self.server.make_url(""))
