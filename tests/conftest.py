@@ -4,8 +4,10 @@
 ModuleNotFoundError,全量运行能过只是收集顺序的副作用。
 """
 
+import gc
 import os
 import sys
+from itertools import count
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,26 @@ def pytest_configure(config):
         "markers",
         "builtin_pools: load the packaged pose/expression resources instead of the isolated test fixtures",
     )
+
+
+# aiohttp 3.14's process-wide middleware cache keys include the Application.
+# Even after TestServer.close(), one request can pin an entire workbench.
+_web_test_count = count(1)
+
+
+@pytest.fixture(autouse=True)
+def _release_test_apps():
+    yield
+    module = sys.modules.get("aiohttp.web_app")
+    cache = getattr(module, "_cached_build_middleware", None)
+    clear = getattr(cache, "cache_clear", None)
+    info = getattr(cache, "cache_info", None)
+    if not callable(clear) or not callable(info) or not info().currsize:
+        return
+    clear()
+    # Collect closed apps' handler cycles periodically, not after every test.
+    if next(_web_test_count) % 32 == 0:
+        gc.collect()
 
 
 @pytest.fixture(scope="session", autouse=True)

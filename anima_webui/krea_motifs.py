@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ ITEM_FIELDS = {"title", "text", "weight", "favorite", "group_ids", "folder_ids",
 IMPORT_FIELDS = ("title", "text", "weight", "groups", "favorite", "author", "adapted", *COMPOSITION_FIELDS, "id")
 UPDATE_FIELDS = ("title", "text", "author", "adapted", *COMPOSITION_FIELDS)
 DEFAULTS_DIR = Path(__file__).with_name("krea_defaults")
+_MAX_CACHED_MANIFEST_BYTES = 1024 * 1024
 DEFAULT_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 STORE_VERSION = 4
 RETIRED_DEFAULTS = {"cisnow_chalk_ceramic_archive", "cisnow_chalk_pearl_stage", "cisnow_chalk_glass_score"}
@@ -404,16 +406,16 @@ class _ImportPlan:
         return result
 
 
-def _read_defaults(directory: Path) -> dict[str, dict[str, Any]]:
-    manifest = strict_json_loads((directory / "motifs.json").read_text(encoding="utf-8"))
+def _parse_default_manifest(content: bytes, max_prompts: int, max_groups: int,
+                            retired: frozenset[str]) -> dict[str, dict[str, Any]]:
+    manifest = strict_json_loads(content.decode("utf-8"))
     if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2, 3):
         raise WorkflowError("内置母题包版本无效")
     rows = manifest.get("items")
-    if not isinstance(rows, list) or len(rows) > MAX_PROMPTS:
+    if not isinstance(rows, list) or len(rows) > max_prompts:
         raise WorkflowError("内置母题包条目无效")
     entries = {}
     texts = set()
-    covers = (directory / "covers").resolve()
     for row in rows:
         folder_field = "groups" if manifest["version"] == 1 else "group_paths"
         _check_fields(row, {"id", "title", "text", "author", "adapted", folder_field, "sources", "source_note", "cover",
@@ -421,14 +423,14 @@ def _read_defaults(directory: Path) -> dict[str, dict[str, Any]]:
         key = row.get("id")
         if not isinstance(key, str) or not DEFAULT_ID.fullmatch(key) or key in entries:
             raise WorkflowError("内置母题 ID 无效或重复")
-        if key in RETIRED_DEFAULTS:
+        if key in retired:
             continue
         fields = _import_entry({k: v for k, v in row.items() if k in IMPORT_FIELDS}, "json")
         if manifest["version"] == 3 and (not row.get("composition_text") or not fields["composition_text"]):
             raise WorkflowError(f"内置母题 {key} 缺少组合正文")
         paths = [[name] for name in fields.pop("groups")] if manifest["version"] == 1 else row.get("group_paths")
-        if not isinstance(paths, list) or not paths or len(paths) > MAX_GROUPS or any(
-            not isinstance(p, list) or not 1 <= len(p) <= MAX_GROUPS for p in paths
+        if not isinstance(paths, list) or not paths or len(paths) > max_groups or any(
+            not isinstance(p, list) or not 1 <= len(p) <= max_groups for p in paths
         ):
             raise WorkflowError(f"内置母题 {key} 的文件夹路径无效")
         fields["group_paths"] = [[_group_name(name) for name in path] for path in paths]
@@ -443,13 +445,33 @@ def _read_defaults(directory: Path) -> dict[str, dict[str, Any]]:
         ):
             raise WorkflowError(f"内置母题 {key} 缺少有效的来源文件名")
         filename = f"{key}.webp"
-        path = (covers / filename).resolve()
-        if row.get("cover") != filename or path.parent != covers or not path.is_file():
+        if row.get("cover") != filename:
             raise WorkflowError(f"内置母题 {key} 的封面缺失或无效")
         note = row.get("source_note", "")
         if not isinstance(note, str) or len(note) > 500 or any(not c.isprintable() for c in note):
             raise WorkflowError(f"内置母题 {key} 的来源说明无效")
-        entries[key] = {**fields, "sources": sources, "source_note": note, "cover": path}
+        entries[key] = {**fields, "sources": sources, "source_note": note, "cover": filename}
+    return entries
+
+
+# Conversion and live startup can read the same package in one process. Cache
+# only its validated metadata, never paths, personal records or a failed parse.
+_cached_default_manifest = lru_cache(maxsize=1)(_parse_default_manifest)
+
+
+def _read_defaults(directory: Path) -> dict[str, dict[str, Any]]:
+    content = (directory / "motifs.json").read_bytes()
+    limits = MAX_PROMPTS, MAX_GROUPS, frozenset(RETIRED_DEFAULTS)
+    if len(content) <= _MAX_CACHED_MANIFEST_BYTES:
+        entries = copy.deepcopy(_cached_default_manifest(content, *limits))
+    else:
+        entries = _parse_default_manifest(content, *limits)
+    covers = (directory / "covers").resolve()
+    for key, entry in entries.items():
+        path = (covers / entry["cover"]).resolve()
+        if path.parent != covers or not path.is_file():
+            raise WorkflowError(f"内置母题 {key} 的封面缺失或无效")
+        entry["cover"] = path
     return entries
 
 
