@@ -150,7 +150,7 @@ test('partial redraw requires selecting every non-preservable dimension', () => 
   assert.equal(ctx.ui.variantStatus.dataset.state, 'ok');
 });
 
-test('Anima partial redraw blocks only selections known to have no alternative', () => {
+test('Anima partial redraw blocks every selection containing a known singleton', () => {
   const ctx = context();
   ctx.ui.confirmVariant = {};
   ctx.ui.variantStatus = { dataset: {} };
@@ -164,8 +164,8 @@ test('Anima partial redraw blocks only selections known to have no alternative',
   } };
   vm.runInContext(functionSource('updateVariantDrawer'), ctx);
   for (const [selection, blocked] of [
-    [['character'], true], [['character', 'clothing'], true], [['character', 'pose'], false],
-    [['background'], false], [['character', 'background'], false], [['cast.motif'], false],
+    [['character'], true], [['character', 'clothing'], true], [['character', 'pose'], true],
+    [['background'], false], [['character', 'background'], true], [['cast.motif'], false],
   ]) {
     ctx.selectedRedrawSections = () => selection;
     ctx.updateVariantDrawer();

@@ -8,9 +8,10 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 
-from .catalog import SECTIONS, resolve_history_selection
+from .catalog import CatalogError, SECTIONS, resolve_history_selection
 from .comfy import ComfyError
 from .five_pool import has_empty_snapshot, recover_legacy
+from .history_changes import AuxiliaryConsent, describe_changes, require_confirmation
 from .history_models import HistoryOrigin
 from .lora_binding import manual_settings, validate_frozen_resources
 from .regeneration import is_krea_random, retired_pool_in_history
@@ -24,7 +25,7 @@ _REPLAY_WARNING = "复现沿用已记录的提示词与采样条件，硬件、�
 
 
 def requested_mode(body: dict) -> str:
-    unknown = set(body) - {"mode", "count", "sections", "artwork"}
+    unknown = set(body) - {"mode", "count", "sections", "artwork", "resource_confirmation"}
     if unknown:
         raise WorkflowError(f"再生成请求包含未知参数: {', '.join(sorted(unknown))}")
     mode = body.get("mode")
@@ -66,8 +67,9 @@ def _selected_sections(sections, choices: dict) -> list[str]:
                if c["random"] and s not in sections and not c["canPreserve"]]
     if missing:
         raise WorkflowError("无法可靠保留历史内容，请同时重抽: " + "；".join(missing))
-    if not any(choices[s]["hasAlternative"] for s in sections):
-        raise WorkflowError("所选维度无可用替代组合")
+    unavailable = [s for s in sections if not choices[s]["hasAlternative"]]
+    if unavailable:
+        raise WorkflowError("所选维度无可用替代组合: " + "、".join(unavailable))
     return sections
 
 
@@ -115,6 +117,7 @@ class ReviewedAction:
     resolution: dict
     issues: list[dict]
     requirements: list[str]
+    confirmation: dict | None = None
 
     @property
     def reasons(self) -> list[str]:
@@ -123,7 +126,8 @@ class ReviewedAction:
     def public(self) -> dict:
         replacements = self.resolution["replacements"]
         return {"available": not self.reasons, "reasons": self.reasons, "resourceIssues": self.issues,
-                "replacements": replacements, "resourceChanged": resources_changed(replacements)}
+                "replacements": replacements, "resourceChanged": resources_changed(replacements),
+                **({"confirmation": self.confirmation} if self.confirmation else {})}
 
     def require_available(self) -> None:
         if self.reasons:
@@ -158,6 +162,7 @@ class HistoryReview:
         if mode == "content_redraw":
             _validate_sections(body.get("sections"))
         action.require_available()
+        require_confirmation(body, action.confirmation)
         prompts = self.prompts
         resolution = action.resolution
         settings = deepcopy(resolution["effective_settings"])
@@ -231,7 +236,7 @@ async def _auxiliary_changes(manager, item: dict, resolution: dict, *, replacing
 def _redraw_choices(catalog, prompts, settings, effective, runtime, lora_lost):
     restored, problems = resolve_history_selection(prompts.selected, settings, catalog, prompts.positive)
     assembly = prompts.assembly
-    if not assembly:
+    if not isinstance(assembly.get("fragments"), list):
         assembly, ambiguous = recover_legacy(settings, restored, prompts.positive, runtime.get("automatic_trigger_words", []))
         problems.update(ambiguous)
     if lora_lost:
@@ -241,10 +246,11 @@ def _redraw_choices(catalog, prompts, settings, effective, runtime, lora_lost):
         random = bool(settings.get(f"random_{section}"))
         entries = prompts.selected.get(section)
         entries = entries if isinstance(entries, list) else []
-        ids = [entry.get("id") for entry in entries if isinstance(entry, dict)]
+        prior = restored.get(section) or entries
+        ids = [entry.get("id") for entry in prior if isinstance(entry, dict)]
         alternative = random and catalog.redraw_alternative(effective, section, ids)
         choices[section] = {
-            "random": random, "hasSnapshot": bool(entries), "canRedraw": random, "hasAlternative": alternative,
+            "random": random, "hasSnapshot": bool(entries), "canRedraw": alternative, "hasAlternative": alternative,
             "canPreserve": section not in problems, "preserveReason": problems.get(section, ""),
         }
     return choices, restored, assembly
@@ -261,7 +267,7 @@ def _replay_requirements(prompts, item, read_only):
     return reasons
 
 
-async def review_history(manager, item: dict, *, mode: str | None = None) -> HistoryReview:
+async def review_history(manager, item: dict, consent: AuxiliaryConsent, *, mode: str | None = None) -> HistoryReview:
     """Recompute eligibility for every request. Frozen executions never consult live pools."""
     prompts = RecordedPrompts.read(item)
     settings = {k: v for k, v in item["settings"].items() if k != "krea_prompt_pool"}
@@ -287,6 +293,7 @@ async def review_history(manager, item: dict, *, mode: str | None = None) -> His
             validate_frozen_resources(frozen["effective_settings"], runtime, inventory)
         except (WorkflowError, ComfyError) as error:
             issues.append({"code": "historical_lora_unavailable", "type": "lora", "name": str(error), "label": "历史 LoRA"})
+    frozen, _, _ = describe_changes(item, frozen, auxiliary)
     frozen_issues = issues + auxiliary
     replay = ReviewedAction(frozen, frozen_issues, _replay_requirements(prompts, item, read_only))
     actions = {name: replay for name in FROZEN}
@@ -307,7 +314,17 @@ async def review_history(manager, item: dict, *, mode: str | None = None) -> His
             current_issues.append({"type": "krea_cast", "label": "三池配置", "name": str(error)})
     elif prompts.retired:
         current_issues.append({"type": "retired_prompt_pool", "label": "旧提示词池", "name": RETIRED_KREA_POOL})
-    actions["settings_reroll"] = ReviewedAction(current, current_issues + auxiliary, read_only)
+    reviewed, blocked, changes = describe_changes(item, current, auxiliary)
+    reroll_issues = current_issues + blocked
+    if not cards:
+        try:
+            manager.catalog.validate_settings(current["effective_settings"])
+        except CatalogError as error:
+            reroll_issues.append({"type": "pool_unavailable", "label": "历史词池", "name": str(error)})
+    confirmation = None
+    if changes and not reroll_issues and not read_only:
+        confirmation = consent.challenge(manager.switch.epoch, reviewed, changes)
+    actions["settings_reroll"] = ReviewedAction(reviewed, reroll_issues, read_only, confirmation)
     if cards:
         return HistoryReview(item, origin, prompts, runtime, actions, {}, {}, prompts.assembly)
 
@@ -315,9 +332,14 @@ async def review_history(manager, item: dict, *, mode: str | None = None) -> His
     sections, restored, assembly = _redraw_choices(manager.catalog, prompts, settings, current["effective_settings"],
                                                     runtime, lora_lost)
     reasons = list(read_only)
+    if any(row.get("unresolved_fixed") for row in assembly.get("fragments", [])):
+        reasons.append("旧提示词中的随机片段与固定文字归属不清，无法保留原文。请按配置再抽或载入设置。")
     if not any(c["random"] for c in sections.values()):
         reasons.append("历史设置没有可重新抽取的随机维度")
     elif not any(c["hasAlternative"] for c in sections.values()):
         reasons.append("所选维度无可用替代组合")
-    actions["content_redraw"] = ReviewedAction(current, current_issues + auxiliary, reasons)
+    for section, choice in sections.items():
+        if choice["random"] and not choice["canPreserve"] and not choice["canRedraw"]:
+            reasons.append(f"{section} 无可用替代，无法同时重抽。{choice['preserveReason']}")
+    actions["content_redraw"] = ReviewedAction(reviewed, current_issues + auxiliary, reasons)
     return HistoryReview(item, origin, prompts, runtime, actions, sections, restored, assembly)

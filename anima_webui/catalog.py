@@ -841,6 +841,9 @@ class PromptCatalog:
         count = settings.get(f"random_{section}_count", 1)
         if count < 1 or count > len(candidates):
             return False
+        if section == "character" and settings.get("character_detail", "trigger_tags") != "trigger_tags":
+            if any(item.get("builtin") is False and item.get("character_status") != "ready" for item in candidates):
+                return False
         # Two distinct entries already provide two different orders of the same compatible group.
         if section == "pose" and count > 1 and self._compatible_pose_sample(candidates, count) is None:
             return False
@@ -896,8 +899,9 @@ class PromptCatalog:
                     raise CharacterReviewRequired(pending)
             if section == "pose" and self._compatible_pose_sample(available, count) is None:
                 raise CatalogError(self._pose_conflict_error(available, count))
-            if (previous_orders is not None and section in previous_orders
-                    and (len(available) > 1 or [available[0]["id"]] != previous_orders[section])):
+            if previous_orders is not None and section in previous_orders:
+                if len(available) == 1 and [available[0]["id"]] == previous_orders[section]:
+                    raise CatalogError(f"{section} 无可用替代组合")
                 can_change = True
         if previous_orders is not None and not can_change:
             raise CatalogError("所选维度无可用替代组合")

@@ -69,9 +69,10 @@ def recover_legacy(settings, restored, positive, lora_words=()):
         text = positive[start:end]
         key = normalize_text(text)
         sources = owners.get(key, set())
-        ambiguous = len(sources) > 1 or occurrences[key] > max(1, claimed[key])
-        if ambiguous:
-            for section in sorted(sources.intersection(restored)):
+        extra_occurrence = occurrences[key] > max(1, claimed[key])
+        drawn = {s for s in sources.intersection(restored) if settings.get("random_" + s)}
+        if len(sources) > 1 or extra_occurrence:
+            for section in sorted(drawn):
                 issues[section] = "旧提示词有相同片段，无法确认此维度的归属，请同时重抽此维度"
         found.add(key)
         source = next(iter(sorted(sources)), "extra")
@@ -79,6 +80,12 @@ def recover_legacy(settings, restored, positive, lora_words=()):
             source = "people"
         row = {"source": source, "slot": _slot(source, text, moss, None), "raw": text,
                "text": text, "emitted": True, "legacy_position": n}
+        if len(drawn) > 1:
+            row["shared_sources"] = sorted(drawn)
+        if drawn and (sources - drawn or extra_occurrence):
+            # At least one possible owner cannot be redrawn. Retaining or
+            # removing the entire literal could silently alter fixed input.
+            row["unresolved_fixed"] = True
         if n:
             row["leading"] = positive[spans[n - 1][1]:start]
         fragments.append(row)
@@ -220,7 +227,7 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
     for value in parts(settings.get("extra_prompt")):
         add("extra", value)
 
-    # Frozen rows carry their original casing, punctuation and emission decision.
+    # Frozen rows carry their original casing, punctuation and position.
     # Only the redrawn dimensions and their dependent people/LoRA rows are replaced.
     replaced = set(redraw)
     if "character" in replaced and (composition is None or composition["source"] != "manual"):
@@ -236,9 +243,16 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
     if previous and previous.get("legacy_order"):
         anchors = {}
         for index, row in enumerate(previous["fragments"]):
-            anchors.setdefault(row["source"], index)
+            for source in row.get("shared_sources", [row["source"]]):
+                anchors.setdefault(source, index)
+        assigned = set()
         for row in fragments:
-            row.setdefault("legacy_position", anchors.get(row["source"], len(previous["fragments"])))
+            position = row.setdefault("legacy_position", anchors.get(row["source"], len(previous["fragments"])))
+            if position < len(previous["fragments"]) and position not in assigned:
+                assigned.add(position)
+                original = previous["fragments"][position]
+                if "leading" in original:
+                    row.setdefault("leading", original["leading"])
         fragments.sort(key=lambda row: row["legacy_position"])
         for index, row in enumerate(fragments):
             row["legacy_position"] = index
@@ -251,6 +265,14 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
         if dedup and key in seen:
             row["emitted"] = False
         seen.add(key)
+    # A deduplicated frozen row can lose its only visible copy when the
+    # original owner is redrawn. Restore one copy at its own saved position.
+    for row in fragments:
+        if id(row) in frozen_ids and not row["emitted"]:
+            key = row["text"].casefold()
+            if key not in seen:
+                row["emitted"] = True
+                seen.add(key)
     separator = "," if not moss and rules and "format-separators" in rules.disabled_builtins else ", "
     revision = rules.revision(profile) if rules else ""
     revisions = {source: revision for source in ANIMA_ORDER}

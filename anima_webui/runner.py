@@ -98,6 +98,15 @@ def validate_seeds(value: Any) -> dict[str, int] | None:
     return result
 
 
+def _redraw_orders(regeneration: dict) -> dict[str, list[str]]:
+    original = regeneration.get("original_selection") or {}
+    orders = {}
+    for section in regeneration["redraw_sections"]:
+        entries = original.get(section)
+        orders[section] = [item.get("id") for item in entries if isinstance(item, dict)] if isinstance(entries, list) else []
+    return orders
+
+
 class BatchManager:
     def __init__(
         self,
@@ -1013,6 +1022,8 @@ class BatchManager:
                 if origin:
                     reviewed = resource_resolution or {}
                     resolved["issues"].extend(await compare_frozen_resources(self.comfy, reviewed, resolved))
+                    if resources_changed(resolved["replacements"]):
+                        raise WorkflowError("复查时出现未经确认的资源替换，请重新打开作品后核对")
                     if not resolved["issues"] and (not reviewed.get("model_load")
                                                    or resolved.get("model_load") != reviewed["model_load"]):
                         raise WorkflowError("主模型或生成环境已变化，请重新打开作品后核对")
@@ -1108,7 +1119,11 @@ class BatchManager:
                     validation_settings = copy.deepcopy(settings)
                     for section in (regeneration.get("fixed_selection") or {}):
                         validation_settings[f"random_{section}"] = False
-                self.catalog.validate_settings(validation_settings)
+                if regeneration and regeneration.get("mode") == "content_redraw" and isinstance(self.catalog, PromptCatalog):
+                    previous_orders = _redraw_orders(regeneration)
+                    self.catalog.validate_settings(validation_settings, previous_orders=previous_orders)
+                else:
+                    self.catalog.validate_settings(validation_settings)
             candidates = None
             if native_five and not frozen_text and cast_sources is None:
                 candidates = freeze_candidates(self.catalog, settings, regeneration)
@@ -1636,7 +1651,7 @@ class BatchManager:
                                  if item.get("kind") in ("models", "loras") and item.get("fingerprint")}
                         resource_versions = {kind: get_version(kind) for kind in kinds}
                     frozen_files = {"resources": [item for item in (resource_resolution or {}).get("resources", [])
-                                                  if item.get("fingerprint")]}
+                                                  if item.get("fingerprint") or item.get("verified_sha256")]}
                     changes = await compare_frozen_resources(self.comfy, frozen_files, checked)
                     if checked["issues"] or checked["replacements"] or changes:
                         detail = "；".join(item["message"] for item in checked["issues"] + changes)
@@ -2211,13 +2226,7 @@ class BatchManager:
         fixed_selection = restored
         redraw_settings = copy.deepcopy(settings)
         redraw_sections = regeneration["redraw_sections"]
-        original = regeneration.get("original_selection") or {}
-        previous_orders = {}
-        for section in redraw_sections:
-            entries = original.get(section)
-            if not isinstance(entries, list):
-                entries = []
-            previous_orders[section] = [item.get("id") for item in entries if isinstance(item, dict)]
+        previous_orders = _redraw_orders(regeneration)
         if isinstance(catalog, PromptCatalog):
             return catalog.resolve_prompt(
                 settings, prompt_seed, draw_session=draw_session, rules=rules, preserved=fixed_selection,

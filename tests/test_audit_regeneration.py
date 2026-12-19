@@ -130,8 +130,10 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(options["modes"]["content_redraw"]["available"])
         self.assertTrue(options["sections"]["clothing"]["hasAlternative"])
         self.assertFalse(options["sections"]["background"]["hasAlternative"])
-        for sections in (["clothing"], ["clothing", "background"]):
-            response = await self.client.post(base + "/regenerate", json={"mode": "content_redraw", "count": 3, "sections": sections})
+        self.assertFalse(options["sections"]["background"]["canRedraw"])
+        for attempt in range(2):
+            response = await self.client.post(base + "/regenerate", json={
+                "mode": "content_redraw", "request_id": f"swap-{attempt}", "count": 3, "sections": ["clothing"]})
             self.assertEqual(response.status, 201, await response.text())
             batch_id = (await response.json())["id"]
             self.assertEqual((await self.manager.wait())["status"], "completed")
@@ -143,10 +145,11 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
             recent, = self.manager.draw_store.snapshot().values()
             self.assertEqual(recent[-1], reversed_ids[-1])
         before = self.manager.draw_store.snapshot()
-        response = await self.client.post(base + "/regenerate", json={"mode": "content_redraw", "count": 1, "sections": ["background"]})
-        self.assertEqual(response.status, 400)
-        self.assertIn("无可用替代组合", (await response.json())["error"])
-        self.assertEqual(self.manager.draw_store.snapshot(), before)
+        for sections in (["background"], ["clothing", "background"]):
+            response = await self.client.post(base + "/regenerate", json={"mode": "content_redraw", "count": 1, "sections": sections})
+            self.assertEqual(response.status, 400)
+            self.assertIn("无可用替代组合", (await response.json())["error"])
+            self.assertEqual(self.manager.draw_store.snapshot(), before)
 
     async def test_singleton_redraw_unavailable_and_creates_no_batch(self):
         response = await self.client.post("/api/batches", json={"count": 1, "random_background": True,

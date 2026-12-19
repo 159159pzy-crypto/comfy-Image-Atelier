@@ -150,7 +150,8 @@ function resourceSelectionChanged(resolution) {
   return typeof resolution?.resourceChanged === "boolean" ? resolution.resourceChanged : physicalResourceReplacements(resolution?.replacements || []).length > 0;
 }
 function resourceReplacementText(replacements = []) {
-  return physicalResourceReplacements(replacements).map(item => `${RESOURCE_MODULE_LABELS[item.module] || "模型"}：${item.from || "未选择"} → ${item.to}`).join("；");
+  return physicalResourceReplacements(replacements).map(item =>
+    `${RESOURCE_MODULE_LABELS[item.module] || "模型"}：${replacementDescription(item)}`).join("；");
 }
 function notifyResourceReplacements(replacements, settings) {
   const fresh = physicalResourceReplacements(replacements).filter(item => {
@@ -171,7 +172,7 @@ function mergeResourceReplacements(previous = [], changes = []) {
     }
     records.set(item.field, merged);
   }
-  return [...records.values()].filter(item => item.from !== item.to);
+  return [...records.values()].filter(item => item.from !== item.to || item.reason === "fingerprint_changed");
 }
 function clearDraftResourceReplacement(controlId) {
   const field = Object.keys(RESOURCE_CONTROL_PATHS).find(path => RESOURCE_CONTROL_PATHS[path] === controlId);
@@ -277,6 +278,49 @@ function acceptSubmittedResourceResolution(state, submittedSettings, submittedKe
   renderResourceResolution();
   return true;
 }
+function replacementDescription(item) {
+  if (item.reason !== "fingerprint_changed") return `${item.from || "未选择"} → ${item.to}`;
+  const shorten = value => String(value || "").split(":").pop().slice(0, 12);
+  return `${item.to}（同名文件已变化，文件指纹 ${shorten(item.from_fingerprint)} → ${shorten(item.to_fingerprint)}）`;
+}
+
+function auxiliaryChangesAccepted(review) {
+  const group = ui.variantDrawer.querySelector("[data-resource-review]");
+  if (!group || group.hidden || group.review !== review || !review?.changes?.length) return false;
+  const checks = [...group.querySelectorAll('input[type="checkbox"]')];
+  return checks.length === review.changes.length && checks.every(input => input.checked);
+}
+
+function renderAuxiliaryReview(review) {
+  const group = ui.variantDrawer?.querySelector?.("[data-resource-review]");
+  if (!group) {
+    if (review) ui.confirmVariant.disabled = true;
+    return;
+  }
+  group.replaceChildren();
+  group.review = review;
+  group.hidden = !review;
+  if (!review) return;
+  const eligible = !ui.confirmVariant.disabled;
+  ui.confirmVariant.disabled = true;
+  const title = document.createElement("legend");
+  title.textContent = "逐项确认本次要使用的辅助资源";
+  group.append(title);
+  for (const change of review.changes) {
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.addEventListener("change", () => {
+      if (group.review !== review || regenerationOptions?.modes?.settings_reroll?.confirmation !== review) return;
+      ui.confirmVariant.disabled = submitInFlight || !eligible || !auxiliaryChangesAccepted(review);
+    });
+    const label = document.createElement("label");
+    const field = { clip_name: "文本编码器", vae_name: "VAE", clip_type: "编码器类型" }[change.field]
+      || RESOURCE_MODULE_LABELS[change.module] || "辅助资源";
+    label.append(input, `${field} · ${replacementDescription(change)}`);
+    group.append(label);
+  }
+}
+
 function renderHistoricalResourceChanges(element, mode) {
   const resolution = regenerationOptions?.modes?.[mode];
   if (!resolution || !element) return;
@@ -290,7 +334,7 @@ function renderHistoricalResourceChanges(element, mode) {
     const changes = physicalResourceReplacements(resolution.replacements || []);
     const text = resourceReplacementText(changes);
     details.push(mode === "settings_reroll" && resolution.available
-      ? "需要确认辅助资源的变化：" + text
+      ? resolution.confirmation ? "原主模型已核实。请在下方核对每项变化。" : "需要确认辅助资源的变化：" + text
       : "原资源不可用，请载入设置后核对：" + text);
   }
   if (resolution.available === false) details.push("可载入设置继续编辑，不会立即生图。");
@@ -320,7 +364,7 @@ function resourceResolutionRecordMarkup(record) {
   if (!resourceSelectionChanged(resolution)) return "";
   const replacements = physicalResourceReplacements(resolution?.replacements || []);
   if (!replacements.length) return "";
-  const items = replacements.map(item => `<li><strong>${escapeHtml(RESOURCE_MODULE_LABELS[item.module] || "模型")}</strong>：${escapeHtml(item.from || "未选择")} → ${escapeHtml(item.to)}</li>`).join("");
+  const items = replacements.map(item => `<li><strong>${escapeHtml(RESOURCE_MODULE_LABELS[item.module] || "模型")}</strong>：${escapeHtml(replacementDescription(item))}</li>`).join("");
   return `<details class="lora-runtime-details resource-runtime-details"><summary>本张实际使用的替代模型</summary><ul>${items}</ul><small>任务入队时已固定模型；本记录保留实际使用的资源。</small></details>`;
 }
 function resourceUsageRoles(kind) {

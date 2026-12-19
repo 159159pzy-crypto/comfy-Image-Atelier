@@ -4416,6 +4416,7 @@ async function loadRegenerationOptions() {
   const requestId = ++regenerationRequest, record = selectedRecord;
   ui.confirmReplay.disabled = ui.confirmVariant.disabled = true;
   ui.replaySeedSummary.textContent = "";
+  if (typeof renderAuxiliaryReview === "function") renderAuxiliaryReview(null);
   ui.confirmVariant.textContent = "正在检查…";
   if (typeof updateHistoricalResourceLabels === "function") updateHistoricalResourceLabels();
   for (const input of ui.redrawSections.querySelectorAll("input")) {
@@ -4500,13 +4501,15 @@ function updateVariantDrawer() {
   const issues = regenerationOptions?.modes?.[mode]?.resourceIssues ?? regenerationOptions?.resourceIssues ?? [];
   const reasons = [...regenerationReasons(mode)];
   if (mode === "content_redraw") {
-    if (sections.length && sections.every(section => SECTIONS.includes(section) && regenerationOptions?.sections?.[section]?.hasAlternative === false)) {
+    if (sections.some(section => SECTIONS.includes(section) && regenerationOptions?.sections?.[section]?.hasAlternative === false)) {
       const reason = "所选维度无可用替代组合";
       if (!reasons.includes(reason)) reasons.push(reason);
     }
     for (const [section, value] of Object.entries(regenerationOptions?.sections || {})) {
-      if (value.random && !sections.includes(section) && value.canPreserve === false)
-        reasons.push(value.preserveReason || `请同时重抽 ${section}：缺少可靠的历史快照`);
+      if (value.random && !sections.includes(section) && value.canPreserve === false) {
+        const label = typeof SECTION_META !== "undefined" && SECTION_META[section]?.label || section;
+        reasons.push(`${label}：${value.preserveReason || "缺少可靠的历史快照，请同时重抽此维度"}`);
+      }
     }
   }
   ui.confirmVariant.disabled = (typeof submitInFlight !== "undefined" && submitInFlight) || !available || issues.length > 0 || reasons.length > 0 || (mode === "content_redraw" && !sections.length);
@@ -4522,6 +4525,9 @@ function updateVariantDrawer() {
     ui.variantStatus.textContent = "资源检查通过，所选方式可用。";
   }
   if (typeof renderHistoricalResourceChanges === "function") renderHistoricalResourceChanges(ui.variantStatus, mode);
+  const review = mode === "settings_reroll" ? regenerationOptions?.modes?.[mode]?.confirmation : null;
+  if (typeof renderAuxiliaryReview === "function") renderAuxiliaryReview(review);
+  else if (review) ui.confirmVariant.disabled = true;
 }
 
 async function submitRegeneration(mode, count = 1, sections = []) {
@@ -4539,6 +4545,13 @@ async function submitRegeneration(mode, count = 1, sections = []) {
   try {
     const body = { mode, artwork: record.artwork_ref, ...(mode === "replay" ? {} : { count }) };
     if (mode === "content_redraw") body.sections = sections;
+    const review = regenerationOptions.modes[mode].confirmation;
+    if (review) {
+      if (mode !== "settings_reroll" || !auxiliaryChangesAccepted(review)) {
+        throw new Error("请逐项核对辅助资源变化后再生成。");
+      }
+      body.resource_confirmation = review.token;
+    }
     const state = await request(`/api/history/${record.id}/regenerate`, {
       method: "POST",
       body: JSON.stringify(body),

@@ -163,11 +163,24 @@ def merge_resource_replacements(*groups: list[dict[str, str]]) -> list[dict[str,
                 if change.get("reason") == "path_normalized":
                     record["reason"] = previous.get("reason", "missing_model")
             records[field] = record
-    return [item for item in records.values() if item["from"] != item["to"]]
+    return [item for item in records.values() if item["from"] != item["to"] or item.get("reason") == "fingerprint_changed"]
 
 
 def resources_changed(replacements: list[dict[str, str]]) -> bool:
     return any(item.get("reason") not in {"path_normalized", "verified_move"} for item in replacements)
+
+
+def _same_file_evidence(old: dict[str, Any], current: dict[str, Any]) -> bool:
+    # Independent content evidence takes precedence over metadata. A
+    # missing digest must not turn a SHA-only binding into a name-only one.
+    before, after = old.get("verified_sha256"), current.get("verified_sha256")
+    if before and after:
+        return before == after
+    fingerprint = old.get("fingerprint")
+    if not fingerprint:
+        return not before
+    return fingerprint in (current.get("fingerprint"), current.get("legacy_fingerprint"),
+                           "sha256:" + after if after else None)
 
 
 def changed_frozen_resources(expected: dict[str, Any], actual: dict[str, Any]) -> list[dict[str, str]]:
@@ -175,10 +188,7 @@ def changed_frozen_resources(expected: dict[str, Any], actual: dict[str, Any]) -
     issues = []
     for old in expected.get("resources", []):
         current = by_field.get(old["field"], {})
-        if (_identity(current.get("name")) != _identity(old["name"]) or
-                old.get("fingerprint") and old["fingerprint"] not in
-                (current.get("fingerprint"), current.get("legacy_fingerprint"),
-                 "sha256:" + current["verified_sha256"] if current.get("verified_sha256") else None)):
+        if _identity(current.get("name")) != _identity(old["name"]) or not _same_file_evidence(old, current):
             issues.append({"module": old["kind"], "field": old["field"], "code": "historical_resource_changed",
                            "message": f"历史文件已改变或不可用：{old['name']}"})
     return issues

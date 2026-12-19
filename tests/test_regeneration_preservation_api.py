@@ -8,7 +8,7 @@ from aiohttp.test_utils import TestServer
 from generation_client import ConfirmingClient
 
 from history_peer import archived_image, verified_peer
-from test_server import APP_DIR, FakeComfy, _write_fake_tools
+from test_server import APP_DIR, FAKE_TOOLS_DATASETS, FakeComfy, _write_fake_tools
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, PROMPT_RULES_KEY, create_app
 from anima_webui.workflow import DEFAULT_SETTINGS
 
@@ -18,9 +18,12 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.comfy = FakeComfy()
+        tools = _write_fake_tools(root)
+        characters = [*FAKE_TOOLS_DATASETS["character_data.js"], {"name": "beta", "copyright": "series", "gender": "1girl"}]
+        (tools / "js" / "character_data.js").write_text("const data = " + json.dumps(characters) + ";", encoding="utf-8")
         app = create_app(
             app_dir=APP_DIR, data_dir=root / "data", comfy=self.comfy,
-            anima_tools_dir=_write_fake_tools(root),
+            anima_tools_dir=tools,
         )
         self.client = ConfirmingClient(TestServer(app))
         await self.client.start_server()
@@ -43,7 +46,7 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
             "character_detail": "trigger", "quality_prompt": "", "manual_artist": "",
         })
         settings["pools"]["character"] = {
-            "mode": "include", "ids": ["character:alpha||series"], "excluded_ids": [],
+            "mode": "include", "ids": ["character:alpha||series", "character:beta||series"], "excluded_ids": [],
         }
         settings["pools"]["pose"] = {
             "mode": "include", "ids": ["pose:stand", "pose:sit"], "excluded_ids": [],
@@ -149,6 +152,7 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         options = await self.options(image)
         character = options["sections"]["character"]
         self.assertTrue(character["hasSnapshot"])
+        self.assertTrue(character["canRedraw"])
         self.assertFalse(character["canPreserve"])
         self.assertIn("不一致", character["preserveReason"])
         self.assertTrue(options["sections"]["pose"]["canPreserve"])
@@ -168,6 +172,8 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.wait()
         self.assertEqual(self.manager.snapshot()["status"], "completed")
         self.assertEqual(len(self.comfy.submissions), 1)
+        item = (await self.history.list_images())["items"][0]
+        self.assertEqual(item["resolved_selection"]["character"][0]["id"], "character:beta||series")
 
     async def test_preservation_issue_does_not_block_frozen_replay(self):
         positive = "1girl, mystery, other, standing, "

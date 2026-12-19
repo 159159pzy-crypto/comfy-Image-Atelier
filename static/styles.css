@@ -1393,6 +1393,12 @@ html.image-preview-open { overflow: hidden; }
 .ownership-metadata span { color:var(--text-secondary); }
 .ownership-metadata select { width:100%; min-width:0; font-size:11px; }
 .module-resource-warning { grid-column:1 / -1; width:100%; }
+.regeneration-drawer .resource-review { display: grid; min-width: 0; margin: 0; padding: 8px 10px; gap: 8px; border: 1px solid var(--separator); border-radius: 12px; }
+.regeneration-drawer .resource-review[hidden] { display: none; }
+.resource-review legend { padding-inline: 4px; font-size: 12px; font-weight: 600; }
+.resource-review label { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; cursor: pointer; }
+.resource-review input { width: 15px; height: 15px; flex: none; margin-top: 2px; accent-color: var(--accent); }
+.regeneration-status-compact .resource-replacement-note { white-space: normal; grid-column: 1 / -1; }
 .resource-replacement-note { display:block; margin-top:6px; color:var(--text-secondary); overflow-wrap:anywhere; }
 .dialog-actions { display:flex; justify-content:flex-end; }
 .inline-list { max-height:12rem; overflow:auto; }

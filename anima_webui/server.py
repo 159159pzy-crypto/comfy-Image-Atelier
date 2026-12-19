@@ -74,6 +74,7 @@ from .batch_requests import BatchRequest, BatchUnavailable
 from .batch_witness import DispatchWitness, configured_root
 from .runner import BatchConflict, BatchManager
 from .history_runs import requested_mode, review_history
+from .history_changes import AuxiliaryConsent
 from .style_presets import StylePresetStore
 from .style_preset_covers import StylePresetCoverStore
 from .thumbnails import ThumbnailStore
@@ -477,6 +478,7 @@ def _configure_workbench(
     if comfy is None:
         client.bind_environment()
     instance_id = secrets.token_hex(16)
+    auxiliary_consent = AuxiliaryConsent()
     resource_read_sequence = count(1)
     local_only_reason = getattr(client, "local_only_reason", None)
     previews = ArtworkPreviews(storage / "artwork-previews", history, client, creative=creative, pair=pair)
@@ -2078,7 +2080,7 @@ def _configure_workbench(
     async def regeneration_options(request: web.Request) -> web.Response:
         record = await _regeneration_record(_image_id(request.match_info["image_id"]), request.query.get("artwork"),
                                             inspect_only=True)
-        review = await manager.switch.read(request[SWITCH_EPOCH], lambda: review_history(manager, record))
+        review = await manager.switch.read(request[SWITCH_EPOCH], lambda: review_history(manager, record, auxiliary_consent))
         require_reference(await history.get_image_file(record["id"]), record["artwork_ref"])
         return web.json_response(review.public())
 
@@ -2096,7 +2098,8 @@ def _configure_workbench(
             manager.switch.require_current(request[SWITCH_EPOCH])
             mode = requested_mode(body)
             record = await _regeneration_record(image_id, body.get("artwork"))
-            review = await manager.switch.read(request[SWITCH_EPOCH], lambda: review_history(manager, record, mode=mode))
+            review = await manager.switch.read(request[SWITCH_EPOCH], lambda: review_history(
+                manager, record, auxiliary_consent, mode=mode))
             prepared = review.prepare(body)
             manager.switch.require_current(request[SWITCH_EPOCH])
             state = await manager.start(**prepared, request=submitted)

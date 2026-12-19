@@ -315,6 +315,130 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.dialog.locator("#confirmReplay")).to_be_disabled()
         self.assertFalse(any(method == "POST" and url.endswith("/regenerate") for method, url in self.requests))
 
+    async def test_shared_legacy_sources_must_be_chosen_together_and_singleton_is_hidden(self):
+        verified_peer(self.comfy)
+        settings = {"random_pose": True, "random_clothing": True, "random_background": True,
+                    "pools": {section: {"mode": "all"} for section in ("pose", "clothing", "background")}}
+        selected = {"pose": [{"id": "pose:stand", "snapshot_version": 2, "prompt": "window"}],
+                    "background": [{"id": "background:old", "snapshot_version": 2, "prompt": "window"}],
+                    "clothing": [{"id": "clothing:coat", "snapshot_version": 2, "prompt": "red coat"}]}
+        item = await archived_image(self.app, capture=True, settings=settings, prompt_id="legacy",
+                                    image={"filename": "random.png"}, sample_seed=0, prompt_seed=0,
+                                    resolved_selection=selected, positive_prompt="red coat ,  window, finish",
+                                    negative_prompt="  keep, unchanged  ")
+        await self.app[ARTWORK_PREVIEWS_KEY].idle()
+        item = await self.app[HISTORY_KEY].get_image(item["id"])
+        self.assertEqual(item["preview"]["status"], "ready")
+        self.cards["shared"] = self.page.locator(f'#gallery .image-card[data-record-id="{item["id"]}"]')
+        await self.show_gallery()
+        await self.open_card("shared")
+        await self.dialog.locator("#variantButton").click()
+        await self.dialog.locator("#variantModes").get_by_text("选择内容重抽", exact=True).click()
+        choices = self.dialog.locator("#redrawSections")
+        status = self.dialog.locator("#variantStatus")
+        confirm = self.dialog.locator("#confirmVariant")
+        await self.expect(choices.locator("label:visible")).to_have_count(2)
+        await self.expect(choices.locator("label", has_text="服装")).not_to_be_visible()
+        for label in ("姿势", "背景"):
+            await self.expect(status).to_contain_text(label)
+        await choices.locator("label", has_text="姿势").click()
+        await self.expect(status).to_contain_text("背景")
+        await self.expect(confirm).to_be_disabled()
+        self.assertFalse(self.comfy.submissions)
+        await choices.locator("label", has_text="背景").click()
+        await self.expect(confirm).to_be_enabled()
+        await self.dialog.locator("#variantDrawerCount").fill("1")
+        path = f"/api/history/{item['id']}/regenerate"
+        async with self.page.expect_response(self.origin + path) as pending:
+            await confirm.click()
+        response = await pending.value
+        self.assertEqual(response.status, 201, (await response.text())[:400])
+        body = response.request.post_data_json
+        self.assertEqual((body["mode"], body["artwork"], body["count"]), ("content_redraw", item["artwork_ref"], 1))
+        self.assertEqual(body["sections"], ["pose", "background"])
+        self.expected_fake_submissions, self.expected_batch_requests = 1, 0
+        self.assertEqual((await self.app[MANAGER_KEY].wait())["status"], "completed")
+        self.assertEqual(self.requests.count(("POST", path)), 1)
+        await self.expect(self.dialog).not_to_be_visible()
+        latest = (await self.app[HISTORY_KEY].list_images())["items"][0]
+        texts = [n["inputs"].get("text") for n in self.comfy.submissions[0]["prompt"].values()]
+        self.assertEqual(latest["positive_prompt"], "red coat ,  sitting, indoors, finish")
+        self.assertEqual(latest["negative_prompt"], "  keep, unchanged  ")
+        self.assertIn(latest["positive_prompt"], texts)
+        self.assertIn(latest["negative_prompt"], texts)
+        self.assertEqual(await self.app[HISTORY_KEY].get_image(item["id"]), item)
+
+    async def test_reroll_requires_every_auxiliary_change_and_refreshes_after_a_second_swap(self):
+        from anima_webui.workflow import DEFAULT_SETTINGS
+
+        inventory = await self.comfy.resource_inventory()
+        rows = []
+        for kind, role, key in (("vaes", "anima.vae", "vae_name"), ("clips", "anima.clip", "clip_name")):
+            name = DEFAULT_SETTINGS[key]
+            inventory[kind] = [name]
+            rows.append({"kind": kind, "name": name, "status": "recognized", "roles": [role],
+                         "source": "header", "fingerprint": "v2:" + "1" * 64})
+        inventory["resource_inspection"] = {"version": 1, "supported": True, "items": rows}
+
+        async def resources():
+            return inventory
+
+        self.comfy.resource_inventory = resources
+        verified_peer(self.comfy)
+        manager = self.app[MANAGER_KEY]
+        await manager.start({"random_pose": True, "pools": {"pose": {"mode": "all"}}, "count": 1})
+        self.expected_batch_requests, self.expected_fake_submissions = 0, 1
+        self.assertEqual((await manager.wait())["status"], "completed")
+        await self.app[ARTWORK_PREVIEWS_KEY].idle()
+        item = (await self.app[HISTORY_KEY].list_images())["items"][0]
+        self.cards["source"] = self.page.locator(f'#gallery .image-card[data-record-id="{item["id"]}"]')
+        for row in rows:
+            row["fingerprint"] = "v2:" + "2" * 64
+        await self.show_gallery()
+        await self.open_card("source")
+        await self.dialog.locator("#variantButton").click()
+        modes = self.dialog.locator("#variantModes")
+        confirm = self.dialog.locator("#confirmVariant")
+        await self.expect(self.dialog.locator("#variantStatus")).to_contain_text("原资源不可用")
+        await modes.get_by_text("按此配置再抽", exact=True).click()
+        review = self.dialog.locator("[data-resource-review]")
+        await self.expect(review).to_be_visible()
+        await self.expect(review).to_contain_text("VAE")
+        await self.expect(review).to_contain_text("文本编码器")
+        await self.expect(review).to_contain_text("同名文件已变化")
+        checks = review.get_by_role("checkbox")
+        await self.expect(checks).to_have_count(2)
+        await checks.nth(0).check()
+        await self.expect(confirm).to_be_disabled()
+        await checks.nth(1).check()
+        await self.expect(confirm).to_be_enabled()
+        await self.dialog.locator("#variantDrawerCount").fill("1")
+
+        path = f"/api/history/{item['id']}/regenerate"
+        rows[0]["fingerprint"] = "v2:" + "3" * 64
+        async with self.page.expect_response(self.origin + path) as pending:
+            await confirm.click()
+        refused = await pending.value
+        self.assertEqual(refused.status, 400)
+        self.assertIn("刷新", (await refused.json())["error"])
+        await self.expect(review).to_contain_text("333333333333")
+        await self.expect(confirm).to_be_disabled()
+        self.assertEqual(len(self.comfy.submissions), 1)
+        for checkbox in await checks.all():
+            await self.expect(checkbox).not_to_be_checked()
+            await checkbox.check()
+        async with self.page.expect_response(self.origin + path) as pending:
+            await confirm.click()
+        accepted = await pending.value
+        self.assertEqual(accepted.status, 201, await accepted.text())
+        self.expected_fake_submissions = 2
+        self.assertNotEqual(accepted.request.post_data_json["resource_confirmation"],
+                            refused.request.post_data_json["resource_confirmation"])
+        self.assertEqual((await manager.wait())["status"], "completed")
+        self.assertEqual(self.requests.count(("POST", path)), 2)
+        await self.expect(self.dialog).not_to_be_visible()
+        self.assertEqual(await self.app[HISTORY_KEY].get_image(item["id"]), item)
+
     async def test_checked_replay_posts_the_displayed_artwork_and_saves_another_work(self):
         verified_peer(self.comfy)
         item = await archived_image(self.app, capture=True, settings={"workbench": "random", "model_profile": "anima"},
