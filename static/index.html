@@ -72,11 +72,12 @@
         <div id="singleWorkbenchControls" role="tabpanel" aria-labelledby="singleWorkbenchTab" hidden></div>
 
         <section class="control-section people-section" data-random-only>
-          <div class="section-heading"><h2>人物构成</h2><output id="peopleTotal">共 1 人</output></div>
+          <div class="section-heading"><h2>人物构成</h2><output id="peopleTotal">按实抽汇总</output></div>
           <div class="stepper-grid">
             <label class="stepper"><span>女性</span><input id="female_count" type="number" min="0" max="5" step="1"></label>
             <label class="stepper"><span>男性</span><input id="male_count" type="number" min="0" max="5" step="1"></label>
           </div>
+          <small id="peopleIssue" class="field-hint" role="status" hidden></small>
         </section>
 
         <details class="control-section advanced-section preset-section">

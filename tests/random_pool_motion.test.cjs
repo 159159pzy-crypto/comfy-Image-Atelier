@@ -162,7 +162,7 @@ function harness({ width = 320, reduced = false, fixed = {}, modes = {} } = {}) 
     promptNormalizationEpoch: 0, promptNormalizationRequests: new Map(), normalizationUndo: null,
     PROMPT_FIELD_NAMES: sections.map(section => `fixed_${section}`), PROMPT_FIELD_LABELS: {}, clone: plain,
     request(url, options) { let resolve; const promise = new Promise(done => { resolve = done; }); requests.push({ url, body: JSON.parse(options.body), resolve }); return promise; },
-    toast() {},
+    toast() {}, updateGenerationAvailability() {},
   });
   ctx.window = ctx; ctx.addEventListener = (...args) => document.addEventListener(...args);
   vm.runInContext(motion, ctx);

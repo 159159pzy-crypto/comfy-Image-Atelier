@@ -1,6 +1,7 @@
 """Local workbench profiles use the same selections, even when some IDs are offline."""
 import importlib
 import os
+import re
 from pathlib import Path
 import sys
 import unittest
@@ -225,3 +226,77 @@ class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(legacy.locator("#extra_prompt")).to_have_value("Anima legacy")
         self.assertEqual(await legacy.evaluate("draft.modes.character"), "pool")
         self.assertEqual(await legacy.evaluate("draft.pools.character.mode"), "all")
+
+    async def test_fresh_profile_defaults_are_four_and_one_request_reaches_four_fake_submissions(self):
+        page = self.page
+        await self.expect(page.locator("#count")).to_have_value("4")
+        for name in ["female_count", "male_count"]:
+            await self.expect(page.locator("#" + name)).to_have_value("0")
+        await self.expect(page.locator("#peopleTotal")).to_contain_text("实抽")
+        for profile in ["krea2", "moss_image", "anima"]:
+            await self.switch_profile(profile)
+            await self.expect(page.locator("#count")).to_have_value("4")
+        await self.resource_fixture([])
+        await page.evaluate("""() => {
+          const settings = readSettings();
+          for (const section of SECTIONS) {
+            settings["random_" + section] = section === "character";
+            settings["fixed_" + section] = "";
+          }
+          settings.pools.character = {mode:"all", ids:[], excluded_ids:[]};
+          for (const stage of Object.values(settings.upscalers)) stage.enabled = false;
+          applySettings({...settings, base_mode:"normal", sampler_name:"euler", scheduler:"karras",
+              loras:[], lora_managed_triggers:[], quality_prompt:"", manual_artist:"", extra_prompt:"clouds"});
+        }""")
+        await self.expect(page.locator("#count")).to_have_value("4")
+        async with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/batches")) as result:
+            await page.locator("#startButton").click()
+        response = await result.value
+        self.assertEqual(response.status, 201, await response.text())
+        self.expected_batch_requests = 1
+        self.expected_fake_submissions = 4
+        self.assertEqual(response.request.post_data_json["count"], 4)
+        batch = await self.app[_fixture.MANAGER_KEY].wait()
+        self.assertEqual(batch["status"], "completed", batch)
+        self.assertEqual(batch["total"], 4)
+        metadata = [item["extra_data"]["extra_pnginfo"]["anima_random_webui"] for item in self.comfy.submissions]
+        self.assertEqual([item["sequence"] for item in metadata], [1, 2, 3, 4])
+        history = await (await self.context.request.get(self.origin + "/api/history")).json()
+        self.assertEqual(history["total"], 4)
+        self.assertCountEqual([item["sequence"] for item in history["items"]], [1, 2, 3, 4])
+        for submitted in self.comfy.submissions:
+            text = submitted["prompt"]["1010:995"]["inputs"]["text"]
+            self.assertEqual(text.split(", ").count("1girl"), 1)
+
+    async def test_count_mismatch_is_recoverable_and_blocks_only_the_current_anima_draw(self):
+        page = self.page
+        await self.resource_fixture([])
+        await page.evaluate("""() => {
+          draft.modes.character = "pool";
+          draft.counts.character = 2;
+          draft.pools.character = {mode:"all", ids:[], excluded_ids:[]};
+          renderDimensions();
+        }""")
+        await page.locator("#female_count").fill("1")
+        await self.expect(page.locator("#startButton")).to_be_disabled()
+        await self.expect(page.locator("#peopleTotal")).to_contain_text("冲突")
+        await page.evaluate("async () => {singleWorkbenchPersist(); await singleWorkbenchState.randomDraft.transport.settled()}")
+        await page.reload()
+        await page.wait_for_function("initialized")
+        await self.expect(page.locator("#female_count")).to_have_value("1")
+        self.assertEqual(await page.evaluate("readSettings().random_character_count"), 2)
+        await self.expect(page.locator("#peopleTotal")).to_contain_text("冲突")
+        await self.expect(page.locator("#draftStatus")).not_to_contain_text("恢复不完整")
+        await self.expect(page.locator("#historyCount")).to_contain_text("张图片")
+        await self.expect(page.locator("#batchState")).to_have_text("等待任务")
+        await page.locator("#singleWorkbenchTab").click()
+        await page.locator("#single_positive_prompt").fill("independent text")
+        await self.expect(page.locator("#startButton")).to_be_enabled()
+        await page.locator("#randomWorkbenchTab").click()
+        await self.switch_profile("krea2")
+        await self.expect(page.locator("#startButton")).not_to_have_attribute("title", re.compile(".*手填.*"))
+        await self.switch_profile("anima")
+        self.assertEqual(await page.evaluate("readSettings().random_character_count"), 2)
+        await page.locator("#female_count").fill("2")
+        await self.expect(page.locator("#peopleTotal")).to_contain_text("共 2 人")
+        await self.expect(page.locator("#startButton")).to_be_enabled()

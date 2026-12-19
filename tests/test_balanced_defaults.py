@@ -3,7 +3,7 @@ import asyncio
 import copy
 import itertools
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
@@ -31,7 +31,9 @@ def test_fresh_defaults_preserve_modes_switches_and_profile_sampling(profile, wo
     assert settings["pipeline_version"] == CURRENT_PIPELINE_VERSION == 5
     assert (settings["steps"], settings["cfg"], settings["sampler_name"], settings["scheduler"]) == (steps, cfg, sampler, "simple")
     assert settings["base_mode"] == ("dual_sampler" if (profile, workbench) == ("anima", "random") else "normal")
-    assert settings["count"] == (1 if workbench == "single" else 10)
+    assert settings["count"] == (1 if workbench == "single" else 4)
+    if profile == "anima" and workbench == "random":
+        assert (settings["female_count"], settings["male_count"]) == (0, 0)
     assert (settings["width"], settings["height"]) == (832, 1216)
     for dual in (settings["dual"], settings["single"]["dual"]):
         assert (dual["switch_step"], dual["second_cfg"], dual["second_sampler_name"], dual["second_scheduler"], dual["scale"]) == (switch, cfg, sampler, "simple", 1)
@@ -56,6 +58,8 @@ def test_partial_saved_settings_keep_all_historical_sampling_fallbacks(profile, 
     before = copy.deepcopy(raw)
     settings = validate_settings(raw)
     assert raw == before
+    assert settings["count"] == (1 if workbench == "single" else 10)
+    assert (settings["female_count"], settings["male_count"]) == (1, 0)
     mode = "dual_sampler" if (profile, workbench) == ("anima", "random") else "normal"
     assert settings["base_mode"] == mode
     assert (settings["steps"], settings["cfg"], settings["sampler_name"], settings["scheduler"]) == (30 if mode == "dual_sampler" else 20, 8, "euler", "simple")
@@ -120,7 +124,8 @@ def test_http_defaults_and_submissions_keep_new_values_and_old_values_separate(t
                 response = await client.post("/api/batches", json=fresh)
                 assert response.status == 201, await response.text()
                 actual = manager.start.call_args.args[0]
-                for key in ("steps", "cfg", "sampler_name", "scheduler", "base_mode", "dual", "upscalers"):
+                for key in ("steps", "cfg", "sampler_name", "scheduler", "base_mode", "dual", "upscalers",
+                            "count", "female_count", "male_count"):
                     assert actual[key] == fresh[key]
                 # Partial saved requests are normalized with their historical
                 # defaults even when the launcher supplies new startup values.
@@ -129,4 +134,45 @@ def test_http_defaults_and_submissions_keep_new_values_and_old_values_separate(t
                 assert response.status == 201, await response.text()
                 actual = manager.start.call_args.args[0]
                 assert (actual["cfg"], actual["sampler_name"], actual["scheduler"]) == (8, "euler", "simple")
+                assert actual["count"] == 1
+                old.pop("count")
+                response = await client.post("/api/batches", json=old)
+                assert response.status == 201, await response.text()
+                actual = manager.start.call_args.args[0]
+                assert actual["count"] == (1 if workbench == "single" else 10)
+                assert (actual["female_count"], actual["male_count"]) == (1, 0)
+    asyncio.run(run())
+
+def test_moss_new_and_old_counts_have_different_sources():
+    assert default_settings_for_profile("moss_image")["count"] == 4
+    assert default_settings_for_profile("moss_image", "single")["count"] == 1
+    assert validate_settings({"model_profile":"moss_image"})["count"] == 10
+    assert validate_settings({"model_profile":"moss_image", "count":14})["count"] == 14
+
+
+def test_count_conflict_blocks_only_submission_not_the_offline_normalizer_or_other_workbenches(tmp_path):
+    async def run():
+        comfy = ParameterComfy()
+        app = create_app(data_dir=tmp_path / "data", comfy=comfy, anima_tools_dir=_write_fake_tools(tmp_path))
+        async with TestClient(TestServer(app)) as client:
+            manager = app[MANAGER_KEY]
+            manager.start = AsyncMock(return_value={"id":"captured", "status":"queued"})
+            original = {**default_settings_for_profile(), "female_count":1, "male_count":0,
+                        "random_character":True, "random_character_count":2}
+            response = await client.post("/api/settings/normalize", json={"settings":original})
+            assert response.status == 200, await response.text()
+            saved = (await response.json())["settings"]
+            assert (saved["female_count"], saved["random_character_count"]) == (1, 2)
+            with patch.object(comfy, "status", new=AsyncMock()) as status:
+                response = await client.post("/api/batches", json=saved)
+                status.assert_not_awaited()
+            assert response.status == 400, await response.text()
+            assert "人数" in (await response.json())["error"]
+            manager.start.assert_not_called()
+            assert comfy.submissions == []
+            for change in ({"random_character":False}, {"female_count":2, "random_character_count":1},
+                           {"workbench":"single", "count":1, "single":{"positive_prompt":"A tree"}}):
+                response = await client.post("/api/batches", json={**original, **change})
+                assert response.status == 201, await response.text()
+            assert manager.start.call_count == 3
     asyncio.run(run())

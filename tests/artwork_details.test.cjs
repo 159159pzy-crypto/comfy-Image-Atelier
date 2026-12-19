@@ -75,3 +75,19 @@ test("MOSS layout uses the historical text and original normalized bounds, inclu
   assert.equal(new Map(artworkFacts({ settings }).basic).get("布局区域"), 0);
   assert.equal(artworkFacts({ settings: { ...settings, workbench: "random" } }).layout, undefined);
 });
+
+test("Anima history reports only the actual archived count, source and uncertainty", () => {
+  const settings = {model_profile:"anima",workbench:"random",female_count:0,male_count:0};
+  for (const [detail, expected] of [
+    [{source:"draw", count:2, female:2, male:0}, "实抽 2 人（2 女 / 0 男）"],
+    [{source:"draw", count:2}, "实抽 2 人"],
+    [{source:"manual", count:2, female:0, male:2}, "手填 2 人（0 女 / 2 男）"],
+    [{source:"fixed", reason:"固定角色文本未自动补人数"}, "固定角色文本未自动补人数"],
+    [{source:"unknown", reason:"标注不足，未自动补人数"}, "标注不足，未自动补人数"],
+    [{source:"none"}, "未抽取角色"],
+  ]) {
+    const result = artworkFacts({settings, resolved_selection:{anima_people:[detail]}});
+    assert.equal(new Map(result.basic).get("人物"), expected);
+  }
+  assert.equal(new Map(artworkFacts({settings}).basic).get("人物"), "0 女 / 0 男");
+});

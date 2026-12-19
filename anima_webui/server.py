@@ -1557,7 +1557,7 @@ def _configure_workbench(
             raise WorkflowError("请求必须包含 settings 对象")
         # This endpoint is deliberately offline and read-only. In particular,
         # it must not hydrate triggers, check resources or modify a snapshot.
-        return web.json_response({"settings": validate_settings(body["settings"])})
+        return web.json_response({"settings": validate_settings(body["settings"], for_editing=True)})
 
     async def start_batch(request: web.Request) -> web.Response:
         history.ensure_writable()
@@ -1635,7 +1635,8 @@ def _configure_workbench(
             body["pipeline_version"] = supplied.get("pipeline_version", 5 if body.get("model_profile") == "moss_image" else 2)
             # These fields depend on the submitted mode and legacy values.
             # Launcher defaults must not hide their absence before migration.
-            for key in ("steps", "cfg", "sampler_name", "scheduler", "dual", "single", "krea_variance", "upscalers"):
+            for key in ("steps", "cfg", "sampler_name", "scheduler", "dual", "single", "krea_variance", "upscalers",
+                        "count", "female_count", "male_count"):
                 if key not in supplied:
                     body.pop(key, None)
         body = generation_settings(body)

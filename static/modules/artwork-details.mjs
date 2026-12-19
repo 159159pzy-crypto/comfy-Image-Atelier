@@ -37,6 +37,7 @@ function first(values) {
 function randomDraw(selection, settings) {
   const cast = first(selection.krea_cast);
   const moss = first(selection.moss_people);
+  const anima = first(selection.anima_people);
   const actors = Array.isArray(cast.actors) ? cast.actors : undefined;
   let people;
   if (cast.character_mode === "off") people = "由母题决定";
@@ -44,6 +45,13 @@ function randomDraw(selection, settings) {
   else if (moss.source === "draw" && number(moss.count) != null) people = "抽取 " + moss.count + " 人";
   else if (moss.source === "fixed") people = "固定角色文本";
   else if (moss.source === "none") people = "未抽取角色";
+  else if (anima.source === "none") people = "未抽取角色";
+  else if (anima.source === "unknown" || anima.source === "fixed") people = text(anima.reason);
+  else if ((anima.source === "draw" || anima.source === "manual") && number(anima.count) != null) {
+    people = (anima.source === "draw" ? "实抽 " : "手填 ") + anima.count + " 人";
+    if (number(anima.female) != null && number(anima.male) != null)
+      people += `（${anima.female} 女 / ${anima.male} 男）`;
+  }
   else {
     const counts = [];
     if (number(settings.female_count) != null) counts.push(settings.female_count + " 女");

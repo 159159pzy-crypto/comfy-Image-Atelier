@@ -8,7 +8,7 @@ from .catalog import SECTIONS, compose_people_tags, moss_character_tags, normali
 from .character_classification import comparison_key
 from .model_profiles import uses_moss_tag_pool
 from .prompt_lex import artist_tags, tag_spans
-from .five_pool_tags import is_person_tag, known_slot, moss_parts
+from .five_pool_tags import annotated_people, is_person_tag, known_slot, moss_parts
 
 ANIMA_ORDER = ("quality", "artist", "people", *SECTIONS, "extra", "lora")
 MOSS_ORDER = ("quality", "score", "meta", "year", "character", "series", "artist", "general")
@@ -120,11 +120,38 @@ def append_loras(resolved, words, rules, *, automatic=False, frozen_words=None):
     resolved["full_prompt"] = resolved["composer_prompt"] = render(assembly)
 
 
+def _anima_people(settings, characters):
+    female, male = settings.get("female_count", 0), settings.get("male_count", 0)
+    if female or male:
+        return compose_people_tags(female, male), {
+            "source": "manual", "count": female + male, "female": female, "male": male}
+    if not settings.get("random_character") or not characters:
+        if settings.get("fixed_character", "").strip():
+            return [], {"source": "fixed", "reason": "固定角色文本未自动补人数"}
+        return [], {"source": "none"}
+    total = 0
+    for item in characters:
+        annotation = annotated_people(item.get("gender"), split_prompt(item.get("tags")))
+        if annotation is None:
+            return [], {"source": "unknown", "reason": "角色人数标注不足或冲突，未自动补人数"}
+        count, women, men = annotation
+        total += count
+        female += women
+        male += men
+    summary = {"source": "draw", "count": total}
+    if total != female + male:
+        return ["1 person" if total == 1 else f"{total} people"], summary
+    return compose_people_tags(female, male), {**summary, "female": female, "male": male}
+
+
 def compile_selection(catalog, settings, selected, rules, preserved, previous, redraw):
     moss = uses_moss_tag_pool(settings)
     profile = "moss_image" if moss else "anima"
-    people = (moss_character_tags(selected["character"]) if moss and settings.get("random_character")
-              else [] if moss else compose_people_tags(settings.get("female_count", 0), settings.get("male_count", 0)))
+    composition = None
+    if moss:
+        people = moss_character_tags(selected["character"]) if settings.get("random_character") else []
+    else:
+        people, composition = _anima_people(settings, selected["character"])
     protected = settings.get("lora_managed_triggers", [])
     fragments = []
     snapshots = {section: [] for section in SECTIONS}
@@ -140,7 +167,7 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
         elif moss and source == "artist" and not frozen:
             text = "@" + (raw[3:] if raw.lower().startswith("by ") else raw.lstrip("@")).strip()
         count_conflict = (not authored and source != "people" and people and (moss or source == "character")
-                          and is_person_tag(text, moss))
+                          and is_person_tag(text, True))
         if not text or count_conflict:
             return
         row = {"source": source, "slot": _slot(source, text, moss, identity), "raw": raw, "text": text,
@@ -196,7 +223,7 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
     # Frozen rows carry their original casing, punctuation and emission decision.
     # Only the redrawn dimensions and their dependent people/LoRA rows are replaced.
     replaced = set(redraw)
-    if "character" in replaced and moss:
+    if "character" in replaced and (composition is None or composition["source"] != "manual"):
         replaced.add("people")
     frozen_ids = set()
     if previous:
@@ -237,5 +264,13 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
     if moss:
         source = ("draw" if selected["character"] else "fixed" if settings.get("fixed_character", "").strip() else "none")
         snapshots["moss_people"] = [{"source": source, **({"count": len(selected["character"])} if source == "draw" else {})}]
+    elif composition is not None:
+        # A pose-only redraw must not infer a new count from an older character
+        # snapshot, even if a current catalog entry has richer annotations.
+        if previous and "character" not in replaced:
+            composition = previous.get("anima_people")
+        if composition:
+            assembly["anima_people"] = copy.deepcopy(composition)
+            snapshots["anima_people"] = [copy.deepcopy(composition)]
     text = render(assembly)
     return {"full_prompt": text, "composer_prompt": text, "selected": snapshots, "assembly": assembly}

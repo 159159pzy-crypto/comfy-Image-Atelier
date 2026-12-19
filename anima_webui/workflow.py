@@ -380,6 +380,10 @@ def default_settings_for_profile(
         stages["latent"].update(model_format="Flux2", upscale_method="bicubic")
     if workbench == "single":
         settings.update(count=1, base_mode="normal")
+    else:
+        settings["count"] = 4
+        if profile["id"] == "anima":
+            settings.update(female_count=0, male_count=0)
     return settings
 
 
@@ -1210,7 +1214,7 @@ def upgrade_pipeline_settings(overrides: dict[str, Any] | None = None) -> dict[s
     return validate_settings(settings)
 
 
-def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+def validate_settings(overrides: dict[str, Any] | None = None, *, for_editing: bool = False) -> dict[str, Any]:
     raw_overrides = copy.deepcopy(overrides or {})
     overrides = migrate_settings(raw_overrides)
     unknown = set(overrides) - set(DEFAULT_SETTINGS) - MOSS_FIELDS
@@ -1297,8 +1301,11 @@ def validate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]
         total_people = settings["female_count"] + settings["male_count"]
         if total_people > 5:
             raise WorkflowError("画面总人数不能超过 5")
-        if settings["random_character"] and total_people and settings["random_character_count"] > total_people:
-            raise WorkflowError("指定角色数不能超过画面总人数")
+        # This conflict belongs only to the current Anima draw. A stored editor
+        # must reopen with both authored numbers intact so either can be fixed.
+        if (not for_editing and profile_id == "anima" and settings["workbench"] == "random"
+                and settings["random_character"] and total_people and settings["random_character_count"] > total_people):
+            raise WorkflowError("每张抽取的角色数超过手填总人数，请调整抽取数、手填人数或将两项人数都设为 0")
 
     pools = settings.get("pools")
     if legacy_pools:

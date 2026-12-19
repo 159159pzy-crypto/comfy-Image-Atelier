@@ -35,6 +35,7 @@ function setup(profile, workbench, version = 5, source = null) {
     refreshCurrentModelSelection() {}, updateProfileResources() {}, updateGenerationAvailability() {},
     applyNodeResourceControls() {}, ensureSelectValue: (node, value) => { node.value = value; },
     generationClassificationIssues: () => [], toast() {}, refreshConnection: async () => {},
+    draft: {modes:{character:"off"}, counts:{character:1}},
     singleWorkbenchActive: () => workbench === 'single', singleWorkbenchInputBlocked: () => false,
     singleWorkbenchSeeds: () => ({ sample_seed: 777 }),
     renderBatchPayload() {},
@@ -45,6 +46,7 @@ function setup(profile, workbench, version = 5, source = null) {
     },
   });
   load(ctx, 'defaultUpscalers');
+  load(ctx, 'updatePeopleTotal');
   load(ctx, 'normalizeUpscalers');
   vm.runInContext(app.slice(app.indexOf('const UPSCALER_CONTROL_FIELDS'), app.indexOf('\nfunction refreshProfileData')), ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/workbench-parameters.js'), 'utf8'), ctx);

@@ -149,7 +149,8 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
             await self.context.tracing.stop(path=str(artifacts / f"{self._testMethodName}.zip"))
         expected = getattr(self, "expected_fake_submissions", 0)
         self.assertEqual(len(self.comfy.submissions), expected)
-        self.assertEqual(self.requests.count(("POST", "/api/batches")), expected + getattr(self, "receipt_retries", 0))
+        requests = getattr(self, "expected_batch_requests", expected) + getattr(self, "receipt_retries", 0)
+        self.assertEqual(self.requests.count(("POST", "/api/batches")), requests)
         self.assertEqual(getattr(self, "page_errors", []), [])
 
     def hold(self, method, path, **kwargs):

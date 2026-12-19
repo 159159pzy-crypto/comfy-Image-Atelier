@@ -68,6 +68,7 @@ const ui = Object.fromEntries(
     "female_count",
     "male_count",
     "peopleTotal",
+    "peopleIssue",
     "dimensionList",
     "animaPromptPoolControls",
     "poolOverview",
@@ -1828,6 +1829,7 @@ function setDimensionMode(section, mode, { focus = false } = {}) {
   if (!SECTIONS.includes(section) || !["off", "pool", "fixed"].includes(mode) || (draft.modes[section] || "off") === mode) return false;
   draft.modes[section] = mode;
   renderDimensions();
+  if (section === "character") updateGenerationAvailability();
   if (focus) ui.dimensionList.querySelector(`[data-section="${section}"] [data-mode="${mode}"]`)?.focus({ preventScroll: true });
   schedulePersist();
   return true;
@@ -1905,7 +1907,14 @@ function renderDimensions({ immediate = false } = {}) {
 
 function updatePeopleTotal() {
   const total = Number(ui.female_count.value || 0) + Number(ui.male_count.value || 0);
-  ui.peopleTotal.textContent = total ? `共 ${total} 人` : "不限人数";
+  const anima = currentProfile() === "anima" && !(typeof singleWorkbenchActive === "function" && singleWorkbenchActive());
+  const drawn = draft.modes.character === "pool" ? Number(draft.counts.character || 1) : 0;
+  const issue = !anima ? "" : total > 5 ? "手填总人数不能超过 5。"
+    : total && drawn > total ? `每张抽取 ${drawn} 位角色，手填共 ${total} 人。请调整抽取数、手填人数或将两项人数都设为 0。` : "";
+  ui.peopleTotal.textContent = issue ? "人数冲突" : total ? `共 ${total} 人` : "按实抽汇总";
+  ui.peopleIssue.textContent = issue;
+  ui.peopleIssue.hidden = !issue;
+  return issue;
 }
 function renderRandomPoolControls() {
   ui.animaPromptPoolControls.hidden = currentProfile() === "krea2" || kreaCastActive();
@@ -2135,6 +2144,10 @@ function updateGenerationAvailability() {
   }
   if (typeof scheduleResourceResolution === "function") scheduleResourceResolution();
   const issues = generationClassificationIssues();
+  if (ui.peopleTotal) {
+    const issue = updatePeopleTotal();
+    if (issue) issues.push(issue);
+  }
   if (typeof refreshConnection === "function" && refreshConnection.generationError) issues.unshift(refreshConnection.generationError);
   if (typeof kreaCastIssue === "function" && kreaCastActive()) { const issue = kreaCastIssue(); if (issue) issues.push(issue); }
   if (typeof currentBatch !== "undefined" && currentBatch?.memory_release === "pending") issues.push("正在清缓存与垃圾回收，请稍后再试");
@@ -7684,6 +7697,10 @@ ui.settingsForm.addEventListener("submit", async (event) => {
   try {
     const single = typeof singleWorkbenchActive === "function" && singleWorkbenchActive();
     if (single && singleWorkbenchInputBlocked()) throw new Error("参考图正在读取或不可用，请等待、重新添加或移除");
+    if (!single && ui.peopleTotal) {
+      const issue = updatePeopleTotal();
+      if (issue) throw new Error(issue);
+    }
     if (!single && typeof kreaCastIssue === "function") {
       const issue = kreaCastIssue();
       if (issue) throw new Error(issue);
