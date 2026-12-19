@@ -12,6 +12,7 @@ import re
 import secrets
 import socket
 import sys
+import tomllib
 import webbrowser
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from email.utils import formatdate
@@ -101,24 +102,33 @@ _SOURCE_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _application_root() -> Path:
-    # Source checkouts and launcher payloads keep the original tree beside run.py.
-    if (_SOURCE_ROOT / "run.py").is_file() and (_SOURCE_ROOT / "static" / "index.html").is_file():
-        return _SOURCE_ROOT
+    # Source, editable and launcher payloads all carry our own project descriptor.
+    # Generic run.py and static/ names can also be installed by unrelated wheels.
+    if (_SOURCE_ROOT / "run.py").is_file():
+        try:
+            with (_SOURCE_ROOT / "pyproject.toml").open("rb") as handle:
+                project = tomllib.load(handle).get("project")
+        except (OSError, ValueError):
+            project = None
+        if isinstance(project, dict) and project.get("name") == "anima-random-studio":
+            return _SOURCE_ROOT
     marker = Path("share/comfy-image-atelier/static/index.html")
-    # pip --target places wheel data inside the target directory. For normal
-    # installations RECORD lists paths relative to the owning dist-info base.
-    if (_SOURCE_ROOT / marker).is_file():
-        return (_SOURCE_ROOT / marker).parent.parent
+    # pip --target relocates data into the target. Its RECORD may still point
+    # outside that directory, even when the local installation is incomplete.
+    target = (_SOURCE_ROOT / marker).parent.parent
+    if target.is_dir() or _SOURCE_ROOT.name.casefold() not in {"site-packages", "dist-packages"}:
+        return target
     try:
         installed = distribution("anima-random-studio")
+        if Path(installed.locate_file("")).resolve() == _SOURCE_ROOT:
+            for item in installed.files or ():
+                if item.parts[-len(marker.parts):] == marker.parts:
+                    return Path(installed.locate_file(item)).parent.parent.resolve()
     except PackageNotFoundError:
-        return _SOURCE_ROOT
-    for item in installed.files or ():
-        if item.parts[-len(marker.parts):] == marker.parts:
-            page = Path(installed.locate_file(item))
-            if page.is_file():
-                return page.resolve().parent.parent
-    return _SOURCE_ROOT
+        pass
+    # Never fall back to site-packages/data. The CLI diagnoses missing resources
+    # before opening or converting user data, while imports and --help still work.
+    return target
 
 
 APP_DIR = _application_root()
@@ -494,8 +504,10 @@ def _configure_workbench(
     prompt_replacements_path: str | Path | None = None, anima_tools_dir: str | Path | None = None,
     builtin_pools: bool = True, trusted_hostnames: set[str] | frozenset[str] | None = None,
     resource_paths: dict[str, str] | None = None, shutdown_token: str | None = None,
+    templates: WorkflowTemplates | None = None,
 ) -> web.Application:
-    templates = WorkflowTemplates.load(root / "templates")
+    if templates is None:
+        templates = WorkflowTemplates.load(root / "templates")
     startup_defaults = configure_resources(templates, resource_paths)
     client = comfy or ComfyClient()
     if comfy is None:
@@ -2519,6 +2531,18 @@ def _setup_logging(root: Path, data_dir: Path | None = None) -> None:
     )
 
 
+def _startup_templates(root: Path) -> WorkflowTemplates:
+    # Optional editor modules have their own browser retry and history fallback.
+    try:
+        for name in ("index.html", "app.js"):
+            with (root / "static" / name).open("rb") as handle:
+                if not handle.read(1):
+                    raise ValueError(f"{name} 为空")
+        return WorkflowTemplates.load(root / "templates")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError) as exc:
+        raise SystemExit(f"工作台资源缺失或损坏，请修复当前安装后重试。{exc}") from exc
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Comfy Image Atelier")
     parser.add_argument("--host", default="127.0.0.1")
@@ -2543,6 +2567,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.host not in {"127.0.0.1", "localhost", "::1"}:
         raise SystemExit("WebUI 只允许监听本机地址")
+    # A rollback can use the data verifier even when the failed update has no UI.
+    templates = None if args.select_data == "legacy" and args.data_dir else _startup_templates(APP_DIR)
     storage = Path(args.data_dir) if args.data_dir else _default_data_dir(APP_DIR)
     host = "::1" if args.host == "::1" else "127.0.0.1"
     family = socket.AF_INET6 if host == "::1" else socket.AF_INET
@@ -2578,7 +2604,7 @@ def main() -> None:
             app = _build_workbench(
                 APP_DIR, storage, pair=pair, comfy=client, witness_root=configured_root(production=True),
                 anima_tools_dir=args.anima_tools_dir, trusted_hostnames=set(args.trusted_host),
-                resource_paths=mapping,
+                resource_paths=mapping, templates=templates,
                 shutdown_token=args.shutdown_token,
             )
         except PairError as exc:
