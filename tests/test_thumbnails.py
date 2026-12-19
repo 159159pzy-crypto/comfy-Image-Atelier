@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import io
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -139,7 +140,7 @@ class ThumbnailStoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_late_lookup_for_another_library_cannot_discard_the_current_thumbnail(self):
         old = record()
         current = {**old, "artwork_ref": "f" * 32 + old["artwork_ref"][32:]}
-        self.store.history = mock.Mock(get_image=mock.AsyncMock(return_value=current))
+        self.store.history = mock.Mock(get_image_file=mock.AsyncMock(return_value=current))
         await self.store.get(current)
         with self.assertRaises(KeyError):
             await self.store.get(old)
@@ -518,7 +519,7 @@ class ThumbnailStoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_late_job_checks_deleted_record_without_http_caller(self):
         release = threading.Event()
         started = threading.Event()
-        self.store.history = mock.Mock(get_image=mock.AsyncMock(side_effect=KeyError(1)))
+        self.store.history = mock.Mock(get_image_file=mock.AsyncMock(side_effect=KeyError(1)))
 
         def blocked_convert(body):
             started.set()
@@ -535,7 +536,7 @@ class ThumbnailStoreTests(unittest.IsolatedAsyncioTestCase):
                     await request
                 release.set()
                 await self.store.close()
-                self.store.history.get_image.assert_awaited_once_with(1)
+                self.store.history.get_image_file.assert_awaited_once_with(1, read_only=True)
                 self.assertEqual(list(self.directory.glob("*.webp")), [])
             finally:
                 release.set()
@@ -578,6 +579,32 @@ class ThumbnailApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.close()
         self.temp.cleanup()
+
+    async def test_thumbnail_reads_the_artwork_locator_without_loading_generation_snapshots(self):
+        history = self.client.server.app[HISTORY_KEY]
+        await asyncio.wait_for(self.store.previews.idle(), timeout=10)
+        reads = set()
+
+        def track(action, table, column, *_):
+            if action == sqlite3.SQLITE_READ:
+                reads.add((table, column))
+            return sqlite3.SQLITE_OK
+
+        await history._call(history.connection.set_authorizer, track)
+        try:
+            first = await self.client.get(self.endpoint)
+            self.assertEqual(first.status, 200)
+            body = await first.read()
+            second = await self.client.get(self.endpoint)
+            self.assertEqual(second.status, 200)
+            self.assertEqual(await second.read(), body)
+        finally:
+            await history._call(history.connection.set_authorizer, None)
+        self.assertIn(("images", "work_id"), reads)
+        self.assertIn(("images", "original_json"), reads)
+        self.assertNotIn(("images", "settings_json"), reads)
+        self.assertNotIn(("images", "prompt_assembly_json"), reads)
+        self.assertNotIn(("batch_attempts", "evidence_json"), reads)
 
     async def test_original_bytes_are_unchanged_and_thumbnail_is_cacheable_webp(self):
         original = await self.client.get(f"/api/images/{self.record['id']}?artwork={self.ref}")

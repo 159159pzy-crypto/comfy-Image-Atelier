@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sqlite3
+import stat
 import time
 import unicodedata
 import uuid
@@ -31,16 +32,25 @@ class HistoryMigrationError(RuntimeError):
     """Raised when legacy history cannot be migrated without risking data."""
 
 
+def _read_library_marker(marker: Path) -> str:
+    info = marker.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != 35:
+        raise HistoryMigrationError("资料标记损坏或版本不支持")
+    with marker.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(info, opened) or opened.st_nlink != 1:
+            raise HistoryMigrationError("读取期间资料标记已更换")
+        value = stream.read(36)
+    if len(value) != 35 or not value.startswith(b"v1:") or any(c not in b"0123456789abcdef" for c in value[3:]):
+        raise HistoryMigrationError("资料标记损坏或版本不支持")
+    return value[3:].decode("ascii")
+
+
 def _inspect_history(path: Path, marker: Path) -> str | None:
     """Probe before SQLite can create a file, roll back a journal or run DDL."""
     if any(p.is_symlink() or p.exists() and p.stat().st_nlink != 1 for p in (path, marker)):
         raise HistoryMigrationError("历史库或资料标记存在其他链接，请核对原目录")
-    identity = None
-    if marker.exists():
-        value = marker.read_bytes()
-        if len(value) != 35 or not value.startswith(b"v1:") or any(c not in b"0123456789abcdef" for c in value[3:]):
-            raise HistoryMigrationError("资料标记损坏或版本不支持")
-        identity = value[3:].decode("ascii")
+    identity = _read_library_marker(marker) if marker.exists() else None
     sidecars = [path.with_name(path.name + suffix) for suffix in ("-journal", "-wal", "-shm")]
     if any(item.exists() or item.is_symlink() for item in sidecars):
         raise HistoryMigrationError("发现未核对的数据库旁文件，请连同历史库一起保留并在副本中恢复")
@@ -157,16 +167,17 @@ class HistoryStore(StorageProtection):
         path = self.path
         marker = path.with_name(f".{path.name}.atelier")
         try:
-            if self._identity is not None and (
-                    not os.path.samestat(self._identity, path.lstat()) or path.is_symlink()
-                    or path.stat().st_nlink != 1 or marker.is_symlink() or marker.stat().st_nlink != 1
-                    or marker.stat().st_size != 35 or marker.read_bytes() != f"v1:{self.library_id}".encode("ascii")):
-                raise ValueError("历史库或标记已更换")
+            if self._identity is not None:
+                current = path.lstat()
+                if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+                        or not os.path.samestat(self._identity, current)
+                        or _read_library_marker(marker) != self.library_id):
+                    raise ValueError("历史库或标记已更换")
             if (not self.library_id or self.connection.execute("PRAGMA user_version").fetchone()[0] != 0
                     or [tuple(row) for row in self.connection.execute(
                     "SELECT id,version FROM atelier_library LIMIT 2")] != [(self.library_id, 1)]):
                 raise ValueError("历史库身份或版本已变化")
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, HistoryMigrationError) as error:
             self._protect_storage(f"历史库身份核对失败 ({error})")
             self.ensure_writable()
 

@@ -28,6 +28,36 @@ from test_server import FakeComfy, _write_fake_tools
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_marker_replaced_during_open_cannot_authorize_a_history_write(tmp_path, monkeypatch):
+    from anima_webui.history import HistoryStore
+
+    async def run():
+        path = tmp_path / "history.sqlite3"
+        store = HistoryStore(path)
+        marker = path.with_name(f".{path.name}.atelier")
+        other = tmp_path / "new-marker"
+        other.write_bytes(marker.read_bytes())
+        open_file = Path.open
+        changed = []
+
+        def replace_on_open(file, *args, **kwargs):
+            if file == marker and not changed:
+                other.replace(marker)
+                changed.append(True)
+            return open_file(file, *args, **kwargs)
+
+        try:
+            with monkeypatch.context() as context:
+                context.setattr(Path, "open", replace_on_open)
+                with pytest.raises(StorageReadOnlyError):
+                    await store._call(store.check_identity)
+            assert changed and store.read_only_reason
+        finally:
+            await store.close()
+
+    asyncio.run(run())
+
+
 def command(data, tools, port, *, desktop=False):
     entry = ["run.py", "--shutdown-token", "local-test-only"] if desktop else ["-m", "anima_webui"]
     return [sys.executable, "-B", "-X", "utf8", *entry, "--no-browser", "--port", str(port),

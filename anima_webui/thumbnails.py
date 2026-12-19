@@ -226,7 +226,7 @@ class ThumbnailStore:
             raise KeyError(pending.image_id)
         if self.history is not None:
             try:
-                current = await self.history.get_image(pending.image_id)
+                current = await self.history.get_image_file(pending.image_id, read_only=True)
                 if self._key(current) != key:
                     raise KeyError(pending.image_id)
             except KeyError:
