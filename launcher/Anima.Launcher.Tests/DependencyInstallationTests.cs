@@ -656,11 +656,17 @@ def build_wheel(wheel_directory,config_settings=None,metadata_directory=None):
         var wheelMember = Path.Combine("build", "bdist.win-amd64", "wheel", "sam2", "configs", "sam2.1_training", "sam2.1_hiera_b+_MOSE_finetune.yaml");
         // Exercise the same native MAX_PATH boundary even when the caller supplies a short test root.
         var padding = Math.Max(0, 264 - Path.GetFullPath(Path.Combine(runtime, sourceCache, wheelMember)).Length);
+        // Also exercise the Git for Windows gitfile expansion limit independently of the test root.
+        var moduleMetadata = Path.Combine(".git", "modules", "modules", "member");
+        padding = Math.Max(padding, 224 - Path.GetFullPath(Path.Combine(runtime, sourceCache, moduleMetadata)).Length);
         runtime += new string('x', padding);
         var source = Path.Combine(runtime, sourceCache);
         Directory.CreateDirectory(Path.GetDirectoryName(source)!); Directory.Move(repository, source);
         var stale = Path.Combine(source, "build", "stale.txt"); File.WriteAllText(stale, "untracked previous build must remain untouched");
         project = Path.Combine(source, "projects", "package");
+        var metadataPath = Path.Combine(source, moduleMetadata);
+        Check(metadataPath.Length >= 224 && Directory.Exists(metadataPath) && File.Exists(Path.Combine(source, "modules", "member", ".git")),
+            "the fixture uses a deep gitfile-backed submodule inside the pinned cache");
         var oldLongest = Path.Combine(source, wheelMember);
         Check(oldLongest.Length > 260, "source fixture reproduces a real legacy Win32 path beyond MAX_PATH");
         var baselineWheels = Path.Combine(root, "baseline-wheels"); Directory.CreateDirectory(baselineWheels);

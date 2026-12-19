@@ -729,9 +729,13 @@ print('Dependency origins verified')
                     || Directory.Exists(Path.Combine(metadata, "objects", "pack"))
                         && Directory.EnumerateFiles(Path.Combine(metadata, "objects", "pack"), "*.promisor").Any())
                     throw new InvalidDataException("固定源码的 Git 对象依赖外部目录或远程内容，不能离线构建。");
-                var actual = (await Run(from, "rev-parse", "HEAD")).Trim();
+                // Git for Windows expands a submodule's gitfile to an absolute
+                // path before rev-parse, even with core.longpaths enabled.
+                // Read through the validated metadata from the same work tree.
+                var gitDir = "--git-dir=" + Path.GetRelativePath(from, metadata);
+                var actual = (await Run(from, gitDir, "--work-tree=.", "rev-parse", "HEAD")).Trim();
                 if (actual != commit) throw new InvalidDataException("固定依赖源码提交在构建前发生变化。");
-                var entries = (await Run(from, "ls-tree", "-rz", "--full-tree", commit)).TrimEnd('\r', '\n')
+                var entries = (await Run(from, gitDir, "--work-tree=.", "ls-tree", "-rz", "--full-tree", commit)).TrimEnd('\r', '\n')
                     .Split('\0', StringSplitOptions.RemoveEmptyEntries);
                 var modules = new List<(string Path, string Commit)>();
                 foreach (var entry in entries)
