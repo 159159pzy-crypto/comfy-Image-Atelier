@@ -3210,10 +3210,40 @@ async function revealSelectedImageFile() {
   }
 }
 
+// A second <img> for a no-store URL may issue another request even when
+// the original is already decoded. Keep the actual pixels through first paint.
+function useDecodedDetailImage(source) {
+  const template = ui.detailImage;
+  const restoreCanvas = source.isConnected ? singleGalleryLendImage(source) : null;
+  const original = source.getAttributeNames().filter(name => name !== "src").map(name => [name, source.getAttribute(name)]);
+  for (const { name, value } of template.attributes) source.setAttribute(name, value);
+  template.replaceWith(source);
+  ui.detailImage = source;
+  ui.releaseDetailImage = () => {
+    ui.releaseDetailImage = null;
+    source.replaceWith(template);
+    ui.detailImage = template;
+    // A fullscreen navigation can change the detail underneath the overlay.
+    for (const context of [imagePreview.context, imagePreview.pendingReturnFocus]) {
+      if (context?.sourceElement !== source) continue;
+      context.sourceElement = template;
+      context.returnFocus = template;
+      template.classList.toggle("image-preview-source-hidden", source.classList.contains("image-preview-source-hidden"));
+      template.setAttribute("aria-expanded", source.getAttribute("aria-expanded"));
+    }
+    if (restoreCanvas) {
+      for (const name of source.getAttributeNames()) if (name !== "src") source.removeAttribute(name);
+      for (const [name, value] of original) source.setAttribute(name, value);
+      restoreCanvas();
+    } else source.removeAttribute("src");
+  };
+}
+
 function clearDetailImage() {
-  const image = ui.detailImage;
   if (detailContext) detailContext.imageDecode = null;
-  image.onload = image.onerror = null;
+  ui.detailImage.onload = ui.detailImage.onerror = null;
+  ui.releaseDetailImage?.();
+  const image = ui.detailImage;
   image.removeAttribute("src");
   image.removeAttribute("data-pending");
   ui.detailImageStatus.hidden = true;
@@ -3221,9 +3251,15 @@ function clearDetailImage() {
 
 function prepareDetailImage(record, sourceImage) {
   clearDetailImage();
-  const image = ui.detailImage, status = ui.detailImageStatus, owner = detailContext;
+  const status = ui.detailImageStatus, owner = detailContext;
   const local = artworkLinks.isLocalPreview(record);
   const reason = local ? "" : artworkLinks.unavailable(record);
+  const url = artworkLinks.image(record);
+  if (!reason && sourceImage && sourceImage.getAttribute("src") === url &&
+      sourceImage.currentSrc === sourceImage.src && sourceImage.complete && sourceImage.naturalWidth) {
+    useDecodedDetailImage(sourceImage);
+  }
+  const image = ui.detailImage;
   image.title = local ? "点击放大本地预览" : "点击查看全尺寸图片";
   image.setAttribute("aria-label", local ? "放大本地预览" : "展开全尺寸图片预览");
   if (reason) {
@@ -3232,9 +3268,8 @@ function prepareDetailImage(record, sourceImage) {
     status.textContent = reason;
     return;
   }
-  image.src = artworkLinks.image(record);
-  // The hovered card or single-workbench canvas may already own these decoded pixels.
-  if (sourceImage?.currentSrc === image.src && image.currentSrc === image.src && image.complete && image.naturalWidth) return;
+  if (image === sourceImage) return;
+  image.src = url;
   image.setAttribute("data-pending", "loading");
   status.textContent = local ? "正在加载本地预览…" : "正在加载原图…";
   status.hidden = false;
@@ -7994,8 +8029,11 @@ for (const input of [ui.variantCount, ui.variantDrawerCount])
   });
 ui.prevPage.addEventListener("click", () => loadHistory(historyPage - 1));
 ui.nextPage.addEventListener("click", () => loadHistory(historyPage + 1));
-ui.detailImage.addEventListener("click", openImagePreview);
-ui.detailImage.addEventListener("keydown", (event) => {
+ui.detailImage.parentElement.addEventListener("click", event => {
+  if (event.target === ui.detailImage) openImagePreview(event);
+});
+ui.detailImage.parentElement.addEventListener("keydown", (event) => {
+  if (event.target !== ui.detailImage) return;
   if (event.key !== "Enter" && event.key !== " ") return;
   event.preventDefault();
   openImagePreview();

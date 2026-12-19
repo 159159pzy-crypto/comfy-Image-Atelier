@@ -748,6 +748,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         canvas = self.page.locator("#singlePreviewImage")
         await self.expect(canvas).to_have_attribute("src", self.urls["single"])
         await canvas.evaluate("image => image.decode()")
+        reads = self.requests.count(("GET", self.paths["single"]))
         opener = self.page.locator("#singlePreviewOpen")
         await self.observe_frames(opener)
         await opener.click()
@@ -755,6 +756,18 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_reveal("single", warm=True)
         await self.page.keyboard.press("Escape")
         await self.expect(opener).to_be_focused()
+        await self.expect(canvas).to_be_visible()
+        await self.expect(canvas).to_have_attribute("alt", "单图生成预览")
+        self.assertTrue(await canvas.evaluate("image => image.complete && image.naturalWidth === 960"))
+        self.assertEqual(self.requests.count(("GET", self.paths["single"])), reads)
+        await opener.click()
+        await self.image.press("Enter")
+        await self.expect(self.page.locator("#imagePreviewDialog")).to_be_visible()
+        await self.page.keyboard.press("Escape")
+        await self.expect(self.image).to_be_focused()
+        await self.page.keyboard.press("Escape")
+        await self.expect(opener).to_be_focused()
+        await self.expect(canvas).to_be_visible()
 
 
 if __name__ == "__main__":

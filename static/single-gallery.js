@@ -96,11 +96,25 @@ async function singleGalleryLoad({ more = false, refresh = false } = {}) {
   return pending;
 }
 function singleGalleryRefresh() { return singleGalleryLoad({ refresh: true }); }
+// Preserve the background of the modal without reloading the original.
+function singleGalleryLendImage(image) {
+  const backdrop = document.createElement("canvas");
+  const scale = Math.min(1, 800 / Math.max(image.naturalWidth, image.naturalHeight));
+  backdrop.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  backdrop.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  backdrop.getContext("2d")?.drawImage(image, 0, 0, backdrop.width, backdrop.height);
+  image.replaceWith(backdrop);
+  return () => {
+    backdrop.replaceWith(image);
+    singleGalleryCanvas();
+  };
+}
 function singleGalleryCanvas() {
   const state = singleGalleryState;
   if (!state.ready) return;
   const record = state.lastCompleted, source = state.active ? state.live?.src || (!state.busy && !state.finishingBatch && record ? artworkLinks.image(record) : "") : "";
   const image = singleGalleryElement("singlePreviewImage"), open = singleGalleryElement("singlePreviewOpen");
+  if (!image) return; // The detail dialog will refresh the canvas on return.
   if (source !== state.canvasSource) { state.canvasSource = source; state.canvasError = ""; }
   if (source && image.getAttribute("src") !== source) image.src = source;
   if (!source) image.removeAttribute("src");
@@ -176,6 +190,7 @@ function singleGalleryOpenDetail() {
   if (!state.ready || !state.active || state.busy || state.finishingBatch || !state.lastCompleted) return;
   state.imageError = null;
   const image = singleGalleryElement("singlePreviewImage"), expected = artworkLinks.image(state.lastCompleted);
+  if (!image) return;
   const originalReady = !state.live && state.canvasSource === expected && image.getAttribute("src") === expected
     && image.complete && image.currentSrc === image.src && image.naturalWidth > 0 && image.naturalHeight > 0;
   openDetail(state.lastCompleted, {
