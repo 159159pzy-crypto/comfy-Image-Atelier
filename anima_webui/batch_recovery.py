@@ -231,26 +231,31 @@ class BatchRecovery:
     async def _check(self, batch_id, *, replacing=None):
         attempts = await self.requests._call(self._pending, batch_id)
         conflict = None
-        for item in attempts:
-            if replacing and item["attempt_id"] != replacing:
-                continue
-            try:
-                await self.check_attempt(item["attempt_id"], replacing=bool(replacing))
-            except BatchConflict as error:
-                # Each receipt is independent. Preserve the conflict for the
-                # caller without hiding verified results in subsequent slots.
-                if conflict is None:
-                    conflict = error
-        await self._sync(batch_id)
+        try:
+            for item in attempts:
+                if replacing and item["attempt_id"] != replacing:
+                    continue
+                try:
+                    await self.check_attempt(item["attempt_id"], replacing=bool(replacing))
+                except BatchConflict as error:
+                    # A mismatched receipt need not hide a later verified result.
+                    if conflict is None:
+                        conflict = error
+        finally:
+            # Each receipt commits separately, even if the next read disconnects.
+            await self._sync(batch_id)
         if conflict is not None:
             raise conflict
 
     async def _sync(self, batch_id):
         manager = self.manager
-        if manager.state and manager.state["id"] == batch_id and not manager.active():
+        state = manager.state
+        if state and state["id"] == batch_id and not manager.active():
             saved = await self.history.get_batch(batch_id)
-            manager.state.update({key: saved[key] for key in ("status", "completed", "output_count", "unknown_count", "error")})
-            manager.state["generation_phase"] = saved["status"]
+            if state is not manager.state or manager.active():
+                return
+            state.update({key: saved[key] for key in ("status", "completed", "output_count", "unknown_count", "error")})
+            state["generation_phase"] = saved["status"]
 
     def _require_inactive(self, batch_id):
         # A queued continuation owns a progress snapshot. A stale command from
@@ -264,20 +269,28 @@ class BatchRecovery:
             self._require_inactive(batch_id)
             environment_id = await self.requests.verification_environment(batch_id)
             before = await self.requests._call(counts, self.history.connection, batch_id)
-            conflict = None
+            problem = None
             try:
                 await self.manager._verify_environment(environment_id)
                 await self._check(batch_id)
-            except BatchConflict as error:
-                conflict = error
+            except (BatchConflict, ComfyError) as error:
+                problem = error
             finally:
                 await self.refresh()
             saved = await self.history.get_batch(batch_id)
             new_outputs = saved["output_count"] - before["output_count"]
-            if conflict and not new_outputs:
-                raise conflict
-            return {"id": batch_id, "status": saved["status"], "unknown_count": saved["unknown_count"],
-                    "new_outputs": new_outputs, **({"warning": str(conflict)} if conflict else {})}
+            result = {"id": batch_id, "status": saved["status"], "unknown_count": saved["unknown_count"],
+                      "new_outputs": new_outputs}
+            if isinstance(problem, ComfyError):
+                warning = f"请检查原生成环境后点「重新核对」。{problem}"
+                if not new_outputs:
+                    raise ComfyError(warning) from problem
+                result["warning"] = warning
+            elif problem:
+                if not new_outputs:
+                    raise problem
+                result["warning"] = str(problem)
+            return result
 
     def _claim(self, entry, revision, queued, replacement, folder, cursor):
         batch_id = entry["id"]

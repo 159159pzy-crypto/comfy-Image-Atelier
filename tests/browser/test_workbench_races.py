@@ -342,6 +342,81 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
               quality_prompt:'', manual_artist:'', extra_prompt:'blue cube on gray stone'});
         }""")
 
+    async def test_recovery_after_partial_disconnect_refreshes_work_and_preserves_remaining_attempt(self):
+        from anima_webui.comfy import ComfyTransportError
+
+        await self.configure_geometry()
+        await self.page.evaluate("applySettings({...readSettings(), count: 2})")
+        submit = self.comfy.submit
+        offline = True
+
+        async def send(payload):
+            await submit(payload)
+            return f"remote-{len(self.comfy.submissions)}"
+
+        async def lost(prompt_id, **_):
+            raise ComfyResultUnavailable(prompt_id)
+
+        checked = []
+
+        async def check(prompt_id):
+            checked.append(prompt_id)
+            if len(self.comfy.submissions) < 2:
+                return None  # Still missing during the automatic pre-resume check.
+            index = int(prompt_id.split("-")[1])
+            if offline and index == 2:
+                raise ComfyTransportError("第二项核对断连")
+            item = self.comfy.submissions[index - 1]
+            return {"prompt": [index, prompt_id, item["prompt"], item["extra_data"]],
+                    "status": {"status_str": "success", "completed": True},
+                    "outputs": {"output": {"images": [
+                        {"filename": f"blue-{index}-{n}.png", "type": "output"} for n in range(2)]}}}
+
+        self.comfy.submit = send
+        self.comfy.wait_for_history = lost
+        self.comfy.history_receipt = check
+        async with self.page.expect_response(lambda r: r.url.endswith("/api/batches")) as accepted:
+            await self.page.locator("#startButton").click()
+        self.assertEqual((await accepted.value).status, 201)
+        self.expected_batch_requests = self.expected_fake_submissions = 1
+        self.assertEqual((await self.app[MANAGER_KEY].wait())["unknown_count"], 1)
+        await self.page.reload()
+        await self.page.wait_for_function("typeof initialized !== 'undefined' && initialized")
+        await self.page.locator("#queueBadge").click()
+        row = self.page.locator(".queue-recovery")
+        async with self.page.expect_response(lambda r: r.url.endswith("/resume")) as resumed:
+            await row.get_by_role("button", name="从序号 2 继续").click()
+        response = await resumed.value
+        self.assertEqual(response.status, 201, await response.text())
+        self.expected_fake_submissions = 2
+        self.assertEqual((await self.app[MANAGER_KEY].wait())["unknown_count"], 2)
+        self.assertEqual(checked, ["remote-1"])
+        if not await row.is_visible():
+            await self.page.locator("#queueBadge").click()
+        await self.expect(row).to_contain_text("待核对 2")
+
+        async def verify(status, message):
+            async with self.page.expect_response(lambda r: r.url.endswith("/check")) as response:
+                await row.get_by_role("button", name="重新核对").click()
+            self.assertEqual((await response.value).status, status)
+            await self.expect(self.page.locator("#toast")).to_contain_text(message)
+            self.assertEqual(len(self.comfy.submissions), 2)
+
+        await verify(200, "已找回 2 张作品")
+        await self.expect(self.page.locator("#toast")).to_contain_text("第二项核对断连")
+        await self.expect(row).to_contain_text("待核对 1")
+        await self.expect(row).to_contain_text("输出 2 张")
+        await self.expect(self.page.locator("#progressCount")).to_have_text("1 / 2")
+        await self.page.wait_for_function("historyItems.length === 2")
+        await verify(503, "第二项核对断连")
+        await self.expect(row).to_contain_text("待核对 1")
+        offline = False
+        await verify(200, "已找回 2 张作品")
+        await self.expect(row).to_have_count(0)
+        await self.expect(self.page.locator("#progressCount")).to_have_text("2 / 2")
+        await self.page.wait_for_function("historyItems.length === 4")
+        self.assertEqual(checked, ["remote-1", "remote-1", "remote-2", "remote-2", "remote-2"])
+
     async def test_recovery_controls_check_before_resuming_and_confirm_supplements(self):
         await self.configure_geometry()
         await self.page.evaluate("applySettings({...readSettings(), count: 2})")

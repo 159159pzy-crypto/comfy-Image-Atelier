@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 from aiohttp import FormData
 
-from anima_webui.comfy import ComfyExecutionError
+from anima_webui.comfy import ComfyExecutionError, ComfyTransportError
 from test_batch_recovery import RecoveryFixture
 from test_prompt_image_cache_api import source_image
 
@@ -160,13 +160,17 @@ class TerminalRecoveryTests(RecoveryFixture):
         self.assertEqual((await self.client.get(sources["input"]["image_url"])).status, 200)
         self.assertEqual(self.positions(), [1, 1])
 
-    async def mismatched_and_valid_receipts(self):
+    async def two_unknown_receipts(self):
         self.missing = {1, 2}
         batch_id = await self.cut(count=2)
         item = await self.recovery(batch_id)
         await self.post(batch_id, "resume", 201, revision=item["revision"])
         self.assertEqual((await self.manager.wait())["unknown_count"], 2)
         self.lookups.clear()
+        return batch_id
+
+    async def mismatched_and_valid_receipts(self):
+        batch_id = await self.two_unknown_receipts()
         self.remote["remote-1"] = deepcopy(self.result("remote-1"))
         self.remote["remote-1"]["prompt"][3]["atelier_attempt_id"] = "not-first"
         self.remote["remote-2"] = self.result("remote-2", count=2)
@@ -180,6 +184,70 @@ class TerminalRecoveryTests(RecoveryFixture):
         await self.post(batch_id, "check", 409)
         self.assertEqual(self.positions(), [1, 2])
         self.assertEqual((await self.history.get_batch(batch_id))["output_count"], 2)
+
+    async def test_outage_after_verified_receipt_keeps_the_outputs_visible_and_retryable(self):
+        batch_id = await self.two_unknown_receipts()
+        self.remote.update({key: self.result(key, count=2) for key in ("remote-1", "remote-2")})
+        lookup = self.comfy.history_receipt
+
+        async def interrupted(prompt_id):
+            if prompt_id == "remote-2":
+                raise ComfyTransportError("查证超时")
+            return await lookup(prompt_id)
+
+        self.comfy.history_receipt = interrupted
+        reply = await self.post(batch_id, "check")
+        checked = reply["checked"]
+        self.assertEqual((checked["new_outputs"], checked["unknown_count"]), (2, 1))
+        recovery, = reply["recovery"]
+        for row in (reply["batch"], recovery, await self.history.get_batch(batch_id)):
+            self.assertEqual((row["completed"], row["unknown_count"], row["output_count"]), (1, 1, 2))
+        blocked = await self.post(batch_id, "check", 503)
+        for reason in (checked["warning"], blocked["error"]):
+            self.assertIn("查证超时", reason)
+            self.assertIn("重新核对", reason)
+        self.comfy.history_receipt = lookup
+        finished = await self.post(batch_id, "check")
+        self.assertEqual(finished["checked"]["new_outputs"], 2)
+        current = finished["batch"]
+        self.assertEqual((current["completed"], current["unknown_count"], current["output_count"]), (2, 0, 4))
+        self.assertEqual(self.lookups, ["remote-1", "remote-2"])
+        self.assertEqual(self.positions(), [1, 2])
+
+    async def test_check_finishing_after_another_batch_starts_cannot_publish_old_counts_to_it(self):
+        self.missing = {1}
+        batch_id = await self.cut(count=1)
+        self.remote["remote-1"] = self.result("remote-1", count=2)
+        original = self.history.get_batch
+        reading, proceed = asyncio.Event(), asyncio.Event()
+
+        async def pause_read(key):
+            saved = await original(key)
+            if key == batch_id and not reading.is_set():
+                reading.set()
+                await proceed.wait()
+            return saved
+
+        self.history.get_batch = pause_read
+        self.delay.clear()
+        self.release.clear()
+        checking = asyncio.create_task(self.post(batch_id, "check"))
+        try:
+            await asyncio.wait_for(reading.wait(), 5)
+            fresh = await asyncio.wait_for(self.submit("fresh"), 5)
+            await asyncio.wait_for(self.delay.wait(), 5)
+            proceed.set()
+            reply = await asyncio.wait_for(checking, 5)
+            self.assertEqual(reply["checked"]["new_outputs"], 2)
+            running = reply["batch"]
+            self.assertEqual((running["id"], running["status"], running["completed"], running["output_count"]),
+                             (fresh["id"], "running", 0, 0))
+        finally:
+            proceed.set()
+            self.release.set()
+            await asyncio.gather(checking, return_exceptions=True)
+            await self.manager.wait()
+        self.assertEqual(self.positions(), [1, 1])
 
     async def test_mismatched_first_receipt_does_not_block_a_later_verified_attempt_at_startup(self):
         batch_id = await self.mismatched_and_valid_receipts()
