@@ -52,13 +52,8 @@ try {
     }
     Assert-LauncherSlimBundle $package.files
     $assemblyFile = Join-Path $package.bundleDirectory 'AnimaRandomStudio.dll'
-    $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($assemblyFile))
-    $payloadNames = @($assembly.GetManifestResourceNames() | Where-Object { $_.EndsWith('.payload.zip') })
-    if ($payloadNames.Count -ne 1) { throw 'Expected a single workbench payload embedded in the launcher assembly.' }
-    $embedded = $assembly.GetManifestResourceStream($payloadNames[0])
     $payloadPath = Join-Path $verify 'embedded-payload.zip'
-    $payloadFile = [IO.File]::Create($payloadPath)
-    try { $embedded.CopyTo($payloadFile) } finally { $payloadFile.Dispose(); $embedded.Dispose() }
+    Export-LauncherWorkbenchPayload -AssemblyPath $assemblyFile -Destination $payloadPath
     if ((Get-FileHash -LiteralPath $payloadPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $info.payloadSha256) {
         throw 'Embedded workbench payload differs from the build manifest.'
     }

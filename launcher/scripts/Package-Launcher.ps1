@@ -41,6 +41,32 @@ function Get-LauncherStreamHash([System.IO.Stream]$Stream) {
     finally { $algorithm.Dispose() }
 }
 
+function Export-LauncherWorkbenchPayload {
+    param([Parameter(Mandatory)][string]$AssemblyPath, [Parameter(Mandatory)][string]$Destination)
+    # The launcher is a composite ReadyToRun component. Loading its bytes as
+    # an assembly can terminate a .NET 10 host. Read only the managed resource.
+    $stream = [IO.File]::OpenRead($AssemblyPath)
+    try {
+        $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+        try {
+            $metadata = [System.Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+            $payloads = @(foreach ($handle in $metadata.ManifestResources) {
+                $resource = $metadata.GetManifestResource($handle)
+                if ($metadata.GetString($resource.Name).EndsWith('.payload.zip', [StringComparison]::Ordinal)) { $resource }
+            })
+            if ($payloads.Count -ne 1 -or -not $payloads[0].Implementation.IsNil) {
+                throw 'Expected a single workbench payload embedded in the launcher assembly.'
+            }
+            $directory = $pe.PEHeaders.CorHeader.ResourcesDirectory
+            $reader = $pe.GetSectionData($directory.RelativeVirtualAddress).GetReader(0, $directory.Size)
+            $reader.Offset = [int]$payloads[0].Offset
+            $length = $reader.ReadInt32()
+            if ($length -le 0 -or $length -gt $reader.RemainingBytes) { throw 'Invalid embedded payload length.' }
+            [IO.File]::WriteAllBytes($Destination, $reader.ReadBytes($length))
+        } finally { $pe.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 function Test-LauncherPackageIntegrity {
     param([Parameter(Mandatory)][string]$ZipPath, [Parameter(Mandatory)][string]$ExecutablePath)
     Add-Type -AssemblyName System.IO.Compression

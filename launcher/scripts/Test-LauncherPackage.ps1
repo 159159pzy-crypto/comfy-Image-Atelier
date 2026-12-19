@@ -15,6 +15,10 @@ function Expect-Rejected([scriptblock]$Action, [string]$Name) {
     if (-not $failed) { throw "Expected rejection: $Name" }
     Write-Output "PASS: rejected $Name"
 }
+$payload = Join-Path $work 'embedded-payload.zip'
+Expect-Rejected { Export-LauncherWorkbenchPayload -AssemblyPath $exe -Destination $payload } 'invalid assembly'
+Expect-Rejected { Export-LauncherWorkbenchPayload -AssemblyPath ([string].Assembly.Location) -Destination $payload } 'assembly without a workbench payload'
+if (Test-Path -LiteralPath $payload) { throw 'A rejected assembly produced a workbench payload.' }
 [System.IO.File]::WriteAllText($exe, 'different executable')
 Expect-Rejected { Test-LauncherPackageIntegrity -ZipPath $package.ZipPath -ExecutablePath $exe } 'standalone/ZIP EXE mismatch'
 [System.IO.File]::WriteAllText($exe, 'single executable fixture')
