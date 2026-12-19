@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from PIL import Image
 
 from anima_webui import image_location
 from anima_webui.comfy import ComfyClient
+from anima_webui.artwork_originals import original_receipt
 from anima_webui.server import ARTWORK_DELETION_KEY, COMFY_KEY, CREATIVE_KEY, IMPORTED_IMAGES_KEY, HISTORY_KEY, create_app
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 
@@ -27,6 +29,7 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         self.history = self.app[HISTORY_KEY]
         await self.history.create_batch("artwork", 3, {"model_profile": "anima"})
         self.ids = []
+        self.refs = {}
         for i, (workbench, profile) in enumerate((("single", "anima"), ("single", "krea2"), ("random", "anima"))):
             item = await self.history.add_image(
                 batch_id="artwork", sequence=i + 1, prompt_id=f"p-{i}",
@@ -34,6 +37,7 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
                 sample_seed=1, prompt_seed=2, settings={"workbench": workbench, "model_profile": profile},
             )
             self.ids.append(item["id"])
+            self.refs[item["id"]] = item["artwork_ref"]
 
     async def asyncTearDown(self):
         await self.client.close()
@@ -47,6 +51,29 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, status, payload)
         return payload
 
+    async def test_marker_changed_while_open_stops_original_access_even_with_valid_reference(self):
+        peer = self.app[COMFY_KEY]
+        image = {"filename": "lake.png"}
+        with io.BytesIO() as output, Image.new("RGB", (8, 12), "green") as picture:
+            picture.save(output, "PNG")
+            payload = output.getvalue()
+        row = await self.history.add_image(
+            batch_id="artwork", sequence=4, prompt_id="lake", image=image,
+            original=original_receipt(image, peer.environment_id, len(payload), hashlib.sha256(payload).hexdigest()),
+            positive_prompt="", negative_prompt="", sample_seed=1, prompt_seed=1, settings={},
+        )
+        path = self.history.path
+        path.with_name(f".{path.name}.atelier").write_bytes(b"v1:" + b"1" * 32)
+        ref = row["artwork_ref"]
+        with patch.object(peer, "image_bytes", AsyncMock(return_value=(payload, "image/png"))) as read:
+            for suffix in ("/thumbnail", ""):
+                failure = await self.json("GET", f"/api/images/{row['id']}{suffix}?artwork={ref}", status=503)
+                self.assertEqual(failure["store"], "history")
+            await self.json("POST", "/api/input-images/from-history",
+                            {"image_id": row["id"], "artwork": ref}, status=503)
+            read.assert_not_awaited()
+        self.assertEqual((await self.history.list_images())["total"], 4)
+
     async def test_removed_cleanup_routes_remain_unavailable(self):
         routes = (("GET", "/api/image-cleanup"), ("PUT", "/api/image-cleanup"),
                   ("POST", "/api/image-cleanup/run"), ("POST", "/api/image-cleanup/leases"))
@@ -55,6 +82,27 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.client.request(method, path)
                 self.assertEqual(response.status, 404)
         self.assertEqual((await self.history.list_images())["total"], 3)
+
+    async def test_bare_numeric_urls_and_an_unverified_legacy_output_never_read_a_same_named_file(self):
+        image_id = self.ids[0]
+        client = self.app[COMFY_KEY]
+        with patch.object(client, "image_bytes", AsyncMock(return_value=(b"unrelated", "image/png"))) as read:
+            stale = await self.client.get(f"/api/images/{image_id}")
+            self.assertEqual(stale.status, 409)
+            self.assertEqual((await stale.json())["code"], "artwork_changed")
+            record = await self.history.get_image(image_id)
+            ref = record["artwork_ref"]
+            self.assertEqual(record["original"]["status"], "unverified")
+            self.assertEqual(record["filename"], "output-0.png")
+            for suffix in ("", "/thumbnail"):
+                response = await self.client.get(f"/api/images/{image_id}{suffix}?artwork={ref}")
+                self.assertEqual(response.status, 409)
+                self.assertEqual((await response.json())["code"], "original_unverified")
+            read.assert_not_awaited()
+            result = await self.client.delete(f"/api/history/{image_id}?mode=record&artwork={ref}")
+            self.assertEqual(result.status, 200, await result.text())
+            self.assertTrue((await result.json())["deleted"])
+            read.assert_not_awaited()
 
     async def test_history_retains_source_and_cursor_pagination_with_memberships(self):
         first = await self.json("GET", "/api/history?workbench=single&limit=1")
@@ -65,6 +113,44 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["items"][0]["id"], self.ids[0])
         self.assertFalse(second["has_more"])
         await self.json("GET", "/api/history?folder_id=missing", status=404)
+
+    async def test_stale_library_reference_and_same_name_replacement_rejected_for_every_original_use(self):
+        filename = "verified.png"
+        path = Path(self.temp.name).resolve() / "output" / filename
+        path.parent.mkdir()
+        path.write_bytes(b"replaced")
+        peer = self.app[COMFY_KEY]
+        row = await self.history.add_image(
+            batch_id="artwork", sequence=4, prompt_id="verified", image={"filename": filename},
+            original=original_receipt({"filename": filename}, peer.environment_id, 8, hashlib.sha256(b"original").hexdigest()),
+            positive_prompt="", negative_prompt="", sample_seed=1, prompt_seed=1, settings={},
+        )
+        image_id, ref = row["id"], row["artwork_ref"]
+        headers = {"Origin": str(self.client.make_url("/")).rstrip("/")}
+        with patch.object(peer, "image_bytes", AsyncMock(return_value=(b"replaced", "image/png"))) as read, \
+                patch.object(image_location, "IS_WINDOWS", True), patch.object(image_location, "verify_local_comfy"), \
+                patch.object(image_location, "comfy_image_directory", return_value=path.parent), \
+                patch.object(image_location, "_select_file") as reveal, \
+                patch.object(self.app[IMPORTED_IMAGES_KEY], "add", AsyncMock()) as add:
+            for reference, code in (("0" * 32 + ref[32:], "artwork_changed"), (ref, "original_changed")):
+                for suffix in ("", "/thumbnail"):
+                    failed = await self.json("GET", f"/api/images/{image_id}{suffix}?artwork={reference}", status=409)
+                    self.assertEqual(failed["code"], code)
+                failed = await self.json("POST", "/api/input-images/from-history",
+                                         {"image_id": image_id, "artwork": reference}, status=409)
+                self.assertEqual(failed["code"], code)
+                failed = await self.json("POST", f"/api/history/{image_id}/reveal?artwork={reference}",
+                                         {}, headers=headers, status=409)
+                self.assertEqual(failed["code"], code)
+                failed = await self.json("DELETE", f"/api/history/{image_id}?mode=file&artwork={reference}",
+                                         headers=headers, status=409)
+                self.assertEqual(failed["results"][0]["code"], code)
+                if code == "artwork_changed":
+                    read.assert_not_awaited()
+            reveal.assert_not_called()
+            add.assert_not_awaited()
+        self.assertEqual(path.read_bytes(), b"replaced")
+        self.assertEqual((await self.history.get_image(image_id))["artwork_ref"], ref)
 
     async def test_old_and_new_output_paths_support_view_reveal_favorites_and_independent_deletion(self):
         root = Path(self.temp.name).resolve()
@@ -86,10 +172,13 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
             record = await self.history.add_image(
                 batch_id="artwork", sequence=sequence, prompt_id=f"stored-{sequence}",
                 image={"filename": name, "subfolder": subfolder, "type": "output"},
+                original=original_receipt({"filename": name, "subfolder": subfolder}, self.app[COMFY_KEY].environment_id,
+                                          path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest()),
                 positive_prompt="test", negative_prompt="", sample_seed=1, prompt_seed=2,
                 settings={"workbench": workbench, "model_profile": "anima"},
             )
             originals[record["id"]] = path
+            self.refs[record["id"]] = record["artwork_ref"]
 
         async def view(request):
             query = request.query
@@ -112,13 +201,13 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(image_location, "comfy_image_directory", side_effect=lambda stats, kind: root / kind), \
                  patch.object(image_location, "_select_file") as select:
                 for image_id, path in originals.items():
-                    response = await self.client.get(f"/api/images/{image_id}")
+                    response = await self.client.get(f"/api/images/{image_id}?artwork={self.refs[image_id]}")
                     self.assertEqual(response.status, 200)
                     self.assertEqual(await response.read(), path.read_bytes())
-                    await self.json("POST", f"/api/history/{image_id}/reveal", {}, headers=headers)
+                    await self.json("POST", f"/api/history/{image_id}/reveal?artwork={self.refs[image_id]}", {}, headers=headers)
                     select.assert_called_with(path)
                 deleted_id, deleted_path = originals.popitem()
-                result = await self.json("DELETE", f"/api/history/{deleted_id}?mode=file", headers=headers)
+                result = await self.json("DELETE", f"/api/history/{deleted_id}?mode=file&artwork={self.refs[deleted_id]}", headers=headers)
                 self.assertEqual(result["file_deleted_count"], 1)
                 self.assertFalse(deleted_path.exists())
         self.assertTrue(all(path.is_file() for path in originals.values()))
@@ -208,7 +297,7 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
             await self.json("POST", "/api/artwork-folders/members/query", body, status=400)
 
     async def test_single_record_delete_and_missing_record(self):
-        payload = await self.json("DELETE", f"/api/history/{self.ids[0]}?mode=record")
+        payload = await self.json("DELETE", f"/api/history/{self.ids[0]}?mode=record&artwork={self.refs[self.ids[0]]}")
         self.assertTrue(payload["deleted"])
         self.assertEqual(payload["deleted_count"], 1)
         self.assertEqual(payload["file_deleted_count"], 0)
@@ -220,7 +309,8 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         await self.json("POST", "/api/artwork-folders/members", {
             "image_ids": self.ids, "folder_ids": [folder], "action": "add"})
         payload = await self.json("POST", "/api/history/delete", {
-            "image_ids": [self.ids[2], 9999, self.ids[0], self.ids[2]], "mode": "record"})
+            "image_ids": [self.ids[2], 9999, self.ids[0], self.ids[2]], "mode": "record",
+            "artworks": {self.ids[0]: self.refs[self.ids[0]], self.ids[2]: self.refs[self.ids[2]], 9999: self.refs[self.ids[1]]}})
         self.assertEqual(payload["mode"], "record")
         self.assertEqual([item["id"] for item in payload["results"]], [self.ids[2], 9999, self.ids[0]])
         self.assertEqual([item["code"] for item in payload["results"]], ["deleted", "already_missing", "deleted"])
@@ -230,7 +320,8 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         favorites = await self.json("GET", "/api/artwork-folders")
         self.assertEqual(favorites["total"], 1)
         self.assertEqual(favorites["folders"][0]["count"], 1)
-        repeated = await self.json("POST", "/api/history/delete", {"image_ids": [self.ids[0]], "mode": "record"})
+        repeated = await self.json("POST", "/api/history/delete", {"image_ids": [self.ids[0]], "mode": "record",
+                                                                            "artworks": {self.ids[0]: self.refs[self.ids[0]]}})
         self.assertEqual((repeated["deleted_count"], repeated["success_count"], repeated["failed_count"]), (0, 1, 0))
 
     async def test_batch_delete_rejects_invalid_body_ids_modes_and_paths_before_mutation(self):
@@ -261,7 +352,8 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
             {"id": self.ids[1], "record_deleted": False, "file_deleted": False,
              "file_missing": False, "code": "file_shared", "error": "其他作品仍引用原图"}],
             "deleted_count": 1, "success_count": 1, "failed_count": 1, "file_deleted_count": 1}
-        body = {"image_ids": [*self.ids[:2], self.ids[0]], "mode": "file"}
+        body = {"image_ids": [*self.ids[:2], self.ids[0]], "mode": "file",
+                "artworks": {i: self.refs[i] for i in self.ids[:2]}}
         origin = str(self.client.make_url("/")).rstrip("/")
         with patch.object(service, "delete_many", new=AsyncMock(return_value=payload)) as deletion, \
                 patch.object(comfy, "status", new=AsyncMock(return_value={"system": {}})) as status:
@@ -285,7 +377,8 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
             self.history._protect_storage("test protection during batch")
             return result
         with patch.object(service, "_delete", side_effect=protect_after_first):
-            result = await self.json("POST", "/api/history/delete", {"image_ids": self.ids, "mode": "record"})
+            result = await self.json("POST", "/api/history/delete", {"image_ids": self.ids, "mode": "record",
+                                                                        "artworks": self.refs})
         self.assertEqual([item["code"] for item in result["results"]], ["deleted", "storage_read_only", "storage_read_only"])
         self.assertEqual((result["deleted_count"], result["failed_count"]), (1, 2))
         self.assertEqual((await self.history.list_images())["total"], 2)
@@ -300,7 +393,7 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         result = {"results": [{"id": self.ids[0], "record_deleted": False,
                                "file_deleted": False, "file_missing": False, "code": "file_shared",
                                "error": "其他作品仍引用原图"}], "deleted_count": 0, "failed_count": 1}
-        path = f"/api/history/{self.ids[0]}?mode=file"
+        path = f"/api/history/{self.ids[0]}?mode=file&artwork={self.refs[self.ids[0]]}"
         with patch.object(service, "delete", new=AsyncMock(return_value=result)) as deletion:
             await self.json("DELETE", path, status=403)
             deletion.assert_not_awaited()

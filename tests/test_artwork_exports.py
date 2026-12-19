@@ -1,6 +1,7 @@
 """Export lifecycle, resource ownership and native HTTP attachment contracts."""
 import asyncio
 import errno
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image, PngImagePlugin
 
 from anima_webui import artwork_exports as exports
+from anima_webui.artwork_originals import original_receipt
 from anima_webui.comfy import ComfyImageReadError
 from anima_webui.server import _json_body, error_middleware
 
@@ -31,6 +33,7 @@ def png():
 
 class Originals:
     def __init__(self):
+        self.environment_id = "owned"
         self.records = {}
         self.data = {}
         self.transient = set()
@@ -41,6 +44,10 @@ class Originals:
 
     def add(self, image_id, filename, body):
         self.records[image_id] = {"id": image_id, "filename": filename, "subfolder": "生成目录", "type": "output"}
+        record = self.records[image_id]
+        digest = hashlib.sha256(body).hexdigest()
+        record["original"] = original_receipt(record, self.environment_id, len(body), digest)
+        record["artwork_ref"] = f"{'a' * 32}.{image_id:032x}.{digest}"
         self.data[image_id] = body
 
     async def get_image_file(self, image_id):
@@ -80,7 +87,10 @@ class ExportServiceTests(unittest.IsolatedAsyncioTestCase):
         self.body = png()
 
     async def submit(self, ids, kind="batch", mode="original"):
-        result = await self.browser.post("/api/exports", json={"kind": kind, "image_ids": ids, "mode": mode})
+        references = {str(i): self.source.records.get(i, {}).get("artwork_ref", f"{'a' * 32}.{i:032x}.{'0' * 64}")
+                      for i in ids}
+        result = await self.browser.post("/api/exports", json={"kind": kind, "image_ids": ids, "mode": mode,
+                                                              "artworks": references})
         payload = await result.json()
         self.assertEqual(result.status, 202, payload)
         return self.service.jobs[payload["id"]]
@@ -109,7 +119,8 @@ class ExportServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len((await (await self.browser.get("/api/exports")).json())["tasks"]), 2)
 
     async def test_partial_zip_names_manifest_and_retry_keep_parent(self):
-        records = ((1, "../CON.png"), (2, "_con.PNG"), (3, "_con-2.png"), (4, "失败清单.json"),
+        self.assertEqual(exports.safe_filename("../CON.png", 1), "_CON.png")
+        records = ((1, "_CON.png"), (2, "_con.PNG"), (3, "_con-2.png"), (4, "失败清单.json"),
                    (5, "不可读取.png"), (8, "损坏.png"))
         self.source.add(3, records[2][1], self.body)
         for image_id, name in records:
@@ -135,6 +146,40 @@ class ExportServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.finish(retry_job)
         self.assertEqual(retry_job.status, "ready")
         self.assertEqual(await (await self.browser.get(state["download_url"])).read(), original_zip)
+
+    async def test_export_rejects_anonymous_changed_and_unverifiable_originals(self):
+        self.source.add(1, "a.png", self.body)
+        anonymous = await self.browser.post("/api/exports", json={"kind": "single", "image_ids": [1]})
+        self.assertEqual(anonymous.status, 409)
+        self.assertEqual((await anonymous.json())["code"], "artwork_changed")
+        self.source.add(2, "b.png", self.body)
+        self.source.add(3, "c.png", self.body)
+        self.source.records[2]["filename"] = "../outside.png"
+        self.source.records[3]["original"] = {}
+        self.source.data[1] = self.body[:-1] + b"!"
+        for mode in ("original", "clean"):
+            self.source.reads.clear()
+            job = await self.submit([1, 2, 3], mode=mode)
+            result = await self.finish(job)
+            self.assertEqual(result["failed"], 3)
+            self.assertEqual(self.source.reads, [1])
+            self.assertIsNone(result["download_url"])
+            self.assertFalse(list(self.service.directory.iterdir()))
+
+    async def test_retry_cannot_pick_up_a_different_artwork_or_changed_environment(self):
+        self.source.add(1, "a.png", self.body)
+        self.source.add(2, "b.png", self.body)
+        self.source.transient.add(1)
+        self.source.transient.add(2)
+        job = await self.submit([1, 2])
+        self.assertEqual((await self.finish(job))["failed"], 2)
+        self.source.transient.clear()
+        self.source.add(1, "a.png", self.body + b"!")
+        self.source.environment_id = "changed"
+        retry = await self.service.retry(job.id)
+        self.assertEqual((await self.finish(retry))["failed"], 2)
+        self.assertEqual(self.source.reads, [1, 2])
+        self.assertIsNone(retry.artifact)
 
     async def test_reject_invalid_input_all_failed_and_limits(self):
         invalid = [
@@ -315,9 +360,9 @@ class ExportServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(other.busy())
             self.assertEqual(other.list(), {"tasks": []})
             with self.assertRaises(web.HTTPServiceUnavailable) as failure:
-                await other.create("single", "original", [1])
+                await other.create("single", "original", [1], artworks={"1": self.source.records[1]["artwork_ref"]})
             self.assertIn("权限", failure.exception.reason)
             self.assertNotIn("private path", failure.exception.reason)
-        job = await other.create("single", "original", [1])
+        job = await other.create("single", "original", [1], artworks={"1": self.source.records[1]["artwork_ref"]})
         await self.finish(job)
         self.assertEqual(job.artifact.read_bytes(), self.body)

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import batch_requests, history_search
+from .artwork_originals import attach_artwork_identity, recorded_original
 from .persistence import StorageProtection, atomic_write_bytes
 from .model_profiles import get_model_profile
 from .workflow import WorkflowError, migrate_settings, normalize_lora_path, validate_settings
@@ -184,6 +185,14 @@ class HistoryStore(StorageProtection):
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         if not tables.intersection({"batches", "images"}):
             return
+        if "images" in tables:
+            identity = {"work_id", "original_json"} & {row[1] for row in connection.execute("PRAGMA table_info(images)")}
+            if len(identity) == 1:
+                raise HistoryMigrationError("作品身份字段不完整，请保留原库并核对备份")
+            if not identity:
+                HistoryStore._backup_before_single_workbench(
+                    connection, suffix="artwork-originals-v1", label="作品归属",
+                )
         if "images" in tables and history_search.needs_upgrade(connection):
             HistoryStore._backup_before_single_workbench(
                 connection, suffix=f"history-content-v{history_search.INDEX_VERSION}", label="作品内容筛选",
@@ -341,6 +350,8 @@ class HistoryStore(StorageProtection):
                 prompt_seed INTEGER NOT NULL,
                 settings_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
+                work_id TEXT NOT NULL,
+                original_json TEXT NOT NULL DEFAULT '{}',
                 bound_resources_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE INDEX IF NOT EXISTS idx_images_created ON images(id DESC);
@@ -361,6 +372,15 @@ class HistoryStore(StorageProtection):
         image_columns = {
             row[1] for row in connection.execute("PRAGMA table_info(images)").fetchall()
         }
+        if "work_id" not in image_columns:
+            # Mint a local record identity without deriving any original-file
+            # evidence from a path, port, filename or the current environment.
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("ALTER TABLE images ADD COLUMN work_id TEXT NOT NULL DEFAULT ''")
+                connection.execute("ALTER TABLE images ADD COLUMN original_json TEXT NOT NULL DEFAULT '{}'")
+                connection.execute("UPDATE images SET work_id=lower(hex(randomblob(16)))")
+        connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_images_work_id ON images(work_id)")
         if "resolved_selection_json" not in image_columns:
             connection.execute(
                 "ALTER TABLE images ADD COLUMN resolved_selection_json TEXT NOT NULL DEFAULT '{}'"
@@ -747,7 +767,12 @@ class HistoryStore(StorageProtection):
         self.ensure_writable()
         return await self._call(self._add_image, **kwargs)
 
-    def _add_image(
+    def _add_image(self, **kwargs: Any) -> dict[str, Any]:
+        image_id = self._insert_image(**kwargs)
+        self.connection.commit()
+        return self._get_image(image_id)
+
+    def _insert_image(
         self,
         *,
         batch_id: str,
@@ -766,7 +791,9 @@ class HistoryStore(StorageProtection):
         execution_context: dict[str, Any] | None = None,
         lora_runtime: dict[str, Any] | None = None,
         prompt_assembly: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        original: dict[str, Any] | None = None,
+    ) -> int:
+        """Write the image and its search document inside the caller's transaction."""
         self.ensure_writable()
         cursor = self.connection.execute(
             """
@@ -774,8 +801,9 @@ class HistoryStore(StorageProtection):
                 batch_id, sequence, prompt_id, filename, subfolder, file_type,
                 positive_prompt, negative_prompt, sample_seed, prompt_seed,
                 settings_json, created_at, resolved_selection_json, resolved_prompt,
-                bound_resources_json, single_runtime_json, execution_context_json, lora_runtime_json, prompt_assembly_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                bound_resources_json, single_runtime_json, execution_context_json, lora_runtime_json, prompt_assembly_json,
+                work_id, original_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 batch_id,
@@ -797,13 +825,14 @@ class HistoryStore(StorageProtection):
                 json.dumps(execution_context or {}, ensure_ascii=False),
                 json.dumps(lora_runtime or {}, ensure_ascii=False),
                 json.dumps(prompt_assembly or {}, ensure_ascii=False),
+                uuid.uuid4().hex,
+                json.dumps(recorded_original(image, original) if original else {}, ensure_ascii=False, sort_keys=True),
             ),
         )
         history_search.write_document(
             self.connection, cursor.lastrowid, positive_prompt, str(resolved_prompt or ""), resolved_selection,
         )
-        self.connection.commit()
-        return self._get_image(cursor.lastrowid)
+        return cursor.lastrowid
 
     async def get_batch(self, batch_id: str) -> dict[str, Any]:
         return await self._call(self._get_batch, batch_id)
@@ -814,10 +843,12 @@ class HistoryStore(StorageProtection):
     def _batch_result(self, batch_id: str) -> dict[str, Any]:
         batch = self._get_batch(batch_id)
         images = self.connection.execute(
-            "SELECT id FROM images WHERE batch_id = ? AND file_type = 'output' ORDER BY sequence, id", (batch_id,)
+            "SELECT id, batch_id, prompt_id, filename, subfolder, file_type, work_id, original_json "
+            "FROM images WHERE batch_id = ? AND file_type = 'output' ORDER BY sequence, id", (batch_id,)
         )
+        artworks = {row["id"]: attach_artwork_identity(dict(row), self.library_id)["artwork_ref"] for row in images}
         return {key: batch[key] for key in ("id", "status", "completed", "total", "error")} | {
-            "image_ids": [row[0] for row in images]
+            "image_ids": list(artworks), "artworks": {str(key): value for key, value in artworks.items()},
         }
 
     def _get_batch(self, batch_id: str) -> dict[str, Any]:
@@ -837,12 +868,16 @@ class HistoryStore(StorageProtection):
         return await self._call(self._get_image_file, image_id)
 
     def _get_image_file(self, image_id: int) -> dict[str, Any]:
+        # The record may still be readable on an open SQLite handle after the
+        # operator has moved or restored the library. Re-check its live owner.
+        self.check_identity()
         row = self.connection.execute(
-            "SELECT id, filename, subfolder, file_type FROM images WHERE id = ?", (image_id,)
+            "SELECT id, batch_id, prompt_id, filename, subfolder, file_type, created_at, work_id, original_json "
+            "FROM images WHERE id = ?", (image_id,)
         ).fetchone()
         if row is None:
             raise KeyError(image_id)
-        return dict(row)
+        return attach_artwork_identity(dict(row), self.library_id)
 
     def _get_image(self, image_id: int) -> dict[str, Any]:
         row = self.connection.execute(
@@ -854,7 +889,7 @@ class HistoryStore(StorageProtection):
         return self._image_row(row)
 
     def _image_row(self, row: sqlite3.Row, folder_ids: list[str] | None = None) -> dict[str, Any]:
-        result = dict(row)
+        result = attach_artwork_identity(dict(row), self.library_id)
         result["settings"] = json.loads(result.pop("settings_json"))
         result["resolved_selection"] = json.loads(result.pop("resolved_selection_json", "{}") or "{}")
         result["bound_resources"] = json.loads(result.pop("bound_resources_json", "{}") or "{}")

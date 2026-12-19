@@ -354,7 +354,7 @@ def _select_file(path: Path) -> None:
             ole32.CoUninitialize()
 
 
-def reveal_image(record: dict[str, Any], stats: dict[str, Any], comfy_url: str) -> None:
+def reveal_path(record: dict[str, Any], stats: dict[str, Any], comfy_url: str) -> Path:
     if not IS_WINDOWS:
         raise ImageLocationError("打开所在文件夹仅支持 Windows 本机使用", code="image_reveal_unsupported")
     directory = comfy_image_directory(stats, record.get("file_type") or "output")
@@ -367,4 +367,4 @@ def reveal_image(record: dict[str, Any], stats: dict[str, Any], comfy_url: str) 
         path = verified_legacy_output(record, stats)
         if path is None:
             raise
-    _select_file(path)
+    return path

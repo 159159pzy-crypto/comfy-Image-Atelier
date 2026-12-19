@@ -24,6 +24,7 @@ from .draw import DrawSession
 from .draw_state import DrawStateStore
 from . import krea_cast
 from .history import HistoryStore
+from .artwork_originals import capture_original
 from .five_pool import append_loras, compile_selection, has_empty_snapshot
 from .prompt_rules import PromptRuleStore
 from .model_profiles import get_model_profile, uses_moss_tag_pool
@@ -1654,7 +1655,9 @@ class BatchManager:
                     actual = extract_positive_prompt(entry)
                     details.update(positive_prompt=actual, resolved_prompt=actual or resolved["full_prompt"])
                 for image in images:
+                    original = await capture_original(self.comfy, image, attempt.environment_id)
                     await self.history.add_image(batch_id=batch_id, sequence=sequence, prompt_id=prompt_id, image=image,
+                                                 original=original,
                                                  sample_seed=sample_seed, prompt_seed=prompt_seed, **details)
                 await self.attempts.settle(attempt.attempt_id, "completed")
                 attempt = None

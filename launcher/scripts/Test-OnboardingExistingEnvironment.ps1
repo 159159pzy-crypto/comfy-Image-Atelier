@@ -161,7 +161,9 @@ if ($RestartedStateDirectory) {
         !$saved.installFinished -or $saved.step -ne 5 -or $config.comfyPort -ne $ComfyPort -or
         $config.webPort -ne $WorkbenchPort -or $batch.status -ne 'completed' -or
         $batch.image_ids[0] -ne $proof.imageId) { throw 'Completed configuration or batch identity changed on restart.' }
-    $image = (Invoke-WebRequest "$web/api/images/$($proof.imageId)").RawContentStream
+    $reference = $batch.artworks.([string]$proof.imageId)
+    if (!$reference -or $reference -cne $proof.artworkRef) { throw 'The saved artwork version changed or is missing.' }
+    $image = (Invoke-WebRequest "$web/api/images/$($proof.imageId)?artwork=$([uri]::EscapeDataString($reference))").RawContentStream
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $hash = [BitConverter]::ToString($sha.ComputeHash($image)).Replace('-','') }
     finally { $image.Dispose(); $sha.Dispose() }
@@ -240,14 +242,16 @@ if ($WorkbenchPort) {
         throw 'Batch and history artifact do not agree.'
     }
     $imagePath = Join-Path $EvidenceDirectory 'first-image.png'
-    Invoke-WebRequest "$web/api/images/$($added[0].id)" -OutFile $imagePath
+    $reference = $batch.artworks.([string]$added[0].id)
+    if (!$reference -or $reference -cne $added[0].artwork_ref) { throw 'The batch and history artwork versions differ.' }
+    Invoke-WebRequest "$web/api/images/$($added[0].id)?artwork=$([uri]::EscapeDataString($reference))" -OutFile $imagePath
     Add-Type -AssemblyName System.Drawing
     $bitmap = [Drawing.Image]::FromFile($imagePath)
     try {
         if ($bitmap.Width -ne 512 -or $bitmap.Height -ne 512 -or
             $bitmap.RawFormat.Guid -ne [Drawing.Imaging.ImageFormat]::Png.Guid) { throw 'Unexpected output format or resolution.' }
     } finally { $bitmap.Dispose() }
-    [ordered]@{ health=$health; batch=$batch; imageId=$added[0].id; filename=$added[0].filename
+    [ordered]@{ health=$health; batch=$batch; imageId=$added[0].id; artworkRef=$reference; filename=$added[0].filename
         pngSHA256=(Get-FileHash -Algorithm SHA256 -LiteralPath $imagePath).Hash; width=512; height=512
         externalTreeEntriesChecked=if ($VerifyExternalTree) { $beforeImport.Count } else { 0 }
     } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $EvidenceDirectory 'first-image.json')

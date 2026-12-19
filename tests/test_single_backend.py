@@ -340,10 +340,11 @@ class SingleBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history["total"], 1)
         self.assertEqual((await (await self.client.get("/api/history?workbench=random")).json())["total"], 0)
         image_id = history["items"][0]["id"]
-        response = await self.client.post("/api/input-images/from-history", json={"image_id": image_id})
+        ref = history["items"][0]["artwork_ref"]
+        response = await self.client.post("/api/input-images/from-history", json={"image_id": image_id, "artwork": ref})
         self.assertEqual(response.status, 201, await response.text())
         asset = await response.json()
-        await self.client.delete(f"/api/history/{image_id}")
+        self.assertEqual((await self.client.delete(f"/api/history/{image_id}?artwork={ref}")).status, 200)
         self.assertEqual((await self.client.get(asset["image_url"])).status, 200)
 
     async def test_fingerprint_ignores_image_seed_negative_and_triggers(self):

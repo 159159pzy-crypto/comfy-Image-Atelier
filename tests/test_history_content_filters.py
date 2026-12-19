@@ -155,7 +155,7 @@ class HistoryContentFilterTests(unittest.IsolatedAsyncioTestCase):
         second = await self.add({"character": [character("b")]})
         await self.store.delete_image(first["id"])
         service = ArtworkDeletionService(self.store, None)
-        result = await self.store._call(service._delete, second["id"], "record", {})
+        result = await self.store._call(service._delete, second["id"], "record", {}, second["artwork_ref"])
         self.assertTrue(result["record_deleted"])
         def counts():
             return tuple(self.store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]

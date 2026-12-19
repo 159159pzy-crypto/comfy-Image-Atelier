@@ -17,6 +17,7 @@ sys.path.insert(0, str(APP_DIR))
 
 from anima_webui.server import CATALOG_KEY, COMFY_KEY, HISTORY_KEY, MANAGER_KEY, create_app  # noqa: E402
 from anima_webui.comfy import ComfyError  # noqa: E402
+from anima_webui.artwork_originals import original_receipt  # noqa: E402
 from anima_webui.image_location import ImageLocationError  # noqa: E402
 from anima_webui.workflow import DEFAULT_SETTINGS  # noqa: E402
 
@@ -1089,10 +1090,13 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current["batch"]["status"], "completed")
         history = await (await self.client.get("/api/history?page=1&limit=10")).json()
         self.assertEqual(history["total"], 1)
+        self.assertEqual(history["items"][0]["original"]["status"], "verified")
+        self.assertEqual(history["items"][0]["original"]["environment_id"], self.comfy.environment_id)
         image_id = history["items"][0]["id"]
-        image = await self.client.get(f"/api/images/{image_id}")
+        ref = history["items"][0]["artwork_ref"]
+        image = await self.client.get(f"/api/images/{image_id}?artwork={ref}")
         self.assertEqual(await image.read(), b"png")
-        deleted = await self.client.delete(f"/api/history/{image_id}")
+        deleted = await self.client.delete(f"/api/history/{image_id}?artwork={ref}")
         self.assertEqual(deleted.status, 200)
         self.assertEqual((await (await self.client.get("/api/history")).json())["total"], 0)
 
@@ -1119,7 +1123,8 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         result = await (await self.client.get(f"/api/batches/{batch['id']}")).json()
         self.assertEqual((result["id"], result["status"], result["completed"]), (batch["id"], "completed", 1))
         self.assertEqual(len(result["image_ids"]), 1)
-        output = await self.client.get(f"/api/images/{result['image_ids'][0]}")
+        image_id = result["image_ids"][0]
+        output = await self.client.get(f"/api/images/{image_id}?artwork={result['artworks'][str(image_id)]}")
         self.assertEqual((output.content_type, await output.read()), ("image/png", b"png"))
 
     async def test_launcher_generation_uses_the_selected_krea_profile(self):
@@ -1141,12 +1146,14 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         history = self.client.server.app[HISTORY_KEY]
         for workbench in ("single", "random"):
             record = {"id": 51, "filename": "saved.png", "subfolder": "saved/folder", "file_type": "output", "settings": {"workbench": workbench}}
-            with self.subTest(workbench=workbench), mock.patch.object(history, "get_image", new=mock.AsyncMock(return_value=record)) as get_record, mock.patch("anima_webui.server.reveal_image") as reveal:
-                response = await self.client.post("/api/history/51/reveal", json={}, headers=headers)
+            record["original"] = original_receipt(record, self.comfy.environment_id, 3, "a" * 64)
+            record["artwork_ref"] = ".".join(("f" * 32, "b" * 32, "c" * 64))
+            with self.subTest(workbench=workbench), mock.patch.object(history, "get_image_file", new=mock.AsyncMock(return_value=record)) as get_record, mock.patch("anima_webui.server.reveal_image") as reveal:
+                response = await self.client.post(f"/api/history/51/reveal?artwork={record['artwork_ref']}", json={}, headers=headers)
                 self.assertEqual(response.status, 200)
                 self.assertEqual(await response.json(), {"opened": True})
-                get_record.assert_awaited_once_with(51)
-                reveal.assert_called_once_with(record, await self.comfy.status(), self.comfy.base_url)
+                self.assertEqual(get_record.await_args_list, [mock.call(51), mock.call(51)])
+                reveal.assert_called_once_with(record, await self.comfy.status(), self.comfy.base_url, self.comfy)
 
     async def test_reveal_requires_direct_local_same_origin_json_request(self):
         origin = str(self.client.make_url("/")).rstrip("/")
@@ -1173,8 +1180,10 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post("/api/history/9223372036854775808/reveal", json={}, headers=headers)
             self.assertEqual(response.status, 400)
             reveal.assert_not_called()
-        with mock.patch.object(self.client.server.app[HISTORY_KEY], "get_image", new=mock.AsyncMock(return_value={"id": 51})), mock.patch("anima_webui.server.reveal_image", side_effect=ImageLocationError("原图文件不存在，可能已被移动或删除", code="image_file_missing", status=404)):
-            response = await self.client.post("/api/history/51/reveal", json={}, headers=headers)
+        record = {"id": 51, "filename": "saved.png", "artwork_ref": ".".join(("f" * 32, "b" * 32, "c" * 64))}
+        record["original"] = original_receipt(record, self.comfy.environment_id, 3, "a" * 64)
+        with mock.patch.object(self.client.server.app[HISTORY_KEY], "get_image_file", new=mock.AsyncMock(return_value=record)), mock.patch("anima_webui.server.reveal_image", side_effect=ImageLocationError("原图文件不存在，可能已被移动或删除", code="image_file_missing", status=404)):
+            response = await self.client.post(f"/api/history/51/reveal?artwork={record['artwork_ref']}", json={}, headers=headers)
             self.assertEqual(response.status, 404)
             self.assertEqual((await response.json())["code"], "image_file_missing")
         response = await self.client.get("/api/history/51/reveal")

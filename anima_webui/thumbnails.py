@@ -18,6 +18,7 @@ from typing import Any
 
 from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 
+from .artwork_originals import read_original
 from .comfy import ComfyError
 
 
@@ -176,7 +177,7 @@ class ThumbnailStore:
             "recipe": _RECIPE,
             "backend": str(getattr(self.client, "base_url", "local")).rstrip("/"),
             **{name: record.get(name) for name in (
-                "id", "batch_id", "prompt_id", "created_at", "filename", "subfolder", "file_type"
+                "id", "artwork_ref", "batch_id", "prompt_id", "created_at", "filename", "subfolder", "file_type"
             )},
         }
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
@@ -211,7 +212,7 @@ class ThumbnailStore:
             async with self._slots:
                 if pending.invalidated.is_set():
                     raise KeyError(pending.image_id)
-                body, _content_type = await self.client.image_bytes(record, max_bytes=MAX_SOURCE_BYTES)
+                body, _content_type = await read_original(self.client, record, max_bytes=MAX_SOURCE_BYTES)
                 # Keep the slot until conversion AND disk publication finish.
                 cached = await asyncio.to_thread(self._convert_and_store, key, body, pending)
         if pending.invalidated.is_set():

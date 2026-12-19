@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import os
 import tempfile
@@ -17,6 +18,7 @@ from PIL import Image, ImageCms
 
 from anima_webui import thumbnails as thumbnail_module
 from anima_webui.comfy import ComfyError
+from anima_webui.artwork_originals import original_receipt
 from anima_webui.server import ARTWORK_DELETION_KEY, HISTORY_KEY, THUMBNAILS_KEY, create_app
 from anima_webui.thumbnails import CACHE_MAX_BYTES, TEMP_TTL_SECONDS, ThumbnailStore, make_thumbnail
 from anima_webui.workflow import DEFAULT_SETTINGS
@@ -31,16 +33,24 @@ def source_image(size=(1200, 800), *, noise=False, mode="RGB", color="tomato", *
         return stream.getvalue()
 
 
-def record(image_id=1):
-    return {"id": image_id, "filename": f"test-{image_id}.png", "subfolder": "", "file_type": "output",
-            "batch_id": "batch-1", "prompt_id": f"prompt-{image_id}", "created_at": "2026-10-22T12:00:00+08:00"}
+SOURCE = source_image()
+
+
+def record(image_id=1, source=SOURCE):
+    image = {"id": image_id, "filename": f"test-{image_id}.png", "subfolder": "", "file_type": "output",
+             "batch_id": "batch-1", "prompt_id": f"prompt-{image_id}", "created_at": "2026-10-22T12:00:00+08:00"}
+    digest = hashlib.sha256(source).hexdigest()
+    image["original"] = original_receipt(image, "test", len(source), digest)
+    image["artwork_ref"] = f"{'0' * 32}.{image_id:032x}.{digest}"
+    return image
 
 
 class ImageClient:
     base_url = "http://127.0.0.1:8188"
+    environment_id = "test"
 
     def __init__(self, body=None):
-        self.body = body or source_image()
+        self.body = body or SOURCE
         self.calls = 0
 
     async def image_bytes(self, _record, *, max_bytes=None):
@@ -149,16 +159,17 @@ class ThumbnailStoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_disk_budget_evicts_oldest_but_keeps_generated_result(self):
         self.client.body = source_image((300, 200), noise=True)
-        result = await self.store.get(record(1))
+        records = {i: record(i, self.client.body) for i in range(1, 5)}
+        result = await self.store.get(records[1])
         self.store.max_bytes = len(result.body) * 2 + 1
-        await self.store.get(record(2))
-        await self.store.get(record(3))
+        await self.store.get(records[2])
+        await self.store.get(records[3])
         files = list(self.directory.glob("*.webp"))
         self.assertLessEqual(sum(path.stat().st_size for path in files), self.store.max_bytes)
-        self.assertFalse((self.directory / self.store._key(record(1))).exists())
-        self.assertTrue((self.directory / self.store._key(record(3))).exists())
+        self.assertFalse((self.directory / self.store._key(records[1])).exists())
+        self.assertTrue((self.directory / self.store._key(records[3])).exists())
         self.store.max_bytes = 1
-        result = await self.store.get(record(4))
+        result = await self.store.get(records[4])
         self.assertTrue(result.body)
         self.assertEqual(list(self.directory.glob("*.webp")), [])
 
@@ -541,9 +552,12 @@ class ThumbnailApiTests(unittest.IsolatedAsyncioTestCase):
         await history.create_batch("batch-1", 1, DEFAULT_SETTINGS)
         self.record = await history.add_image(
             batch_id="batch-1", sequence=1, prompt_id="prompt-1", image={"filename": "test.png"},
+            original=original_receipt({"filename": "test.png"}, self.comfy.environment_id,
+                                      len(self.source), hashlib.sha256(self.source).hexdigest()),
             positive_prompt="test", negative_prompt="", sample_seed=1, prompt_seed=2, settings=DEFAULT_SETTINGS,
         )
-        self.endpoint = f"/api/images/{self.record['id']}/thumbnail"
+        self.ref = self.record["artwork_ref"]
+        self.endpoint = f"/api/images/{self.record['id']}/thumbnail?artwork={self.ref}"
         self.store = app[THUMBNAILS_KEY]
 
     async def asyncTearDown(self):
@@ -551,7 +565,7 @@ class ThumbnailApiTests(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def test_original_bytes_are_unchanged_and_thumbnail_is_cacheable_webp(self):
-        original = await self.client.get(f"/api/images/{self.record['id']}")
+        original = await self.client.get(f"/api/images/{self.record['id']}?artwork={self.ref}")
         self.assertEqual(await original.read(), self.source)
         self.assertEqual(original.headers["Cache-Control"], "no-store")
         thumbnail = await self.client.get(self.endpoint)
@@ -584,16 +598,31 @@ class ThumbnailApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.client.get(path)).status, expected)
         self.comfy.image_bytes.return_value = (b"bad source", "image/png")
         bad = await self.client.get(self.endpoint)
-        self.assertEqual(bad.status, 503)
+        self.assertEqual(bad.status, 409)
+        self.assertEqual((await bad.json())["code"], "original_changed")
         self.assertEqual(bad.content_type, "application/json")
         self.comfy.image_bytes.return_value = (self.source, "image/png")
         self.assertEqual((await self.client.get(self.endpoint)).status, 200)
         self.assertTrue(list(self.store.path.glob("*.webp")))
-        deleted = await self.client.delete(f"/api/history/{self.record['id']}")
+        deleted = await self.client.delete(f"/api/history/{self.record['id']}?artwork={self.ref}")
         self.assertEqual(deleted.status, 200)
         self.assertEqual(list(self.store.path.glob("*.webp")), [])
         self.assertEqual((await self.client.get(self.endpoint)).status, 404)
-        self.assertEqual((await self.client.get(f"/api/images/{self.record['id']}")).status, 404)
+        self.assertEqual((await self.client.get(f"/api/images/{self.record['id']}?artwork={self.ref}")).status, 404)
+
+    async def test_corrupt_but_authentic_source_still_reports_decode_failure(self):
+        source = b"bad source"
+        image = {"filename": "corrupt.png"}
+        row = await self.client.server.app[HISTORY_KEY].add_image(
+            batch_id="batch-1", sequence=2, prompt_id="bad", image=image,
+            original=original_receipt(image, self.comfy.environment_id, len(source), hashlib.sha256(source).hexdigest()),
+            positive_prompt="test", negative_prompt="", sample_seed=1, prompt_seed=2, settings=DEFAULT_SETTINGS,
+        )
+        self.comfy.image_bytes.return_value = (source, "image/png")
+        bad = await self.client.get(f"/api/images/{row['id']}/thumbnail?artwork={row['artwork_ref']}")
+        self.assertEqual(bad.status, 503)
+        self.assertEqual(bad.content_type, "application/json")
+        self.assertEqual(list(self.store.path.glob("*.webp")), [])
 
     async def test_delete_before_late_thumbnail_job_starts_cleans_its_cache(self):
         started = asyncio.Event()
@@ -609,7 +638,7 @@ class ThumbnailApiTests(unittest.IsolatedAsyncioTestCase):
             request = asyncio.create_task(self.client.get(self.endpoint))
             try:
                 await asyncio.wait_for(started.wait(), 3)
-                deleted = await self.client.delete(f"/api/history/{self.record['id']}")
+                deleted = await self.client.delete(f"/api/history/{self.record['id']}?artwork={self.ref}")
                 self.assertEqual(deleted.status, 200)
                 release.set()
                 self.assertEqual((await request).status, 404)
@@ -634,7 +663,7 @@ class ThumbnailApiTests(unittest.IsolatedAsyncioTestCase):
 
         route = next(route for route in app.router.routes()
                      if route.method == "DELETE" and route.resource.canonical == "/api/history/{image_id}")
-        request = make_mocked_request("DELETE", f"/api/history/{self.record['id']}", app=app,
+        request = make_mocked_request("DELETE", f"/api/history/{self.record['id']}?artwork={self.ref}", app=app,
                                      match_info={"image_id": str(self.record["id"])})
         with mock.patch.object(deletion_service, "delete", side_effect=delayed_delete):
             deleting = asyncio.create_task(route.handler(request))

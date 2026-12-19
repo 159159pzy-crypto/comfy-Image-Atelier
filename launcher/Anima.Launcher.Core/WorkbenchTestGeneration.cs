@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -48,8 +49,18 @@ public static class WorkbenchTestGeneration
                 {
                     var images = batch.GetProperty("image_ids");
                     if (images.GetArrayLength() == 0) throw new IOException("试生成完成，但工作台没有保存图片。");
-                    var uri = new Uri(http.BaseAddress, "/api/images/" + images[0].GetInt64());
-                    using var stream = await http.GetStreamAsync(uri, timeout.Token);
+                    var imageId = images[0].GetInt64().ToString(CultureInfo.InvariantCulture);
+                    if (!batch.TryGetProperty("artworks", out var artworks) || artworks.ValueKind != JsonValueKind.Object
+                        || !artworks.TryGetProperty(imageId, out var reference) || reference.ValueKind != JsonValueKind.String
+                        || string.IsNullOrWhiteSpace(reference.GetString()))
+                        throw new InvalidDataException("试生成缺少作品版本，无法确认原图。请更新工作台后重试。");
+                    var uri = new Uri(http.BaseAddress, "/api/images/" + imageId
+                        + "?artwork=" + Uri.EscapeDataString(reference.GetString()!));
+                    using var output = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                    if (output.StatusCode == HttpStatusCode.Conflict)
+                        throw new InvalidDataException("无法确认试生成原图，请在工作台检查作品记录和当前环境。");
+                    output.EnsureSuccessStatusCode();
+                    using var stream = await output.Content.ReadAsStreamAsync(timeout.Token);
                     var header = new byte[24];
                     await stream.ReadExactlyAsync(header, timeout.Token);
                     if (!header.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })

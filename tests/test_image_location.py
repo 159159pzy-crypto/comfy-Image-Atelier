@@ -7,6 +7,12 @@ import unittest
 from unittest import mock
 
 from anima_webui import image_location as location
+from anima_webui.artwork_files import reveal_image
+from anima_webui.artwork_originals import original_receipt
+from types import SimpleNamespace
+
+
+PEER = SimpleNamespace(environment_id="local")
 
 
 def stats(*args, main=r"C:\Comfy UI\main.py"):
@@ -51,12 +57,13 @@ class ImageLocationTests(unittest.TestCase):
             for path in (original, current):
                 path.parent.mkdir(parents=True)
                 path.write_bytes(b"original")
+            record["original"] = original_receipt(record, PEER.environment_id, 8, hashlib.sha256(b"original").hexdigest())
             with mock.patch.object(location, "verify_local_comfy") as verify, mock.patch.object(location, "_select_file") as select:
-                location.reveal_image(record, runtime, url)
+                reveal_image(record, runtime, url, PEER)
                 select.assert_called_once_with(current)
                 current.unlink()
                 self.assertEqual(location.legacy_output_path(record, runtime, url), original)
-                location.reveal_image(record, runtime, url)
+                reveal_image(record, runtime, url, PEER)
                 self.assertEqual(select.call_args, mock.call(original))
                 self.assertEqual(verify.call_count, 3)
                 for changed in ({"file_type": "temp"}, {"file_type": "input"}, {"id": 0}, {"subfolder": "other"}):
@@ -195,17 +202,18 @@ class ImageLocationTests(unittest.TestCase):
             target = root / "image.png"
             target.write_bytes(b"original")
             record = {"filename": "image.png", "file_type": "output"}
+            record["original"] = original_receipt(record, PEER.environment_id, 8, hashlib.sha256(b"original").hexdigest())
             with mock.patch.object(location, "IS_WINDOWS", True), mock.patch.object(location, "comfy_image_directory", return_value=root), mock.patch.object(location, "verify_local_comfy") as verify, mock.patch.object(location, "_select_file") as select:
-                location.reveal_image(record, stats(), "http://localhost:8188")
+                reveal_image(record, stats(), "http://localhost:8188", PEER)
                 verify.assert_called_once()
                 select.assert_called_once_with(target.resolve())
                 select.reset_mock()
                 target.unlink()
                 with self.assertRaises(location.ImageLocationError):
-                    location.reveal_image(record, stats(), "http://localhost:8188")
+                    reveal_image(record, stats(), "http://localhost:8188", PEER)
                 select.assert_not_called()
         with mock.patch.object(location, "IS_WINDOWS", False), mock.patch.object(location, "verify_local_comfy") as verify, mock.patch.object(location, "_select_file") as select, self.assertRaises(location.ImageLocationError) as caught:
-            location.reveal_image({}, {}, "http://localhost:8188")
+            reveal_image({}, {}, "http://localhost:8188", PEER)
         self.assertEqual(caught.exception.code, "image_reveal_unsupported")
         verify.assert_not_called()
         select.assert_not_called()

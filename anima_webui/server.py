@@ -26,6 +26,8 @@ from aiohttp.web_protocol import RequestPayloadError
 
 from .comfy import ComfyClient, ComfyError, ResourceScanError
 from .artwork_deletion import ArtworkDeletionService
+from .artwork_files import reveal_image
+from .artwork_originals import artwork_references, read_original, require_original, require_reference, verify_environment
 from .artwork_exports import ArtworkExportService, register_export_routes
 from .imported_images import ImportedImageService
 from .catalog import CatalogError, CharacterReviewRequired, PromptCatalog, SECTIONS, resolve_history_selection
@@ -38,7 +40,7 @@ from .creative_pools import PoolDocuments
 from .local_pools import LocalFavorites, LocalPools
 from .input_images import InputImageStore, MAX_IMAGE_BYTES
 from .moss_layout import canvas_size, export_layout, import_layout
-from .image_location import ImageLocationError, reveal_image
+from .image_location import ImageLocationError
 from .prompt_images import PromptImageStore
 from .single_workbench import SINGLE_DEFAULTS, active_lora_pipelines
 from .history import ArtworkCollectionConflict, HistoryStore
@@ -304,6 +306,8 @@ async def error_middleware(request: web.Request, handler: Any) -> web.StreamResp
         response = web.json_response({"error": str(error), "code": "batch_unavailable"}, status=503)
     except KeyError:
         response = web.json_response({"error": "记录不存在"}, status=404)
+    except ImageLocationError as error:
+        response = web.json_response({"error": str(error), "code": error.code}, status=error.status)
     except ComfyError as error:
         response = web.json_response({"error": str(error)}, status=503)
     except json.JSONDecodeError:
@@ -510,8 +514,8 @@ def _configure_workbench(
     manager.lora_library = lora_library
     imported_images = ImportedImageService(history, input_images, prompt_images, client, creative=creative)
     manager.imported_images = imported_images
-    artwork_deletion = ArtworkDeletionService(history, thumbnails)
     exports = ArtworkExportService(storage, history, client, manager)
+    artwork_deletion = ArtworkDeletionService(history, thumbnails, client=client, exporting=exports.using_original)
 
     startup_warnings = [
         *([local_only_reason] if local_only_reason else []),
@@ -1721,11 +1725,13 @@ def _configure_workbench(
     async def input_image_from_history(request: web.Request) -> web.Response:
         body = await _json_body(request)
         image_id = body.get("image_id")
-        if set(body) != {"image_id"} or type(image_id) is not int:
+        if set(body) - {"image_id", "artwork"} or type(image_id) is not int:
             raise WorkflowError("image_id 必须为有效作品 ID")
         image_id = _image_id(image_id)
-        record = await history.get_image(image_id)
-        content, _ = await client.image_bytes(record)
+        record = await history.get_image_file(image_id)
+        require_reference(record, body.get("artwork"))
+        content, _ = await read_original(client, record)
+        require_reference(await history.get_image_file(image_id), record["artwork_ref"])
         result = await imported_images.add("input", content, filename=record["filename"], source_image_id=image_id)
         return web.json_response(result, status=201)
 
@@ -2250,18 +2256,22 @@ def _configure_workbench(
                                     resource_resolution=resolution, request=submitted)
         return web.json_response(state, status=201)
 
-    async def delete_artwork(request: web.Request, image_ids: int | list[int], mode: Any, *, batch: bool = False) -> dict[str, Any]:
+    async def delete_artwork(request: web.Request, image_ids: int | list[int], mode: Any, *,
+                             artworks: Any = None) -> dict[str, Any]:
         if not isinstance(mode, str) or mode not in {"record", "file"}:
             raise WorkflowError("删除方式必须为 record 或 file")
-        if batch:
-            history.ensure_writable()
-        stats = None
+        history.ensure_writable()
         if mode == "file":
             _require_local_file_request(request)
-            stats = await client.status()
-        operation = artwork_deletion.delete_many if batch else artwork_deletion.delete
+        if isinstance(image_ids, list):
+            operation = artwork_deletion.delete_many
+            references = artwork_references(image_ids, artworks)
+        else:
+            operation = artwork_deletion.delete
+            references = {image_ids: request.query.get("artwork")}
+        stats = await client.status() if mode == "file" else None
         deletion = asyncio.create_task(operation(
-            image_ids, mode, stats=stats, comfy_url=getattr(client, "base_url", ""),
+            image_ids, mode, stats=stats, comfy_url=getattr(client, "base_url", ""), references=references,
         ))
         try:
             return await asyncio.shield(deletion)
@@ -2281,16 +2291,16 @@ def _configure_workbench(
 
     async def delete_history_batch(request: web.Request) -> web.Response:
         body = await _json_body(request)
-        if set(body) != {"image_ids", "mode"} or request.query:
-            raise WorkflowError("批量删除只接受 image_ids 和 mode，不接受文件路径")
+        if set(body) - {"artworks"} != {"image_ids", "mode"} or request.query:
+            raise WorkflowError("批量删除只接受作品编号、版本与删除方式，不接受文件路径")
         image_ids = history.artwork_image_ids(body["image_ids"])
-        payload = await delete_artwork(request, image_ids, body["mode"], batch=True)
+        payload = await delete_artwork(request, image_ids, body["mode"], artworks=body.get("artworks"))
         return web.json_response(payload)
 
     async def delete_history(request: web.Request) -> web.Response:
         image_id = _image_id(request.match_info["image_id"])
-        if set(request.query) - {"mode"}:
-            raise WorkflowError("删除操作只接受 mode，不接受文件路径")
+        if set(request.query) - {"mode", "artwork"}:
+            raise WorkflowError("删除操作只接受作品版本与删除方式，不接受文件路径")
         payload = await delete_artwork(request, image_id, request.query.get("mode", "record"))
         result = payload["results"][0]
         if result.get("code") == "already_missing":
@@ -2299,14 +2309,20 @@ def _configure_workbench(
                                  status=200 if result.get("record_deleted") else 409)
 
     async def image(request: web.Request) -> web.Response:
-        record = await history.get_image(_image_id(request.match_info["image_id"]))
-        body, content_type = await client.image_bytes(record)
+        image_id = _image_id(request.match_info["image_id"])
+        record = await history.get_image_file(image_id)
+        require_reference(record, request.query.get("artwork"))
+        body, content_type = await read_original(client, record)
+        require_reference(await history.get_image_file(image_id), record["artwork_ref"])
         return web.Response(body=body, content_type=content_type.split(";", 1)[0])
 
     async def thumbnail(request: web.Request) -> web.Response:
         image_id = _image_id(request.match_info["image_id"])
-        record = await history.get_image(image_id)
+        record = await history.get_image_file(image_id)
+        require_reference(record, request.query.get("artwork"))
+        require_original(record)
         result = await thumbnails.get(record)
+        require_reference(await history.get_image_file(image_id), record["artwork_ref"])
         headers = {
             "Cache-Control": "private, max-age=3600",
             "ETag": f'"{result.etag}"',
@@ -2326,12 +2342,13 @@ def _configure_workbench(
         body = await _json_body(request)
         if body:
             raise WorkflowError("打开所在文件夹仅接受作品 ID，不接受文件路径")
-        record = await history.get_image(_image_id(request.match_info["image_id"]))
+        image_id = _image_id(request.match_info["image_id"])
+        record = await history.get_image_file(image_id)
+        require_reference(record, request.query.get("artwork"))
+        await verify_environment(client, require_original(record)["environment_id"])
         stats = await client.status()
-        try:
-            await asyncio.to_thread(reveal_image, record, stats, getattr(client, "base_url", ""))
-        except ImageLocationError as error:
-            return web.json_response({"error": str(error), "code": error.code}, status=error.status)
+        require_reference(await history.get_image_file(image_id), record["artwork_ref"])
+        await asyncio.to_thread(reveal_image, record, stats, getattr(client, "base_url", ""), client)
         return web.json_response({"opened": True})
 
     async def index(_: web.Request) -> web.FileResponse:

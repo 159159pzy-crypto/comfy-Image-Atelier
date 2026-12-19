@@ -23,9 +23,11 @@ from urllib.parse import quote
 
 from aiohttp import web
 
+from .artwork_originals import artwork_references, check_content, require_original, require_reference, verify_environment
 from .comfy import ComfyImageReadError
 from .export_clean import CleanImageError, CleanOutputLimitError, clean_image
 from .history import HistoryStore
+from .image_location import ImageLocationError
 from .workflow import WorkflowError
 
 
@@ -199,6 +201,7 @@ class ExportTask:
     kind: str
     mode: str
     ids: tuple[int, ...]
+    references: dict[int, str]
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     status: str = "queued"
     succeeded: int = 0
@@ -276,6 +279,9 @@ class ArtworkExportService:
     def busy(self) -> bool:
         return bool(self._transfer_count or any(job.status in ACTIVE for job in self.jobs.values()))
 
+    def using_original(self, image_id: int, reference: str) -> bool:
+        return any(job.status in ACTIVE and job.references.get(image_id) == reference for job in self.jobs.values())
+
     def _reserve(self, path: Path, size: int):
         previous = self._sizes.get(path, 0)
         if self._used + size - previous > self.max_temp_bytes:
@@ -319,7 +325,7 @@ class ArtworkExportService:
             self._mark_expired(job)
         return {"tasks": [j.snapshot() for j in reversed(self.jobs.values())]}
 
-    async def create(self, kind: str, mode: str, image_ids) -> ExportTask:
+    async def create(self, kind: str, mode: str, image_ids, *, artworks=None) -> ExportTask:
         if kind not in ("batch", "single") or mode not in ("original", "clean"):
             raise WorkflowError("导出类型或模式无效")
         ids = HistoryStore.artwork_image_ids(image_ids)
@@ -336,7 +342,7 @@ class ArtworkExportService:
                 raise web.HTTPConflict(reason="服务正在关闭，无法接受新导出")
             if kind == "batch" and any(j.kind == "batch" and j.status in ACTIVE for j in self.jobs.values()):
                 raise web.HTTPConflict(reason="已有批量导出任务正在打包")
-            job = ExportTask(kind, mode, tuple(ids))
+            job = ExportTask(kind, mode, tuple(ids), artwork_references(ids, artworks))
             self.jobs[job.id] = job
             job.worker = asyncio.create_task(self._run(job))
             return job
@@ -348,7 +354,7 @@ class ArtworkExportService:
         ids = [failure["image_id"] for failure in job.failures if failure["retryable"]]
         if not ids:
             raise web.HTTPConflict(reason="没有可重试的失败项")
-        return await self.create(job.kind, job.mode, ids)
+        return await self.create(job.kind, job.mode, ids, artworks={str(i): job.references[i] for i in ids})
 
     def cancel(self, key: str) -> ExportTask:
         job = self._lookup(key)
@@ -431,12 +437,14 @@ class ArtworkExportService:
                 name = ""
                 try:
                     record = await self.history.get_image_file(image_id)
+                    require_reference(record, job.references[image_id])
                     name = safe_filename(record["filename"], image_id)
                     job.names[image_id] = name
                     if job.kind == "single":
                         job.filename = name
                     try:
                         mime = await self._fetch(record, src, name)
+                        require_reference(await self.history.get_image_file(image_id), job.references[image_id])
                         artifact = src
                         if job.mode == "clean":
                             mime = await self._clean(src, clean)
@@ -468,6 +476,9 @@ class ArtworkExportService:
                     job.succeeded += 1
                 except KeyError:
                     job.failures.append(_failure(image_id, name, ItemFailure("历史记录不存在")))
+                except ImageLocationError as error:
+                    failure = ItemFailure(str(error), retryable=error.code == "original_environment")
+                    job.failures.append(_failure(image_id, name, failure))
                 except (ItemFailure, ComfyImageReadError) as error:
                     job.failures.append(_failure(image_id, name, error))
                 except CleanImageError as error:
@@ -492,6 +503,8 @@ class ArtworkExportService:
                 await _disk(zf.close)
 
     async def _fetch(self, record, path: Path, filename: str) -> str:
+        expected = require_original(record)["environment_id"]
+        await verify_environment(self.client, expected)
         digest = hashlib.sha256()
         size = 0
         self._reserve(path, 0)
@@ -507,6 +520,8 @@ class ArtworkExportService:
                     await _disk(output.write, chunk)
                     digest.update(chunk)
             await _disk(output.flush)
+        await verify_environment(self.client, expected)
+        check_content(record, size, digest.hexdigest())
         return await _disk(_original_check, path, size, digest.digest(), filename)
 
     async def _clean(self, src: Path, dest: Path):
@@ -660,9 +675,10 @@ def _write_entry(archive: zipfile.ZipFile, path: Path, name: str):
 def register_export_routes(app, service, json_body):
     async def create(request):
         body = await json_body(request)
-        if not set(body) <= {"kind", "mode", "image_ids"}:
-            raise WorkflowError("导出只接受作品 ID、类型和模式")
-        job = await service.create(body.get("kind"), body.get("mode", "original"), body.get("image_ids"))
+        if not set(body) <= {"kind", "mode", "image_ids", "artworks"}:
+            raise WorkflowError("导出只接受作品编号、版本、类型和模式")
+        job = await service.create(body.get("kind"), body.get("mode", "original"), body.get("image_ids"),
+                                   artworks=body.get("artworks"))
         return web.json_response(job.snapshot(), status=202)
 
     async def listing(_):

@@ -29,6 +29,7 @@ internal static class SetupCompletionTests
         var directory = Path.Combine(work, "setup-completion", "existing comfy 中文");
         Directory.CreateDirectory(directory);
         await CheckStopPollingAsync(directory);
+        Check(true, "test generation checks the original using the completed batch's artwork reference");
         Check(true, "leaving the generation preview cancels HTTP polling without stopping the running batch");
         var payload = "locked fixture model"u8.ToArray();
         var sha = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
@@ -184,6 +185,9 @@ internal static class SetupCompletionTests
         var config = new LauncherConfig { AppRoot = directory, DataDir = Path.Combine(directory, "data") };
         var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reference = new string('a', 32) + "." + new string('b', 32) + "." + new string('c', 64);
+        var completed = false;
+        var artworks = new Dictionary<string, string>();
         app.Use(async (context, next) =>
         {
             requests.Enqueue(context.Request.Method + " " + context.Request.Path);
@@ -195,8 +199,15 @@ internal static class SetupCompletionTests
         app.MapPost("/api/launcher-test-generation", () => Results.Json(new { id = "mine" }));
         app.MapGet("/api/batches/mine", () =>
         {
+            if (completed)
+                return Results.Json(new { id = "mine", status = "completed", image_ids = new[] { 19 }, artworks });
             polled.TrySetResult();
             return Results.Json(new { id = "mine", status = "running" });
+        });
+        app.MapGet("/api/images/19", (HttpRequest request) =>
+        {
+            if (request.Query["artwork"] != reference) return Results.Conflict();
+            return Results.Bytes(Convert.FromHexString("89504E470D0A1A0A0000000D494844520000020000000200"), "image/png");
         });
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -211,5 +222,17 @@ internal static class SetupCompletionTests
         catch (OperationCanceledException) when (!deadline.IsCancellationRequested) { }
         if (!requests.SequenceEqual(["GET /api/launcher-health", "POST /api/launcher-test-generation", "GET /api/batches/mine"]))
             throw new Exception("Unexpected request while leaving the preview: " + string.Join(", ", requests));
+        completed = true;
+        try
+        {
+            await WorkbenchTestGeneration.RunAsync(config, _ => { }, deadline.Token);
+            throw new Exception("Accepted a batch without its artwork version.");
+        }
+        catch (InvalidDataException ex) when (ex.Message.Contains("无法确认原图")) { }
+        if (requests.Contains("GET /api/images/19")) throw new Exception("Requested an unversioned original.");
+        artworks["19"] = reference;
+        var output = await WorkbenchTestGeneration.RunAsync(config, _ => { }, deadline.Token);
+        if (output.PathAndQuery != "/api/images/19?artwork=" + reference)
+            throw new Exception("Returned a preview link to a different artwork.");
     }
 }
