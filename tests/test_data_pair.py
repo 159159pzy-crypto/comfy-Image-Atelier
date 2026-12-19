@@ -215,9 +215,71 @@ def test_missing_or_manipulated_pointers_cannot_start_an_empty_replacement(tmp_p
         assert (current / "history.sqlite3").read_bytes() == original
 
 
+@pytest.mark.parametrize("kind", ["active", "legacy-entry", "activated"])
+def test_pairing_never_resolves_ambiguous_metadata_by_last_key(tmp_path, kind):
+    _old(tmp_path)
+    current = _switch(tmp_path)
+    pointer = tmp_path / ".atelier-pairs/pair.json"
+    file = current.parent / "activated" if kind == "activated" else pointer
+    original = file.read_text(encoding="utf8")
+    if kind == "legacy-entry":
+        conflict = original.replace('"legacy": {', '"legacy": {"history.sqlite3": "invalid", ', 1)
+    else:
+        key = "slot" if kind == "activated" else "active"
+        conflict = '{"' + key + '": "other", ' + original[1:]
+    assert conflict != original and json.loads(conflict) == json.loads(original)
+    file.write_text(conflict, encoding="utf8")
+    with pytest.raises(data_pair.PairError):
+        _switch(tmp_path)
+    assert file.read_text(encoding="utf8") == conflict
+
+
 def _switch(root, target="current"):
     with directory_writer(root), data_pair.paired_directory(root, target, verify=True) as selection:
         return selection.storage
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows desktop configuration lock")
+def test_desktop_writer_and_pair_selection_are_exclusive_but_service_can_stay_open(tmp_path, monkeypatch):
+    import msvcrt
+
+    lock = tmp_path / ".atelier.lock"
+
+    def claim(handle):
+        handle.seek(1)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+    with directory_writer(tmp_path):
+        with lock.open("r+b") as desktop:
+            claim(desktop)
+            with pytest.raises(data_pair.PairError, match="保存"):
+                with data_pair.paired_directory(tmp_path):
+                    pytest.fail("paired while desktop was writing")
+        assert not (tmp_path / ".atelier-pairs").exists()
+        with data_pair.paired_directory(tmp_path, "legacy"):
+            with lock.open("r+b") as desktop:
+                claim(desktop)
+
+    written = []
+    write = data_pair._write
+
+    def checked_write(path, record):
+        if path.name in ("preparing.json", "pair.json", "activated"):
+            with lock.open("r+b") as desktop, pytest.raises(OSError):
+                claim(desktop)
+            written.append(path.name)
+        write(path, record)
+
+    monkeypatch.setattr(data_pair, "_write", checked_write)
+    with directory_writer(tmp_path), data_pair.paired_directory(tmp_path) as pair:
+        with lock.open("r+b") as desktop:
+            claim(desktop)
+        assert pair.storage.is_dir()
+    assert written == ["preparing.json", "pair.json", "activated"]
+    assert _switch(tmp_path, "legacy") == tmp_path
+    assert written[-1] == "pair.json"
+    assert _switch(tmp_path) == pair.storage
+    assert not lock.read_bytes()
 
 
 @pytest.mark.parametrize("change", ["pending", "old", "other", "backup", "link", "asset", "fresh"])

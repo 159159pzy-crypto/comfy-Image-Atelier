@@ -45,21 +45,20 @@ public sealed class PromptEditorStore
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
-    private readonly string directory;
+    private readonly WorkbenchDataPair.SettingsDirectory storage;
+    private string directory => storage.Folder;
     private string SettingsPath => Path.Combine(directory, "settings.json");
     private string DictionaryPath => Path.Combine(directory, "dictionaries.json");
     private string ResetMarker => Path.Combine(directory, ".reset-pending");
 
-    public static PromptEditorStore ForWorkbench(LauncherConfig config)
-    {
-        ExternalWorkbench.ValidateDataDirectory(config);
-        return new(WorkbenchDataPair.ActiveDirectory(config));
-    }
+    public static PromptEditorStore ForWorkbench(LauncherConfig config) => new(config);
+
+    private PromptEditorStore(LauncherConfig config) => storage = new(config, "prompt-editor");
 
     public PromptEditorStore(string dataDirectory)
     {
         if (string.IsNullOrWhiteSpace(dataDirectory)) throw new ArgumentException("未设置工作台数据目录。");
-        directory = Path.Combine(Path.GetFullPath(dataDirectory), "prompt-editor");
+        storage = new(new LauncherConfig { DataDir = Path.GetFullPath(dataDirectory) }, "prompt-editor");
     }
 
     public static BuiltinPromptDictionary? ReadBuiltin(string appRoot)
@@ -133,16 +132,13 @@ public sealed class PromptEditorStore
         FinishReset();
     }
 
-    private FileStream BeginWrite()
+    private IDisposable BeginWrite()
     {
-        Directory.CreateDirectory(directory);
-        RequireOwnedDirectory(directory);
-        var custom = Path.Combine(directory, "custom");
-        if (Directory.Exists(custom)) RequireOwnedDirectory(custom);
-        var writer = new FileStream(Path.Combine(directory, ".writer-lock"), FileMode.OpenOrCreate,
-            FileAccess.Write, FileShare.None);
+        var writer = storage.BeginWrite(".writer-lock");
         try
         {
+            var custom = Path.Combine(directory, "custom");
+            if (Directory.Exists(custom)) RequireOwnedDirectory(custom);
             if (File.Exists(ResetMarker)) FinishReset();
             return writer;
         }

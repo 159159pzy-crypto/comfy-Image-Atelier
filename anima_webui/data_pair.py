@@ -74,7 +74,7 @@ class DataPair:
             return (record["active"] == self.active and record["slot"] == slot.name
                     and record["library_id"] == self.library_id and record["creative_id"] == self.creative_id
                     and record["verification"] == self.verification and _ordinary(activated).st_size <= 2048
-                    and json.loads(activated.read_bytes()) == {"slot": slot.name})
+                    and _metadata(activated) == {"slot": slot.name})
         except (PairError, OSError, ValueError, RecursionError):
             return False
 
@@ -136,6 +136,25 @@ def _copy(source: Path, target: Path, files: dict) -> None:
             shutil.copyfileobj(reader, writer, 1024 * 1024)
             writer.flush()
             os.fsync(writer.fileno())
+
+
+@contextmanager
+def _desktop_handover(root: Path) -> Iterator[None]:
+    """The Windows launcher saves settings under byte 1. Byte 0 belongs to directory_writer."""
+    import msvcrt
+
+    lock = root / ".atelier.lock"
+    _ordinary(lock)
+    with lock.open("r+b") as handle:
+        handle.seek(1)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            raise PairError("启动器正在保存工作台设置，请完成后再重试资料核对") from error
+        try:
+            yield
+        finally:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 @contextmanager
@@ -202,11 +221,27 @@ def _write(path: Path, record: dict) -> None:
             os.close(fd)
 
 
+def _metadata(path: Path) -> dict:
+    def unique(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise PairError("配对资料存在重复字段")
+        return fields
+
+    try:
+        value = json.loads(path.read_text(encoding="utf8"), object_pairs_hook=unique)
+    except RecursionError as error:
+        raise PairError("配对资料嵌套过深") from error
+    if not isinstance(value, dict):
+        raise PairError("配对资料格式异常")
+    return value
+
+
 def _read(path: Path) -> dict:
     if _ordinary(path).st_size > 16384:
         raise PairError("配对记录异常")
-    record = json.loads(path.read_bytes())
-    if (not isinstance(record, dict) or type(record.get("format")) is not int or record["format"] != FORMAT
+    record = _metadata(path)
+    if (type(record.get("format")) is not int or record["format"] != FORMAT
             or record.get("active") not in ("current", "legacy")
             or any(not isinstance(record.get(key), str) or not re.fullmatch(r"[0-9a-f]{32}", record[key])
                    for key in ("slot", "library_id", "creative_id"))
@@ -316,7 +351,7 @@ def _verify_legacy(root: Path, slot: Path, record: dict) -> None:
     if any((root / name).exists() for name in SIDECARS):
         # A previous successful conversion proves exactly one database + sidecar set.
         # Do not open the original to check it: even a read can trigger journal recovery.
-        original = json.loads((slot / "verification.json").read_bytes())["files"]
+        original = _metadata(slot / "verification.json")["files"]
         for name in DATABASE_FILES:
             path = root / name
             actual = [_ordinary(path).st_size, _sha(path)] if os.path.lexists(path) else None
@@ -331,8 +366,8 @@ def _validate_pending(managed: Path, pending: Path) -> None:
         return
     if not pending.is_file() or _ordinary(pending).st_size > 2048:
         raise PairError("配对记录缺失，不能用旧资料覆盖新版")
-    state = json.loads(pending.read_bytes())
-    if (not isinstance(state, dict) or state.get("format") != FORMAT or
+    state = _metadata(pending)
+    if (type(state.get("format")) is not int or state["format"] != FORMAT or
             not re.fullmatch(r"[0-9a-f]{32}", str(state.get("slot"))) or
             any((p / "activated").exists() for p in managed.iterdir() if p.is_dir())):
         raise PairError("资料配对中断，无法确认原生效位置")
@@ -343,7 +378,7 @@ def _verified_backup(slot: Path, record: dict) -> dict:
     _ordinary(slot / "verification.json")
     if _sha(slot / "verification.json") != record["verification"]:
         raise PairError("配对资料核对记录已变化")
-    original = json.loads((slot / "verification.json").read_bytes())["files"]
+    original = _metadata(slot / "verification.json")["files"]
     if _fingerprints(slot / "source", _inventory(slot / "source")) != original:
         raise PairError("升级前资料留底缺失或被替换")
     return original
@@ -387,7 +422,7 @@ def _handover(root: Path, slot: Path, record: dict, target: str, guard: ExitStac
         # Earlier format-1 pointers had no handover stamp. In that case only
         # the independently verified, unmodified conversion can be certified.
         expected = (_copy_digest(original) if target == "legacy" else
-                    json.loads((slot / "verification.json").read_bytes()).get("candidate"))
+                    _metadata(slot / "verification.json").get("candidate"))
     if _copy_digest(received) != expected:
         raise PairError("待启用的资料在另一版本使用期间发生变化，已保留两个目录，请核对完整备份")
     if target == "current":
@@ -414,6 +449,8 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
     with ExitStack() as stack:
         guard = stack.enter_context(ExitStack())
         try:
+            if os.name == "nt":
+                guard.enter_context(_desktop_handover(root))
             if os.path.lexists(managed):
                 _ordinary(managed, directory=True)
             locked = set()
@@ -428,6 +465,7 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
                 _validate_pending(managed, pending)
                 if target == "legacy":
                     _inspect_legacy(root)
+                    guard.close()
                     yield DataPair(root, root, target, None)
                     return
                 record = _prepare(root, managed, guard, locked)
@@ -442,14 +480,14 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
             finishing = not create and not os.path.lexists(slot / "activated")
             if finishing:
                 if (record["active"] != "current" or _ordinary(pending).st_size > 2048
-                        or json.loads(pending.read_bytes()) != {"format": FORMAT, "slot": record["slot"]}):
+                        or _metadata(pending) != {"format": FORMAT, "slot": record["slot"]}):
                     raise PairError("无法认回中断的资料配对")
             if not create:
                 _ordinary(slot / "verification.json")
                 if not finishing:
                     activated = slot / "activated"
                     if (_ordinary(activated).st_size > 2048
-                            or json.loads(activated.read_bytes()) != {"slot": record["slot"]}):
+                            or _metadata(activated) != {"slot": record["slot"]}):
                         raise PairError("资料配对启用记录与当前位置不符")
             if switching or verify or finishing:
                 if not create and not switching and os.name == "nt":
@@ -463,7 +501,7 @@ def paired_directory(root: Path, target: str = "current", *, verify: bool = Fals
                     # This is the only point at which the new copy must still
                     # match its initial contents. Later edits belong to it.
                     files.pop(".atelier.lock", None)
-                    manifest = json.loads((slot / "verification.json").read_bytes())
+                    manifest = _metadata(slot / "verification.json")
                     if manifest.get("candidate") != _copy_digest(_fingerprints(current, files)):
                         raise PairError("启用前转换副本已变化或缺少完整核对依据，已保留原资料")
                 if finishing:

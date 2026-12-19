@@ -31,13 +31,47 @@ internal static class SoftwareUpdateServiceTests
         }
         async Task Switch(LauncherConfig previous, LauncherConfig target) =>
             await services.SwitchWorkbenchWhenIdleAsync(previous, target, manifest, versions, false);
+        using (new WorkbenchDataPair.SettingsDirectory(old, "prompt-editor").BeginWrite(".writer-lock"))
+        {
+            try { await Switch(old, next); Check(false, "first conversion overlapped a cold desktop write"); }
+            catch (IOException) { passed++; }
+        }
+        Check(!File.Exists(marker) && !File.Exists(Path.Combine(data, ".atelier.lock")),
+            "a pre-pair desktop save leaves no new service lock and the rejected switch never published");
         var path = Path.Combine(data, "history.sqlite3");
         await File.WriteAllTextAsync(path, "damaged customer file");
         try { await Switch(old, next); Check(false, "a stopped update must not silently accept a corrupt library"); }
         catch (IOException) { }
         Check(!File.Exists(marker) && File.ReadAllText(path) == "damaged customer file", "failed conversion leaves original intact");
         File.Delete(path);
-        PromptEditorStore.ForWorkbench(old).Save(new() { MaxResults = 4 });
+        var originalEditor = PromptEditorStore.ForWorkbench(old);
+        originalEditor.Save(new() { MaxResults = 4 });
+        const string interrupt = """
+            import os, sys
+            from pathlib import Path
+            from anima_webui import data_pair
+            from anima_webui.workbench_directory import directory_writer
+            publish = data_pair._write
+            def stop_after_pointer(path, record):
+                publish(path, record)
+                if path.name == "pair.json":
+                    os._exit(91)
+            data_pair._write = stop_after_pointer
+            with directory_writer(Path(sys.argv[1])) as root, data_pair.paired_directory(root):
+                os._exit(92)
+            """;
+        try
+        {
+            await Commands.Run(python, ["-B", "-c", interrupt, data], repository, null, default);
+            Check(false, "the first publication must be interrupted");
+        }
+        catch (CommandFailureException error) when (error.ExitCode == 91) { }
+        try { PromptEditorStore.ForWorkbench(next).Save(new()); Check(false, "edited uncommitted copy"); }
+        catch (InvalidDataException) { passed++; }
+        try { await new AssistantConfiguration(next).Update(_ => { }, default); Check(false, "created uncommitted AI config"); }
+        catch (InvalidDataException) { passed++; }
+        try { originalEditor.Save(new()); Check(false, "stale editor changed original"); }
+        catch (InvalidDataException) { passed++; }
         await Switch(old, next);
         var state = JsonFile.Read<System.Text.Json.JsonElement>(marker);
         var current = Path.Combine(data, ".atelier-pairs", state.GetProperty("slot").GetString()!, "current");
@@ -51,11 +85,24 @@ internal static class SoftwareUpdateServiceTests
         catch (InvalidDataException) { passed++; }
         File.WriteAllText(Path.Combine(current, "increment"), "new-only");
         Check(PromptEditorStore.ForWorkbench(next).ReadSettings().MaxResults == 4, "old editor preferences copied");
-        PromptEditorStore.ForWorkbench(next).Save(new() { MaxResults = 9 });
-        await new AssistantConfiguration(next).Update(doc => doc.ExpandPrompts.Add("test", new("test", "sample", "")), default);
+        var editor = PromptEditorStore.ForWorkbench(next);
+        var assistant = new AssistantConfiguration(next);
+        editor.Save(new() { MaxResults = 9 });
+        await assistant.Update(doc => doc.ExpandPrompts.Add("test", new("test", "sample", "")), default);
         Check(File.Exists(Path.Combine(current, "ai", "config.json")) && !File.Exists(Path.Combine(data, "ai", "config.json")),
             "assistant settings follow the same copy as the workbench");
+        using (new WorkbenchDataPair.SettingsDirectory(next, "prompt-editor").BeginWrite(".writer-lock"))
+        {
+            try { await Switch(next, old); Check(false, "rollback entered an active desktop edit"); }
+            catch (IOException error) when (error.Message.Contains("保存")) { passed++; }
+        }
         await Switch(next, old);
+        var csv = Path.Combine(work, "delayed-import.csv");
+        File.WriteAllText(csv, "tag,zh\nsky,天空\n");
+        try { editor.Import(csv, "translations"); Check(false, "stale import reached inactive folder"); }
+        catch (InvalidDataException) { passed++; }
+        try { await assistant.Update(doc => doc.ExpandPrompts.Clear(), default); Check(false, "stale AI edit reached inactive folder"); }
+        catch (InvalidDataException) { passed++; }
         Check(PromptEditorStore.ForWorkbench(old).ReadSettings().MaxResults == 4, "old preferences isolated on rollback");
         Check(JsonFile.Read<System.Text.Json.JsonElement>(marker).GetProperty("active").GetString() == "legacy"
             && !File.Exists(Path.Combine(old.AppRoot, "should-never-start")), "rollback uses new verifier without probing the old executable");
@@ -63,6 +110,8 @@ internal static class SoftwareUpdateServiceTests
         Check(args[args.IndexOf("--data-dir") + 1] == data, "legacy receives only the original location");
         await Switch(old, next);
         Check(PromptEditorStore.ForWorkbench(next).ReadSettings().MaxResults == 9, "new preferences available on return");
+        Check((await assistant.Read(default)).ExpandPrompts.ContainsKey("test") && editor.Dictionaries().Count == 0,
+            "interrupted activation and delayed edits leave both sides fit for rollback and return");
         Check(File.ReadAllText(Path.Combine(current, "increment")) == "new-only" &&
               JsonFile.Read<System.Text.Json.JsonElement>(marker).GetProperty("slot").GetString() == state.GetProperty("slot").GetString(),
               "returning to the new program preserves its increments");

@@ -61,6 +61,7 @@ internal static class LocalWorkbenchTests
                     $"managed startup selects a prepared workbench outside the ComfyUI venv (existing={installed})");
             }
             var managedLocal = await services.StartLocalWorkbenchAsync(managed, manifest, default);
+            Check(!foreign.Pending(), $"managed local access never probes the generation listener at {foreign.LocalEndpoint}");
             Check(managedLocal.LocalOnly && managedLocal.LocalRead && !managedLocal.CanGenerate
                 && services.RunningOwned().Single().Executable == interpreter,
                 "an installed managed workbench still starts when the generation installation has been removed");
@@ -72,6 +73,13 @@ internal static class LocalWorkbenchTests
             var second = await services.StartLocalWorkbenchAsync(config, manifest, default);
             Check(first.InstanceId == second.InstanceId && services.RunningOwned().Length == 1,
                 "two opens share the verified writer and process incarnation");
+            Check(!foreign.Pending(), $"reopening a local workbench never probes {foreign.LocalEndpoint}");
+            var editor = PromptEditorStore.ForWorkbench(config);
+            editor.Save(new() { MaxResults = 8 });
+            var assistant = new AssistantConfiguration(config);
+            await assistant.Update(doc => doc.ExpandPrompts.Add("first", new("test", "sample", "")), default);
+            Check(editor.ReadSettings().MaxResults == 8 && (await assistant.Read(default)).ExpandPrompts.ContainsKey("first"),
+                "a running workbench releases the handover lock for both desktop editors");
             var viewer = new ServiceManager(state, Console.WriteLine);
             var access = await viewer.InspectWorkbenchAsync(config, manifest, default);
             Check(access.InstanceId == first.InstanceId && !access.HasShutdownControl && !access.CanShutdown,
@@ -104,9 +112,9 @@ internal static class LocalWorkbenchTests
             var stopped = await services.StopWorkbenchWhenIdleAsync(config, default);
             Check(stopped == IdleShutdownResult.Stopped && services.RunningOwned().Length == 0,
                 "authenticated idle stop also works for source checkouts");
-            Check(!foreign.Pending() && !Directory.Exists(config.ComfyRoot)
-                && !File.Exists(ExternalWorkbench.ResourceBindingsFile(state, config)),
-                "local access never probes, creates or repairs a missing generation environment or mapping");
+            Check(!foreign.Pending(), $"local access never probes the generation listener at {foreign.LocalEndpoint}");
+            Check(!Directory.Exists(config.ComfyRoot), "local access does not create the missing generation environment");
+            Check(!File.Exists(ExternalWorkbench.ResourceBindingsFile(state, config)), "local access does not recreate resource mappings");
 
             foreign.Stop();
             var source = Path.Combine(state, "fixture-comfy");

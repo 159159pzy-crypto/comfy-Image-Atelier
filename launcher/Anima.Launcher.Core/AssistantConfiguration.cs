@@ -61,17 +61,16 @@ internal sealed class AssistantConfiguration
         RespectRequiredConstructorParameters = true,
         AllowDuplicateProperties = false,
     };
-    private readonly string directory;
+    private readonly WorkbenchDataPair.SettingsDirectory storage;
     private readonly string path;
 
     public AssistantConfiguration(LauncherConfig config)
     {
         if (!Path.IsPathFullyQualified(config.DataDir)) throw new InvalidDataException("请先设置工作台数据目录。");
-        ExternalWorkbench.ValidateDataDirectory(config);
-        directory = Path.Combine(WorkbenchDataPair.ActiveDirectory(config), "ai");
-        if (config.ReadOnlyConnection && ExternalWorkbench.InsideEnvironment(directory, config.ComfyRoot))
+        storage = new(config, "ai");
+        if (config.ReadOnlyConnection && ExternalWorkbench.InsideEnvironment(storage.Folder, config.ComfyRoot))
             throw new InvalidDataException("AI 配置目录不能位于只读 ComfyUI 环境中。");
-        path = Path.Combine(directory, "config.json");
+        path = Path.Combine(storage.Folder, "config.json");
     }
 
     internal static string NormalizeUrl(string type, string url)
@@ -141,10 +140,8 @@ internal sealed class AssistantConfiguration
     public async Task Update(Action<Document> edit, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(directory);
         // Serialize the whole read-modify-write across launcher instances, leaving readers unblocked.
-        await using var writer = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None,
-            1, FileOptions.DeleteOnClose);
+        using var writer = storage.BeginWrite("config.json.lock", FileOptions.DeleteOnClose);
         var doc = await Read(ct);
         edit(doc);
         Validate(doc);

@@ -6,9 +6,10 @@ namespace Anima.Launcher.Core;
 internal static class WorkbenchDataPair
 {
     private const string Managed = ".atelier-pairs";
+    internal static readonly JsonDocumentOptions PairOptions = new() { AllowDuplicateProperties = false };
 
     internal static bool Supported(LauncherConfig config) =>
-        File.Exists(Path.Combine(config.AppRoot, "anima_webui", "data_pair.py"));
+        !string.IsNullOrWhiteSpace(config.AppRoot) && File.Exists(Path.Combine(config.AppRoot, "anima_webui", "data_pair.py"));
 
     internal static void ValidateRoot(string directory)
     {
@@ -27,17 +28,23 @@ internal static class WorkbenchDataPair
             && marker.Length == identity.Length && File.ReadAllText(path) == identity;
     }
 
+    private static bool MatchesActivation(string directory, string slot)
+    {
+        var activation = new FileInfo(Path.Combine(directory, "activated"));
+        if (!activation.Exists || activation.Attributes.HasFlag(FileAttributes.ReparsePoint) || activation.Length > 2048)
+            return false;
+        using var ticket = JsonDocument.Parse(File.ReadAllBytes(activation.FullName), PairOptions);
+        return ticket.RootElement.GetPropertyCount() == 1
+            && ticket.RootElement.GetProperty("slot").GetString() == slot;
+    }
+
     // A healthy creative store can identify a running workbench when history failed
     // to open. This evidence never selects a directory for desktop writes or updates.
     private static bool MatchesCreativeOnly(string path, JsonElement record, string id)
     {
-        var activation = new FileInfo(Path.Combine(Path.GetDirectoryName(path)!, "activated"));
         var database = new FileInfo(Path.Combine(path, "creative.sqlite3"));
-        if (!activation.Exists || activation.Attributes.HasFlag(FileAttributes.ReparsePoint) || activation.Length > 2048
-            || !database.Exists || database.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
-        using var ticket = JsonDocument.Parse(File.ReadAllBytes(activation.FullName));
-        return ticket.RootElement.GetPropertyCount() == 1
-            && ticket.RootElement.GetProperty("slot").GetString() == record.GetProperty("slot").GetString()
+        return database.Exists && !database.Attributes.HasFlag(FileAttributes.ReparsePoint)
+            && MatchesActivation(Path.GetDirectoryName(path)!, record.GetProperty("slot").GetString()!)
             && MatchesMarker(Path.Combine(path, ".creative.sqlite3.atelier"),
                 $"v1:{record.GetProperty("library_id").GetString()}:{id}");
     }
@@ -80,7 +87,34 @@ internal static class WorkbenchDataPair
 
     internal static string ActiveDirectory(LauncherConfig config) => ActiveDirectory(config, null);
 
-    private static string ActiveDirectory(LauncherConfig config, JsonElement? health)
+    private static void RequireActivation(string root, JsonElement state)
+    {
+        // Use the published format-1 fields, never a partially readable pointer.
+        // Python is responsible for hashing the copies during an actual handover.
+        static bool Hex(string? value, int length) =>
+            value?.Length == length && value.All(char.IsAsciiHexDigitLower);
+        static bool DatabaseFile(string name) => name is
+            "history.sqlite3" or "history.sqlite3-shm" or "history.sqlite3-wal" or "history.sqlite3-journal" or
+            "creative.sqlite3" or "creative.sqlite3-shm" or "creative.sqlite3-wal" or "creative.sqlite3-journal" or
+            ".history.sqlite3.atelier" or ".creative.sqlite3.atelier";
+        var slot = state.GetProperty("slot").GetString();
+        var legacy = state.GetProperty("legacy");
+        if (!Hex(slot, 32) || !Hex(state.GetProperty("library_id").GetString(), 32)
+            || !Hex(state.GetProperty("creative_id").GetString(), 32)
+            || !Hex(state.GetProperty("verification").GetString(), 64)
+            || state.TryGetProperty("inactive_digest", out var digest) && !Hex(digest.GetString(), 64)
+            || state.GetProperty("had_history").GetBoolean() != legacy.TryGetProperty("history.sqlite3", out _)
+            || legacy.EnumerateObject().Any(item => !DatabaseFile(item.Name) || !Hex(item.Value.GetString(), 64)))
+            throw new InvalidDataException("工作台资料配对记录损坏。");
+        var directory = Path.Combine(ExternalWorkbench.ResolveDirectory(root), Managed, slot!);
+        var verification = new FileInfo(Path.Combine(directory, "verification.json"));
+        if (!string.Equals(ExternalWorkbench.ResolveDirectory(directory), directory, StringComparison.OrdinalIgnoreCase)
+            || !verification.Exists || verification.Attributes.HasFlag(FileAttributes.ReparsePoint)
+            || !MatchesActivation(directory, slot!))
+            throw new InvalidDataException("工作台资料尚未完成启用，请先使用配套版本重新启动。");
+    }
+
+    private static string ActiveDirectory(LauncherConfig config, JsonElement? health, bool writing = false)
     {
         ValidateRoot(config.DataDir);
         var pointer = Pointer(config);
@@ -98,17 +132,84 @@ internal static class WorkbenchDataPair
             throw new InvalidDataException("资料配对记录异常。");
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(pointer));
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(pointer), PairOptions);
             var state = doc.RootElement;
             var current = Supported(config);
             if (state.GetProperty("format").GetInt32() != 1 ||
                 state.GetProperty("active").GetString() != (current ? "current" : "legacy"))
                 throw new InvalidDataException("程序与工作台资料未配对，请先通过版本切换核对资料。");
+            if (writing) RequireActivation(config.DataDir, state);
             return current ? ValidateCurrent(config.DataDir, state, health) : config.DataDir;
         }
         catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or JsonException or FormatException)
         {
             throw new InvalidDataException("资料配对记录损坏，请保留完整目录。", e);
+        }
+    }
+
+    /// <summary>Keep the chosen folder stable across file pickers and delayed saves.</summary>
+    internal sealed class SettingsDirectory
+    {
+        private readonly LauncherConfig config;
+        private readonly string root;
+        private readonly string active;
+        internal string Folder { get; }
+
+        internal SettingsDirectory(LauncherConfig source, string name)
+        {
+            if (string.IsNullOrWhiteSpace(source.DataDir)) throw new ArgumentException("未设置工作台数据目录。");
+            config = source.Clone();
+            ExternalWorkbench.ValidateDataDirectory(config);
+            root = ExternalWorkbench.ResolveDirectory(config.DataDir);
+            active = ExternalWorkbench.ResolveDirectory(ActiveDirectory(config));
+            Folder = Path.Combine(active, name);
+        }
+
+        private FileStream OpenHandover()
+        {
+            ExternalWorkbench.ValidateDataDirectory(config);
+            if (!string.Equals(root, ExternalWorkbench.ResolveDirectory(config.DataDir), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("工作台资料目录已变化，请重新打开设置。");
+            var gate = new FileInfo(Path.Combine(root, ".atelier.lock"));
+            if (gate.LinkTarget is not null || gate.Exists && gate.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidDataException("工作台资料锁不能指向其他文件。");
+            if (gate.Exists) return new(gate.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            if (!string.Equals(root, active, StringComparison.OrdinalIgnoreCase) || Directory.Exists(Path.Combine(root, Managed)))
+                throw new InvalidDataException("工作台资料锁缺失，请先通过工作台核对资料。");
+            // A legacy-only installation has no service lock. CreateNew/None ensures
+            // only this handle can own that name, even if the first conversion races us.
+            Directory.CreateDirectory(root);
+            return new(gate.FullName, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        }
+
+        internal IDisposable BeginWrite(string lockFile, FileOptions options = FileOptions.None)
+        {
+            // Byte zero belongs to the live service. Python holds byte one only while
+            // verifying or changing the selection, before taking any per-file locks.
+            var handover = OpenHandover();
+            try
+            {
+                if (OperatingSystem.IsWindows()) handover.Lock(1, 1);
+                var current = ActiveDirectory(config, null, writing: true);
+                if (!string.Equals(active, ExternalWorkbench.ResolveDirectory(current), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("工作台资料版本已切换，请重新打开设置。");
+                if (Directory.CreateDirectory(Folder).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException("工作台设置目录不能指向其他位置。");
+                var mode = options.HasFlag(FileOptions.DeleteOnClose) ? FileMode.CreateNew : FileMode.OpenOrCreate;
+                var writer = new FileStream(Path.Combine(Folder, lockFile), mode, FileAccess.Write,
+                    FileShare.None, 1, options);
+                return new Lease(handover, writer);
+            }
+            catch { handover.Dispose(); throw; }
+        }
+
+        private sealed class Lease(FileStream handover, FileStream writer) : IDisposable
+        {
+            public void Dispose()
+            {
+                try { writer.Dispose(); }
+                finally { handover.Dispose(); }
+            }
         }
     }
 
@@ -163,7 +264,7 @@ public sealed partial class ServiceManager
             var output = await Commands.Run(python.Python, [Path.Combine(verifier.AppRoot, "run.py"),
                 "--data-dir", target.DataDir, "--select-data", generation],
                 verifier.AppRoot, null, ct, WorkbenchEnvironment(verifier));
-            using var doc = JsonDocument.Parse(output);
+            using var doc = JsonDocument.Parse(output, WorkbenchDataPair.PairOptions);
             var result = doc.RootElement;
             if (result.GetProperty("active").GetString() != generation || !File.Exists(WorkbenchDataPair.Pointer(target))
                 || !string.Equals(ExternalWorkbench.ResolveDirectory(result.GetProperty("active_data_dir").GetString()!),
