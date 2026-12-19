@@ -71,6 +71,7 @@ from .krea_motifs import KreaMotifStore
 from .krea_motif_api import register_krea_motif_routes
 from .draw_state import DrawStateStore
 from .batch_requests import BatchRequest, BatchUnavailable
+from .batch_witness import DispatchWitness, configured_root
 from .runner import BatchConflict, BatchManager
 from .regeneration import is_krea_random, retired_pool_in_history
 from .style_presets import StylePresetStore
@@ -407,6 +408,7 @@ def create_app(
     builtin_pools: bool = True,
     trusted_hostnames: set[str] | frozenset[str] | None = None,
     data_dir: str | Path | None = None,
+    witness_root: Path | None = None,
     resource_paths: dict[str, str] | None = None,
     shutdown_token: str | None = None,
 ) -> web.Application:
@@ -429,7 +431,7 @@ def create_app(
             style_presets_path=style_presets_path, lora_trigger_overrides_path=lora_trigger_overrides_path,
             prompt_replacements_path=prompt_replacements_path, anima_tools_dir=anima_tools_dir,
             builtin_pools=builtin_pools, trusted_hostnames=trusted_hostnames, resource_paths=resource_paths,
-            shutdown_token=shutdown_token,
+            shutdown_token=shutdown_token, witness_root=witness_root,
         )
     except BaseException:
         writer.close()
@@ -456,7 +458,7 @@ def _build_workbench(
 def _configure_workbench(
     root: Path, storage: Path, history: HistoryStore, creative: CreativeStore, *,
     writer: ExitStack | None = None, comfy: Any | None = None,
-    pair: DataPair | None = None,
+    pair: DataPair | None = None, witness_root: Path | None = None,
     custom_prompts_path: str | Path | None = None,
     style_presets_path: str | Path | None = None, lora_trigger_overrides_path: str | Path | None = None,
     prompt_replacements_path: str | Path | None = None, anima_tools_dir: str | Path | None = None,
@@ -509,6 +511,13 @@ def _configure_workbench(
         templates, history, client, catalog, prompt_rules, input_images, prompt_images,
         ai_config_path=storage / "ai" / "config.json",
     )
+    witness_root = witness_root or configured_root()
+    if witness_root is not None and str(history.path) != ":memory:":
+        manager.requests.witness = DispatchWitness(
+            history, Path(witness_root), workspace=pair.root if pair else storage,
+            pair_pointer=pair.root / PAIRS / "pair.json" if pair else None,
+            creative_id=pair.creative_id if pair else None,
+        )
     draw_store = DrawStateStore(storage / "pool_draw_state.json")
     manager.draw_store = draw_store
     manager.krea_motifs = krea_motifs
@@ -1818,6 +1827,19 @@ def _configure_workbench(
         )
         return web.json_response({"batch": state, "queue": manager.queue_snapshot()})
 
+    async def recover_batch(request: web.Request) -> web.Response:
+        action = request.match_info["action"]
+        batch_id = request.match_info["batch_id"]
+        if action == "check":
+            await manager.resume_service.check(batch_id)
+            return await current_batch(request)
+        body = await _json_body(request)
+        replacement = body.get("attempt_id") if action == "replace" else None
+        if action == "replace" and (not isinstance(replacement, str) or not replacement):
+            raise BatchConflict("请选择需要补图的原尝试")
+        status = await manager.resume_service.resume(batch_id, body.get("revision"), replacement=replacement)
+        return web.json_response(status, status=201)
+
     async def remove_queued_batch(request: web.Request) -> web.Response:
         entry = next((item for item in manager.queue if item["queue_id"] == request.match_info["queue_id"]), None)
         if entry and entry.get("kind") == "prompt_preview":
@@ -2530,6 +2552,7 @@ def _configure_workbench(
     app.router.add_get(r"/api/batches/{batch_id:[0-9a-f]{12}}", batch_result)
     app.router.add_get("/api/batches/current/preview", batch_preview)
     app.router.add_post("/api/batches/{batch_id}/stop", stop_batch)
+    app.router.add_post(r"/api/batches/{batch_id:[0-9a-f]{12}}/{action:check|resume|replace}", recover_batch)
     app.router.add_delete("/api/batches/queue/{queue_id}", remove_queued_batch)
     app.router.add_get("/api/history", list_history)
     app.router.add_get("/api/history/filter-catalog", history_filter_catalog)
@@ -2562,7 +2585,7 @@ def _configure_workbench(
         if history.available:
             await history.recover_interrupted()
             try:
-                manager.recovery = await manager.requests.recovery()
+                await manager.resume_service.startup()
             except BatchUnavailable as error:
                 startup_warnings.append(str(error))
                 logger.warning("批次状态无法核对，已保留可读历史: %s", error)
@@ -2683,7 +2706,7 @@ def main() -> None:
         if not local_only_reason:
             client.bind_environment(root=args.comfy_root, pid=args.comfy_pid, started=args.comfy_started)
         app = _build_workbench(
-            APP_DIR, storage, pair=pair, comfy=client,
+            APP_DIR, storage, pair=pair, comfy=client, witness_root=configured_root(production=True),
             anima_tools_dir=args.anima_tools_dir, trusted_hostnames=set(args.trusted_host),
             resource_paths=mapping,
             shutdown_token=args.shutdown_token,

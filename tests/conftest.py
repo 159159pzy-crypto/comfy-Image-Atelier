@@ -4,6 +4,7 @@
 ModuleNotFoundError,全量运行能过只是收集顺序的副作用。
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -21,6 +22,21 @@ def pytest_configure(config):
         "markers",
         "builtin_pools: load the packaged pose/expression resources instead of the isolated test fixtures",
     )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_dispatch_witness(tmp_path_factory):
+    """Keep subprocesses and CLI tests out of the host's production state directory."""
+    key = "ATELIER_BATCH_STATE_DIR"
+    previous = os.environ.get(key)
+    os.environ[key] = str(tmp_path_factory.mktemp("dispatch-state"))
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
 
 
 @pytest.fixture(autouse=True)

@@ -1,0 +1,281 @@
+"""Inspect old results by their original identity. Only an explicit command can grant fresh work."""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+
+from .async_utils import finish_mutation
+from .batch_attempts import check_reply, valid_prompt_id
+from .batch_outputs import counts
+from .batch_requests import BatchConflict, INPUT_VERSION, MAX_QUEUE, _restore_draw
+from .comfy import ComfyError, ComfyTransportError
+from .draw import DrawSession
+from .entry_identity import digest
+
+
+@dataclass
+class Continuation:
+    position: int
+    cursor: tuple[str, str] | None
+    session: DrawSession | None
+    progress: dict
+    replacement: dict | None = None
+
+
+def _verified_prompt(record: dict, entry: dict) -> None:
+    prompt_id = record["prompt_id"]
+    check_reply(entry, prompt_id, record["attempt_id"])
+    prompt = entry.get("prompt")
+    if prompt and len(prompt) >= 3:
+        extra = prompt[3] if len(prompt) > 3 and isinstance(prompt[3], dict) else {}
+        if extra.get("atelier_attempt_id") == record["attempt_id"]:
+            return
+        graph = prompt[2]
+        if isinstance(graph, dict) and graph and digest(graph) == record["evidence"]["graph_digest"]:
+            return
+    raise BatchConflict("回执缺少能与原派发核对的尝试标识或工作流，仍待核对")
+
+
+def replacement_settings(record: dict) -> tuple[dict, dict, dict]:
+    data = record["evidence"]["details"]
+    seeds = {key: record[key] for key in ("sample_seed", "prompt_seed")}
+    replay = {
+        "mode": "replay",
+        "fixed_selection": data["resolved_selection"],
+        "frozen_positive_prompt": data["positive_prompt"],
+        "frozen_negative_prompt": data["negative_prompt"],
+        **{key: data[key] for key in ("single_runtime", "prompt_assembly", "lora_runtime") if key in data},
+    }
+    return data["settings"], seeds, replay
+
+
+class BatchRecovery:
+    def __init__(self, manager):
+        self.manager = manager
+        self.requests = manager.requests
+        self.history = manager.history
+        self.lock = asyncio.Lock()
+
+    def _pending(self, batch_id):
+        return [dict(row) for row in self.history.connection.execute("""SELECT a.attempt_id,a.sequence,a.status,
+                   a.prompt_id,a.cancel_requested,
+                   NOT EXISTS(SELECT 1 FROM batch_attempts o WHERE o.batch_id=a.batch_id AND o.sequence=a.sequence
+                       AND (o.status='completed' OR o.rowid>a.rowid)) AS eligible
+                FROM batch_attempts a WHERE a.batch_id=? AND a.status='unknown'
+                ORDER BY a.sequence,a.rowid""", (batch_id,))]
+
+    def _describe(self, row, *, verify_cursor=True):
+        batch_id = row["id"]
+        items = self._pending(batch_id)
+        reason = ""
+        position = None
+        try:
+            if row["input_version"] != INPUT_VERSION:
+                raise BatchConflict("旧批次缺少抽取进度，无法可靠续抽")
+            cursor = self.requests._read_progress(batch_id)
+            if verify_cursor:
+                _restore_draw(batch_id, *cursor)
+            position = cursor[0]
+            if any(a["cancel_requested"] for a in items):
+                raise BatchConflict("此批次已经请求停止，仅查证已有尝试")
+            witness = self.requests.witness
+            if not witness or not witness.matches(self.history.connection, batch_id):
+                raise BatchConflict("无法证明资料连续，可能是还原或复制的批次。仅允许查证，不会自动重发")
+            if getattr(self.manager.comfy, "environment_id", None) != row["environment_id"]:
+                raise BatchConflict("未连接原生成环境，请连接后重新核对")
+        except BatchConflict as exc:
+            reason = str(exc)
+
+        for item in items:
+            item["can_replace"] = bool(item.pop("eligible") and not reason)
+        can_resume = not reason and position is not None and position < row["total"]
+        revision = digest([row["status"], batch_id, row["completed"], row["total"], position, reason, items])
+        return {**row, "revision": revision, "attempts": items, "can_resume": can_resume,
+                "next_sequence": position + 1 if position is not None and position < row["total"] else None,
+                "restriction": reason}
+
+    async def refresh(self):
+        if not self.history.available:
+            self.manager.recovery = []
+            return
+
+        def rows():
+            return [self._describe(row) for row in self.requests._recovery()]
+
+        self.manager.recovery = await self.requests._call(rows)
+
+    async def startup(self):
+        await self.refresh()
+        # A disconnected peer must not prevent opening the local library.
+        reasons = {}
+        try:
+            async with asyncio.timeout(3):
+                for row in self.manager.recovery:
+                    try:
+                        if row["attempts"]:
+                            await self._check(row["id"])
+                        else:
+                            await self.manager._verify_environment(row["environment_id"])
+                    except (BatchConflict, ComfyError, OSError):
+                        reasons[row["id"]] = "未能核对原环境或回执，可稍后重新核对"
+        except TimeoutError:
+            reasons[row["id"]] = "启动时查证超时，未自动派发"
+        await self.refresh()
+        for row in self.manager.recovery:
+            if row["id"] in reasons:
+                row["check_notice"] = reasons[row["id"]]
+
+    async def check_attempt(self, attempt_id: str, *, replacing=False) -> bool:
+        """Return true when the original has a verified terminal result."""
+        record = await self.manager.attempts.read(attempt_id)
+        if record["status"] == "completed":
+            return True
+        if record["status"] != "unknown":
+            raise BatchConflict("原尝试状态已变化，请重新核对")
+        original = record["environment_id"]
+        await self.manager._verify_environment(original)
+        client = self.manager.comfy
+        prompt_id = record["prompt_id"]
+        if not prompt_id:
+            # A lost submission reply cannot be looked up by guessed names or unrelated queue entries.
+            return False
+        if not valid_prompt_id(prompt_id):
+            raise BatchConflict("远端编号格式错误，无法安全查证")
+        read = getattr(client, "history_receipt", None)
+        if read is None:
+            raise BatchConflict("当前客户端不支持按原编号核对")
+        result = await read(prompt_id)
+        if result is None:
+            if replacing:
+                queued = getattr(client, "prompt_queued", None)
+                if not queued or await queued(prompt_id) is not False:
+                    raise BatchConflict("原任务仍在远端队列中或状态不明，请稍后核对")
+            return False
+        _verified_prompt(record, result)
+        await self.manager._verify_environment(original)
+        status = result.get("status", {})
+        if isinstance(status, dict) and status.get("status_str") == "error":
+            await self.requests._call(self._failure, record)
+        else:
+            await self.manager.outputs.receive(attempt_id, prompt_id, result)
+        return True
+
+    def _failure(self, record):
+        """A verified execution error is distinct from an outage or missing remote history."""
+        batch_id = record["batch_id"]
+        message = f"原环境确认序号 {record['sequence']} 执行失败，未重新派发"
+        self.history.ensure_writable()
+        with self.history.connection as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.history.check_identity()
+            if not db.execute("""UPDATE batch_attempts SET status='failed',error=?,updated_at=CURRENT_TIMESTAMP
+                    WHERE attempt_id=? AND batch_id=? AND status='unknown' AND prompt_id=?
+                    AND evidence_digest=? AND environment_id=?""",
+                    (message, record["attempt_id"], batch_id, record["prompt_id"],
+                     record["evidence_digest"], record["environment_id"])).rowcount:
+                raise BatchConflict("原尝试状态已变化，请重新核对")
+            summary = counts(db, batch_id)
+            if not summary["unknown_count"]:
+                db.execute("""UPDATE batches SET status=CASE WHEN completed=total THEN 'completed'
+                           WHEN total>(SELECT sequence FROM batch_progress WHERE batch_id=?) THEN 'interrupted'
+                           ELSE 'error' END, error=CASE WHEN completed=total THEN '' ELSE ? END,
+                           updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='unknown'""", (batch_id, message, batch_id))
+
+    async def _check(self, batch_id, *, replacing=None):
+        attempts = await self.requests._call(self._pending, batch_id)
+        for item in attempts:
+            if replacing and item["attempt_id"] != replacing:
+                continue
+            await self.check_attempt(item["attempt_id"], replacing=bool(replacing))
+        await self._sync(batch_id)
+
+    async def _sync(self, batch_id):
+        manager = self.manager
+        if manager.state and manager.state["id"] == batch_id and not manager.active():
+            saved = await self.history.get_batch(batch_id)
+            manager.state.update({key: saved[key] for key in ("status", "completed", "output_count", "unknown_count", "error")})
+            manager.state["generation_phase"] = saved["status"]
+
+    async def check(self, batch_id):
+        async with self.lock:
+            if self.manager.active() and (self.manager.state or {}).get("id") == batch_id:
+                raise BatchConflict("该批次正在执行，请在本次派发结束后核对")
+            entry = await self.requests.resume_input(batch_id)
+            try:
+                await self.manager._verify_environment(entry["environment_id"])
+                await self._check(batch_id)
+            finally:
+                await self.refresh()
+            return await self.history.get_batch(batch_id)
+
+    def _claim(self, entry, revision, queued, replacement, folder, cursor):
+        batch_id = entry["id"]
+        with self.requests.transition([batch_id]) as db:
+            row = next(iter(self.requests._recovery(batch_id)), None)
+            if row is None:
+                raise BatchConflict("批次已启动或已结束，请刷新队列")
+            item = self._describe(row, verify_cursor=False)
+            if item["restriction"]:
+                raise BatchConflict(item["restriction"])
+            if item["revision"] != revision or tuple(self.requests._read_progress(batch_id)) != cursor:
+                raise BatchConflict("已找回原结果或批次状态已变化，请重新核对")
+            if replacement:
+                if not any(o["attempt_id"] == replacement and o["can_replace"] for o in item["attempts"]):
+                    raise BatchConflict("原序号已经完成或曾补图，请重新核对")
+            elif not item["can_resume"]:
+                raise BatchConflict("没有尚未派发的序号")
+            if queued and db.execute("SELECT COUNT(*) FROM batches WHERE status='queued'").fetchone()[0] >= MAX_QUEUE:
+                raise BatchConflict("队列已满，请稍后继续")
+            if folder is not None:
+                entry["output_folder"] = self.history._reserve_random_folder(batch_id, folder)
+                db.execute("UPDATE batch_requests SET output_folder=? WHERE batch_id=?", (entry["output_folder"], batch_id))
+            db.execute("""UPDATE batches SET status=?,error='',updated_at=CURRENT_TIMESTAMP WHERE id=?""",
+                       ("queued" if queued else "running", batch_id))
+            return counts(db, batch_id)
+
+    async def resume(self, batch_id, revision, *, replacement=None):
+        manager = self.manager
+        if not isinstance(revision, str) or not revision:
+            raise BatchConflict("缺少批次版本，请刷新队列")
+        epoch = manager._queue_epoch
+        async with self.lock, manager._preflight_lock:
+            manager._ensure_accepting()
+            entry = await self.requests.resume_input(batch_id)
+            await manager._verify_environment(entry["environment_id"])
+            try:
+                await self._check(batch_id, replacing=replacement)
+            except ComfyTransportError:
+                if replacement:
+                    raise
+                # A history outage neither repeats nor frees the position. Fresh
+                # work is allowed only if this peer can still prove its identity.
+                await manager._verify_environment(entry["environment_id"])
+            finally:
+                await self.refresh()
+            cursor = await self.requests._call(self.requests._read_progress, batch_id)
+            position, session = await asyncio.to_thread(_restore_draw, batch_id, *cursor)
+            source = await manager.attempts.read(replacement) if replacement else None
+            if source is not None and source["batch_id"] != batch_id:
+                raise BatchConflict("待补图的尝试与此批次不符")
+            async with manager._start_lock:
+                if epoch != manager._queue_epoch:
+                    raise BatchConflict("队列已经清除，未继续批次")
+                manager._ensure_accepting()
+                queued = manager.active()
+                if queued and len(manager.queue) >= MAX_QUEUE:
+                    raise BatchConflict("队列已满，请稍后继续")
+                folder = None
+                if not queued and not entry["output_folder"] and entry["settings"]["workbench"] == "random":
+                    folder = manager._random_folder()
+
+                async def publish():
+                    progress = await self.requests._call(
+                        self._claim, entry, revision, queued, replacement, folder, cursor,
+                    )
+                    entry["continuation"] = Continuation(
+                        position, cursor[1:] if cursor[1] is not None else None, session, progress, source,
+                    )
+                    manager.recovery = [row for row in manager.recovery if row["id"] != batch_id]
+                    return manager._publish(entry, {}, queued)
+
+                return await finish_mutation(publish())

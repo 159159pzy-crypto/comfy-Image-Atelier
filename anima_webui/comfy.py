@@ -1022,6 +1022,13 @@ class ComfyClient:
             raise ComfyError("ComfyUI 返回了无效的历史输出")
         return entry
 
+    async def history_receipt(self, prompt_id: str) -> dict[str, Any] | None:
+        """Check an accepted prompt exactly once without ever submitting or cancelling."""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", prompt_id):
+            raise ComfyError("历史任务编号无效")
+        data = await self._json("GET", f"/history/{prompt_id}", timeout=aiohttp.ClientTimeout(total=5))
+        return self._history_entry(data, prompt_id)
+
     async def wait_for_history(
         self,
         prompt_id: str,

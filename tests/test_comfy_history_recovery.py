@@ -97,6 +97,15 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await self.client.wait_for_history('owned')
             self.assertEqual(len(self.calls), 1)
 
+    async def test_reopen_checks_only_the_exact_remote_id_and_never_submits(self):
+        self.replies = [{}, {'owned': self.entry}]
+        self.assertIsNone(await self.client.history_receipt('owned'))
+        self.assertEqual(await self.client.history_receipt('owned'), self.entry)
+        for bad in ('../foreign', 'owned?extra=1', '..', 'not/safe'):
+            with self.assertRaises(ComfyError):
+                await self.client.history_receipt(bad)
+        self.assertEqual(self.calls, [('GET', '/history/owned')] * 2)
+
     async def test_execution_error_on_another_prompt_is_not_a_definite_failure(self):
         self.replies = [{'owned': {'prompt': [1, 'other'], 'status': {'status_str': 'error'}}}]
         with self.assertRaisesRegex(ComfyError, '任务编号'):

@@ -1251,6 +1251,9 @@ html.image-preview-open { overflow: hidden; }
 .queue-panel[hidden] { display: none; }
 .queue-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 6px; border-radius: 10px; font-size: 11px; }
 .queue-row:hover { background: var(--surface-muted); }
+.queue-row.queue-recovery { display: grid; gap: 6px; white-space: pre-line; overflow-wrap: anywhere; }
+.recovery-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.recovery-actions .button { padding: 5px 9px; min-height: 30px; font-size: 12px; }
 .reproduce-actions { gap: 8px; }
 .variant-group { display: flex; gap: 6px; align-items: center; }
 .variant-group input { width: 64px; }

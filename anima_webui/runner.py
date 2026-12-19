@@ -18,7 +18,8 @@ from .five_pool_tags import MOSS_PERSON_TAGS
 from .catalog import PromptCatalog, normalize_text, resolve_history_selection, split_prompt
 from .async_utils import finish_mutation
 from .batch_attempts import Attempt, BatchAttempts, valid_prompt_id
-from .batch_outputs import BatchOutputs
+from .batch_outputs import BatchOutputs, counts
+from .batch_recovery import BatchRecovery, Continuation, replacement_settings
 from .batch_inputs import BatchCatalog, freeze_candidates, relevant_recent
 from .batch_requests import BatchConflict, BatchRequest, BatchRequests, MAX_QUEUE
 from .draw import DrawSession
@@ -131,6 +132,7 @@ class BatchManager:
         self.requests = BatchRequests(history)
         self.attempts = BatchAttempts(self.requests)
         self.outputs = BatchOutputs(self.attempts)
+        self.resume_service = BatchRecovery(self)
         # Only entries accepted by this process are eligible for automatic dispatch.
         self.recovery: list[dict[str, Any]] = []
         self.queue: list[dict[str, Any]] = []
@@ -1177,10 +1179,13 @@ class BatchManager:
             "settings": copy.deepcopy(settings),
             "resource_resolution": copy.deepcopy(resource_resolution),
         }
+        continuation = entry.get("continuation")
+        if continuation:
+            self.state.update(**continuation.progress)
         self.task = asyncio.create_task(self._run(
             batch_id, settings, entry["seeds"], entry["regeneration"], entry["binding_snapshot"],
             resource_resolution, entry["cast_sources"], entry["rules"], candidates=entry["candidates"],
-            random_folder=random_folder, input_digest=entry["input_digest"],
+            random_folder=random_folder, input_digest=entry["input_digest"], continuation=continuation,
         ))
 
     def queue_snapshot(self) -> list[dict[str, Any]]:
@@ -1355,12 +1360,18 @@ class BatchManager:
         random_folder: str | None,
         candidates: dict | None = None,
         input_digest: str,
+        continuation: Continuation | None = None,
     ) -> None:
         draw_session = None
         attempt = None
         stage = "preparing"
         environment_id = self.state["environment_id"]
+        replacement = continuation.replacement if continuation else None
+        replacing = replacement["attempt_id"] if replacement else None
         try:
+            if replacement:
+                settings, seeds, regeneration = replacement_settings(replacement)
+                binding_snapshot = None
             catalog = BatchCatalog(candidates) if candidates is not None else self.catalog
             prompt_settings = settings
             natural_fields = None
@@ -1373,16 +1384,21 @@ class BatchManager:
                     settings, _ = rules.normalize_settings(settings, model_profile=settings["model_profile"])
                     prompt_settings = {**settings, "lora_managed_triggers": natural_fields["lora_managed_triggers"]}
             single_runtime = await self._prepare_single_runtime(settings, regeneration) if settings.get("workbench") == "single" else None
-            draw_session = self._new_draw_session(settings, seeds=seeds, regeneration=regeneration,
-                                                  candidates=candidates, cast_sources=cast_sources)
-            start = await self.requests.prepare_draw(batch_id, 0, draw_session)
-            async with self._dispatch_lock:
-                if self.stop_requested:
-                    raise ComfyAborted("收到停止请求")
-                await self.requests.start_draw(batch_id, start)
-            previous_draw = start
+            if continuation and continuation.cursor:
+                draw_session = continuation.session
+                previous_draw = continuation.cursor
+            else:
+                draw_session = self._new_draw_session(settings, seeds=seeds, regeneration=regeneration,
+                                                      candidates=candidates, cast_sources=cast_sources)
+                previous_draw = await self.requests.prepare_draw(batch_id, 0, draw_session)
+                async with self._dispatch_lock:
+                    if self.stop_requested:
+                        raise ComfyAborted("收到停止请求")
+                    await self.requests.start_draw(batch_id, previous_draw)
             last_filename_time: datetime | None = None
-            for sequence in range(1, settings["count"] + 1):
+            start = continuation.position + 1 if continuation else 1
+            positions = [replacement["sequence"]] if replacement else range(start, settings["count"] + 1)
+            for sequence in positions:
                 if self.stop_requested:
                     break
                 self.state.update(current=sequence, prompt_id="", generation_phase="preparing")
@@ -1597,16 +1613,19 @@ class BatchManager:
                     **({"execution_context": execution_context} if execution_context is not None else {}),
                     **({"lora_runtime": lora_runtime} if lora_runtime else {}),
                 }
-                record = await self.requests.prepare_draw(batch_id, sequence, trial)
+                record = previous_draw if replacement else await self.requests.prepare_draw(batch_id, sequence, trial)
                 proposal = await asyncio.to_thread(
                     Attempt.prepare, batch_id=batch_id, sequence=sequence, environment_id=environment_id,
                     input_digest=input_digest, sample_seed=sample_seed, prompt_seed=prompt_seed,
                     prefix=prefix, payload=payload, details=details, use_history_positive=history_positive,
-                    resources=checked.get("resources", []),
+                    resources=checked.get("resources", []), replacement_for=replacing,
                 )
                 if self.stop_requested:
                     break
                 await self._verify_environment(environment_id)
+                if replacing and await self.resume_service.check_attempt(replacing, replacing=True):
+                    self.state.update(**await self.requests._call(counts, self.history.connection, batch_id))
+                    break
 
                 async def grant():
                     nonlocal attempt, draw_session, previous_draw, stage
@@ -1618,7 +1637,7 @@ class BatchManager:
                             raise ComfyError("生成环境在派发前已变化")
                         if any(get_version(kind) != stamp for kind, stamp in resource_versions.items()):
                             raise WorkflowError("生成资源已刷新，原检查结果过期，请重新核对")
-                        await self.attempts.grant(proposal, record, previous_draw)
+                        await self.attempts.grant(proposal, record, previous_draw, replacement_for=replacing)
                         attempt, draw_session, previous_draw = proposal, trial, record
                         stage = "sending"
                         self.state.update(attempt_id=attempt.attempt_id, attempt_status=stage, generation_phase="submitting")
@@ -1689,7 +1708,7 @@ class BatchManager:
             await self._finish_batch(batch_id, status, error_text, attempt)
         finally:
             try:
-                if self.draw_store and draw_session and (updates := draw_session.recent_updates()):
+                if not replacement and self.draw_store and draw_session and (updates := draw_session.recent_updates()):
                     await self.draw_store.merge(updates)
             finally:
                 await self._advance_queue()
@@ -1698,16 +1717,24 @@ class BatchManager:
         async with self._dispatch_lock:
             if status == "completed" and self.stop_requested:
                 status = "stopped"
+            elif status == "completed" and self.state["unknown_count"]:
+                status, error = "unknown", "仍有先前派发的序号待核对，未重新派发"
+            elif status == "completed" and self.state["completed"] < self.state["total"]:
+                position, *_ = await self.requests._call(self.requests._read_progress, batch_id)
+                if position < self.state["total"]:
+                    status, error = "interrupted", "尚有未开始的序号"
+                else:
+                    status, error = "error", "已派发的序号中存在明确失败，未重复派发"
             if attempt is not None:
                 result = {"unknown": "unknown", "stopped": "cancelled", "error": "failed"}[status]
                 await self.attempts.settle(attempt.attempt_id, result, error, prompt_id=self.state.get("prompt_id") or None)
                 self.state["attempt_status"] = result
                 if result == "unknown":
-                    self.state["unknown_count"] += 1
+                    self.state.update(**await self.requests._call(counts, self.history.connection, batch_id))
             self.state.update(status=status, generation_phase=status, error=error)
             await self.history.update_batch(batch_id, completed=self.state["completed"], status=status, error=error)
-            if status == "unknown":
-                self.recovery = await self.requests.recovery()
+            if status in ("unknown", "interrupted"):
+                await self.resume_service.refresh()
 
     async def _advance_queue(self) -> None:
         """Only a still-present queue head can start after a slow restore or environment check."""
@@ -1720,7 +1747,7 @@ class BatchManager:
                 if ids:
                     await self.requests.remove(ids, pause=True)
                     self.queue[:] = [row for row in self.queue if row["kind"] != "generation"]
-                    self.recovery = await self.requests.recovery()
+                    await self.resume_service.refresh()
 
         while True:
             async with self._start_lock:
@@ -1760,7 +1787,7 @@ class BatchManager:
                     logger.warning("队列任务启动失败: %s", error)
                     try:
                         await self.history.update_batch(head["id"], status="paused", error=str(error))
-                        self.recovery = await self.requests.recovery()
+                        await self.resume_service.refresh()
                     except Exception as problem:
                         logger.error("等待批次状态保存失败，停止派发: %s", problem)
                         self._stop_monitor()

@@ -7,10 +7,12 @@ import json
 import re
 import sqlite3
 import uuid
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from . import batch_inputs
+from .batch_witness import Discontinuous, DispatchWitness
 from .draw import DrawSession
 from .entry_identity import digest, revision
 from .workflow import WorkflowError
@@ -238,6 +240,19 @@ class BatchRequests:
     def __init__(self, history):
         self.history = history
         self.admission = asyncio.Lock()
+        self.witness: DispatchWitness | None = None
+
+    @contextmanager
+    def transition(self, batch_ids, *, retire=False):
+        """Commit an external fence first. Losing the following COMMIT may only prevent a resume."""
+        self.history.ensure_writable()
+        with self.history.connection as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.history.check_identity()
+            guard = self.witness.advance(db, batch_ids, retire=retire) if self.witness else nullcontext()
+            with guard:
+                yield db
+            self.history.check_identity()
 
     async def _call(self, function, *args, require_batches=True):
         def checked():
@@ -247,6 +262,8 @@ class BatchRequests:
 
         try:
             return await self.history._call(checked)
+        except Discontinuous as error:
+            raise BatchConflict(str(error)) from error
         except (sqlite3.Error, OSError) as error:
             raise BatchUnavailable(f"批次记录暂时无法核对或提交，请保留请求标识后重试 ({error})") from error
 
@@ -305,12 +322,17 @@ class BatchRequests:
                 request.request_id, request.content_digest, request.origin, batch_id, queue_id,
                 entry["environment_id"], INPUT_VERSION, encoded, checksum, refs, _checksum(refs), folder))
             db.execute("INSERT INTO batch_progress(batch_id) VALUES(?)", (batch_id,))
+            if self.witness:
+                self.witness.register(db, batch_id)
             history.check_identity()
             return {"id": batch_id, "queue_id": queue_id, "request_id": request.request_id,
                     "admission_order": cursor.lastrowid, "output_folder": folder, "input_digest": checksum}
 
     async def waiting_input(self, entry: dict) -> dict:
-        return await self.resume_input(entry["id"], expected=entry)
+        restored = await self.resume_input(entry["id"], expected=entry)
+        if "continuation" in entry:
+            restored["continuation"] = entry["continuation"]
+        return restored
 
     async def resume_input(self, batch_id: str, *, expected: dict | None = None) -> dict:
         row = await self._call(self._read_input, batch_id)
@@ -334,21 +356,19 @@ class BatchRequests:
         return await self._call(self._begin, entry, base_folder)
 
     def _begin(self, entry, base_folder):
-        self.history.ensure_writable()
-        with self.history.connection as db:
-            db.execute("BEGIN IMMEDIATE")
-            self.history.check_identity()
+        with self.transition([entry["id"]]) as db:
             current = db.execute("""SELECT r.output_folder FROM batch_requests r
                 JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
-                JOIN batch_progress p ON p.batch_id=r.batch_id AND p.sequence=0
-                    AND p.state_json IS NULL AND p.state_digest IS NULL
+                JOIN batch_progress p ON p.batch_id=r.batch_id
                 WHERE r.batch_id=? AND r.queue_id=? AND b.status='queued' AND r.environment_id=?
-                AND r.input_version=? AND r.input_digest=?""", (
-                entry["id"], entry["queue_id"], entry["environment_id"], INPUT_VERSION, entry["input_digest"])).fetchone()
+                AND r.input_version=? AND r.input_digest=?
+                AND (? OR (p.sequence=0 AND p.state_json IS NULL AND p.state_digest IS NULL))""", (
+                entry["id"], entry["queue_id"], entry["environment_id"], INPUT_VERSION, entry["input_digest"],
+                "continuation" in entry)).fetchone()
             if current is None:
                 raise BatchConflict("排队记录或原环境已变化，已停止派发")
             folder = current[0]
-            if base_folder is not None:
+            if base_folder is not None and folder is None:
                 folder = self.history._reserve_random_folder(entry["id"], base_folder)
                 db.execute("UPDATE batch_requests SET output_folder=? WHERE batch_id=?", (folder, entry["id"]))
             db.execute("UPDATE batches SET status='running' WHERE id=?", (entry["id"],))
@@ -376,10 +396,7 @@ class BatchRequests:
         await self._call(self._start_draw, batch_id, record)
 
     def _start_draw(self, batch_id, record):
-        self.history.ensure_writable()
-        with self.history.connection as db:
-            db.execute("BEGIN IMMEDIATE")
-            self.history.check_identity()
+        with self.transition([batch_id]) as db:
             if not db.execute("""UPDATE batch_progress SET state_json=?,state_digest=?
                     WHERE batch_id=? AND sequence=0 AND state_json IS NULL AND state_digest IS NULL
                     AND EXISTS(SELECT 1 FROM batches b JOIN batch_requests r
@@ -397,10 +414,10 @@ class BatchRequests:
                              require_batches=bool(ids or (stop_id and not stop_preview)))
 
     def _remove(self, ids, stop_id, stop_preview, previews, pause):
-        self.history.ensure_writable()
-        with self.history.connection as db:
-            db.execute("BEGIN IMMEDIATE")
-            self.history.check_identity()
+        retired = list(ids) if not pause else []
+        if stop_id and not stop_preview:
+            retired.append(stop_id)
+        with self.transition(retired, retire=True) as db:
             if stop_id:
                 if stop_preview:
                     db.execute("""UPDATE prompt_jobs SET status='stopping',updated_at=CURRENT_TIMESTAMP
@@ -431,7 +448,7 @@ class BatchRequests:
             return []
         return await self._call(self._recovery)
 
-    def _recovery(self):
+    def _recovery(self, batch_id: str | None = None):
         return [{**dict(row), "kind": "generation", "can_resume": False,
                  **({"error": "旧批次缺少抽取进度，无法可靠续抽"} if row["input_version"] != INPUT_VERSION else {})}
                 for row in self.history.connection.execute("""SELECT b.id,b.status,b.total,b.completed,b.error,
@@ -441,4 +458,5 @@ class BatchRequests:
                     (SELECT COUNT(DISTINCT a.sequence) FROM batch_attempts a
                         WHERE a.batch_id=b.id AND a.status IN ('sending','submitted','unknown')) AS unknown_count
                     FROM batches b JOIN batch_requests r ON b.id=r.batch_id AND b.request_key=r.request_id
-                    WHERE b.status IN ('paused','interrupted','unknown') ORDER BY r.admission_order""")]
+                    WHERE b.status IN ('paused','interrupted','unknown') AND (? IS NULL OR b.id=?)
+                    ORDER BY r.admission_order""", (batch_id, batch_id))]

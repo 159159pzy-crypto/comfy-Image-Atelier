@@ -26,7 +26,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_server import APP_DIR, FakeComfy, _write_fake_tools  # noqa: E402
-from anima_webui.comfy import ComfyAborted  # noqa: E402
+from anima_webui.comfy import ComfyAborted, ComfyResultUnavailable  # noqa: E402
 from anima_webui.server import CATALOG_KEY, CUSTOM_PROMPTS_KEY, MANAGER_KEY, PROMPT_RULES_KEY, STYLE_PRESETS_KEY, create_app  # noqa: E402
 
 
@@ -327,6 +327,71 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
               loras:[], lora_managed_triggers:[], female_count:0, male_count:0,
               quality_prompt:'', manual_artist:'', extra_prompt:'blue cube on gray stone'});
         }""")
+
+    async def test_recovery_controls_check_before_resuming_and_confirm_supplements(self):
+        await self.configure_geometry()
+        await self.page.evaluate("applySettings({...readSettings(), count: 2})")
+        wait = self.comfy.wait_for_history
+        checked = []
+
+        async def lost(prompt_id, **kwargs):
+            if len(self.comfy.submissions) == 1:
+                raise ComfyResultUnavailable(prompt_id)
+            return await wait(prompt_id, **kwargs)
+
+        async def check(prompt_id):
+            checked.append(prompt_id)
+            return None
+
+        async def queued(_):
+            return False
+
+        self.comfy.wait_for_history = lost
+        self.comfy.history_receipt = check
+        self.comfy.prompt_queued = queued
+        async with self.page.expect_response(lambda r: r.url.endswith("/api/batches")) as sent:
+            await self.page.locator("#startButton").click()
+        receipt = await (await sent.value).json()
+        self.expected_batch_requests = self.expected_fake_submissions = 1
+        await self.app[MANAGER_KEY].wait()
+        await self.page.reload()
+        await self.page.wait_for_function("typeof initialized !== 'undefined' && initialized")
+        await self.page.locator("#queueBadge").click()
+        row = self.page.locator(".queue-recovery")
+        await self.expect(row).to_contain_text("原环境 " + self.comfy.environment_id)
+        await self.expect(row).to_contain_text("待核对 1")
+        check_button = row.get_by_role("button", name="重新核对")
+        async with self.page.expect_response(lambda r: r.url.endswith("/check")) as response:
+            await check_button.click()
+        self.assertEqual((await response.value).status, 200)
+        self.assertEqual(checked, ["prompt-id"])
+        self.assertEqual(len(self.comfy.submissions), 1)
+        resume = row.get_by_role("button", name="从序号 2 继续")
+        await resume.focus()
+        async with self.page.expect_response(lambda r: r.url.endswith("/resume")) as response:
+            await resume.press("Enter")
+        self.assertEqual((await response.value).status, 201)
+        self.expected_fake_submissions = 2
+        await self.app[MANAGER_KEY].wait()
+        await self.expect(self.page.locator("#progressCount")).to_have_text("1 / 2")
+        if not await row.is_visible():
+            await self.page.locator("#queueBadge").click()
+        replace = row.get_by_role("button", name="补图 1")
+        await self.expect(replace).to_be_visible()
+        self.page.once("dialog", lambda dialog: dialog.dismiss())
+        await replace.click()
+        self.assertEqual(len(self.comfy.submissions), 2)
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        async with self.page.expect_response(lambda r: r.url.endswith("/replace")) as response:
+            await replace.click()
+        self.assertEqual((await response.value).status, 201)
+        self.expected_fake_submissions = 3
+        final = await self.app[MANAGER_KEY].wait()
+        self.assertEqual((final["completed"], final["unknown_count"]), (2, 1))
+        self.assertEqual([s["extra_data"]["extra_pnginfo"]["anima_random_webui"]["sequence"]
+                          for s in self.comfy.submissions], [1, 2, 1])
+        self.assertEqual(self.requests.count(("POST", f"/api/batches/{receipt['id']}/replace")), 1)
+        await self.expect(self.page.locator("#progressCount")).to_have_text("2 / 2")
 
     async def test_multiple_outputs_complete_one_sequence_in_the_workbench(self):
         await self.configure_geometry()

@@ -2519,7 +2519,7 @@ async function resetLoraTriggers() {
 let currentQueue = [];
 let submitInFlight = false;
 function renderBatchPayload(payload) {
-  const recovery = payload.recovery ?? currentQueue.filter(item => item.can_resume === false);
+  const recovery = payload.recovery ?? currentQueue.filter(item => typeof item.can_resume === "boolean");
   renderBatch(payload.batch, [...(payload.queue || []), ...recovery]);
 }
 function setQueuePanelOpen(open) {
@@ -2537,11 +2537,78 @@ function setQueuePanelOpen(open) {
   });
 }
 
+const pendingRecovery = new Set();
+
+async function runRecoveryAction(entry, action, attempt = null) {
+  if (pendingRecovery.has(entry.id)) return;
+  if (attempt && !confirm("对序号 " + attempt.sequence + " 另发一次补图？原任务仍可能返回作品。两次输出都会保留，只计一个完成序号。")) return;
+  pendingRecovery.add(entry.id);
+  renderQueue(currentQueue);
+  try {
+    const result = await request("/api/batches/" + entry.id + "/" + action, {
+      method: "POST", body: JSON.stringify({ revision: entry.revision, attempt_id: attempt?.attempt_id }),
+    });
+    if (action === "check") {
+      const after = result.recovery?.find(row => row.id === entry.id);
+      if (!after || after.output_count !== entry.output_count) {
+        invalidateHistoryView();
+        await loadHistory(historyPage);
+        toast("已找回作品");
+      } else {
+        toast(after.restriction || (after.unknown_count ? "仍有未确认的派发，未自动重发" : "已核对原环境"));
+      }
+    }
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    pendingRecovery.delete(entry.id);
+    renderQueue(currentQueue);
+    const before = currentBatch;
+    try {
+      const fresh = await request("/api/batches/current", { cache: "no-store" });
+      if (before === currentBatch) renderBatchPayload(fresh);
+    } catch (error) { toast("未能刷新批次状态，请稍后核对。" + error.message); }
+  }
+}
+
+function renderRecoveryRow(row, entry) {
+  row.classList.add("queue-recovery");
+  row.children[1].hidden = true;
+  const label = row.firstElementChild;
+  const state = entry.status === "paused" ? "等待继续" : entry.status === "interrupted" ? "批次中断" : "待核对";
+  label.textContent = state + " " + entry.id + " · 完成 " + entry.completed + " / " + entry.total
+    + " · 输出 " + entry.output_count + " 张 · 待核对 " + entry.unknown_count
+    + "\n原环境 " + entry.environment_id
+    + (entry.restriction || entry.check_notice ? "\n" + (entry.restriction || entry.check_notice) : "");
+  if (row.dataset.revision !== entry.revision) {
+    row.dataset.revision = entry.revision;
+    row.querySelector(".recovery-actions")?.remove();
+    const actions = document.createElement("div");
+    actions.className = "recovery-actions";
+    const add = (text, action, attempt) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button secondary";
+      button.dataset.recovery = action;
+      button.textContent = text;
+      button.addEventListener("click", () => runRecoveryAction(entry, action, attempt));
+      actions.append(button);
+    };
+    add("重新核对", "check");
+    if (entry.can_resume) add("从序号 " + entry.next_sequence + " 继续", "resume");
+    for (const attempt of entry.attempts || []) {
+      if (attempt.can_replace) add("补图 " + attempt.sequence, "replace", attempt);
+    }
+    row.append(actions);
+  }
+  for (const button of row.querySelectorAll("[data-recovery]")) button.disabled = pendingRecovery.has(entry.id);
+}
+
 function renderQueue(queue) {
   currentQueue = queue;
   if (!ui.queueBadge || !ui.queuePanel) return;
   ui.queueBadge.hidden = queue.length === 0;
-  const paused = queue.filter(item => item.can_resume === false).length;
+  const paused = queue.filter(item => typeof item.can_resume === "boolean").length;
   ui.queueBadge.textContent = "队列 " + (queue.length - paused) + (paused ? " · 待核对 " + paused : "");
   if (queue.length === 0) {
     setQueuePanelOpen(false);
@@ -2551,7 +2618,8 @@ function renderQueue(queue) {
     .map(row => [row.dataset.queueId, row]));
   const retained = new Set();
   queue.forEach((entry, index) => {
-      const key = String(entry.queue_id);
+      const recovery = typeof entry.can_resume === "boolean";
+      const key = (recovery ? "recovery-" : "") + entry.queue_id;
       let row = existing.get(key);
       if (!row) {
         row = document.createElement("div");
@@ -2567,17 +2635,15 @@ function renderQueue(queue) {
         remove.addEventListener("click", async () => {
           try {
             const payload = await request(`/api/batches/queue/${row.dataset.queueId}`, { method: "DELETE" });
-            renderQueue([...(payload.queue || []), ...currentQueue.filter(item => item.can_resume === false)]);
+            renderQueue([...(payload.queue || []), ...currentQueue.filter(item => typeof item.can_resume === "boolean")]);
           } catch (error) { toast(error.message); }
         });
         row.append(label, remove);
       }
       retained.add(row);
       const label = row.firstElementChild;
-      if (entry.can_resume === false) {
-        row.children[1].hidden = true;
-        label.textContent = "待核对 " + entry.id + " · " + entry.completed + " / " + entry.total + " 张，未自动派发";
-        label.title = entry.error || "当前仅可查看此批次";
+      if (recovery) {
+        renderRecoveryRow(row, entry);
         if (ui.queuePanel.children[index] !== row) ui.queuePanel.insertBefore(row, ui.queuePanel.children[index] || null);
         return;
       }
@@ -2704,7 +2770,7 @@ function renderBatch(batch, queue = currentQueue) {
     }
   }
   ui.stopButton.disabled = !active || stopping || releasePending;
-  const waiting = queue.some(entry => entry.can_resume !== false);
+  const waiting = queue.some(entry => typeof entry.can_resume !== "boolean");
   ui.stopButton.textContent = stopping ? "正在停止…" : waiting ? "停止并清队" : "停止";
   if (ui.stopCurrentOnly) ui.stopCurrentOnly.disabled = ui.stopButton.disabled;
   // 运行中仍可加入队列，但分类有效性与连接状态共用同一守卫。

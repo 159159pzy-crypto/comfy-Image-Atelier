@@ -50,7 +50,7 @@ class Attempt:
     @classmethod
     def prepare(cls, *, batch_id: str, sequence: int, environment_id: str, input_digest: str,
                 sample_seed: int, prompt_seed: int, prefix: str, payload: dict, details: dict,
-                use_history_positive: bool, resources: list) -> Attempt:
+                use_history_positive: bool, resources: list, replacement_for: str | None = None) -> Attempt:
         # Do not retain a copy of the graph, credentials or the client's private configuration.
         key = uuid.uuid4().hex
         evidence = {
@@ -59,6 +59,7 @@ class Attempt:
             "graph_digest": digest(payload.get("prompt", {})), "resources": resources,
             "sample_seed": sample_seed, "prompt_seed": prompt_seed,
             "details": details, "use_history_positive": use_history_positive,
+            **({"replacement_for": replacement_for} if replacement_for else {}),
         }
         raw = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         return cls(key, batch_id, sequence, environment_id, input_digest, sample_seed, prompt_seed, raw, _checksum(raw))
@@ -95,15 +96,26 @@ class BatchAttempts:
             raise BatchConflict("找不到与原环境匹配的派发尝试")
         return dict(row)
 
-    async def grant(self, attempt: Attempt, record: tuple[str, str], previous: tuple[str, str]) -> None:
-        await self.requests._call(self._grant, attempt, record, previous)
+    async def grant(self, attempt: Attempt, record: tuple[str, str], previous: tuple[str, str],
+                    *, replacement_for: str | None = None) -> None:
+        await self.requests._call(self._grant, attempt, record, previous, replacement_for)
 
-    def _grant(self, attempt: Attempt, record: tuple[str, str], previous: tuple[str, str]):
-        self.history.ensure_writable()
-        with self.history.connection as db:
-            db.execute("BEGIN IMMEDIATE")
-            self.history.check_identity()
-            if not db.execute("""UPDATE batch_progress SET sequence=?,state_json=?,state_digest=?
+    def _grant(self, attempt: Attempt, record: tuple[str, str], previous: tuple[str, str], replacement_for):
+        with self.requests.transition([attempt.batch_id]) as db:
+            if replacement_for:
+                # A supplement consumes no further draw. A result arriving just before
+                # this transaction takes precedence over the replacement request.
+                source = self._read(replacement_for)
+                if (source["status"] != "unknown" or source["cancel_requested"]
+                        or any(source[key] != getattr(attempt, key) for key in
+                               ("batch_id", "sequence", "input_digest", "environment_id", "sample_seed", "prompt_seed"))
+                        or not db.execute("""SELECT 1 FROM batches b JOIN batch_progress p ON b.id=p.batch_id
+                            WHERE b.id=? AND b.status='running' AND p.state_json=? AND p.state_digest=?
+                            AND NOT EXISTS(SELECT 1 FROM batch_attempts a WHERE a.batch_id=b.id AND a.sequence=?
+                                AND a.status IN ('completed','sending','submitted'))""",
+                            (attempt.batch_id, *previous, attempt.sequence)).fetchone()):
+                    raise BatchConflict("原结果已找回或状态已变化，未派发补图")
+            elif not db.execute("""UPDATE batch_progress SET sequence=?,state_json=?,state_digest=?
                     WHERE batch_id=? AND sequence=? AND state_json=? AND state_digest=?
                     AND EXISTS(SELECT 1 FROM batches b JOIN batch_requests r
                         ON b.id=r.batch_id AND b.request_key=r.request_id
