@@ -89,6 +89,73 @@ def test_only_stale_template_canvas_and_bookmark_fields_are_discarded(templates)
     assert submission_issues(payload, settings, {}) == []
 
 
+@pytest.mark.parametrize("bench,version", [("single", 2), ("random", 2), ("single", 5), ("random", 5)])
+def test_literal_text_survives_editor_projection_and_tampering_is_rejected(templates, bench, version):
+    from anima_webui.pipeline_v3 import refresh_submission_workflow
+
+    payload, settings = render(templates, bench)
+    settings["pipeline_version"] = version
+    if version == 5:
+        payload = templates.submission(settings, 42, 23, "test", "latest", 1, resolved_prompt_full="stone",
+                                       resolved_resources=True)
+    graph = payload["prompt"]
+    encoders = [key for key, node in graph.items() if node["class_type"] == "CLIPTextEncode"]
+    assert len(encoders) >= 2
+    for i, key in enumerate(encoders):
+        graph[key]["inputs"]["text"] = ("stone {blue|red}" if i % 2 else "fog // dusk\n" + r"sky \| cloud")
+    original = copy.deepcopy(graph)
+    if version == 2:
+        prepare_native_v2(payload, templates.ui)
+    else:
+        refresh_submission_workflow(payload, templates.ui)
+    ui = payload["extra_data"]["extra_pnginfo"]["workflow"]
+    assert graph == original == ui["extra"]["pipeline"]["api_prompt"]
+    assert submission_issues(payload, settings, {}) == []
+    rows = {node["id"]: node for node in ui["nodes"]}
+    for key in encoders:
+        owner = next(n for n in rows.values() if n["properties"].get("pipeline_api_id") == key)
+        slot, = [i for i, pin in enumerate(owner["inputs"]) if pin["name"] == "text"]
+        link, = [edge for edge in ui["links"] if edge[3:5] == [owner["id"], slot]]
+        control = rows[link[1]]
+        assert control["type"] == "PrimitiveStringMultiline"
+        assert str(control["id"]) in ui["extra"]["pipeline_widget_ids"]
+        assert control["widgets_values"] == [original[key]["inputs"]["text"]]
+        assert link[2] == 0 and link[5] == "STRING"
+        assert owner["widgets_values"] == [""]
+    control["widgets_values"][0] = "silently rewritten"
+    assert submission_issues(payload, settings, {})
+
+
+@pytest.mark.parametrize("literal", ["a {stone}", "fog /* stone */", "https://example.invalid", r"rock \| sky"])
+def test_dynamic_prompt_syntax_is_literal_only_on_the_editable_copy(literal):
+    from anima_webui.pipeline_v3 import editable_graph
+
+    source = {"a": {"class_type": "CLIPTextEncode", "inputs": {"text": literal}},
+              "b": {"class_type": "CLIPTextEncode", "inputs": {"text": "simple text"}}}
+    projected = editable_graph(source)
+    ref, port = projected["a"]["inputs"]["text"]
+    assert port == 0 and projected[ref]["inputs"]["value"] == literal
+    assert source["a"]["inputs"]["text"] == literal
+    assert projected["b"] == source["b"]
+    assert editable_graph(projected) == projected
+
+
+def test_rebuilding_attachment_drops_retired_text_controls(templates):
+    from anima_webui.pipeline_v3 import refresh_submission_workflow
+
+    payload, settings = render(templates, "single")
+    graph = payload["prompt"]
+    text = next(n["inputs"] for n in graph.values() if n["class_type"] == "CLIPTextEncode")
+    text["text"] = "fog // dusk"
+    prepare_native_v2(payload, templates.ui)
+    png = payload["extra_data"]["extra_pnginfo"]
+    assert png["workflow"]["extra"]["pipeline_widget_ids"]
+    text["text"] = "ordinary text"
+    refresh_submission_workflow(payload, templates.ui)
+    assert "pipeline_widget_ids" not in png["workflow"]["extra"]
+    assert submission_issues(payload, settings, {}) == []
+
+
 def test_foreign_template_group_id_uses_an_intact_flat_graph(templates):
     payload, settings = render(templates)
     alternate = copy.deepcopy(templates.ui)

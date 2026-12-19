@@ -385,6 +385,8 @@ def workflow_widgets(kind: str, inputs: dict[str, Any], graph: dict | None = Non
             producer = (graph or {}).get(value[0], {})
             if value[1] == 0 and producer.get("class_type") in {"FloatConstant", "PrimitiveBoolean"}:
                 value = producer["inputs"]["value"]
+            elif kind == "CLIPTextEncode" and name == "text":
+                value = ""
             elif kind == "EmptyImage":
                 value = {"width": 512, "height": 512, "batch_size": 1, "color": 0}[name]
             else:
@@ -459,6 +461,8 @@ def refresh_submission_workflow(payload: dict, template: dict) -> None:
             if key in defaults and previous.get(key) == defaults[key]:
                 previous.pop(key, None)
     extra = {**previous, **workflow["extra"]}
+    if "pipeline_widget_ids" not in workflow["extra"]:
+        extra.pop("pipeline_widget_ids", None)
     extra.setdefault("pipeline", {"version": version})["api_prompt"] = copy.deepcopy(graph)
     if "single_workbench" in extra:
         extra["single_workbench"]["api_prompt"] = copy.deepcopy(graph)
@@ -467,21 +471,26 @@ def refresh_submission_workflow(payload: dict, template: dict) -> None:
 
 
 def editable_graph(api: dict[str, Any]) -> dict[str, Any]:
-    """Expose literal v2 prompt seeds on a socket-only math input in the UI."""
+    """Represent socket-only seeds and literal text without changing the submitted graph."""
     edited = api.copy()
     for key, node in api.items():
-        if node["class_type"] != "ComfyMathExpression":
+        kind, inputs = node["class_type"], node["inputs"]
+        if kind == "ComfyMathExpression" and type(inputs.get("values.a")) is int:
+            field, primitive, title = "values.a", "PrimitiveInt", "提示词种子"
+        elif kind == "CLIPTextEncode" and isinstance(text := inputs.get("text"), str):
+            # ComfyUI's dynamic prompt widget expands braces, removes comments
+            # and interprets escapes on export. A linked multiline string is literal.
+            if not any(token in text for token in ("{", "//", "/*", "\\")):
+                continue
+            field, primitive, title = "text", "PrimitiveStringMultiline", "提示词原文"
+        else:
             continue
-        inputs = node["inputs"]
-        seed = inputs.get("values.a")
-        if type(seed) is not int:
-            continue
-        control = f"atelier:widget:{key}:values.a"
+        control = f"atelier:widget:{key}:{field}"
         if control in api:
-            raise ValueError("可编辑提示词种子与工作流节点冲突")
-        edited[control] = {"class_type": "PrimitiveInt", "inputs": {"value": seed},
-                           "_meta": {"title": "提示词种子"}}
-        edited[key] = {**node, "inputs": {**inputs, "values.a": [control, 0]}}
+            raise ValueError(f"可编辑{title}与工作流节点冲突")
+        edited[control] = {"class_type": primitive, "inputs": {"value": inputs[field]},
+                           "_meta": {"title": title}}
+        edited[key] = {**node, "inputs": {**inputs, field: [control, 0]}}
     return edited
 
 

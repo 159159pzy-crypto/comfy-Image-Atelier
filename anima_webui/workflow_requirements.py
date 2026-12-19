@@ -322,8 +322,8 @@ def _matches_workflow(graph: Graph, workflow: dict, version: int) -> bool:
         return True
     if not isinstance(mapping, dict) or set(mapping.values()) != graph.keys() or len(mapping) != len(graph):
         return False
-    # The editable prompt-seed control represents a submitted integer. Derive
-    # its value and sole intended edge from the API, never from the attachment.
+    # Derive editable seed and literal text controls, their values and edges
+    # from the API. The attachment is not authoritative.
     projected = editable_graph(graph)
     widgets = extra.get("pipeline_widget_ids", {})
     if (not isinstance(widgets, dict) or mapping.keys() & widgets.keys()
