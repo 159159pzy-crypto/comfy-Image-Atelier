@@ -10,7 +10,8 @@ permissions:
 jobs:
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Each browser case starts an isolated workbench and a fresh Chromium context.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -21,7 +22,9 @@ jobs:
       - name: Install Chromium
         run: python -m playwright install --with-deps chromium
       - name: Check complete workbench interactions with FakeComfy
-        run: python -m pytest -q tests/browser
+        run: >-
+          python -m pytest -q --durations=20 tests/browser
+          tests/test_local_workbench.py::test_offline_browser_can_edit_reload_and_browse_history
         env:
           ANIMA_BROWSER_TESTS: "1"
       - uses: actions/upload-artifact@v6
@@ -37,7 +40,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The complete Windows regression suite includes real process and filesystem tests.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 

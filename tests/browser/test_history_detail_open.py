@@ -165,7 +165,13 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
             await self.open_card(workbench)
             await self.expect(self.dialog.locator('[data-detail-value="output-size"] dd')).to_have_text(
                 " × ".join(map(str, self.sizes[workbench])))
-            content = await self.dialog.locator("#detailMain").text_content()
+            details = self.dialog.locator("#detailMain")
+            self.assertNotIn("主模型", await details.locator("dt").all_text_contents())
+            await self.expect(details.locator('[data-detail-value="model"]')).to_have_count(0)
+            warning = "未核实主模型，无法直接重生成"
+            await self.expect(details.get_by_text(warning, exact=True)).to_have_count(1)
+            # A missing value must remain absent, alongside the explicit verification warning.
+            content = (await details.text_content()).replace(warning, "", 1)
             for value in ("主模型", "底图尺寸", "CFG", "工作流版本", "未记录", "SeedVR2", "0 女", "负向条件", "未使用"):
                 self.assertNotIn(value, content)
             await self.page.keyboard.press("Escape")
