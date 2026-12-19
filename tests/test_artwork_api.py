@@ -12,7 +12,7 @@ from PIL import Image
 
 from anima_webui import image_location
 from anima_webui.comfy import ComfyClient
-from anima_webui.server import ARTWORK_DELETION_KEY, COMFY_KEY, IMPORTED_IMAGES_KEY, HISTORY_KEY, create_app
+from anima_webui.server import ARTWORK_DELETION_KEY, COMFY_KEY, CREATIVE_KEY, IMPORTED_IMAGES_KEY, HISTORY_KEY, create_app
 from test_server import APP_DIR, FakeComfy, _write_fake_tools
 
 
@@ -336,11 +336,24 @@ class ArtworkApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(names.isdisjoint({"managed_image_files", "image_draft_leases", "image_cleanup_settings"}))
         self.assertIsNotNone(self.app[IMPORTED_IMAGES_KEY])
 
-    async def test_read_only_history_blocks_upload_and_delete_but_keeps_image_readable(self):
+    async def test_read_only_creative_store_blocks_upload_but_keeps_images_and_history_readable(self):
         item = await (await self.upload("input")).json()
-        self.history._protect_storage("test protection")
+        self.app[CREATIVE_KEY]._protect_storage("test protection")
         self.assertEqual((await self.upload("input")).status, 503)
         self.assertEqual((await self.upload("prompt")).status, 503)
+        await self.json("GET", f"/api/input-images/{item['id']}")
+        self.assertEqual((await self.client.get(f"/api/input-images/{item['id']}/image")).status, 200)
+        self.assertEqual((await self.json("GET", "/api/history"))["total"], 3)
+
+    async def test_read_only_history_blocks_delete_and_generation_but_allows_creative_upload(self):
+        self.history._protect_storage("test protection")
+        uploaded = await self.upload("input")
+        self.assertEqual(uploaded.status, 201)
+        item = await uploaded.json()
+        prompt = await self.upload("prompt")
+        self.assertEqual(prompt.status, 201)
+        self.assertEqual((await self.client.get((await prompt.json())["image_url"])).status, 200)
+        await self.json("POST", "/api/batches", {"count": 1}, status=503)
         await self.json("DELETE", f"/api/history/{self.ids[0]}", status=503)
         with patch.object(self.app[COMFY_KEY], "status", new=AsyncMock()) as status:
             for mode in ("record", "file"):
