@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+from dataclasses import dataclass
 
 from . import krea_cast
 from .catalog import PromptCatalog, SECTIONS, resolve_history_selection
@@ -74,7 +76,7 @@ def relevant_recent(recent: dict[str, list[str]], candidates: dict | None, cards
     return selected
 
 
-def encode(entry: dict, expected: dict[str, str]) -> tuple[str, str]:
+def _inputs(entry: dict, expected: dict[str, str], motifs: dict[str, str] | None):
     rules = entry["rules"]
     inputs = {name: entry[name] for name in ("settings", "seeds", "regeneration", "binding_snapshot",
                                              "cast_sources", "candidates", "resource_resolution")}
@@ -86,7 +88,7 @@ def encode(entry: dict, expected: dict[str, str]) -> tuple[str, str]:
         values = rules.profiles[profile]
         inputs["rules"] = {profile: {**values, "disabledBuiltins": sorted(values["disabledBuiltins"])}}
     inputs["input_revision"] = {
-        "entries": expected,
+        "entries": expected, "motifs": motifs or {},
         "candidates": digest([inputs["candidates"], inputs["cast_sources"]]),
         "rules": rules.revision(profile) if rules else None,
         "bindings": (inputs["binding_snapshot"] or {}).get("revision"),
@@ -94,12 +96,54 @@ def encode(entry: dict, expected: dict[str, str]) -> tuple[str, str]:
     refs = []
     if settings.get("workbench") == "single" and settings.get("generation_mode") == "img2img":
         refs.append(["input", settings["single"]["input_image_id"]])
-    return (json.dumps(inputs, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
-            json.dumps(refs, separators=(",", ":")))
+    return inputs, json.dumps(refs, separators=(",", ":"))
 
 
-def decode(encoded: str) -> dict:
+def _json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def encode(entry: dict, expected: dict[str, str], motifs: dict[str, str] | None = None) -> tuple[str, str]:
+    """Self-contained interchange, including the original v2 queue format."""
+    inputs, refs = _inputs(entry, expected, motifs)
+    return _json(inputs), refs
+
+
+@dataclass(frozen=True)
+class StoredInput:
+    encoded: str
+    refs: str
+    checksum: str
+    sources: str | None
+
+
+# Small snapshots are useful for diagnostics. Detach only the sizeable,
+# replayable pool data, never the selection rules or accepted resource facts.
+INLINE_SOURCES = 256 * 1024
+
+
+def for_storage(entry: dict, expected: dict[str, str], motifs: dict[str, str]) -> StoredInput:
+    """Serialize and hash off the history writer and outside the dispatch lock."""
+    inputs, refs = _inputs(entry, expected, motifs)
+    sources = _json([inputs["candidates"], inputs["cast_sources"]])
+    raw = sources.encode("utf-8")
+    if len(raw) > INLINE_SOURCES:
+        del inputs["candidates"], inputs["cast_sources"]
+        inputs["source_digest"] = hashlib.sha256(raw).hexdigest()
+    else:
+        sources = None
+    encoded = _json(inputs)
+    return StoredInput(encoded, refs, hashlib.sha256(encoded.encode("utf-8")).hexdigest(), sources)
+
+
+def decode(encoded: str, sources: str | None = None) -> dict:
     inputs = json.loads(encoded)
+    if sources is not None:
+        if not isinstance(sources, str) or hashlib.sha256(sources.encode("utf-8")).hexdigest() != inputs["source_digest"]:
+            raise WorkflowError("批次候选正文已变化，无法可靠续抽")
+        inputs["candidates"], inputs["cast_sources"] = json.loads(sources)
+    if "candidates" not in inputs or "cast_sources" not in inputs:
+        raise WorkflowError("批次候选正文缺失，无法可靠续抽")
     if inputs["rules"] is not None:
         inputs["rules"] = BatchRules(inputs["rules"])
     if inputs["cast_sources"] is not None:

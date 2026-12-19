@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .async_utils import finish_mutation
 from .batch_attempts import check_reply, valid_prompt_id
 from .batch_outputs import counts
-from .batch_requests import BatchConflict, INPUT_VERSION, MAX_QUEUE, _restore_draw
+from .batch_requests import BatchConflict, BatchUnavailable, DETACHED_VERSION, MAX_QUEUE, RESUMABLE_VERSIONS, _restore_draw
 from .comfy import ComfyError, ComfyTransportError
 from .draw import DrawSession
 from .entry_identity import digest
@@ -72,6 +72,8 @@ class BatchRecovery:
         self.requests = manager.requests
         self.history = manager.history
         self.lock = asyncio.Lock()
+        self._verified_sources = set()
+        self._data_version = None
 
     def _pending(self, batch_id):
         return [dict(row) for row in self.history.connection.execute("""SELECT a.attempt_id,a.sequence,a.status,
@@ -89,8 +91,10 @@ class BatchRecovery:
         try:
             if self.manager.switch.id:
                 raise BatchConflict("切换中，请在原环境重新核对后继续")
-            if row["input_version"] != INPUT_VERSION:
+            if row["input_version"] not in RESUMABLE_VERSIONS:
                 raise BatchConflict("旧批次缺少抽取进度，无法可靠续抽")
+            if row["input_version"] == DETACHED_VERSION and not self.requests.has_sources(batch_id):
+                raise BatchConflict("缺少入队时的候选正文，仅可查证已有派发")
             cursor = self.requests._read_progress(batch_id)
             if verify_cursor:
                 _restore_draw(batch_id, *cursor)
@@ -119,9 +123,29 @@ class BatchRecovery:
             return
 
         def rows():
-            return [self._describe(row) for row in self.requests._recovery()]
+            return (self.history.connection.execute("PRAGMA data_version").fetchone()[0],
+                    [self._describe(row) for row in self.requests._recovery()])
 
-        self.manager.recovery = await self.requests._call(rows)
+        version, records = await self.requests._call(rows)
+        # Detached copies are immutable until retirement. Check each one on
+        # first recovery and again if another SQLite connection changed the
+        # database. A dispatch always reloads its own copy independently.
+        if version != self._data_version:
+            self._verified_sources.clear()
+            self._data_version = version
+        self._verified_sources.intersection_update(item["id"] for item in records)
+        for item in records:
+            if item["input_version"] != DETACHED_VERSION or item["restriction"] or item["id"] in self._verified_sources:
+                continue
+            try:
+                await self.requests.resume_input(item["id"])
+            except (BatchConflict, BatchUnavailable) as error:
+                item.update(can_resume=False, restriction=str(error), revision=digest([item["revision"], str(error)]))
+                for attempt in item["attempts"]:
+                    attempt["can_replace"] = False
+            else:
+                self._verified_sources.add(item["id"])
+        self.manager.recovery = records
 
     async def startup(self):
         await self.refresh()
@@ -178,6 +202,7 @@ class BatchRecovery:
         else:
             await self.manager.outputs.receive(attempt_id, prompt_id, result)
         self.manager.switch.verified(attempt_id)
+        await self.requests.release_completed(record["batch_id"])
         return True
 
     def _failure(self, record):
@@ -220,9 +245,9 @@ class BatchRecovery:
         async with self.lock:
             if self.manager.active() and (self.manager.state or {}).get("id") == batch_id:
                 raise BatchConflict("该批次正在执行，请在本次派发结束后核对")
-            entry = await self.requests.resume_input(batch_id)
+            environment_id = await self.requests.verification_environment(batch_id)
             try:
-                await self.manager._verify_environment(entry["environment_id"])
+                await self.manager._verify_environment(environment_id)
                 await self._check(batch_id)
             finally:
                 await self.refresh()

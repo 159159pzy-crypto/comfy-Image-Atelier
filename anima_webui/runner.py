@@ -953,7 +953,7 @@ class BatchManager:
             if existing is not None:
                 return existing
             self._ensure_accepting()
-            request.validate(self.catalog)
+            request.validate(self.catalog, self.krea_motifs)
             if only_if_idle and (self.active() or self.queue):
                 raise BatchConflict("有任务正在运行或等待，请在队列空闲后再试生成。")
             ensure_writable = getattr(self.history, "ensure_writable", None)
@@ -1085,7 +1085,7 @@ class BatchManager:
             environment_id = await self._verify_environment()
             # No await from this final revision check through copying the selected records.
             # Slow resource and binding lookups above must not mix old rules with new inputs.
-            request.validate(self.catalog)
+            request.validate(self.catalog, self.krea_motifs)
             self._ensure_accepting()
             if rules and not frozen_text and settings["workbench"] == "random":
                 if self.prompt_rules.revision(profile) != rules.revision(profile):
@@ -1809,6 +1809,8 @@ class BatchManager:
         # stop can still clear waiting jobs while storage acknowledges it. This
         # task remains active until the write completes and _advance_queue runs.
         await self.history.update_batch(batch_id, completed=self.state["completed"], status=status, error=error)
+        if status == "completed":
+            await self.requests.release_completed(batch_id)
         if status in ("unknown", "interrupted", "paused"):
             await self.resume_service.refresh()
 

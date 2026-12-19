@@ -610,8 +610,13 @@ async function request(path, options = {}) {
   }};
   let batchReceipt;
   if (options.method === "POST" && (path === "/api/batches" || /^\/api\/history\/\d+\/regenerate$/.test(path))) {
+    // Capture the visible revision alongside the form, before any asynchronous
+    // module load, refresh, workbench switch, or confirmation can change it.
+    const entries = new Map(observedEntryRevisions);
+    const motifs = new Map((typeof kreaCastView === "undefined" ? [] : kreaCastView.library?.items ?? [])
+      .map(item => [item.id, item.entry_revision]));
     const { prepareBatch } = await import("./modules/batch-receipts.mjs");
-    batchReceipt = await prepareBatch(path, options.body, config.library_id, observedEntryRevisions);
+    batchReceipt = await prepareBatch(path, options.body, config.library_id, entries, motifs);
     options = { ...options, body: batchReceipt.body };
   }
   const favoriteSection = path.match(/^\/api\/favorites\/([^/?]+)/)?.[1];

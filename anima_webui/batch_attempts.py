@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from .batch_requests import BatchConflict, BatchRequests, INPUT_VERSION, _checksum
+from .batch_requests import BatchConflict, BatchRequests, RESUMABLE_VERSIONS, _checksum
 from .entry_identity import digest
 from .history_models import require_original
 from .model_load import executable_graph
@@ -165,10 +165,10 @@ class BatchAttempts:
                     WHERE batch_id=? AND sequence=? AND state_json=? AND state_digest=?
                     AND EXISTS(SELECT 1 FROM batches b JOIN batch_requests r
                         ON b.id=r.batch_id AND b.request_key=r.request_id
-                        WHERE b.id=? AND b.status='running' AND b.total>=? AND r.input_version=?
+                        WHERE b.id=? AND b.status='running' AND b.total>=? AND r.input_version IN (?,?)
                         AND r.environment_id=? AND r.input_digest=?)""",
                     (attempt.sequence, *record, attempt.batch_id, attempt.sequence - 1, *previous,
-                     attempt.batch_id, attempt.sequence, INPUT_VERSION, attempt.environment_id,
+                     attempt.batch_id, attempt.sequence, *RESUMABLE_VERSIONS, attempt.environment_id,
                      attempt.input_digest)).rowcount:
                 raise BatchConflict("批次状态、原环境或抽取进度已变化，已停止派发")
             db.execute("""INSERT INTO batch_attempts

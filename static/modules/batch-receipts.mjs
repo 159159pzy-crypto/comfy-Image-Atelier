@@ -1,6 +1,7 @@
 // A lost response leaves a pending request. Nothing is sent on page load.
 // Only an explicit retry of the same input may reuse its ID and entry revisions.
-/** @typedef {{request_id:string, entries:Record<string, string>}} Pending */
+/** @typedef {Record<string, string>} Revisions */
+/** @typedef {{request_id:string, entries:Revisions, motifs?:Revisions}} Pending */
 /** @type {Map<string, Pending>} */
 const pending = new Map();
 
@@ -16,17 +17,19 @@ function newId() {
   return [...bytes].map(n => n.toString(16).padStart(2, "0")).join("");
 }
 
-/** @param {Record<string, any>} body @param {Map<string, string>} observed */
-function revisions(body, observed) {
-  /** @type {Record<string, string>} */
-  const result = Object.create(null);
-  if (body.workbench === "single") return result;
+/** @param {Record<string, any>} body @param {Map<string, string>} observed @param {Map<string,string>} library */
+function revisions(body, observed, library) {
+  /** @type {Revisions} */
+  const entries = Object.create(null);
+  /** @type {Revisions} */
+  const motifs = Object.create(null);
+  if (body.workbench === "single") return {entries, motifs};
   /** @param {any} pool */
-  function include(pool) {
+  function include(pool, source = observed, result = entries) {
     if (!pool || pool.mode === "all") return;
     const excluded = new Set(pool.excluded_ids ?? []);
     for (const id of pool.ids ?? []) {
-      const expected = observed.get(id);
+      const expected = source.get(id);
       if (expected && !excluded.has(id)) result[id] = expected;
     }
   }
@@ -37,18 +40,26 @@ function revisions(body, observed) {
     const clothing = cast.version === 2 ? cast.clothing_mode : cast.outfit_mode;
     if (character === "pool") include(cast.character_pool);
     if (character !== "off" && clothing === "pool") include(cast.clothing_pool);
+    if (cast.version !== 2 || cast.motif_mode === "pool") include(cast.motif_pool, library, motifs);
   } else {
     for (const [section, pool] of Object.entries(body.pools ?? {})) {
       if (body["random_" + section]) include(pool);
     }
   }
-  return result;
+  return {entries, motifs};
+}
+
+/** @param {unknown} value */
+function validRevisions(value) {
+  return value && typeof value === "object" && !Array.isArray(value)
+    && Object.values(value).every(revision => typeof revision === "string" && /^[a-f0-9]{64}$/.test(revision));
 }
 
 /** @param {string} path @param {string} raw @param {string|undefined} library
- * @param {Map<string, string>} observed */
-export async function prepareBatch(path, raw, library, observed) {
+ * @param {Map<string, string>} observed @param {Map<string, string>} [motifs] */
+export async function prepareBatch(path, raw, library, observed, motifs = new Map()) {
   const body = JSON.parse(raw);
+  const expected = revisions(body, observed, motifs);
   const hash = library && await fingerprint(JSON.stringify([library, path, raw]));
   // Without a stable library and Web Crypto, never persist the raw fallback key.
   const key = hash ? "atelier-batch-v1:" + hash : JSON.stringify([library, path, raw]);
@@ -57,13 +68,12 @@ export async function prepareBatch(path, raw, library, observed) {
     try {
       const saved = JSON.parse(sessionStorage.getItem(key) || "null");
       if (typeof saved?.request_id === "string" && /^[a-f0-9]{32}$/.test(saved.request_id)
-          && saved.entries && typeof saved.entries === "object"
-          && Object.values(saved.entries).every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))) {
+          && validRevisions(saved.entries) && (saved.motifs === undefined || validRevisions(saved.motifs))) {
         ticket = saved;
       }
     } catch { /* Session storage can be unavailable. Keep this page's pending ID. */ }
   }
-  ticket ??= { request_id: newId(), entries: revisions(body, observed) };
+  ticket ??= { request_id: newId(), ...expected };
   pending.set(key, ticket);
   if (hash) {
     try { sessionStorage.setItem(key, JSON.stringify(ticket)); }
@@ -71,6 +81,9 @@ export async function prepareBatch(path, raw, library, observed) {
   }
   body.request_id = ticket.request_id;
   if (Object.keys(ticket.entries).length) body.input_revision = { entries: ticket.entries };
+  if (ticket.motifs && Object.keys(ticket.motifs).length) {
+    body.input_revision = {...body.input_revision, motifs:ticket.motifs};
+  }
   return {
     body: JSON.stringify(body),
     id: ticket.request_id,

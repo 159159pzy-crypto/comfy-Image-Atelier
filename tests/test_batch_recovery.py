@@ -19,7 +19,7 @@ from anima_webui.server import create_app, HISTORY_KEY, MANAGER_KEY
 from test_batch_admission import BatchFixture, GatedComfy
 
 
-class BatchRecoveryTests(BatchFixture):
+class RecoveryFixture(BatchFixture):
     async def start(self):
         self.client = None
         if not hasattr(self, "sent"):
@@ -89,6 +89,8 @@ class BatchRecoveryTests(BatchFixture):
         self.assertEqual(status["completed"], min(self.missing) - 1)
         return batch["id"]
 
+
+class BatchRecoveryTests(RecoveryFixture):
     async def test_twenty_restart_skips_unknown_and_late_two_outputs_complete_once(self):
         batch_id = await self.cut()
         self.assertEqual(self.positions(), list(range(1, 7)))

@@ -655,6 +655,10 @@ class KreaMotifStore(StorageProtection):
         item = next((item for item in self._state["items"] if item["id"] == item_id), None)
         return self._public_item(item) if item else None
 
+    def matches_revisions(self, expected: dict[str, str]) -> bool:
+        return expected == {item["id"]: self._revision(item)
+                            for item in self._state["items"] if item["id"] in expected}
+
     def cover_targets(self) -> list[dict[str, str]]:
         return [{"id": item["id"], "title": item["title"], "entry_revision": self._revision(item)}
                 for item in self._state["items"]]

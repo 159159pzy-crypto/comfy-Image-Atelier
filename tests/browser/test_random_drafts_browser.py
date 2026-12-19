@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import AsyncMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 _fixture = importlib.import_module("test_workbench_races")
@@ -153,6 +154,77 @@ class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         await other.reload()
         await other.wait_for_function("initialized")
         await self.expect(other.locator("#extra_prompt")).to_have_value("First browser")
+
+    @_fixture.empty_motif_fixture
+    async def test_changed_motif_in_another_window_refuses_the_stale_submission_and_keeps_unsaved_text(self):
+        inventory = await self.comfy.resource_inventory()
+        inventory["models"].append("krea2_turbo_int8_convrot.safetensors")
+        self.comfy.resource_inventory = AsyncMock(return_value=inventory)
+        created = await self.context.request.post(self.origin + "/api/krea-motifs/items", data={
+            "title": "Courtyard study", "text": "Morning in the courtyard."})
+        self.assertEqual(created.status, 201, await created.text())
+        motif = await created.json()
+        await self.resource_fixture([])
+        await self.switch_profile("krea2")
+        page = self.page
+        await page.evaluate("""() => {
+          const settings = readSettings();
+          for (const stage of Object.values(settings.upscalers)) stage.enabled = false;
+          applySettings({...settings, count:1, base_mode:"normal", sampler_name:"euler",
+            scheduler:"karras", loras:[], lora_managed_triggers:[]});
+        }""")
+        await page.locator('#kreaCastAxis-character [data-mode="off"]').click()
+        await page.locator("#openKreaMotifs").click()
+        await page.locator("#kreaMotifNone").click()
+        await page.locator("#kreaMotifList article").filter(has_text=motif["title"]).locator("label").click()
+        await page.locator("#kreaMotifsDialog").get_by_role("button", name="完成", exact=True).click()
+        await page.locator("#count").fill("1")
+        await page.evaluate("singleWorkbenchPersist()")
+        await page.evaluate("singleWorkbenchState.randomDraft.transport.settled()")
+
+        other = await self.other()
+        if await other.evaluate("currentProfile()") != "krea2":
+            await other.locator("#model_profile").select_option("krea2")
+        await other.locator("#openKreaMotifs").click()
+        await other.locator("#kreaMotifList article").filter(has_text=motif["title"]).get_by_role("button", name="编辑").click()
+        await other.get_by_role("tab", name="原始正文").click()
+        await other.locator("#kreaMotifText").fill("Evening in the courtyard.")
+        await other.locator("#kreaMotifSave").click()
+        await self.expect(other.locator("#kreaMotifEditor")).to_be_hidden()
+
+        field = await self.extra(page)
+        await page.route("**" + self.path, lambda route: route.fulfill(status=503, json={"error": "Autosave offline"}))
+        authored = "Unsaved window text.\nA folded note."
+        await field.fill(authored)
+        await self.expect(page.locator("#startButton")).to_be_enabled()
+        async with page.expect_response(lambda r: r.url.endswith("/api/batches")) as result:
+            await page.locator("#startButton").click()
+        self.expected_batch_requests = 1
+        response = await result.value
+        self.assertEqual(response.status, 409, await response.text())
+        self.assertIn("母题", (await response.json())["error"])
+        submitted = response.request.post_data_json
+        self.assertEqual(submitted["input_revision"]["motifs"], {motif["id"]: motif["entry_revision"]})
+        self.assertEqual(submitted["extra_prompt"], authored)
+        await self.expect(field).to_have_value(authored)
+        self.assertEqual(await page.evaluate("draft.krea_cast.motif_pool.ids"), [motif["id"]])
+        self.assertFalse(self.comfy.submissions)
+        await page.locator("#openKreaMotifs").click()
+        await self.expect(page.locator("#kreaMotifList")).to_contain_text("Evening in the courtyard.")
+        await page.locator("#kreaMotifsDialog").get_by_role("button", name="完成", exact=True).click()
+        async with page.expect_response(lambda r: r.url.endswith("/api/batches")) as result:
+            await page.locator("#startButton").click()
+        self.expected_batch_requests = 2
+        response = await result.value
+        self.assertEqual(response.status, 201, await response.text())
+        self.expected_fake_submissions = 1
+        self.assertEqual((await self.app[_fixture.MANAGER_KEY].wait())["status"], "completed")
+        prompt = self.comfy.submissions[0]["prompt"]["1010:995"]["inputs"]["text"]
+        self.assertEqual(prompt, "Evening in the courtyard.\n" + authored)
+        latest = (await self.app[_fixture.MANAGER_KEY].history.list_images())["items"][0]
+        self.assertEqual(latest["positive_prompt"], prompt)
+        saved = (await self.read())["draft"]["settings"]["profiles"]["krea2"]["settings"]
+        self.assertNotEqual(saved["extra_prompt"], authored)
 
     async def test_lost_response_composition_and_caret_never_turn_a_delayed_ack_into_an_edit(self):
         field = await self.extra(self.page)

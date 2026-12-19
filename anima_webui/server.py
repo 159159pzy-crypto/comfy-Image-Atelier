@@ -1646,7 +1646,7 @@ def _configure_workbench(
             if existing is not None:
                 return web.json_response({**existing, "recalled": True}, status=201)
             require_session(request)
-            submitted.validate(catalog)
+            submitted.validate(catalog, krea_motifs)
             return await submit_batch(request, body, submitted=submitted)
 
     async def launcher_test_generation(request: web.Request) -> web.Response:
@@ -2092,7 +2092,7 @@ def _configure_workbench(
             if existing is not None:
                 return web.json_response({**existing, "recalled": True}, status=201)
             require_session(request)
-            submitted.validate(catalog)
+            submitted.validate(catalog, krea_motifs)
             manager.switch.require_current(request[SWITCH_EPOCH])
             mode = requested_mode(body)
             record = await _regeneration_record(image_id, body.get("artwork"))

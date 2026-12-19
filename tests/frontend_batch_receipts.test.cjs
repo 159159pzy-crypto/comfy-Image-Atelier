@@ -60,3 +60,26 @@ test("cards attach only the active character and clothing entry revisions", asyn
   assert.equal(JSON.parse(disabled.body).input_revision, undefined);
   disabled.settle();
 });
+
+test("motif revisions are scoped separately, frozen before hashing and survive retry", async () => {
+  const {prepareBatch} = await import("../static/modules/batch-receipts.mjs");
+  const observed = new Map([["same", "1".repeat(64)]]);
+  const motifs = new Map([["same", "2".repeat(64)], ["excluded", "3".repeat(64)]]);
+  const body = { krea_cast: {enabled: true, version: 2,
+    character_mode: "pool", character_pool: {mode:"include", ids: ["same"]},
+    motif_mode: "pool", motif_pool: {mode:"include", ids: ["same", "excluded"], excluded_ids:["excluded"]}}};
+  const submit = () => prepareBatch("/api/batches", JSON.stringify(body), "motifs", observed, motifs);
+  const started = submit();
+  motifs.set("same", "4".repeat(64));
+  observed.set("same", "5".repeat(64));
+  const first = await started;
+  assert.deepEqual(JSON.parse(first.body).input_revision,
+    {entries: {same:"1".repeat(64)}, motifs: {same:"2".repeat(64)}});
+  const again = await submit();
+  assert.equal(again.body, first.body);
+  again.settle();
+  body.krea_cast.motif_mode = "off";
+  const disabled = await submit();
+  assert.deepEqual(JSON.parse(disabled.body).input_revision, {entries:{same:"5".repeat(64)}});
+  disabled.settle();
+});

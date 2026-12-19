@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import uuid
@@ -11,7 +12,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
-from . import batch_inputs, submission_models
+from . import batch_inputs, persistence, submission_models
 from .batch_witness import Discontinuous, DispatchWitness
 from .draw import DrawSession
 from .entry_identity import digest, revision
@@ -21,6 +22,8 @@ from .workflow import WorkflowError
 
 MAX_QUEUE = 20
 INPUT_VERSION = 2
+DETACHED_VERSION = 3
+RESUMABLE_VERSIONS = (INPUT_VERSION, DETACHED_VERSION)
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -39,6 +42,7 @@ class BatchRequest:
     content_digest: str
     origin: str
     entries: dict[str, str]
+    motifs: dict[str, str]
 
     @classmethod
     def take(cls, body: dict, origin: str) -> BatchRequest:
@@ -48,20 +52,22 @@ class BatchRequest:
             raise WorkflowError("request_id 必须是 1–128 个字母、数字或 ._:-")
         content = digest([origin, body])
         expected = body.pop("input_revision", {})
-        if (not isinstance(expected, dict) or set(expected) - {"entries"} or
-                not isinstance(expected.get("entries", {}), dict)):
+        if not isinstance(expected, dict) or set(expected) - {"entries", "motifs"}:
             raise WorkflowError("input_revision 必须包含有效的词条修订")
-        entries = expected.get("entries", {})
-        if any(not isinstance(k, str) or not k or len(k) > 512 or
-               not isinstance(v, str) or not _SHA256.fullmatch(v) for k, v in entries.items()):
-            raise WorkflowError("请求中的词条修订无效")
-        return cls(key, content, origin, dict(entries))
+        for records in expected.values():
+            if not isinstance(records, dict) or any(
+                    not isinstance(k, str) or not k or len(k) > 512 or
+                    not isinstance(v, str) or not _SHA256.fullmatch(v) for k, v in records.items()):
+                raise WorkflowError("请求中的词条修订无效")
+        return cls(key, content, origin, dict(expected.get("entries", {})), dict(expected.get("motifs", {})))
 
-    def validate(self, catalog) -> None:
+    def validate(self, catalog, motifs=None) -> None:
         for key, expected in self.entries.items():
             record = catalog.get(key) if catalog else None
             if not record or revision(record) != expected:
                 raise BatchConflict("词条或关联资料已变化，请保留当前编辑并重新核对")
+        if self.motifs and (not motifs or not motifs.matches_revisions(self.motifs)):
+            raise BatchConflict("母题已变化，请保留当前编辑并重新核对母题库")
 
 
 def _has_keys(db: sqlite3.Connection) -> bool:
@@ -115,9 +121,19 @@ def _protocol(db: sqlite3.Connection) -> int | None:
     return None
 
 
+def _enable_sources(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS batch_sources (
+        batch_id TEXT PRIMARY KEY REFERENCES batch_requests(batch_id) ON DELETE CASCADE,
+        body TEXT NOT NULL
+    )""")
+
+
 def initialize(db: sqlite3.Connection) -> None:
     # Partial restores and future protocol versions stay readable and never dispatch.
     current = _protocol(db)
+    if current == 4:
+        _enable_sources(db)
+        return
     if current not in (0, 1, 2, 3):
         return
     with db:
@@ -163,6 +179,7 @@ def initialize(db: sqlite3.Connection) -> None:
             image_id INTEGER UNIQUE REFERENCES images(id) ON DELETE SET NULL,
             work_id TEXT UNIQUE NOT NULL, PRIMARY KEY(attempt_id,node_id,position)
         )""")
+        _enable_sources(db)
         db.execute("UPDATE batch_protocol SET version=4")
 
 
@@ -179,7 +196,7 @@ def active_asset_ids(db: sqlite3.Connection) -> set[str]:
             FROM batches b LEFT JOIN batch_requests r ON b.id=r.batch_id AND b.request_key=r.request_id
             WHERE b.status IN ('queued','paused') OR (b.status NOT IN ('completed','error','cancelled','stopped')
                 AND (b.request_key IS NOT NULL OR EXISTS(SELECT 1 FROM batch_requests rr WHERE rr.batch_id=b.id)))"""):
-        if version not in (1, INPUT_VERSION) or status not in ("queued", "running", "stopping", "paused", "interrupted", "unknown"):
+        if version not in (1, *RESUMABLE_VERSIONS) or status not in ("queued", "running", "stopping", "paused", "interrupted", "unknown"):
             raise WorkflowError("批次等待记录格式不明，已保留反推缓存")
         if _checksum(raw) != expected:
             raise WorkflowError("批次参考图关联发生变化，已保留缓存")
@@ -202,8 +219,11 @@ def _restore(entry: dict, encoded: str) -> dict:
     if _checksum(encoded) != entry["input_digest"]:
         raise BatchConflict("排队时保存的批次输入已变化，已暂停派发")
     try:
-        return {**entry, **batch_inputs.decode(encoded)}
-    except (TypeError, AttributeError, KeyError, ValueError, WorkflowError) as error:
+        sources = entry.pop("sources", None)
+        return {**entry, **batch_inputs.decode(encoded, sources)}
+    except WorkflowError as error:
+        raise BatchConflict(str(error)) from error
+    except (TypeError, AttributeError, KeyError, ValueError) as error:
         raise BatchConflict("保存的批次输入不完整，无法可靠续抽") from error
 
 
@@ -289,20 +309,20 @@ class BatchRequests:
             raise BatchConflict("此请求标识已用于另一份内容，请先核对原批次")
         return {**receipt, "kind": "generation", "count": receipt["total"]}
 
-    async def encode_input(self, request: BatchRequest, entry: dict) -> tuple[str, str]:
-        return await asyncio.to_thread(batch_inputs.encode, entry, request.entries)
+    async def encode_input(self, request: BatchRequest, entry: dict) -> batch_inputs.StoredInput:
+        return await asyncio.to_thread(batch_inputs.for_storage, entry, request.entries, request.motifs)
 
     async def accept(self, request: BatchRequest, entry: dict, *, queued: bool,
-                     folder: str | None, encoded: tuple[str, str]) -> dict:
-        return await self._call(self._accept, request, entry, *encoded, queued, folder)
+                     folder: str | None, encoded: batch_inputs.StoredInput) -> dict:
+        return await self._call(self._accept, request, entry, encoded, queued, folder)
 
-    def _accept(self, request, entry, encoded, refs, queued, folder):
+    def _accept(self, request, entry, stored, queued, folder):
         history = self.history
         history.ensure_writable()
         batch_id = uuid.uuid4().hex[:12]
         queue_id = "queue_" + uuid.uuid4().hex
         settings = entry["settings"]
-        checksum = _checksum(encoded)
+        version = INPUT_VERSION if stored.sources is None else DETACHED_VERSION
         with history.connection as db:
             db.execute("BEGIN IMMEDIATE")
             # A preflight lookup can precede another writer's committed receipt.
@@ -327,14 +347,16 @@ class BatchRequests:
                 (request_id,content_digest,origin,batch_id,queue_id,environment_id,input_version,input_json,input_digest,
                  asset_refs_json,refs_digest,output_folder) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 request.request_id, request.content_digest, request.origin, batch_id, queue_id,
-                entry["environment_id"], INPUT_VERSION, encoded, checksum, refs, _checksum(refs), folder))
+                entry["environment_id"], version, stored.encoded, stored.checksum, stored.refs, _checksum(stored.refs), folder))
+            if stored.sources is not None:
+                db.execute("INSERT INTO batch_sources(batch_id,body) VALUES(?,?)", (batch_id, stored.sources))
             db.execute("INSERT INTO batch_progress(batch_id) VALUES(?)", (batch_id,))
             self.model_consent.accept_selection(db, entry)
             if self.witness:
                 self.witness.register(db, batch_id)
             history.check_identity()
             return {"id": batch_id, "queue_id": queue_id, "request_id": request.request_id,
-                    "admission_order": cursor.lastrowid, "output_folder": folder, "input_digest": checksum}
+                    "admission_order": cursor.lastrowid, "output_folder": folder, "input_digest": stored.checksum}
 
     async def waiting_input(self, entry: dict) -> dict:
         restored = await self.resume_input(entry["id"], expected=entry)
@@ -349,16 +371,63 @@ class BatchRequests:
         encoded = row.pop("input_json")
         return await asyncio.to_thread(_restore, row, encoded)
 
-    def _read_input(self, batch_id: str):
+    async def verification_environment(self, batch_id: str) -> str:
+        # Rechecking a receipt never draws a new candidate. A retired source
+        # must not prevent output verification or change the original peer.
+        row = await self._call(self._read_input, batch_id, False)
+        if await asyncio.to_thread(_checksum, row["input_json"]) != row["input_digest"]:
+            raise BatchConflict("排队时保存的批次输入已变化，无法核对")
+        return row["environment_id"]
+
+    def has_sources(self, batch_id: str) -> bool:
+        return bool(self.history.connection.execute(
+            "SELECT 1 FROM batch_sources WHERE batch_id=?", (batch_id,)).fetchone())
+
+    async def release_completed(self, batch_id: str) -> None:
+        """Optional post-commit cleanup must not roll back a confirmed receipt."""
+        try:
+            await self._call(self._release_completed, batch_id)
+        except (BatchUnavailable, persistence.StorageReadOnlyError) as error:
+            logging.getLogger(__name__).warning("批次 %s 候选副本未清理，已保留原记录。%s", batch_id, error)
+
+    def _release_completed(self, batch_id: str):
+        self.history.check_identity()
+        if not self.has_sources(batch_id):
+            return
+        # A manual replacement may have filled a slot while an earlier grant
+        # for that same sequence is still outstanding. Require both proofs.
+        with self.history.connection as db:
+            db.execute("""DELETE FROM batch_sources WHERE batch_id=? AND EXISTS (
+                SELECT 1 FROM batches b JOIN batch_requests r ON r.batch_id=b.id AND r.request_id=b.request_key
+                JOIN batch_progress p ON p.batch_id=b.id WHERE b.id=batch_sources.batch_id
+                AND r.input_version=? AND b.status='completed' AND b.completed=b.total AND p.sequence=b.total
+                AND NOT EXISTS (SELECT 1 FROM batch_attempts a WHERE a.batch_id=b.id
+                    AND a.status IN ('sending','submitted','unknown'))
+                AND b.total=(SELECT COUNT(DISTINCT a.sequence) FROM batch_attempts a
+                    JOIN attempt_outputs o ON o.attempt_id=a.attempt_id
+                    WHERE a.batch_id=b.id AND a.status='completed')
+                AND """ + _COMPLETE_PROGRESS + ")", (batch_id, DETACHED_VERSION))
+            self.history.check_identity()
+
+    def _read_input(self, batch_id: str, include_sources: bool = True):
         self.history.check_identity()
         row = self.history.connection.execute("""SELECT r.batch_id AS id,r.queue_id,r.request_id,r.admission_order,
-            r.environment_id,r.input_version,r.input_digest,r.input_json,r.output_folder
+            r.environment_id,r.input_version,r.input_digest,r.input_json,r.output_folder,b.status
             FROM batch_requests r JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
             JOIN batch_progress p ON p.batch_id=r.batch_id WHERE r.batch_id=?
             AND """ + _COMPLETE_PROGRESS, (batch_id,)).fetchone()
-        if row is None or row["input_version"] != INPUT_VERSION:
+        if row is None or row["input_version"] not in RESUMABLE_VERSIONS:
             raise BatchConflict("缺少完整批次输入或版本不支持，无法可靠续抽")
-        return {**dict(row), "kind": "generation"}
+        entry = {**dict(row), "kind": "generation"}
+        status = entry.pop("status")
+        if include_sources and row["input_version"] == DETACHED_VERSION:
+            source = self.history.connection.execute("SELECT body FROM batch_sources WHERE batch_id=?", (batch_id,)).fetchone()
+            if source is None:
+                if status == "completed":
+                    raise BatchConflict("该批次已完成并已释放候选副本，可从作品查看实抽")
+                raise BatchConflict("缺少入队时的候选正文，未派发任务")
+            entry["sources"] = source[0]
+        return entry
 
     async def begin(self, entry: dict, base_folder: str | None) -> str | None:
         return await self._call(self._begin, entry, base_folder)
@@ -369,9 +438,9 @@ class BatchRequests:
                 JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
                 JOIN batch_progress p ON p.batch_id=r.batch_id
                 WHERE r.batch_id=? AND r.queue_id=? AND b.status='queued' AND r.environment_id=?
-                AND r.input_version=? AND r.input_digest=?
+                AND r.input_version IN (?,?) AND r.input_digest=?
                 AND (? OR (p.sequence=0 AND p.state_json IS NULL AND p.state_digest IS NULL))""", (
-                entry["id"], entry["queue_id"], entry["environment_id"], INPUT_VERSION, entry["input_digest"],
+                entry["id"], entry["queue_id"], entry["environment_id"], *RESUMABLE_VERSIONS, entry["input_digest"],
                 "continuation" in entry)).fetchone()
             if current is None:
                 raise BatchConflict("排队记录或原环境已变化，已停止派发")
@@ -391,7 +460,8 @@ class BatchRequests:
         row = self.history.connection.execute("""SELECT p.sequence,p.state_json,p.state_digest
             FROM batch_progress p JOIN batch_requests r ON r.batch_id=p.batch_id
             JOIN batches b ON b.id=r.batch_id AND b.request_key=r.request_id
-            WHERE p.batch_id=? AND r.input_version=? AND """ + _COMPLETE_PROGRESS, (batch_id, INPUT_VERSION)).fetchone()
+            WHERE p.batch_id=? AND r.input_version IN (?,?) AND """ + _COMPLETE_PROGRESS,
+            (batch_id, *RESUMABLE_VERSIONS)).fetchone()
         if row is None:
             raise BatchConflict("缺少抽取进度或当前版本无法可靠续抽")
         return tuple(row)
@@ -409,9 +479,9 @@ class BatchRequests:
                     WHERE batch_id=? AND sequence=0 AND state_json IS NULL AND state_digest IS NULL
                     AND EXISTS(SELECT 1 FROM batches b JOIN batch_requests r
                         ON b.id=r.batch_id AND b.request_key=r.request_id
-                        WHERE b.id=? AND b.status='running' AND r.input_version=?)
+                        WHERE b.id=? AND b.status='running' AND r.input_version IN (?,?))
                     AND NOT EXISTS(SELECT 1 FROM batch_attempts WHERE batch_id=?)""",
-                    (*record, batch_id, batch_id, INPUT_VERSION, batch_id)).rowcount:
+                    (*record, batch_id, batch_id, *RESUMABLE_VERSIONS, batch_id)).rowcount:
                 raise BatchConflict("批次状态或抽取进度已变化，已停止派发")
 
     async def remove(self, ids: list[str], *, stop_id: str | None = None,
@@ -458,7 +528,7 @@ class BatchRequests:
 
     def _recovery(self, batch_id: str | None = None):
         return [{**dict(row), "kind": "generation", "can_resume": False,
-                 **({"error": "旧批次缺少抽取进度，无法可靠续抽"} if row["input_version"] != INPUT_VERSION else {})}
+                 **({"error": "旧批次缺少抽取进度，无法可靠续抽"} if row["input_version"] not in RESUMABLE_VERSIONS else {})}
                 for row in self.history.connection.execute("""SELECT b.id,b.status,b.total,b.completed,b.error,
                     r.request_id,r.queue_id,r.admission_order,r.environment_id,r.input_version,
                     (SELECT COUNT(*) FROM attempt_outputs o JOIN batch_attempts a ON a.attempt_id=o.attempt_id
