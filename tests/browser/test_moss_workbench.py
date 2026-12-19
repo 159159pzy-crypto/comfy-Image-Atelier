@@ -1,5 +1,6 @@
 """Check MOSS editing through both workbenches without submitting GPU or provider jobs."""
 import asyncio
+import hashlib
 import importlib
 import io
 import json
@@ -9,6 +10,7 @@ import sys
 import unittest
 
 from PIL import Image
+from anima_webui.artwork_originals import original_receipt
 from anima_webui.moss_layout import compile_layout
 from anima_webui.server import HISTORY_KEY
 from anima_webui.workflow import default_settings_for_profile
@@ -30,15 +32,16 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         compiled = compile_layout(layout, "", 640, 480)
         history = self.app[HISTORY_KEY]
         await history.create_batch("moss-layout", 1, settings)
+        png = io.BytesIO()
+        Image.new("RGB", (32, 32), "blue").save(png, format="PNG")
         record = await history.add_image(
             batch_id="moss-layout", sequence=1, prompt_id="layout", image={"filename": "sign.png"},
+            original=original_receipt({"filename": "sign.png"}, self.comfy.environment_id, len(png.getvalue()),
+                                      hashlib.sha256(png.getvalue()).hexdigest()),
             sample_seed=11, prompt_seed=12, positive_prompt=compiled, negative_prompt="", settings=settings,
             single_runtime={"positive": "", "negative": "", "effective_positive": {"primary": compiled, "secondary": compiled}}
             if runtime else None,
         )
-        png = io.BytesIO()
-        Image.new("RGB", (32, 32), "blue").save(png, format="PNG")
-
         async def image_bytes(record, *, max_bytes=None):
             return png.getvalue(), "image/png"
 

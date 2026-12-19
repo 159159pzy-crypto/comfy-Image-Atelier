@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -52,11 +53,11 @@ function setup({ width = 4000, height = 3000, reducedMotion = false, devicePixel
   stage.getBoundingClientRect = () => ({ left: 20, top: 30, width: stage.clientWidth, height: stage.clientHeight,
     right: 20 + stage.clientWidth, bottom: 30 + stage.clientHeight });
   Object.assign(image, { naturalWidth: width, naturalHeight: height, decode: async () => {} });
-  image.src = '/api/images/1';
+  image.src = artworkLinks.image(work(1));
   const frames = new Map();
   let now = 0, serial = 0, resize;
   const root = element();
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ artworkLinks,
     console, ui, devicePixelRatio, document: { documentElement: root },
     performance: { now: () => now },
     requestAnimationFrame(callback) { frames.set(++serial, callback); return serial; },
@@ -67,7 +68,7 @@ function setup({ width = 4000, height = 3000, reducedMotion = false, devicePixel
       transform: target.style?.transform || 'none', clipPath: target.style?.clipPath || 'none',
       opacity: target.style?.opacity || '1', width: target.style?.width, height: target.style?.height,
       getPropertyValue: name => name === '--spring' ? 'ease-out' : '' }),
-    selectedRecord: { id: 1, filename: 'original.png' }, historyItems: [], historyCache: new Map(), historyPage: 1, historyPages: 1,
+    selectedRecord: { ...work(1), filename: 'original.png' }, historyItems: [], historyCache: new Map(), historyPage: 1, historyPages: 1,
     Image: class { decode() { return Promise.resolve(); } }, Element: class {},
   });
   if (motion) vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/motion.js'), 'utf8'), ctx);
@@ -274,7 +275,7 @@ test('entry and exit release temporary scaled animations while retaining an orig
   h.ui.detailDialog.getBoundingClientRect = () => ({ left: 40, top: 50, right: 900, bottom: 750, width: 860, height: 700 });
   await h.ctx.openImagePreview(null, { kind: 'random', sourceElement: h.ui.detailImage, sourceContainer: h.ui.detailDialog });
   assert.equal(h.state.phase, 'opening');
-  assert.equal(h.image.src, '/api/images/1');
+  assert.equal(h.image.src, artworkLinks.image(work(1)));
   assert.match(h.image.animations.at(-1).frames[0].transform, /scale\(/);
   h.image.animations.at(-1).finish(); await flush();
   assert.equal(h.state.phase, 'open');

@@ -64,7 +64,12 @@ async function singleGalleryLoad({ more = false, refresh = false } = {}) {
       const priorIds = new Set(state.items.map(record => String(record.id)));
       // Never join disjoint cursor windows: unseen middle records must remain reachable.
       // A detail opened before this refresh keeps its own record until navigation.
-      const resetWindow = !more && hadItems && incoming.length > 0 && !incoming.some(record => priorIds.has(String(record.id))) && Number(incoming.at(-1).id) > Number(state.items[0].id);
+      const changedLibrary = hadItems && incoming.length && incoming[0].library_id !== state.items[0].library_id;
+      if (changedLibrary) {
+        state.lastCompleted = null;
+        state.failedImages.clear();
+      }
+      const resetWindow = changedLibrary || !more && hadItems && incoming.length > 0 && !incoming.some(record => priorIds.has(String(record.id))) && Number(incoming.at(-1).id) > Number(state.items[0].id);
       state.items = resetWindow || Number(data.total) === 0 ? incoming : singleGalleryMergeRecords(state.items, incoming);
       state.total = Number(data.total) || 0;
       if (more || !hadItems || resetWindow || state.total === 0) {
@@ -94,7 +99,7 @@ function singleGalleryRefresh() { return singleGalleryLoad({ refresh: true }); }
 function singleGalleryCanvas() {
   const state = singleGalleryState;
   if (!state.ready) return;
-  const record = state.lastCompleted, source = state.active ? state.live?.src || (!state.busy && !state.finishingBatch && record ? `/api/images/${record.id}` : "") : "";
+  const record = state.lastCompleted, source = state.active ? state.live?.src || (!state.busy && !state.finishingBatch && record ? artworkLinks.image(record) : "") : "";
   const image = singleGalleryElement("singlePreviewImage"), open = singleGalleryElement("singlePreviewOpen");
   if (source !== state.canvasSource) { state.canvasSource = source; state.canvasError = ""; }
   if (source && image.getAttribute("src") !== source) image.src = source;
@@ -108,7 +113,7 @@ function singleGalleryCanvas() {
     : state.finishingBatch ? (state.error ? `最终图片加载失败：${state.error}` : "生成完成 · 正在载入最终图片…")
     : state.canvasError ? "图片加载失败，可重试或查看详情。"
     : state.error ? `历史加载失败：${state.error}`
-    : record ? `${record.filename} · Seed ${record.sample_seed}`
+    : record ? artworkLinks.unavailable(record) || `${record.filename} · Seed ${record.sample_seed}`
     : state.loading ? "正在加载最近作品…" : "下一张作品，从这里开始";
   const retry = singleGalleryElement("singlePreviewRetry");
   retry.hidden = state.busy || (!state.error && !state.canvasError);
@@ -148,14 +153,14 @@ function singleGalleryContext() {
   const state = singleGalleryState, owner = detailContext;
   return {
     kind: "single", record: state.viewerRecord,
-    src: state.viewerRecord ? `/api/images/${state.viewerRecord.id}` : "",
+    src: state.viewerRecord ? artworkLinks.image(state.viewerRecord) : "",
     sourceElement: ui.detailImage, sourceContainer: ui.detailDialog, returnFocus: ui.detailImage,
     isValid: () => ui.detailDialog.open && detailContext === owner,
     history: { location: singleGalleryLocation, available: singleGalleryAvailable, label: singleGalleryLabel, navigate: singleGalleryNavigate },
     onRecordCommit: record => {
       if (detailContext !== owner || !ui.detailDialog.open) return;
       state.viewerRecord = record;
-      imagePreview.context.src = `/api/images/${record.id}`;
+      imagePreview.context.src = artworkLinks.image(record);
       updateDetailRecord(record);
     },
     onOpen: () => { state.viewerOpen = true; state.imageError = null; state.retryDirection = null; singleGalleryRender(); void singleGalleryLoad(); },
@@ -169,7 +174,7 @@ function singleGalleryOpenDetail() {
   const state = singleGalleryState;
   if (!state.ready || !state.active || state.busy || state.finishingBatch || !state.lastCompleted) return;
   state.imageError = null;
-  const image = singleGalleryElement("singlePreviewImage"), expected = `/api/images/${state.lastCompleted.id}`;
+  const image = singleGalleryElement("singlePreviewImage"), expected = artworkLinks.image(state.lastCompleted);
   const originalReady = !state.live && state.canvasSource === expected && image.getAttribute("src") === expected
     && image.complete && image.currentSrc === image.src && image.naturalWidth > 0 && image.naturalHeight > 0;
   openDetail(state.lastCompleted, {
@@ -190,7 +195,7 @@ async function singleGallerySelect(record, { focus = false, navigation = false }
   if (selection !== state.selectionRequest || requestId !== imagePreview.navigationRequest || imagePreview.context !== context || !state.viewerOpen || imagePreview.phase === "closing") return false;
   if (switched) {
     state.viewerRecord = record;
-    context.src = `/api/images/${record.id}`;
+    context.src = artworkLinks.image(record);
     state.failedImages.delete(String(record.id));
     if (selectedRecord !== record) updateDetailRecord(record);
     announcePreview(singleGalleryLabel(record));
@@ -353,7 +358,8 @@ async function singleGalleryFinishBatch(batchId) {
         } else if (!state.error) state.error = "尚未读取到本次作品，请重试";
         return;
       }
-      await singleGalleryDecode(`/api/images/${record.id}`);
+      const source = artworkLinks.image(record);
+      if (source) await singleGalleryDecode(source);
       if (!valid()) return;
       state.lastCompleted = record;
       singleGalleryClearLive(); state.finishingBatch = null; state.error = "";

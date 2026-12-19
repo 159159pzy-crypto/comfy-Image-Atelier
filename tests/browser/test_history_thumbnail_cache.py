@@ -89,6 +89,7 @@ class HistoryThumbnailHttpCacheTests(unittest.IsolatedAsyncioTestCase):
         if not request.path.endswith("/thumbnail"):
             return web.json_response({"error": "Original-image fallback is forbidden"}, status=404)
         image_id = int(request.path.split("/")[-2])
+        self.assertEqual(request.query.get("artwork"), self.records[image_id - 1]["artwork_ref"])
         attempt = 1 + sum(item["id"] == image_id for item in self.image_requests)
         broken = image_id == 3 and attempt == 1
         headers = {

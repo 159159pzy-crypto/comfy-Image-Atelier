@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const read = name => fs.readFileSync(path.join(__dirname, '../static', name), 'utf8');
 
 class Events {
@@ -69,7 +70,7 @@ function harness() {
   const sources = ['', 'single', 'random'].map((source, index) => { const button = node('button', `source-${source || 'all'}`); button.dataset.historySource = source; button.offsetLeft = index * 100; button.offsetWidth = 100; group.append(button); return button; });
   const thumb = node('span'); thumb.className = 'history-source-thumb'; thumb.offsetLeft = 0; group.append(thumb);
   const notices = [], window = { scrollX: 0, scrollY: 480, scrollTo(value) { this.scrollX = value.left; this.scrollY = value.top; } };
-  const ctx = vm.createContext({ document, window, config: {}, historyItems: [], historyPage: 3, historyPages: 1, historyRequest: 0, historyDirty: false, historyCache: new Map(), selectedRecord: { id: 1 }, detailContext: { origin: 'random' },
+  const ctx = vm.createContext({ artworkLinks, document, window, config: {}, historyItems: [], historyPage: 3, historyPages: 1, historyRequest: 0, historyDirty: false, historyCache: new Map(), selectedRecord: work(1), detailContext: { origin: 'random' },
     ui: { gallery: { children: [], querySelector: () => null }, detailDialog: host },
     loadHistory: async page => loads.push(page), renderHistoryPage: (data, view) => { view.items = data.items; }, request: async () => ({}), renderDetail() {}, toast: value => notices.push(value),
     performance: { now: () => time }, matchMedia: () => media,
@@ -135,7 +136,7 @@ test('returning from deletion restores More when the original delete item was hi
   const h = harness();
   const more = h.node('button', 'more'), panel = h.node('div', 'more-panel'), item = h.node('button', 'delete-item');
   more.dataset.detailAction = 'more'; panel.dataset.detailPanel = 'more'; panel.append(item); h.detail.append(more, panel);
-  h.ctx.selectedRecord = { id: 1 }; h.ctx.closeDetailActionPanels = () => { panel.hidden = true; }; item.focus();
+  h.ctx.selectedRecord = work(1); h.ctx.closeDetailActionPanels = () => { panel.hidden = true; }; item.focus();
   h.ctx.openHistoryDelete(h.ctx.selectedRecord); h.step(50); h.ctx.closeHistoryDelete();
   h.drain(); assert.equal(h.document.activeElement, more); assert.equal(h.deleteDialog.open, false); assert.equal(h.host.open, true);
 });

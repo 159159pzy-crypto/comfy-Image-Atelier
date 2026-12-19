@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -259,8 +260,8 @@ test('resource loading keeps the img2img base-mode lock owned by its workbench',
 function previewContext() {
   const images = [], pending = [];
   const ctx = vm.createContext({
-    imagePreview: { phase: 'open', context: {}, preloaded: new Map(), pointers: new Set(), token: 0, navigationRequest: 0 },
-    currentRecord: { id: 1 }, records: Array.from({ length: 12 }, (_, index) => ({ id: index + 1 })),
+    artworkLinks, imagePreview: { phase: 'open', context: {}, preloaded: new Map(), pointers: new Set(), token: 0, navigationRequest: 0 },
+    currentRecord: { id: 1 }, records: Array.from({ length: 12 }, (_, index) => work(index + 1)),
     currentPreviewRecord: () => ctx.currentRecord,
     selectedHistoryLocation: () => ({ items: ctx.records, index: ctx.records.findIndex(record => record.id === ctx.currentRecord.id) }),
     Image: function() { this.decode = () => { const gate = deferred(); pending.push(gate); return gate.promise; }; images.push(this); },
@@ -274,7 +275,7 @@ function previewContext() {
 test('decoded preview cache retains only the current image and its two neighbors', async () => {
   const { ctx, pending, images } = previewContext();
   ctx.currentRecord = { id: 6 };
-  for (const id of [5, 6, 7]) { const value = ctx.preloadRecord({ id }); pending.shift().resolve(); await value; }
+  for (const id of [5, 6, 7]) { const value = ctx.preloadRecord(work(id)); pending.shift().resolve(); await value; }
   assert.equal(ctx.imagePreview.preloaded.size, 3);
   ctx.currentRecord = { id: 7 };
   ctx.preloadPreviewNeighbors();
@@ -288,12 +289,12 @@ test('decoded preview cache retains only the current image and its two neighbors
 test('cache eviction protects a navigation target until its decode becomes current', async () => {
   const { ctx, pending, images } = previewContext();
   ctx.currentRecord = { id: 2 };
-  for (const id of [1, 2, 3]) { const value = ctx.preloadRecord({ id }); pending.shift().resolve(); await value; }
-  const target = ctx.preloadRecord({ id: 10 }), decode = pending.shift();
+  for (const id of [1, 2, 3]) { const value = ctx.preloadRecord(work(id)); pending.shift().resolve(); await value; }
+  const target = ctx.preloadRecord(work(10)), decode = pending.shift();
   assert.equal(ctx.imagePreview.preloaded.size, 3);
   assert.ok(ctx.imagePreview.preloaded.has('2'));
   assert.ok(ctx.imagePreview.preloaded.has('10'));
-  assert.equal(images.at(-1).src, '/api/images/10');
+  assert.equal(images.at(-1).src, artworkLinks.image(work(10)));
   ctx.imagePreview.phase = 'switching';
   ctx.preloadPreviewNeighbors();
   assert.ok(ctx.imagePreview.preloaded.has('10'), 'background prefetch must not evict the uncommitted navigation target');
@@ -308,18 +309,30 @@ test('cache eviction protects a navigation target until its decode becomes curre
 });
 test('closing a viewer invalidates a pending decode without deleting a newer same-id cache entry', async () => {
   const { ctx, pending } = previewContext();
-  const old = ctx.preloadRecord({ id: 5 }), oldDecode = pending.shift();
+  const old = ctx.preloadRecord(work(5)), oldDecode = pending.shift();
   ctx.finishImagePreviewClose();
   ctx.imagePreview.context = {}; ctx.imagePreview.phase = 'open';
-  const latest = ctx.preloadRecord({ id: 5 }), latestDecode = pending.shift();
+  const latest = ctx.preloadRecord(work(5)), latestDecode = pending.shift();
   assert.ok(latestDecode, 'a new viewer must get its own decode');
   oldDecode.reject(new Error('old decode cancelled')); assert.equal(await old, null);
   assert.equal(ctx.imagePreview.preloaded.get('5'), latest);
   latestDecode.resolve(); assert.ok(await latest);
 });
+test('a restored numeric id with another library version gets an independent decode in the same viewer', async () => {
+  const { ctx, pending, images } = previewContext();
+  const old = work(1), restored = work(1, { artwork_ref: 'd'.repeat(32) + old.artwork_ref.slice(32) });
+  const first = ctx.preloadRecord(old), second = ctx.preloadRecord(restored);
+  assert.notEqual(second, first);
+  assert.equal(images.length, 2);
+  assert.equal(images[0].src, '');
+  assert.equal(images[1].src, artworkLinks.image(restored));
+  for (const decode of pending) decode.resolve();
+  assert.equal(await first, null);
+  assert.equal(await second, images[1]);
+});
 test('a successfully decoded image from a closed viewer cannot commit into the new context', async () => {
   const { ctx, pending } = previewContext();
-  const stale = ctx.preloadRecord({ id: 7 }), decode = pending.shift();
+  const stale = ctx.preloadRecord(work(7)), decode = pending.shift();
   ctx.finishImagePreviewClose(); ctx.imagePreview.context = {};
   decode.resolve();
   assert.equal(await stale, null);

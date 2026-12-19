@@ -66,6 +66,7 @@ class HistoryThumbnailBrowserTests(unittest.IsolatedAsyncioTestCase):
     def record(image_id):
         workbench = "random" if image_id % 2 else "single"
         return {"id": image_id, "batch_id": "thumbnail-browser", "sequence": image_id,
+                "original": {"status": "verified"}, "artwork_ref": f"{'a'*32}.{image_id:032x}.{'c'*64}",
                 "filename": f"作品-{image_id:03}.png", "subfolder": "", "file_type": "output",
                 "prompt_id": f"browser-{image_id}", "created_at": "2026-11-13T12:00:00+08:00",
                 "workbench": workbench, "sample_seed": image_id, "prompt_seed": image_id,
@@ -94,6 +95,7 @@ class HistoryThumbnailBrowserTests(unittest.IsolatedAsyncioTestCase):
             await route.fulfill(status=404, json={"error": "originals are not part of this fixture"})
             return
         image_id = int(path.split("/")[-2])
+        self.assertEqual(parse_qs(urlparse(request.url).query), {"artwork": [self.record(image_id)["artwork_ref"]]})
         async with self.image_changed:
             attempt = 1 + sum(item["id"] == image_id for item in self.image_requests)
             self.image_active += 1

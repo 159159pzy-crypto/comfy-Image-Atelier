@@ -910,7 +910,7 @@ async function singleWorkbenchFromHistory(record, asImage = false) {
   // A failed or abandoned import must leave the detail and its list in place.
   let importedInput = null;
   if (asImage) {
-    importedInput = await request("/api/input-images/from-history", { method: "POST", body: JSON.stringify({ image_id: record.id }) });
+    importedInput = await request("/api/input-images/from-history", { method: "POST", body: JSON.stringify(artworkLinks.asInput(record)) });
     if (token !== singleWorkbenchState.historyTransferRequest || !singleWorkbenchSettingsImportCurrent(owner)) return;
   }
   const profile = record.settings?.model_profile || "anima";

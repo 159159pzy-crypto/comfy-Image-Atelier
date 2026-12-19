@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -44,7 +45,7 @@ function harness(handler) {
   get('exportBatchForm').elements = { exportMode: { value: 'original' } };
   get('detailDialog').open = true;
   const state = { selected: new Map() };
-  const context = vm.createContext({
+  const context = vm.createContext({ artworkLinks,
     artworkFavoritesState: state, selectedRecord: null, toast: message => notices.push(message),
     request(url, options = {}) {
       const call = { url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null };
@@ -63,7 +64,7 @@ function harness(handler) {
   const controller = vm.runInContext(script + '\nArtworkExports', context);
   controller.initialize();
   function show(id) {
-    context.selectedRecord = { id };
+    context.selectedRecord = work(id);
     controller.showRecord(context.selectedRecord);
   }
   async function tick() {
@@ -78,7 +79,7 @@ function harness(handler) {
     await flush();
   }
   function select(...ids) {
-    for (const id of ids) state.selected.set(String(id), {});
+    for (const id of ids) state.selected.set(String(id), work(id));
   }
   const click = (id) => get(id).handlers.click({ detail: 1 });
   const submit = () => get('exportBatchForm').handlers.submit({ preventDefault() {} });
@@ -128,7 +129,7 @@ test('a single download freezes the clicked artwork, polls its returned ID and d
   await h.tick();
   await h.tick();
   await h.refocus();
-  assert.deepEqual(h.calls[0], { method: 'POST', url: endpoint, body: { kind: 'single', image_ids: [17], mode: 'clean' } });
+  assert.deepEqual(h.calls[0], { method: 'POST', url: endpoint, body: { kind: 'single', image_ids: [17], artworks: {17: work(17).artwork_ref}, mode: 'clean' } });
   assert.deepEqual(h.calls.slice(1).map(call => [call.method, call.url]), [
     ['GET', endpoint + '/a1'], ['GET', endpoint + '/a1'],
   ]);
@@ -189,7 +190,7 @@ test('batch confirmation freezes the current IDs and mode and preserves later se
   await h.tick();
   await h.tick();
   assert.deepEqual(h.calls, [
-    { method: 'POST', url: endpoint, body: { kind: 'batch', image_ids: [14, 27], mode: 'clean' } },
+    { method: 'POST', url: endpoint, body: { kind: 'batch', image_ids: [14, 27], artworks: {14: work(14).artwork_ref, 27: work(27).artwork_ref}, mode: 'clean' } },
     { method: 'GET', url: endpoint + '/batch-A', body: null },
   ]);
   assert.deepEqual([...h.state.selected.keys()], ['27', '51']);

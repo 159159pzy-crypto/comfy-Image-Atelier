@@ -37,9 +37,8 @@ const DetailImageIntent = (() => {
     entry.image?.removeAttribute("src");
   }
 
-  function take(recordId) {
-    const id = String(recordId);
-    if (candidate?.id !== id) {
+  function take(source) {
+    if (!source || candidate?.source !== source) {
       clear();
       return null;
     }
@@ -51,22 +50,22 @@ const DetailImageIntent = (() => {
     return entry.decoded ? entry.image : null;
   }
 
-  function bind(button, recordId, shouldWarm = () => true) {
-    const id = String(recordId);
+  function bind(button, source, shouldWarm = () => true) {
+    if (!source) return;
     const eligible = () => button.isConnected && !document.hidden
       && !navigator.connection?.saveData && !["slow-2g", "2g"].includes(navigator.connection?.effectiveType) && shouldWarm();
     function request(immediate) {
       if (!immediate && candidate?.button === button) return;
       if (candidate?.button !== button) clear();
       if (!eligible()) { clear(); return; }
-      const entry = candidate ||= { button, id, timer: null, image: null, decoded: false };
+      const entry = candidate ||= { button, source, timer: null, image: null, decoded: false };
       if (entry.image) return;
       function start() {
         if (candidate !== entry) return;
         if (!eligible()) { clear(); return; }
         const image = entry.image = new Image();
         image.decoding = "async";
-        image.src = `/api/images/${id}`;
+        image.src = source;
         image.decode().then(() => { entry.decoded = true; }, () => { if (candidate === entry) clear(); });
         entry.timer = setTimeout(() => { if (candidate === entry) clear(); }, lifetime);
       }

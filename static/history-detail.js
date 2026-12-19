@@ -122,6 +122,10 @@ function renderHistoryDelete() {
   for (const id of ["historyDeleteRecord", "historyDeleteFile"]) {
     historyDetailElement(id).disabled = !(state.record || state.batch?.records.length) || state.busy || !historyDetailWritable();
   }
+  if (state.record && artworkLinks.unavailable(state.record)) {
+    historyDetailElement("historyDeleteFile").disabled = true;
+    historyDetailElement("historyDeleteSummary").textContent += " · " + artworkLinks.unavailable(state.record);
+  }
   for (const id of ["closeHistoryDelete", "cancelHistoryDelete"]) historyDetailElement(id).disabled = state.busy;
   historyDetailElement("historyDeleteDialog").setAttribute("aria-busy", String(state.busy));
 }
@@ -226,7 +230,7 @@ async function confirmHistoryDelete(mode) {
   if (historyDetailState.batch) return confirmHistoryBatchDelete(mode);
   const state = historyDetailState, record = state.record, owner = state.owner, session = state.session;
   if (!["record", "file"].includes(mode) || !record || state.busy || !historyDetailWritable()) return;
-  if (detailContext !== owner || String(selectedRecord?.id) !== String(record.id)) {
+  if (detailContext !== owner || selectedRecord?.artwork_ref !== record.artwork_ref || String(selectedRecord?.id) !== String(record.id)) {
     closeHistoryDelete({ immediate: true, restoreFocus: false }); return;
   }
   const current = () => state.session === session && state.record === record && state.owner === owner;
@@ -236,7 +240,7 @@ async function confirmHistoryDelete(mode) {
   historyDetailFocus(results);
   try {
     let response;
-    try { response = await request(`/api/history/${encodeURIComponent(record.id)}?mode=${mode}`, { method: "DELETE" }); }
+    try { response = await request(artworkLinks.history(record, mode), { method: "DELETE" }); }
     catch (error) {
       if (error.status === 404) response = { deleted: true, results: [{ ...error.payload?.results?.[0], code: "already_missing" }] };
       else throw error;
@@ -291,7 +295,7 @@ async function confirmHistoryBatchDelete(mode) {
   renderHistoryDelete(); artworkRenderToolbar(); historyDetailFocus(results);
   let finishSelection = false;
   try {
-    const response = await request("/api/history/delete", { method: "POST", body: JSON.stringify({ image_ids: records.map(record => Number(record.id)), mode }) });
+    const response = await request("/api/history/delete", { method: "POST", body: JSON.stringify({ ...artworkLinks.selection(records), mode }) });
     const returned = new Map((response.results || []).map(result => [String(result.id), result]));
     const successful = [], failures = [], warnings = [], explanations = [];
     for (const record of records) {

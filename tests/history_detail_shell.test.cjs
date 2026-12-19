@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -110,9 +111,9 @@ test('X, backdrop and final Escape invalidate a pending import before the close 
   const workbench = fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8');
   const start = workbench.indexOf('async function singleWorkbenchFromHistory('), end = workbench.indexOf('\n}', start) + 2;
   for (const close of ['x', 'click', 'cancel']) {
-    const pending = deferred(), switches = [], image = { id: 32, settings: { model_profile: 'anima' } };
+    const pending = deferred(), switches = [], image = { ...work(32), settings: { model_profile: 'anima' } };
     const trigger = { setAttribute() {}, removeAttribute() {} };
-    const h = dismissalContext({ document: { getElementById: () => trigger }, currentProfile: () => 'anima',
+    const h = dismissalContext({ artworkLinks, document: { getElementById: () => trigger }, currentProfile: () => 'anima',
       readSettings: () => ({}),
       singleHistoryTriggerSnapshots: () => ({}), singleHistoryEditablePrompt: () => ({ text: 'cloud' }),
       detailContext: { origin: 'random' }, selectedRecord: image, request: () => pending.promise,

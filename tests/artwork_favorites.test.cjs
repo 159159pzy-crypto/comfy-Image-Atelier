@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { work } = require('./artwork-record.cjs');
 const source = fs.readFileSync(path.join(__dirname, '../static/artwork-favorites.js'), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
 const record = (id, folder_ids = [], workbench = 'random') => ({ id, filename: `${id}.png`, folder_ids, workbench });
@@ -32,6 +33,16 @@ test('selection survives pagination and source changes and only explicit clicks 
   assert.deepEqual([...h.state.selected.keys()], ['1', '2']);
   h.ctx.artworkActivateCard(first); assert.deepEqual([...h.state.selected.keys()], ['2']);
   h.ctx.artworkSetSelecting(false); assert.equal(h.state.selected.size, 0); assert.equal(h.ctx.artworkSelectionActive(), false);
+});
+test('a replaced row cannot inherit a prior selection or its favorite memberships', () => {
+  const h = harness(), original = work(7, { folder_ids: ['old'] });
+  h.ctx.artworkSetSelecting(true);
+  h.ctx.artworkActivateCard(original);
+  assert.equal(h.state.selected.size, 1);
+  const restored = { ...original, folder_ids: ['restored'], artwork_ref: 'd'.repeat(32) + original.artwork_ref.slice(32) };
+  h.ctx.artworkRememberRecord(restored);
+  assert.equal(h.state.selected.size, 0);
+  assert.deepEqual([...h.state.memberships.get('7')], ['restored']);
 });
 test('target chips toggle independently of the browsed folder in selection mode', () => {
   const h = harness(); h.ctx.historyDetailState.homeQuery.folderId = 'browsed';

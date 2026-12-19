@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const createFrontendContext = require('./helpers/frontend-context.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,7 +16,7 @@ function setup() {
     singleRollSeed: { addEventListener(_name, callback) { this.click = callback; } },
   };
   const imported = [], layouts = [], saved = [];
-  const ctx = createFrontendContext({
+  const ctx = createFrontendContext({ artworkLinks,
     document: { getElementById: id => elements[id] },
     profileSettingsDefaults: profile => ({ model_profile: profile, loras: [], negative_prompt: '' }),
     randomWorkbenchDefaultSettings: profile => ({ model_profile: profile, count: 4 }),
@@ -53,7 +54,7 @@ function setup() {
 
 function historyRecord(workbench) {
   return {
-    id: 12, sample_seed: 4444, prompt_seed: 77, positive_prompt: 'saved final prompt',
+    ...work(12), sample_seed: 4444, prompt_seed: 77, positive_prompt: 'saved final prompt',
     negative_prompt: 'saved negative',
     single_runtime: { positive: 'saved authored prompt' },
     settings: {

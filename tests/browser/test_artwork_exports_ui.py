@@ -17,6 +17,7 @@ from aiohttp.test_utils import TestServer
 from PIL import Image, PngImagePlugin
 
 from anima_webui.comfy import ComfyClient
+from anima_webui.artwork_originals import original_receipt
 from anima_webui.server import ARTWORK_EXPORTS_KEY, HISTORY_KEY
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -84,6 +85,8 @@ class ArtworkExportBrowserTests(unittest.IsolatedAsyncioTestCase):
             self.images[name] = file.getvalue()
             await self.history.add_image(
                 batch_id="export", sequence=index, prompt_id=f"export-{index}", image={"filename": name},
+                original=original_receipt({"filename": name}, self.comfy.environment_id,
+                                          len(self.images[name]), hashlib.sha256(self.images[name]).hexdigest()),
                 sample_seed=index, prompt_seed=index, positive_prompt="", negative_prompt="",
                 settings={"workbench": "single" if index % 2 == 0 else "random", "model_profile": "anima"},
             )

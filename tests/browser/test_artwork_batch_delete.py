@@ -1,6 +1,7 @@
 """Batch deletion acceptance using temporary history, originals and a network-free Comfy fake."""
 from __future__ import annotations
 
+import hashlib
 import importlib
 import io
 import os
@@ -15,6 +16,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
 from anima_webui.server import HISTORY_KEY  # noqa: E402
+from anima_webui.artwork_originals import original_receipt  # noqa: E402
 
 ARTIFACTS = fixture.APP_DIR / "output" / "playwright" / "artwork-batch-delete"
 
@@ -70,6 +72,8 @@ class ArtworkBatchDeleteBrowserTests(unittest.IsolatedAsyncioTestCase):
             record = await self.history.add_image(
                 batch_id="batch-delete", sequence=index, prompt_id=f"browser-{index}",
                 image={"filename": filename}, positive_prompt="browser fixture", negative_prompt="",
+                original=original_receipt({"filename": filename}, self.comfy.environment_id,
+                                          len(self.png), hashlib.sha256(self.png).hexdigest()),
                 sample_seed=index, prompt_seed=index,
                 settings={"workbench": "single" if index % 2 == 0 else "random", "model_profile": "anima"},
             )
@@ -78,6 +82,10 @@ class ArtworkBatchDeleteBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.history.update_artwork_memberships([item["id"] for item in self.records], [self.folder])
         await self.page.evaluate("async () => { await artworkLoadFolders(); await loadHistory(1); }")
         await self.expect(self.page.locator("#gallery .image-card")).to_have_count(min(24, count))
+
+    def submission(self, ids, mode):
+        refs = {str(row["id"]): row["artwork_ref"] for row in self.records if row["id"] in ids}
+        return {"image_ids": ids, "mode": mode, "artworks": refs}
 
     def card(self, image_id):
         return self.page.locator(f'#gallery .image-card[data-record-id="{image_id}"] .image-card-open')
@@ -124,7 +132,7 @@ class ArtworkBatchDeleteBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#historyDeleteDialog")).to_be_hidden()
         await self.release(stale)
         await self.expect(self.page.locator("#gallery .image-card")).to_have_count(11)
-        self.assertEqual(self.delete_requests, [{"image_ids": [26, 1, 24], "mode": "record"}])
+        self.assertEqual(self.delete_requests, [self.submission([26, 1, 24], "record")])
         self.assertEqual(await self.selected(), [])
         await self.expect(self.page.locator("#artworkSelect")).to_have_text("选择")
         await self.check_count(23)
@@ -160,7 +168,7 @@ class ArtworkBatchDeleteBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#gallery .image-card")).to_have_count(0)
         await self.check_count(0)
         self.assertEqual(list(self.originals.iterdir()), [])
-        self.assertEqual(self.delete_requests, [{"image_ids": [2, 1], "mode": "file"}])
+        self.assertEqual(self.delete_requests, [self.submission([2, 1], "file")])
 
     async def test_partial_shared_file_failure_retries_only_failed_then_single_delete(self):
         await self.seed(3, shared=True)
@@ -181,7 +189,7 @@ class ArtworkBatchDeleteBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#historyDeleteDialog")).to_be_hidden()
         await self.expect(self.page.locator("#gallery .image-card")).to_have_count(1)
         await self.check_count(1)
-        self.assertEqual(self.delete_requests, [{"image_ids": [3, 1], "mode": "file"}, {"image_ids": [1], "mode": "record"}])
+        self.assertEqual(self.delete_requests, [self.submission([3, 1], "file"), self.submission([1], "record")])
         self.assertTrue((self.originals / "shared.png").exists())
         await self.card(2).click()
         await self.page.locator('[data-detail-action="more"]').click()

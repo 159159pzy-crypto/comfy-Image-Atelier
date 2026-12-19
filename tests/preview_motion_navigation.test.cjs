@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,7 +8,7 @@ const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const single = fs.readFileSync(path.join(__dirname, '../static/single-gallery.js'), 'utf8');
 const historyDetail = fs.readFileSync(path.join(__dirname, '../static/history-detail.js'), 'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const record = id => ({ id, filename: `${id}.png`, settings: { workbench: 'single' } });
+const record = id => ({ ...work(id), filename: `${id}.png`, settings: { workbench: 'single' } });
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function install(ctx, source, name) {
   let start = source.indexOf(`function ${name}(`);
@@ -16,9 +17,9 @@ function install(ctx, source, name) {
 }
 function setup() {
   const displayed = [], notices = [], pages = [];
-  const image = { src: '/api/images/1', currentSrc: '/api/images/1', hidden: false, style: {}, decode: async () => {}, getAttribute() { return this.src; }, focus() {} };
-  const ctx = vm.createContext({
-    imagePreview: { phase: 'open', context: { kind: 'random' }, navigationRequest: 0, navigationCursor: null, token: 0, committedSrc: '/api/images/1' },
+  const image = { src: artworkLinks.image(work(1)), currentSrc: artworkLinks.image(work(1)), hidden: false, style: {}, decode: async () => {}, getAttribute() { return this.src; }, focus() {} };
+  const ctx = vm.createContext({ artworkLinks,
+    imagePreview: { phase: 'open', context: { kind: 'random' }, navigationRequest: 0, navigationCursor: null, token: 0, committedSrc: artworkLinks.image(work(1)) },
     selectedRecord: record(1), historyItems: [1, 2, 3, 4].map(record), historyPage: 1, historyPages: 2,
     ui: { imagePreviewImage: image, imagePreviewTitle: {}, imagePreviewStatus: {}, imagePreviewDialog: { classList: { add() {}, remove() {} } } },
     selectedHistoryLocation: () => ({ page: 1, items: ctx.historyItems, index: ctx.historyItems.findIndex(value => value.id === ctx.selectedRecord.id) }),
@@ -55,7 +56,7 @@ test('a pending cursor cannot repaint after its dialog owner changes', async () 
 test('history invalidation cancels an old page cursor and the next arrow uses refreshed ordering', async () => {
   const h = setup(), pending = deferred();
   const view = { kind: 'home', queryEpoch: 0, requestId: 0, cache: new Map([[1, {}]]), page: 1, pages: 2, items: [record(4)] };
-  h.ctx.imagePreview.context.historyView = view; h.ctx.selectedRecord = record(4); h.ctx.imagePreview.committedSrc = '/api/images/4';
+  h.ctx.imagePreview.context.historyView = view; h.ctx.selectedRecord = record(4); h.ctx.imagePreview.committedSrc = artworkLinks.image(work(4));
   h.ctx.selectedHistoryLocation = () => ({ page: view.page, items: view.items, index: view.items.findIndex(item => item.id === h.ctx.selectedRecord.id) });
   h.ctx.loadHistoryPageForPreview = () => pending.promise; h.ctx.clearPreviewCache = () => {};
   for (const name of ['currentPreviewRecord', 'restorePreviewCommittedImage']) install(h.ctx, app, name);
@@ -63,7 +64,7 @@ test('history invalidation cancels an old page cursor and the next arrow uses re
   const old = h.ctx.navigatePreview(1); await flush();
   h.ctx.invalidateHistoryView(view); await flush();
   assert.equal(h.ctx.imagePreview.navigationCursor, null); assert.equal(h.ctx.imagePreview.phase, 'open');
-  assert.equal(view.cache.size, 0); assert.equal(h.image.src, '/api/images/4'); assert.equal(h.image.style.opacity, '1');
+  assert.equal(view.cache.size, 0); assert.equal(h.image.src, artworkLinks.image(work(4))); assert.equal(h.image.style.opacity, '1');
   view.items = [record(4), record(9)];
   pending.resolve({ page: 2, items: [record(5)] }); await old;
   assert.deepEqual(h.displayed, []);
@@ -84,9 +85,9 @@ test('invalidating another list never cancels the current preview owner or singl
 test('failed latest decode resets intent and restores the last committed bitmap and detail together', async () => {
   const h = setup();
   for (const name of ['currentPreviewRecord', 'restorePreviewCommittedImage']) install(h.ctx, app, name);
-  h.ctx.switchPreviewImage = async () => { h.image.src = '/api/images/2'; h.image.style.opacity = '0'; return false; };
+  h.ctx.switchPreviewImage = async () => { h.image.src = artworkLinks.image(work(2)); h.image.style.opacity = '0'; return false; };
   await h.ctx.navigatePreview(1);
-  assert.equal(h.ctx.selectedRecord.id, 1); assert.equal(h.image.src, '/api/images/1');
+  assert.equal(h.ctx.selectedRecord.id, 1); assert.equal(h.image.src, artworkLinks.image(work(1)));
   assert.equal(h.image.style.opacity, '1'); assert.equal(h.ctx.imagePreview.navigationCursor, null);
 });
 test('single cursor accumulates three rapid directions across one older-history read', async () => {
@@ -104,7 +105,7 @@ test('a superseded element decode cannot commit a record or overwrite the newest
   h.ctx.liveImagePreviewFrame = () => ({}); h.ctx.previewMotion = (_, value) => value;
   h.ctx.imagePreviewFrame = () => ({ transform: 'none' }); h.ctx.imagePreviewReducedMotion = () => true;
   h.ctx.previewPositionLabel = () => ''; h.ctx.preloadPreviewNeighbors = () => {}; h.ctx.renderDetail = () => {};
-  h.image.decode = () => h.image.src.endsWith('/2') ? old.promise : Promise.resolve();
+  h.image.decode = () => h.image.src === artworkLinks.image(work(2)) ? old.promise : Promise.resolve();
   Object.assign(h.ctx, { detailContext: null, regenerationRequest: 0, regenerationOptions: {}, closeRegenerationDrawers() {} });
   for (const name of ['currentPreviewRecord', 'setCurrentPreviewRecord', 'switchPreviewImage', 'updateDetailRecord']) install(h.ctx, app, name);
   h.ctx.imagePreview.navigationRequest = 1; h.ctx.imagePreview.phase = 'switching';
@@ -113,8 +114,8 @@ test('a superseded element decode cannot commit a record or overwrite the newest
   h.ctx.imagePreview.navigationRequest = 2;
   await h.ctx.switchPreviewImage(record(3), 2);
   old.resolve(); assert.equal(await first, false);
-  assert.equal(h.ctx.selectedRecord.id, 3); assert.equal(h.image.src, '/api/images/3');
-  assert.equal(h.ctx.imagePreview.committedSrc, '/api/images/3');
+  assert.equal(h.ctx.selectedRecord.id, 3); assert.equal(h.image.src, artworkLinks.image(work(3)));
+  assert.equal(h.ctx.imagePreview.committedSrc, artworkLinks.image(work(3)));
 });
 
 function deletionNavigationSetup() {
@@ -145,7 +146,7 @@ test('external batch deletion cancels a pending single cursor and settles its su
   h.ctx.artworkForgetMissing([2]); await flush();
   assert.ok(h.ctx.imagePreview.navigationRequest > request); assert.ok(state.selectionRequest > selection);
   assert.equal(state.navigationCursor, null); assert.equal(h.ctx.imagePreview.navigationCursor, null);
-  assert.equal(h.ctx.imagePreview.phase, 'open'); assert.equal(h.image.src, '/api/images/1');
+  assert.equal(h.ctx.imagePreview.phase, 'open'); assert.equal(h.image.src, artworkLinks.image(work(1)));
   assert.equal(h.image.style.opacity, '1');
   pending.resolve(); await operation;
   assert.deepEqual(h.displayed, []); assert.equal(h.ctx.selectedRecord.id, 1); assert.equal(h.ctx.imagePreview.phase, 'open');
@@ -157,32 +158,32 @@ test('external batch deletion during single image decode cannot reintroduce the 
   h.ctx.liveImagePreviewFrame = () => ({}); h.ctx.previewMotion = (_, value) => value;
   h.ctx.imagePreviewFrame = () => ({ transform: 'none' }); h.ctx.imagePreviewReducedMotion = () => true;
   h.ctx.previewPositionLabel = () => ''; h.ctx.preloadPreviewNeighbors = () => {};
-  h.image.decode = () => h.image.src.endsWith('/2') ? oldDecode.promise : Promise.resolve();
+  h.image.decode = () => h.image.src === artworkLinks.image(work(2)) ? oldDecode.promise : Promise.resolve();
   install(h.ctx, app, 'switchPreviewImage');
   h.ctx.imagePreview.phase = 'switching'; h.ctx.imagePreview.navigationRequest = 1;
   const operation = h.ctx.switchPreviewImage(record(2), 1); await flush();
-  assert.equal(h.image.src, '/api/images/2'); assert.equal(h.ctx.selectedRecord.id, 1);
+  assert.equal(h.image.src, artworkLinks.image(work(2))); assert.equal(h.ctx.selectedRecord.id, 1);
   h.ctx.artworkForgetMissing([2]); await flush();
   oldDecode.resolve(); assert.equal(await operation, false);
   assert.deepEqual(h.displayed, []); assert.equal(h.ctx.selectedRecord.id, 1);
   assert.equal(h.ctx.singleGalleryState.viewerRecord.id, 1);
-  assert.equal(h.ctx.imagePreview.context.record.id, 1); assert.equal(h.image.src, '/api/images/1');
+  assert.equal(h.ctx.imagePreview.context.record.id, 1); assert.equal(h.image.src, artworkLinks.image(work(1)));
   assert.equal(h.ctx.imagePreview.phase, 'open'); assert.equal(h.image.style.opacity, '1');
 });
 
 test('deletion recovery cannot settle an obsolete owner or overwrite a navigation started while restore decodes', async () => {
   for (const change of ['new-navigation', 'new-context', 'closing', 'closed']) {
     const h = deletionNavigationSetup(), restoreDecode = deferred();
-    h.image.src = '/api/images/2'; h.image.style.opacity = '0';
+    h.image.src = artworkLinks.image(work(2)); h.image.style.opacity = '0';
     h.image.decode = () => restoreDecode.promise;
     h.ctx.imagePreview.phase = 'switching';
     h.ctx.artworkForgetMissing([2]);
     if (change === 'new-navigation') h.ctx.imagePreview.navigationRequest++;
     if (change === 'new-context') h.ctx.imagePreview.context = { kind: 'single', record: record(3) };
     const phase = ['closing', 'closed'].includes(change) ? change : 'switching';
-    h.ctx.imagePreview.phase = phase; h.image.src = '/api/images/3'; h.image.style.opacity = '.4';
+    h.ctx.imagePreview.phase = phase; h.image.src = artworkLinks.image(work(3)); h.image.style.opacity = '.4';
     restoreDecode.resolve(); await flush();
     assert.equal(h.ctx.imagePreview.phase, phase, change);
-    assert.equal(h.image.src, '/api/images/3', change); assert.equal(h.image.style.opacity, '.4', change);
+    assert.equal(h.image.src, artworkLinks.image(work(3)), change); assert.equal(h.image.style.opacity, '.4', change);
   }
 });

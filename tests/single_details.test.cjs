@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +9,7 @@ test.before(async () => {
   ({ artworkFacts } = await import('../static/modules/artwork-details.mjs'));
 });
 function context() {
-  const ctx = vm.createContext({ artworkFacts, escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;') });
+  const ctx = vm.createContext({ artworkLinks, artworkFacts, escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;') });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-details.js'), 'utf8'), ctx);
   return ctx;
 }
@@ -218,7 +219,7 @@ test('extra markup and saved reference URLs escape historical text without metad
 });
 
 test('reference load failure only changes the thumbnail status and late image events cannot affect another record', () => {
-  const ctx = context(), saved = record(); saved.id = 7; saved.settings.generation_mode = 'img2img';
+  const ctx = context(), saved = record(); Object.assign(saved, work(7)); saved.settings.generation_mode = 'img2img';
   saved.single_runtime.input_image_id = 'a'.repeat(64);
   const status = { hidden: true }, thumbnail = { complete: false, naturalWidth: 0, naturalHeight: 0, hidden: false };
   const classes = new Set();
@@ -230,7 +231,7 @@ test('reference load failure only changes the thumbnail status and late image ev
     detailMain: { append() {} }, detailScroll: { append() {} }, detailDrawerHome: { append() {} },
     detailPositive: { closest: () => label }, detailNegative: { closest: () => label },
     detailSelection: { innerHTML: '', querySelector: selector => selector === '[data-single-prompts]' ? promptHost : reference, querySelectorAll: () => [] },
-    detailImage: { complete: true, naturalWidth: 880, naturalHeight: 700, src: '/api/images/7', currentSrc: '/api/images/6',
+    detailImage: { complete: true, naturalWidth: 880, naturalHeight: 700, src: artworkLinks.image(work(7)), currentSrc: artworkLinks.image(work(6)),
       getAttribute() { return this.src; } }, variantButton: {}, reproduceImage: {}, redrawSections: {},
     variantModes: { querySelectorAll: () => [] },
     replayDrawer: { querySelector: () => ({}) } };
@@ -242,7 +243,7 @@ test('reference load failure only changes the thumbnail status and late image ev
   assert.equal(ctx.ui.detailStats.innerHTML, params);
   assert.match(params, /读取中…/);
   assert.equal(outputSize.textContent, undefined, 'old decoded pixels cannot replace the initial loading label');
-  ctx.ui.detailImage.currentSrc = '/api/images/7';
+  ctx.ui.detailImage.currentSrc = artworkLinks.image(work(7));
   Object.assign(ctx.ui.detailImage, { naturalWidth: 0, naturalHeight: 0 });
   ctx.ui.detailImage.onerror();
   assert.equal(outputSize.textContent, '图片不可用');

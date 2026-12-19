@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, '../static/single-gallery.js
 const appSource = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
-function record(id = 1, batchId = 'older') { return { id, batch_id: batchId, filename: `${id}.png`, sample_seed: 3, settings: { workbench: 'single' } }; }
+function record(id = 1, batchId = 'older') { return { ...work(id), batch_id: batchId, filename: `${id}.png`, sample_seed: 3, settings: { workbench: 'single' } }; }
 function batch(overrides = {}) { return { id: 'batch-1', prompt_id: 'prompt-1', status: 'running', completed: 0, preview_id: 1, preview_epoch: 1, preview_node: 'sampler', settings: { workbench: 'single' }, ...overrides }; }
 function history(items) { return { items, total: items.length, has_more: false, next_before_id: items.at(-1)?.id || null }; }
 function response({ status = 200, batchId = 'batch-1', promptId = 'prompt-1', nodeId = 'sampler', seq = 1, epoch = 1, type = 'image/jpeg' } = {}) {
@@ -27,7 +28,7 @@ function element() {
 function setup(extra = {}) {
   const elements = new Map(), decodes = [], revoked = [], requests = [];
   let blobId = 0;
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ artworkLinks,
     console, URLSearchParams, document: { hidden: false, getElementById: id => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); } },
     imagePreview: { context: null, phase: 'closed', preloaded: new Map() },
     URL: { createObjectURL: () => `blob:frame-${++blobId}`, revokeObjectURL: value => revoked.push(value) },
@@ -61,7 +62,7 @@ test('opening single detail reuses only the loaded canvas original for the curre
   h.image.complete = false;
   assert.equal(open(), null);
   h.image.complete = true;
-  h.image.currentSrc = '/api/images/99';
+  h.image.currentSrc = artworkLinks.image(work(99));
   assert.equal(open(), null);
   h.image.currentSrc = h.image.src;
   h.state.lastCompleted = record(2);
@@ -80,7 +81,7 @@ test('independent rewrite tasks leave the image canvas and history unchanged thr
       settings: { kind: 'rewrite', workbench: 'single', model_profile: 'krea2' } }));
     await flush();
     assert.equal(h.state.lastCompleted, previous);
-    assert.equal(h.image.src, '/api/images/1');
+    assert.equal(h.image.src, artworkLinks.image(work(1)));
     assert.equal(h.state.busy, false);
     assert.equal(h.state.finishingBatch, null);
     assert.equal(h.state.error, '');
@@ -96,12 +97,12 @@ test('a rewrite following a generation resolves only the preceding image batch',
     preview_id: undefined, settings: { kind: 'rewrite', workbench: 'single' } }));
   await flush();
   assert.equal(h.state.finishingBatch, 'batch-1');
-  assert.equal(h.decodes[0].source, '/api/images/2');
+  assert.equal(h.decodes[0].source, artworkLinks.image(work(2)));
   h.decodes[0].resolve(); await flush();
   h.ctx.singleGalleryBatch(batch({ id: 'rewrite-job', kind: 'prompt_preview', status: 'completed',
     completed: 1, preview_id: undefined, settings: { kind: 'rewrite', workbench: 'single' } }));
   await flush();
-  assert.equal(h.image.src, '/api/images/2');
+  assert.equal(h.image.src, artworkLinks.image(work(2)));
   assert.equal(h.state.finishingBatch, null);
   assert.equal(h.state.error, '');
   assert.equal(h.decodes.length, 1);
@@ -208,10 +209,10 @@ test('stopping restores the previous finished image and discards a late frame', 
   const pending = h.ctx.singleGalleryFetchFrame(value);
   await flush();
   h.ctx.singleGalleryBatch(batch({ status: 'stopped', preview_id: undefined }));
-  assert.equal(h.image.src, '/api/images/1');
+  assert.equal(h.image.src, artworkLinks.image(work(1)));
   assert.equal(h.state.live, null);
   h.decodes[0].resolve(); await pending; await flush();
-  assert.equal(h.image.src, '/api/images/1');
+  assert.equal(h.image.src, artworkLinks.image(work(1)));
   assert.equal(h.state.busy, false);
 });
 
@@ -220,13 +221,13 @@ test('completion preserves the live canvas until the matching final image decode
   h.running(); h.live();
   h.ctx.singleGalleryBatch(batch({ status: 'completed', completed: 1, preview_id: undefined }));
   await flush();
-  assert.equal(h.decodes[0].source, '/api/images/2');
+  assert.equal(h.decodes[0].source, artworkLinks.image(work(2)));
   assert.equal(h.state.lastCompleted.id, 1);
   assert.equal(h.image.src, 'blob:previous');
   assert.equal(h.elements.get('singlePreviewOpen').disabled, true);
   h.decodes[0].resolve(); await flush();
   assert.equal(h.state.lastCompleted.id, 2);
-  assert.equal(h.image.src, '/api/images/2');
+  assert.equal(h.image.src, artworkLinks.image(work(2)));
   assert.equal(h.state.finishingBatch, null);
   assert.equal(h.elements.get('singlePreviewOpen').disabled, false);
   assert.ok(h.revoked.includes('blob:previous'));
@@ -242,7 +243,7 @@ test('completion without a live frame shows a placeholder until final decode', a
   assert.equal(h.image.getAttribute('src'), null);
   assert.equal(h.image.hidden, true);
   h.decodes[0].resolve(); await flush();
-  assert.equal(h.image.src, '/api/images/2');
+  assert.equal(h.image.src, artworkLinks.image(work(2)));
   assert.equal(h.image.hidden, false);
 });
 
@@ -257,7 +258,7 @@ test('a missing completed record remains retryable instead of showing the old wo
   h.ctx.request = async () => history([record(2, 'batch-1'), record()]);
   const retry = h.ctx.singleGalleryFinishBatch('batch-1');
   await flush(); h.decodes[0].resolve(); await retry;
-  assert.equal(h.image.src, '/api/images/2');
+  assert.equal(h.image.src, artworkLinks.image(work(2)));
   assert.equal(h.state.error, '');
 });
 
@@ -271,7 +272,7 @@ test('a failed final decode keeps its live frame and retries without exposing th
   assert.equal(h.state.finishingBatch, 'batch-1');
   const retry = h.ctx.singleGalleryFinishBatch('batch-1');
   await flush(); h.decodes[1].resolve(); await retry;
-  assert.equal(h.image.src, '/api/images/2');
+  assert.equal(h.image.src, artworkLinks.image(work(2)));
 });
 
 test('leaving and returning invalidates old preview decode without locking the retry', async () => {
@@ -301,12 +302,12 @@ test('leaving during final decode and returning restarts final loading with new 
   assert.ok(h.revoked.includes('blob:previous'), 'a hidden workbench releases its live frame');
   assert.equal(h.state.finishingBatch, 'batch-1');
   h.decodes[1].resolve(); await flush();
-  assert.equal(h.image.src, '/api/images/2');
+  assert.equal(h.image.src, artworkLinks.image(work(2)));
 });
 
 test('inactive single workbench releases its canvas and later updates cannot reattach an original', async () => {
   const h = setup();
-  assert.equal(h.image.src, '/api/images/1');
+  assert.equal(h.image.src, artworkLinks.image(work(1)));
   h.ctx.singleGalleryMode(false);
   assert.equal(h.image.getAttribute('src'), null);
   assert.equal(h.image.hidden, true);
@@ -315,7 +316,7 @@ test('inactive single workbench releases its canvas and later updates cannot rea
   assert.equal(h.image.getAttribute('src'), null);
   h.ctx.singleGalleryMode(true);
   await flush();
-  assert.equal(h.image.src, '/api/images/1');
+  assert.equal(h.image.src, artworkLinks.image(work(1)));
   assert.equal(h.image.hidden, false);
 });
 
@@ -326,7 +327,7 @@ test('a completion received while inactive loads its final image on return', asy
   await flush(); assert.equal(h.decodes.length, 0);
   h.ctx.singleGalleryMode(true);
   await flush(); h.decodes[0].resolve(); await flush();
-  assert.equal(h.image.src, '/api/images/2');
+  assert.equal(h.image.src, artworkLinks.image(work(2)));
 });
 
 test('an old final decode cannot replace a newly started generation', async () => {
@@ -348,7 +349,7 @@ test('a queued random task with no preceding single output restores the last com
   await flush();
   assert.equal(h.state.finishingBatch, null);
   assert.equal(h.state.live, null);
-  assert.equal(h.image.src, '/api/images/1');
+  assert.equal(h.image.src, artworkLinks.image(work(1)));
 });
 
 function pollingSetup() {

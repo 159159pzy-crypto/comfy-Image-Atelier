@@ -48,7 +48,7 @@ const ArtworkThumbnails = (() => {
     } else if (entry.state === "error") {
       entry.failure.textContent = entry.error || "图片加载失败";
     }
-    entry.retry.hidden = entry.state !== "error";
+    entry.retry.hidden = !entry.url || entry.state !== "error";
     entry.retry.disabled = loading;
   }
   function revoke(entry) {
@@ -200,6 +200,12 @@ const ArtworkThumbnails = (() => {
     entries.set(article, entry);
     entry.failure.setAttribute("role", "status");
     entry.failure.setAttribute("aria-live", "polite");
+    if (!entry.url) {
+      entry.state = "error";
+      entry.error = article.record?.original?.reason || "无法核实原图归属";
+      paint(entry);
+      return;
+    }
     retry.addEventListener("click", event => {
       event.stopPropagation();
       if (entry.disposed || entry.state !== "error") return;

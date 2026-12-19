@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,7 +19,7 @@ function deferred() {
 function setup() {
   const calls = [], notices = [], attributes = new Map(), pending = [];
   const button = { disabled: false, setAttribute: (key, value) => attributes.set(key, value), removeAttribute: key => attributes.delete(key) };
-  const ctx = vm.createContext({ selectedRecord: { id: 7 }, revealFileRequest: 0, ui: { revealImageFile: button },
+  const ctx = vm.createContext({ artworkLinks, selectedRecord: work(7), revealFileRequest: 0, ui: { revealImageFile: button },
     toast: message => notices.push(message), request: (url, options) => { calls.push({ url, options }); const next = deferred(); pending.push(next); return next.promise; } });
   for (const name of ['resetRevealImageFile', 'revealSelectedImageFile']) vm.runInContext(functionSource(name), ctx);
   return { ctx, calls, notices, button, pending, attributes };
@@ -51,13 +52,13 @@ test('a late replay submission never replaces the next record, its mode choices 
   }
 });
 
-test('both workbenches submit only the record id, prevent duplicate requests and restore button state', async () => {
+test('both workbenches submit the displayed artwork version and no client path, prevent duplicate requests and restore button state', async () => {
   for (const workbench of ['single', 'random']) {
     const h = setup(); h.ctx.selectedRecord.settings = { workbench };
     const opening = h.ctx.revealSelectedImageFile();
     await h.ctx.revealSelectedImageFile();
     assert.equal(h.calls.length, 1);
-    assert.equal(h.calls[0].url, '/api/history/7/reveal');
+    assert.equal(h.calls[0].url, artworkLinks.history(work(7), 'reveal'));
     assert.equal(h.calls[0].options.method, 'POST');
     assert.deepEqual(JSON.parse(h.calls[0].options.body), {});
     assert.equal(h.button.disabled, true);
@@ -72,7 +73,7 @@ test('both workbenches submit only the record id, prevent duplicate requests and
 
 test('a late response after switching image neither toasts nor unlocks a newer pending request', async () => {
   const h = setup(); const old = h.ctx.revealSelectedImageFile();
-  h.ctx.selectedRecord = { id: 8 };
+  h.ctx.selectedRecord = work(8);
   h.ctx.resetRevealImageFile();
   const current = h.ctx.revealSelectedImageFile();
   h.pending[0].reject(new Error('旧图片不存在')); await old;

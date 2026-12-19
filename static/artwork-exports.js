@@ -3,15 +3,15 @@ const ArtworkExports = (() => {
   const activeStates = new Set(["queued", "running", "cancelling"]);
   const singleAttempts = new Map();
   const el = id => document.getElementById(id);
-  let detailId = null, initialized = false, batchSubmitting = false;
+  let detailId = null, unavailable = "", initialized = false, batchSubmitting = false;
 
   function setMessage(node, message) {
     if (node.textContent !== message) node.textContent = message;
     node.hidden = !message;
   }
 
-  function start(kind, ids, mode) {
-    return request(endpoint, { method: "POST", body: JSON.stringify({ kind, image_ids: ids, mode }) });
+  function start(kind, records, mode) {
+    return request(endpoint, { method: "POST", body: JSON.stringify({ kind, ...artworkLinks.selection(records), mode }) });
   }
 
   // Each accepted submission owns one serial poll and one native download in this page.
@@ -67,44 +67,48 @@ const ArtworkExports = (() => {
   }
 
   function renderDetailStatus() {
-    if (!detailId) return;
     const attempt = singleAttempts.get(detailId);
     const busy = Boolean(attempt?.busy);
     const status = el("detailExportStatus");
     status.classList.toggle("is-error", Boolean(attempt?.error));
     setMessage(status, attempt?.error ? `下载失败：${attempt.error}` : "");
     el("detailDownload").setAttribute("aria-busy", String(busy));
-    el("detailDownload").setAttribute("aria-disabled", String(busy));
-    el("detailDownloadOriginal").disabled = busy;
-    el("detailDownloadClean").disabled = busy;
+    const disabled = busy || Boolean(unavailable);
+    el("detailDownload").setAttribute("aria-disabled", String(disabled));
+    el("detailDownload").disabled = Boolean(unavailable);
+    el("detailDownload").title = unavailable || "下载";
+    el("detailDownloadOriginal").disabled = disabled;
+    el("detailDownloadClean").disabled = disabled;
   }
 
   function setMenu(open, focus = false) {
-    if (open && singleAttempts.get(detailId)?.busy) return;
+    if (open && (unavailable || singleAttempts.get(detailId)?.busy)) return;
     el("detailDownloadMenu").hidden = !open;
     el("detailDownload").setAttribute("aria-expanded", String(open));
     if (focus) (open ? el("detailDownloadOriginal") : el("detailDownload")).focus({ preventScroll: true });
   }
 
   function showRecord(record) {
-    const id = String(record.id);
+    const id = record.artwork_ref;
     if (detailId !== id) setMenu(false);
     detailId = id;
+    unavailable = artworkLinks.unavailable(record);
     renderDetailStatus();
   }
 
   async function single(mode) {
-    const id = String(selectedRecord?.id || "");
-    if (!id || id !== detailId || singleAttempts.get(id)?.busy) return;
+    const id = selectedRecord?.artwork_ref;
+    if (!id || id !== detailId || unavailable || singleAttempts.get(id)?.busy) return;
+    const record = selectedRecord;
     singleAttempts.set(id, { busy: true });
     setMenu(false, true);
     renderDetailStatus();
     try {
-      await deliver(await start("single", [Number(id)], mode));
+      await deliver(await start("single", [record], mode));
       singleAttempts.delete(id);
     } catch (error) {
       singleAttempts.set(id, { error: error.message });
-      if (detailId !== id || !el("detailDialog").open) toast(`作品 #${id} 下载失败：${error.message}`);
+      if (detailId !== id || !el("detailDialog").open) toast(`作品 #${record.id} 下载失败：${error.message}`);
     } finally {
       if (detailId === id) renderDetailStatus();
     }
@@ -123,9 +127,9 @@ const ArtworkExports = (() => {
   async function batch(event) {
     event.preventDefault();
     if (batchSubmitting) return;
-    const ids = [...artworkFavoritesState.selected.keys()].map(Number);
-    if (!ids.length || ids.length > 500) {
-      setMessage(el("exportBatchError"), ids.length ? "每批最多导出 500 张，请减少选择。" : "请先选择作品。");
+    const records = [...artworkFavoritesState.selected.values()];
+    if (!records.length || records.length > 500) {
+      setMessage(el("exportBatchError"), records.length ? "每批最多导出 500 张，请减少选择。" : "请先选择作品。");
       return;
     }
     const mode = el("exportBatchForm").elements.exportMode.value;
@@ -133,7 +137,7 @@ const ArtworkExports = (() => {
     el("exportBatchConfirm").disabled = true;
     setMessage(el("exportBatchError"), "");
     try {
-      const task = await start("batch", ids, mode);
+      const task = await start("batch", records, mode);
       motionDialog(el("exportBatchDialog"), false);
       void deliver(task).catch(error => toast(`导出失败：${error.message}`));
     } catch (error) {

@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,7 +7,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../static/history-detail.js'), 'utf8');
 const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
-const record = id => ({ id, filename: `${id}.png`, workbench: 'random' });
+const record = id => ({ ...work(id), filename: `${id}.png`, workbench: 'random' });
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function install(ctx, text, name) {
   let start = text.indexOf(`function ${name}(`); assert.ok(start >= 0, name);
@@ -36,7 +37,7 @@ function setup(extra = {}) {
     : selector === 'button' ? [get('closeHistoryDelete'), get('historyDeleteRecord'), get('historyDeleteFile'), get('cancelHistoryDelete')] : [];
   document.querySelectorAll = selector => selector.includes('data-history-delete-mode') ? [get('historyDeleteRecord'), get('historyDeleteFile')] : [];
   const more = node('more'); document.querySelector = selector => selector.includes('data-detail-action="more"') ? more : null;
-  const ctx = vm.createContext({ document, config: {}, historyItems: [], historyCache: new Map(), historyPage: 1, historyPages: 1, historyRequest: 0, historyDirty: false,
+  const ctx = vm.createContext({ artworkLinks, document, config: {}, historyItems: [], historyCache: new Map(), historyPage: 1, historyPages: 1, historyRequest: 0, historyDirty: false,
     ui: { gallery: { children: [], querySelector: () => null }, detailDialog: get('detailDialog'), historyCount: { textContent: '0 张图片' }, pageLabel: {}, prevPage: {}, nextPage: {}, emptyState: {} },
     toast: value => notices.push(value), selectedRecord: null, detailContext: null, closeImagePreview() {}, renderDetail() {},
     request: async (url, options) => { calls.push({ url, options }); return { deleted: true, results: [{ id: 1, record_deleted: true }] }; },
@@ -102,7 +103,7 @@ test('a failed permanent deletion reports partial file removal and retries the s
   assert.match(h.get('historyDeleteResults').textContent, /数据库提交失败/);
   await h.ctx.confirmHistoryDelete('record');
   assert.equal(h.calls.length, 2);
-  assert.deepEqual(h.calls.map(call => call.url), ['/api/history/7?mode=file', '/api/history/7?mode=record']);
+  assert.deepEqual(h.calls.map(call => call.url), [artworkLinks.history(work(7), 'file'), artworkLinks.history(work(7), 'record')]);
   assert.ok(h.calls.every(call => call.options.method === 'DELETE'));
   assert.ok(h.calls.every(call => !call.options.body));
   assert.equal(h.state.record, null); assert.match(h.notices.at(-1), /记录及原图已删除/);
@@ -162,7 +163,7 @@ test('each direct action submits its explicit mode and invalid modes never delet
     await h.ctx.confirmHistoryDelete(); await h.ctx.confirmHistoryDelete('invalid');
     assert.equal(h.calls.length, 0);
     await h.ctx.confirmHistoryDelete(mode);
-    assert.equal(h.calls.length, 1); assert.equal(h.calls[0].url, `/api/history/4?mode=${mode}`);
+    assert.equal(h.calls.length, 1); assert.equal(h.calls[0].url, artworkLinks.history(work(4), mode));
     const close = h.dialogCalls.find(call => call.host === h.get('historyDeleteDialog') && !call.open);
     assert.equal(close.options.restoreFocus, false); assert.equal(close.options.immediate, true);
   }
@@ -173,7 +174,7 @@ test('both visible action buttons execute immediately through their click handle
     const item = record(4), h = setup({ selectedRecord: item, detailContext: { origin: 'random' } });
     h.ctx.initializeHistoryDetail(); h.ctx.openHistoryDelete(item); h.ctx.applyHistoryDeleted = async () => [];
     h.get(id).events.click();
-    assert.equal(h.calls.length, 1); assert.equal(h.calls[0].url, `/api/history/4?mode=${mode}`);
+    assert.equal(h.calls.length, 1); assert.equal(h.calls[0].url, artworkLinks.history(work(4), mode));
     await new Promise(setImmediate);
     assert.equal(h.get('historyDeleteDialog').open, false); assert.equal(h.state.busy, false);
   }
@@ -313,7 +314,7 @@ test('successful deletion still announces its result when both history refreshes
   assert.equal(h.get('historyDeleteRecord').disabled, true); assert.equal(h.get('historyDeleteFile').disabled, true);
   assert.match(h.notices.at(-1), /记录已删除，原图保留/);
   assert.match(h.notices.at(-1), /history offline/); assert.match(h.notices.at(-1), /single offline/);
-  assert.equal(h.calls[0].url, '/api/history/1?mode=record');
+  assert.equal(h.calls[0].url, artworkLinks.history(work(1), 'record'));
   await h.ctx.confirmHistoryDelete('record'); assert.equal(h.calls.length, 1);
 });
 
@@ -428,7 +429,7 @@ test('batch actions submit one explicit mode and block duplicate requests and di
     assert.equal(h.calls.length, 1);
     assert.equal(h.calls[0].url, '/api/history/delete');
     assert.equal(h.calls[0].options.method, 'POST');
-    assert.deepEqual(JSON.parse(h.calls[0].options.body), { image_ids: [1, 2], mode });
+    assert.deepEqual(JSON.parse(h.calls[0].options.body), { image_ids: [1, 2], artworks: {1: work(1).artwork_ref, 2: work(2).artwork_ref}, mode });
     assert.equal(h.state.busy, true); assert.equal(h.artwork.busy, true);
     assert.equal(h.get('historyDeleteDialog').open, true);
     for (const id of ['historyDeleteRecord', 'historyDeleteFile', 'closeHistoryDelete', 'cancelHistoryDelete']) assert.equal(h.get(id).disabled, true, id);
@@ -458,7 +459,7 @@ test('mixed batch results remove successes and missing records while retrying on
   assert.match(h.get('historyDeleteResults').textContent, /3\.png/);
   assert.match(h.get('historyDeleteResults').textContent, /原图被占用/);
   await h.ctx.confirmHistoryDelete('record');
-  assert.deepEqual(JSON.parse(h.calls[1].options.body), { image_ids: [3], mode: 'record' });
+  assert.deepEqual(JSON.parse(h.calls[1].options.body), { image_ids: [3], artworks: {3: work(3).artwork_ref}, mode: 'record' });
   assert.equal(h.artwork.selected.size, 0); assert.equal(h.get('historyDeleteDialog').open, false);
 });
 

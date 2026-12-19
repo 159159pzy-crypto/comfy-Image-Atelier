@@ -1,5 +1,7 @@
 """Chromium acceptance for historical facts, original artwork and action ownership."""
 import asyncio
+import hashlib
+from unittest.mock import patch
 import importlib
 import io
 import os
@@ -12,6 +14,8 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
 from anima_webui.server import HISTORY_KEY  # noqa: E402
+from anima_webui.artwork_originals import original_receipt  # noqa: E402
+from anima_webui.thumbnails import make_thumbnail  # noqa: E402
 
 
 def solid_png(size, color):
@@ -35,24 +39,31 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         self.sizes = {"random": (1024, 1280), "single": (960, 1440)}
         self.thumb_color = (231, 62, 179)
         thumbnail = solid_png((160, 240), self.thumb_color)
-        self.paths, self.cards, originals = {}, {}, {}
+        self.paths, self.cards, self.urls, originals = {}, {}, {}, {}
+        self.receipts = {}
         for sequence, (workbench, color) in enumerate(self.colors.items(), start=1):
             filename = f"{workbench}.png"
             originals[filename] = solid_png(self.sizes[workbench], color)
+            self.receipts[filename] = original_receipt({"filename": filename}, self.comfy.environment_id,
+                                                        len(originals[filename]), hashlib.sha256(originals[filename]).hexdigest())
             record = await history.add_image(
                 batch_id="detail-open", sequence=sequence, prompt_id=f"browser-{workbench}",
-                image={"filename": filename}, sample_seed=sequence, prompt_seed=sequence,
+                image={"filename": filename}, original=self.receipts[filename], sample_seed=sequence, prompt_seed=sequence,
                 positive_prompt="browser fixture", negative_prompt="",
                 settings={"workbench": workbench, "model_profile": "anima"},
             )
             self.paths[workbench] = f"/api/images/{record['id']}"
+            self.urls[workbench] = self.paths[workbench] + "?artwork=" + record["artwork_ref"]
             self.cards[workbench] = self.page.locator(f'#gallery .image-card[data-record-id="{record["id"]}"]')
 
         async def image_bytes(record, *, max_bytes=None):
-            # A distinct swatch in the bounded thumbnail read makes an enlarged
-            # thumbnail distinguishable from the actual original in screenshots.
-            return (thumbnail if max_bytes is not None else originals[record["filename"]]), "image/png"
+            return originals[record["filename"]], "image/png"
 
+        # Only the thumbnail encoder is substituted. Both authenticated reads
+        # receive identical original bytes. A distinct swatch exposes upscaling.
+        encoder = patch("anima_webui.thumbnails.make_thumbnail", return_value=make_thumbnail(thumbnail))
+        encoder.start()
+        self.addCleanup(encoder.stop)
         self.comfy.image_bytes = image_bytes
         self.dialog = self.page.locator("#detailDialog")
         self.image = self.dialog.locator("#detailImage")
@@ -60,6 +71,33 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
 
     async def show_gallery(self):
         await self.page.evaluate("() => loadHistory(1)")
+
+    async def test_legacy_record_has_readable_facts_but_never_fetches_the_current_file(self):
+        history = self.app[HISTORY_KEY]
+        row = await history.add_image(
+            batch_id="detail-open", sequence=3, prompt_id="legacy", image={"filename": "single.png"},
+            sample_seed=9, prompt_seed=7, positive_prompt="saved text", negative_prompt="",
+            settings={"workbench": "random", "model_profile": "anima"},
+        )
+        image_path = f"/api/images/{row['id']}"
+        await self.show_gallery()
+        card = self.page.locator(f'#gallery .image-card[data-record-id="{row["id"]}"]')
+        await self.expect(card.locator(".image-failure")).to_contain_text("旧记录")
+        await card.locator(".image-card-open").click()
+        await self.expect(self.dialog).to_be_visible()
+        await self.expect(self.status).to_contain_text("旧记录")
+        await self.expect(self.dialog.locator("#detailStats")).to_contain_text("原图归属")
+        await self.expect(self.dialog.locator("#detailPositive")).to_have_value("saved text")
+        for selector in ("#detailDownload", "#useAsInputImage", "#revealImageFile"):
+            await self.expect(self.dialog.locator(selector)).to_be_disabled()
+        await self.dialog.locator('[data-detail-action="more"]').click()
+        await self.dialog.locator("#deleteRecord").click()
+        await self.expect(self.page.locator("#historyDeleteFile")).to_be_disabled()
+        await self.page.locator("#historyDeleteRecord").click()
+        await self.expect(card).to_have_count(0)
+        self.assertNotIn(("GET", image_path), self.requests)
+        self.assertNotIn(("GET", image_path + "/thumbnail"), self.requests)
+        self.assertEqual((await history.list_images())["total"], 2)
 
     async def open_card(self, workbench):
         card = self.cards[workbench]
@@ -80,7 +118,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
                 "upscalers": {"face_refine": {"enabled": False}},
             }
             record = await history.add_image(
-                batch_id="same-facts", sequence=seq, prompt_id=workbench, image={"filename": "single.png"},
+                batch_id="same-facts", sequence=seq, prompt_id=workbench, image={"filename": "single.png"}, original=self.receipts["single.png"],
                 sample_seed=0, prompt_seed=0, positive_prompt="Clouds\n<blue>", negative_prompt="",
                 bound_resources={"unet": "real/cloud.safetensors", "loras": []}, settings=settings,
             )
@@ -160,7 +198,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         history = self.app[HISTORY_KEY]
         await history.create_batch("unknown-profile", 1, {})
         saved = await history.add_image(
-            batch_id="unknown-profile", sequence=1, prompt_id="retired", image={"filename": "single.png"},
+            batch_id="unknown-profile", sequence=1, prompt_id="retired", image={"filename": "single.png"}, original=self.receipts["single.png"],
             sample_seed=0, prompt_seed=71, positive_prompt="Moon\ncloud", negative_prompt="grain",
             settings={"workbench": "random", "model_profile": "retired_architecture"},
         )
@@ -205,7 +243,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
             await self.page.locator(button).click()
             await self.expect(self.dialog.locator("#detailMeta")).to_contain_text(workbench + ".png")
             await self.page.keyboard.press("Escape")
-            await self.expect(self.image).to_have_attribute("src", self.paths[workbench])
+            await self.expect(self.image).to_have_attribute("src", self.urls[workbench])
 
         try:
             await navigate("#imagePreviewNext", "random")
@@ -234,7 +272,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         history = self.app[HISTORY_KEY]
         await history.create_batch("motif-only", 1, settings)
         record = await history.add_image(batch_id="motif-only", sequence=1, prompt_id="dusk",
-                                         image={"filename": "random.png"}, sample_seed=21, prompt_seed=42,
+                                         image={"filename": "random.png"}, original=self.receipts["random.png"], sample_seed=21, prompt_seed=42,
                                          positive_prompt=motif["text"], negative_prompt="", settings=settings,
                                          resolved_selection={"krea_cast": [recipe]})
         self.cards["krea"] = self.page.locator(f'#gallery .image-card[data-record-id="{record["id"]}"]')
@@ -264,7 +302,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await history.create_batch("retired-prose", 1, settings)
         saved_prompt = "Waves under moonlight.\nAuthored."
         record = await history.add_image(
-            batch_id="retired-prose", sequence=1, prompt_id="retired", image={"filename": "random.png"},
+            batch_id="retired-prose", sequence=1, prompt_id="retired", image={"filename": "random.png"}, original=self.receipts["random.png"],
             sample_seed=75, prompt_seed=17, positive_prompt=saved_prompt, negative_prompt="", settings=settings,
             resolved_selection={"krea_prompt_pool": [{"id": "old-card", "text": "Waves under moonlight."}]},
         )
@@ -365,7 +403,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
                     result.then(() => {window.originalWarmed = true; HTMLImageElement.prototype.decode = decode;}, () => {});
                 return result;
             };
-        }""", self.paths["random"])
+        }""", self.urls["random"])
         opener = card.locator(".image-card-open")
         await opener.hover()
         await self.entered(gate)
@@ -425,7 +463,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.open_card("random")
         self.assertTrue(await self.page.evaluate("window.earlyDetailZoom"))
         preview = self.page.locator("#imagePreviewDialog")
-        await self.expect(preview.locator("#imagePreviewImage")).to_have_attribute("src", self.paths["random"])
+        await self.expect(preview.locator("#imagePreviewImage")).to_have_attribute("src", self.urls["random"])
         await self.entered(gate)
         await self.release(gate)
         await self.expect(preview.locator("#imagePreviewImage")).to_be_visible()
@@ -437,7 +475,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
     async def test_single_workbench_opens_the_displayed_original_and_returns_focus(self):
         await self.page.locator('[data-workbench="single"]').click()
         canvas = self.page.locator("#singlePreviewImage")
-        await self.expect(canvas).to_have_attribute("src", self.paths["single"])
+        await self.expect(canvas).to_have_attribute("src", self.urls["single"])
         await canvas.evaluate("image => image.decode()")
         opener = self.page.locator("#singlePreviewOpen")
         await self.observe_frames(opener)

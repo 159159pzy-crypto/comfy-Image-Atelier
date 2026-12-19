@@ -35,6 +35,12 @@ function artworkPresence(node, visible, options = {}) {
 function artworkRememberRecord(record) {
   if (!record || record.id == null) return null;
   const state = artworkFavoritesState, id = String(record.id);
+  const previous = state.records.get(id);
+  if (previous && previous.artwork_ref !== record.artwork_ref) {
+    state.selected.delete(id);
+    state.memberships.delete(id);
+    state.missingRecords.delete(id);
+  }
   if (state.missingRecords.has(id)) return null;
   if (!state.memberships.has(id)) state.memberships.set(id, [...(record.folder_ids || [])].map(String));
   record.folder_ids = [...state.memberships.get(id)];

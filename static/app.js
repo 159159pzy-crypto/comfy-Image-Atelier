@@ -461,7 +461,7 @@ let config = { catalog: { counts: {} } };
 let currentBatch = null;
 let stopRequestId = "";
 let selectedRecord = null;
-let artworkFacts;
+let artworkFacts, artworkLinks;
 let detailContext = null;
 const imagePreview = {
   phase: "closed", token: 0, zoom: 1, fit: 1, x: 0, y: 0, width: 0, height: 0,
@@ -2837,11 +2837,11 @@ function card(record, index, historyView = null) {
   button.className = "image-card-open";
   button.dataset.recordId = String(record.id);
   button.setAttribute("aria-label", `查看 ${record.filename || "生成结果"}`);
-  button.innerHTML = `<img decoding="async" data-thumbnail-url="/api/images/${record.id}/thumbnail" alt="Anima 生成结果"><span class="image-failure" hidden>图片加载失败</span><div class="card-copy"><strong>${escapeHtml(record.filename)}</strong><span>#${record.sequence} · Seed ${record.sample_seed}</span></div>`;
-  DetailImageIntent.bind(button, record.id, () => !artworkFavoritesState.selecting && !document.querySelector("dialog[open]"));
+  button.innerHTML = `<img decoding="async" data-thumbnail-url="${artworkLinks.image(record, "thumbnail")}" alt="Anima 生成结果"><span class="image-failure" hidden>图片加载失败</span><div class="card-copy"><strong>${escapeHtml(record.filename)}</strong><span>#${record.sequence} · Seed ${record.sample_seed}</span></div>`;
+  DetailImageIntent.bind(button, artworkLinks.image(record), () => !artworkFavoritesState.selecting && !document.querySelector("dialog[open]"));
   button.addEventListener("click", () => {
     if (typeof artworkActivateCard === "function" && artworkActivateCard(article.record)) return;
-    openDetail(article.record, { historyView: article.historyView, sourceImage: DetailImageIntent.take(article.record.id) });
+    openDetail(article.record, { historyView: article.historyView, sourceImage: DetailImageIntent.take(artworkLinks.image(article.record)) });
   });
   article.append(button);
   const retry = document.createElement("button");
@@ -2895,6 +2895,7 @@ function renderHistoryPage(data, historyView = null) {
   const retained = new Set();
   view.items.forEach((record, index) => {
     let node = existing.get(String(record.id));
+    if (node?.record?.artwork_ref !== record.artwork_ref) node = null;
     const fresh = !node;
     if (!node) node = card(record, index, view);
     node.record = record;
@@ -2992,7 +2993,7 @@ async function revealSelectedImageFile() {
   ui.revealImageFile.textContent = "正在定位…";
   ui.revealImageFile.setAttribute("aria-busy", "true");
   try {
-    const result = await request(`/api/history/${encodeURIComponent(record.id)}/reveal`, { method: "POST", body: JSON.stringify({}) });
+    const result = await request(artworkLinks.history(record, "reveal"), { method: "POST", body: JSON.stringify({}) });
     if (requestId !== revealFileRequest || selectedRecord !== record) return;
     if (!result?.opened) throw new Error("未能打开所在文件夹，请重试。");
     toast("已在文件夹中选中原图");
@@ -3015,7 +3016,14 @@ function clearDetailImage() {
 function prepareDetailImage(record, sourceImage) {
   clearDetailImage();
   const image = ui.detailImage, status = ui.detailImageStatus, owner = detailContext;
-  image.src = `/api/images/${record.id}`;
+  const reason = artworkLinks.unavailable(record);
+  if (reason) {
+    image.setAttribute("data-pending", "error");
+    status.hidden = false;
+    status.textContent = reason;
+    return;
+  }
+  image.src = artworkLinks.image(record);
   // The hovered card or single-workbench canvas may already own these decoded pixels.
   if (sourceImage?.currentSrc === image.src && image.currentSrc === image.src && image.complete && image.naturalWidth) return;
   image.setAttribute("data-pending", "loading");
@@ -3038,6 +3046,10 @@ function renderDetail(record, sourceImage = null) {
   if (typeof renderArtworkDetail === "function") renderArtworkDetail(record);
   if (typeof ArtworkExports !== "undefined") ArtworkExports.showRecord(record);
   resetRevealImageFile();
+  const unavailable = artworkLinks.unavailable(record);
+  ui.revealImageFile.disabled = Boolean(unavailable);
+  const input = document.getElementById("useAsInputImage");
+  if (input) input.disabled = Boolean(unavailable);
   prepareDetailImage(record, sourceImage);
   ui.detailImage.alt = record.filename ? `生成结果：${record.filename}` : "生成结果";
   ui.detailMeta.textContent = [record.created_at, record.filename].filter(Boolean).join(" · ");
@@ -3267,26 +3279,28 @@ function trimPreviewCache(protectedRecord = null) {
   }
 }
 function preloadRecord(record) {
-  if (!record) return Promise.resolve(null);
+  if (!record || !artworkLinks.image(record)) return Promise.resolve(null);
   const key = String(record.id);
   const cached = imagePreview.preloaded.get(key);
-  if (cached) {
+  if (cached && cached.artwork === record.artwork_ref) {
     imagePreview.preloaded.delete(key);
     imagePreview.preloaded.set(key, cached);
     trimPreviewCache(record);
     return cached;
   }
+  cached?.release?.();
   const image = new Image();
   const context = imagePreview.context, epoch = imagePreview.cacheEpoch || 0;
   let released = false;
   image.decoding = "async";
-  image.src = `/api/images/${record.id}`;
+  image.src = artworkLinks.image(record);
   const promise = image.decode()
     .then(() => !released && context === imagePreview.context && epoch === (imagePreview.cacheEpoch || 0) && imagePreview.preloaded.get(key) === promise ? image : null)
     .catch(() => {
       if (imagePreview.preloaded.get(key) === promise) imagePreview.preloaded.delete(key);
       return null;
     });
+  promise.artwork = record.artwork_ref;
   promise.release = () => { released = true; image.src = ""; };
   imagePreview.preloaded.set(key, promise);
   trimPreviewCache(record);
@@ -3372,7 +3386,7 @@ async function switchPreviewImage(record, requestId, { src = null, label = null 
   const fadeOut = await playPreviewAnimation(liveImagePreviewFrame(), { ...liveImagePreviewFrame(), opacity: 0 }, previewMotion("--motion-fast", 150));
   if (!fadeOut || !current() || imagePreview.phase !== "switching") return false;
 
-  ui.imagePreviewImage.src = src || `/api/images/${record.id}`;
+  ui.imagePreviewImage.src = src || artworkLinks.image(record);
   ui.imagePreviewImage.alt = `生成结果全尺寸预览：${label || record?.filename || "当前图片"}`;
   ui.imagePreviewImage.hidden = false;
   ui.imagePreviewImage.style.opacity = "0";
@@ -3401,7 +3415,7 @@ async function switchPreviewImage(record, requestId, { src = null, label = null 
   // Esc during its entry animation must return to this image's details.
   if (decoded) {
     setCurrentPreviewRecord(record);
-    imagePreview.committedSrc = src || `/api/images/${record.id}`;
+    imagePreview.committedSrc = src || artworkLinks.image(record);
     imagePreview.context?.onRecordCommit?.(record);
   }
   layoutImagePreview();
@@ -3482,7 +3496,7 @@ async function navigatePreview(direction, focusTarget = null) {
 async function restorePreviewCommittedImage(requestId, context) {
   const record = currentPreviewRecord();
   if (!record) return;
-  const source = imagePreview.committedSrc || `/api/images/${record.id}`;
+  const source = imagePreview.committedSrc || artworkLinks.image(record);
   cancelImagePreviewAnimation();
   if (ui.imagePreviewImage.getAttribute("src") !== source) {
     ui.imagePreviewImage.src = source;
@@ -3803,7 +3817,7 @@ async function openImagePreview(event, context = null) {
     ? singleGalleryContext()
     : { kind: "random", historyView: detailContext?.historyView, sourceElement: ui.detailImage, sourceContainer: ui.detailDialog, returnFocus: ui.detailImage, isValid: () => ui.detailDialog.open && (typeof historyDetailVisible !== "function" || historyDetailVisible()) };
   const record = currentPreviewRecord();
-  const source = imagePreview.context?.src || (record ? `/api/images/${record.id}` : "");
+  const source = imagePreview.context?.src || (record ? artworkLinks.image(record) : "");
   if (!record || !source || !ui.detailDialog.open || (typeof historyDetailVisible === "function" && !historyDetailVisible())) return;
   // Reverse-reopen: if the exit animation is still in flight, bounce back from
   // the live frame instead of ignoring the click (previously felt like a hang).
@@ -8227,6 +8241,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
     applyTheme(initialTheme());
     const startup = await startupModule;
     artworkFacts = startup.artworkFacts;
+    artworkLinks = startup.artworkLinks;
     if (typeof initializeResourceScans === "function") initializeResourceScans(startup);
     const payload = await request("/api/config");
     config = payload;

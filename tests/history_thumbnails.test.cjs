@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -44,7 +45,7 @@ function element(tag = '') {
 function setup() {
   const opened = [], attachments = [], removed = [], gallery = element('gallery');
   const empty = { hidden: false, querySelector: () => ({ textContent: '' }) };
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ artworkLinks,
     document: { createElement: element }, escapeHtml: value => String(value || ''), openDetail: record => opened.push(record),
     ui: { gallery, emptyState: empty, pageLabel: {}, prevPage: {}, nextPage: {}, historyCount: {} },
     config: {}, historyDirty: true, historyPage: 1, historyPages: 1, historyItems: [], historyCache: new Map(), updatePreviewNavigation() {},
@@ -54,13 +55,13 @@ function setup() {
   load(ctx, 'historyViewState', 'card', 'cacheHistoryPage', 'renderHistoryPage');
   return { ctx, gallery, opened, attachments, removed };
 }
-const record = (id, workbench = 'random') => ({ id, filename: `${id}.png`, sequence: id, sample_seed: 0, settings: { workbench } });
+const record = (id, workbench = 'random') => ({ ...work(id), filename: `${id}.png`, sequence: id, sample_seed: 0, settings: { workbench } });
 
 test('history cards schedule thumbnails for both workbenches and have a separate retry button', () => {
   const { ctx, opened, attachments } = setup();
   for (const workbench of ['random', 'single']) {
     const value = record(7, workbench), card = ctx.card(value, 0), button = card.children[0];
-    assert.equal(button.image.dataset.thumbnailUrl, '/api/images/7/thumbnail');
+    assert.equal(button.image.dataset.thumbnailUrl, artworkLinks.image(work(7), 'thumbnail'));
     assert.equal(button.image.src, undefined, 'the scheduler owns assigning src');
     assert.match(button.innerHTML, /decoding="async"/);
     assert.equal(card.children[1].className, 'image-retry');
@@ -80,8 +81,21 @@ test('history paging detaches old cards and keeps its rendered list bounded', ()
   ctx.renderHistoryPage({ page: 2, pages: 3, total: 50, items: Array.from({ length: 24 }, (_, index) => record(index + 25, 'single')) });
   assert.equal(gallery.children.length, 24);
   assert.ok(priorCards.every(card => !card.parentElement));
-  assert.ok(gallery.querySelectorAll('img').every(image => image.dataset.thumbnailUrl.endsWith('/thumbnail')));
+  assert.ok(gallery.querySelectorAll('img').every((image, index) => image.dataset.thumbnailUrl === artworkLinks.image(work(index + 25), 'thumbnail')));
   assert.deepEqual(removed, priorCards, 'all detached cards release queued work through the loader');
+});
+test('a repeated numeric id with a different version releases its old image node and request', () => {
+  const { ctx, gallery, removed, opened } = setup();
+  const prior = record(1), updated = { ...prior, artwork_ref: 'f'.repeat(32) + prior.artwork_ref.slice(32) };
+  for (const item of [prior, updated]) {
+    ctx.renderHistoryPage({ page: 1, pages: 1, total: 1, items: [item] });
+  }
+  assert.equal(removed.length, 1);
+  assert.equal(gallery.children.length, 1);
+  assert.notEqual(gallery.children[0], removed[0]);
+  assert.equal(gallery.querySelectorAll('img')[0].dataset.thumbnailUrl, artworkLinks.image(updated, 'thumbnail'));
+  gallery.children[0].querySelector('button').listeners.get('click')();
+  assert.equal(opened.at(-1), updated);
 });
 
 test('selection handles the main card without opening details and decoration preserves its image', () => {
@@ -123,14 +137,14 @@ test('details load the original for both workbenches and release it only after t
   image.decode = async () => {};
   const negativeLabel = { firstChild: { textContent: '' } }, positiveLabel = { firstChild: {} };
   const ctx = vm.createContext({
-    ui: { detailImage: image, detailImageStatus: element('span'),
+    artworkLinks, ui: { revealImageFile: {}, detailImage: image, detailImageStatus: element('span'),
       detailDialog: { open: true, classList: { toggle() {}, remove() {} } }, detailMeta: {}, detailPositive: { closest: () => positiveLabel },
       detailNegative: { closest: () => negativeLabel }, detailStats: element('dl'), detailSelection: element('section'),
       detailMain: { append() {} }, detailScroll: {}, variantButton: {}, reproduceImage: {}, redrawSections: {},
       variantModes: { querySelectorAll: () => [] }, replayDrawer: { querySelector: () => ({}) } },
     artworkFacts, selectedRecord: null, resetRevealImageFile() {}, closeRegenerationDrawers() {},
     normalizeSettings: () => { throw Error('editor defaults cannot supply historical facts'); }, escapeHtml: String,
-    detailContext: { origin: 'random' }, closeImagePreview() {}, regenerationRequest: 0, regenerationOptions: {}, document: { querySelector: () => null },
+    detailContext: { origin: 'random' }, closeImagePreview() {}, regenerationRequest: 0, regenerationOptions: {}, document: { getElementById: () => null, querySelector: () => null },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-details.js'), 'utf8'), ctx);
   load(ctx, 'loraRuntimeMarkup', 'clearDetailImage', 'prepareDetailImage', 'renderDetail', 'finishDetailClose');
@@ -145,10 +159,10 @@ test('details load the original for both workbenches and release it only after t
     ctx.detailContext = { origin: workbench };
     ctx.ui.detailDialog.open = true;
     ctx.renderDetail(record(7, workbench));
-    assert.equal(image.src, '/api/images/7');
+    assert.equal(image.src, artworkLinks.image(work(7)));
     image.onload = image.onerror = () => {};
     ctx.finishDetailClose();
-    assert.equal(image.src, '/api/images/7', 'a stale close event must not clear an open dialog');
+    assert.equal(image.src, artworkLinks.image(work(7)), 'a stale close event must not clear an open dialog');
     ctx.ui.detailDialog.open = false;
     ctx.finishDetailClose();
     assert.equal(image.src, '');

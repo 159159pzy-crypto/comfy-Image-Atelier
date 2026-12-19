@@ -1,3 +1,4 @@
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const createFrontendContext = require('./helpers/frontend-context.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -647,7 +648,7 @@ function galleryContext() {
     return elements.get(id);
   };
   const ctx = createFrontendContext({
-    console, URL, Map, Set, queueMicrotask,
+    artworkLinks, console, URL, Map, Set, queueMicrotask,
     document: { getElementById: element }, elements,
     imagePreview: { phase: 'open', context: { kind: 'single', record: null }, navigationRequest: 0, token: 0, preloaded: new Map() },
     ui: { imagePreviewDialog: { classList: { add() {}, remove() {} } }, imagePreviewImage: { hidden: false, focus() {} }, imagePreviewStatus: {},
@@ -670,7 +671,7 @@ function galleryContext() {
   Object.assign(ctx.state, { ready: true, active: true });
   return ctx;
 }
-function singleRecord(id) { return { id, filename: `image-${id}.png`, settings: { workbench: 'single' } }; }
+function singleRecord(id) { return { ...work(id), filename: `image-${id}.png`, settings: { workbench: 'single' } }; }
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 
 test('single history cursor remains independent of random paging and prepended generations', async () => {
@@ -1008,7 +1009,7 @@ test('decoded single image commits its detail before entry animation and Esc can
   Object.assign(ctx.state, { viewerOpen: true, viewerRecord: singleRecord(30) });
   ctx.selectedRecord = ctx.state.viewerRecord;
   ctx.imagePreview.context = ctx.singleGalleryContext();
-  Object.assign(ctx.ui.imagePreviewImage, { src: '/api/images/30', style: {}, decode: async () => {} });
+  Object.assign(ctx.ui.imagePreviewImage, { src: artworkLinks.image(work(30)), style: {}, decode: async () => {} });
   ctx.ui.imagePreviewTitle = {};
   ctx.preloadRecord = async () => ({}); ctx.liveImagePreviewFrame = () => ({});
   ctx.imagePreviewFrame = () => ({ transform: 'none' }); ctx.imagePreviewSourceFrame = () => ({});

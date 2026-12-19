@@ -1,6 +1,7 @@
 export { openDraftSource, restoreDrafts, restoreEditorProfiles } from "./draft-recovery.mjs";
 export { createProfileDirectory } from "./model-profiles.mjs";
 export { artworkFacts } from "./artwork-details.mjs";
+export * as artworkLinks from "./artwork-links.mjs";
 export { createSingleDraft } from "./single-drafts.mjs";
 export * as layoutVersions from "./layout-versions.mjs";
 export { createResourceScans } from "./resource-scans.mjs";
