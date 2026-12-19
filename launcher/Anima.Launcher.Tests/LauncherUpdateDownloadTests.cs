@@ -8,6 +8,25 @@ using Anima.Launcher.Core;
 /// <summary>Transport fixtures exercise updater publication gates, using only isolated local test binaries.</summary>
 internal static class LauncherUpdateDownloadTests
 {
+    // Even after the package-info child has exited, Windows can briefly
+    // deny exclusive access to its image. Retry only that open, never a write.
+    private static async Task TamperInspectedCopy(string path, byte[] bytes)
+    {
+        const int sharingViolation = unchecked((int)0x80070020);
+        for (var retry = 0; ; retry++)
+        {
+            FileStream copy;
+            try { copy = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.None); }
+            catch (IOException error) when (error.HResult == sharingViolation && retry < 20)
+            {
+                await Task.Delay(25);
+                continue;
+            }
+            using (copy) await copy.WriteAsync(bytes);
+            return;
+        }
+    }
+
     public static async Task<int> Run(string work)
     {
         var passed = 0;
@@ -96,7 +115,14 @@ internal static class LauncherUpdateDownloadTests
             }
             CheckUnchanged(paused, "a downloaded and inspected update remains inactive until explicit restart");
             var tampered = bytes.ToArray(); tampered[^1] ^= 1;
-            await File.WriteAllBytesAsync(paused.Target, tampered);
+            using (File.OpenRead(paused.Target))
+                await Reject<IOException>(() => TamperInspectedCopy(paused.Target, tampered).WaitAsync(TimeSpan.FromSeconds(5)),
+                    "a continuing sharing violation fails the tamper fixture without suppressing the error");
+            Task write;
+            using (File.OpenRead(paused.Target)) write = TamperInspectedCopy(paused.Target, tampered);
+            await write;
+            Check((await File.ReadAllBytesAsync(paused.Target)).SequenceEqual(tampered),
+                "tampering writes the actual inspected image after a transient sharing violation");
             var config = JsonFile.Read<LauncherConfig>(Path.Combine(paused.Client.Store.StateDirectory, "launcher.json"));
             await Reject<InvalidDataException>(() => paused.Client.PrepareAsync(paused.Client.GetDownloaded()!, config, false, default),
                 "tampering after a successful download is rejected before creating a restart transaction");
@@ -110,7 +136,7 @@ internal static class LauncherUpdateDownloadTests
                 var repaired = await paused.Client.DownloadAsync(release, download, null, default);
                 Check(repaired == paused.Client.GetDownloaded() && await Downloads.Verify(repaired.Executable, repaired.Size, repaired.Sha256, default),
                     "a rejected damaged candidate can be downloaded and inspected again inside the updater");
-                await File.WriteAllBytesAsync(paused.Target, tampered);
+                await TamperInspectedCopy(paused.Target, tampered);
                 repaired = await paused.Client.DownloadAsync(release, download, null, default);
                 Check(await Downloads.Verify(repaired.Executable, repaired.Size, repaired.Sha256, default)
                     && Directory.GetFiles(Path.GetDirectoryName(paused.Target)!, "AnimaRandomStudio.exe.corrupt-*").Length == 2,
