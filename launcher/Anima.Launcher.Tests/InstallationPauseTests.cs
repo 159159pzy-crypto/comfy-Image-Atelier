@@ -27,6 +27,34 @@ internal static class InstallationPauseTests
         var manifest = shipped with { Tools = [tool], Nodes = [] };
         var plan = new InstallationPlan(JsonSerializer.Serialize(config, JsonFile.Options), config.ComfyRoot, runtime,
             "anima", true, 0, 0, 0, []) { ResolvedRuntime = manifest };
+        // This fixture runs in its own process. Check the missing-driver gate
+        // first, then supply a supported GPU response for the download exercise.
+        var probe = Directory.CreateDirectory(Path.Combine(state, "probe")).FullName;
+        var originalPath = Environment.GetEnvironmentVariable("PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("PATH", probe);
+            var missing = await InstallationPlanner.PreflightAsync(plan, CancellationToken.None);
+            Require(!missing.CanInstall && missing.Issues.Any(i => i.Code == "nvidia_missing" && i.Blocking),
+                "fresh install must block a missing NVIDIA driver");
+            Console.WriteLine("PASS: missing NVIDIA driver blocks fresh installation");
+            foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory, "Anima.Launcher.*"))
+                if (Path.GetExtension(file) is ".dll" or ".json")
+                    File.Copy(file, Path.Combine(probe, Path.GetFileName(file)));
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Anima.Launcher.Tests.exe"), Path.Combine(probe, "nvidia-smi.exe"));
+            Environment.SetEnvironmentVariable("PATH", probe + Path.PathSeparator + originalPath);
+            await ExercisePauses(state, config, manifest, plan, tool, bytes, sha);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", originalPath);
+        }
+    }
+
+    private static async Task ExercisePauses(string state, LauncherConfig config, RuntimeManifest manifest,
+        InstallationPlan plan, Artifact tool, byte[] bytes, string sha)
+    {
+        var runtime = config.RuntimeRoot;
         var file = ArtifactCache.PathFor(runtime, tool);
         string? ownerId = null;
         long retained = 0;

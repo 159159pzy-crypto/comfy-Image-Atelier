@@ -309,6 +309,9 @@ class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         await legacy.locator("#mossPromptSource").select_option("krea_cards")
         await self.expect(wardrobe).to_have_value("partial")
         await self.expect(legacy.locator("#kreaCastAxis-clothing [data-fixed]")).to_have_value("green coat")
+        # The editor switches immediately. Wait for its queued writes before
+        # checking the saved settings through the other browser context.
+        await legacy.evaluate("singleWorkbenchState.randomDraft.transport.settled()")
         cards = (await self.read())["draft"]["settings"]["cards"]
         self.assertEqual(cards["wardrobe_mode"], "partial")
         self.assertNotIn("strip_character_clothing", cards)

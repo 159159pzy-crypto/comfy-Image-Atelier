@@ -7,6 +7,15 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Anima.Launcher.Core;
 
+if (Path.GetFileName(Environment.ProcessPath) == "nvidia-smi.exe")
+{
+    // Only the isolated download fixture launches this test apphost under that name.
+    if (args is not ["--query-gpu=driver_version,compute_cap", "--format=csv,noheader"])
+        throw new ArgumentException("Unexpected installation preflight query.");
+    Console.WriteLine("580.00, 7.5");
+    return;
+}
+
 var testArtifacts = Environment.GetEnvironmentVariable("ANIMA_LAUNCHER_TEST_ROOT");
 using var isolatedLedger = DownloadDiskSpace.UseLedgerDirectory(Path.Combine(
     string.IsNullOrWhiteSpace(testArtifacts) ? Path.GetTempPath() : Path.GetFullPath(testArtifacts), "atelier-launcher-test-ledger"));
