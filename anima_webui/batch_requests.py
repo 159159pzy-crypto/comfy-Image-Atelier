@@ -408,13 +408,13 @@ class BatchRequests:
                 raise BatchConflict("批次状态或抽取进度已变化，已停止派发")
 
     async def remove(self, ids: list[str], *, stop_id: str | None = None,
-                     stop_preview: bool = False, previews=(), pause: bool = False) -> None:
+                     stop_preview: bool = False, previews=(), pause: bool = False, reason: str = "") -> None:
         """Stop and clear share one durable decision, including queued local previews."""
         if ids or stop_id or previews:
-            await self._call(self._remove, ids, stop_id, stop_preview, previews, pause,
+            await self._call(self._remove, ids, stop_id, stop_preview, previews, pause, reason,
                              require_batches=bool(ids or (stop_id and not stop_preview)))
 
-    def _remove(self, ids, stop_id, stop_preview, previews, pause):
+    def _remove(self, ids, stop_id, stop_preview, previews, pause, reason):
         retired = list(ids) if not pause else []
         if stop_id and not stop_preview:
             retired.append(stop_id)
@@ -440,7 +440,7 @@ class BatchRequests:
                         WHERE id=? AND status='queued' AND EXISTS(SELECT 1 FROM batch_requests r
                             WHERE r.batch_id=batches.id AND r.request_id=batches.request_key)""",
                         ("paused" if pause else "cancelled",
-                         "上个任务尚未确认停止，等待核对" if pause else "等待批次已取消", batch_id)).rowcount:
+                         (reason or "上个任务尚未确认停止，等待核对") if pause else "等待批次已取消", batch_id)).rowcount:
                     raise BatchConflict("排队记录已变化，请先刷新批次状态")
             self.history.check_identity()
 

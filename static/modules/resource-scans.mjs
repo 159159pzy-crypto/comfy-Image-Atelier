@@ -1,8 +1,8 @@
 /**
  * @typedef {"models" | "loras"} Kind
- * @typedef {{environment_id:string, instance_id:string, online?:boolean}} Connection
+ * @typedef {{environment_id:string, instance_id:string, online?:boolean, switch_id?:string|null, switch_epoch?:number}} Connection
  * @typedef {{kind:string, name:string, environment_id:string, fingerprint?:string}} Item
- * @typedef {{environment_id:string, instance_id?:string, model_profile:string,
+ * @typedef {{environment_id:string, instance_id?:string, switch_epoch?:number, model_profile:string,
  *   manager_available?:boolean, manager_url?:string, read_sequence:number,
  *   resource_catalog?:Item[], classification_items?:Item[], items?:Item[]}} Inventory
  * @typedef {Connection & {status?:string, kind?:Kind, inventory?:Inventory}} Reply
@@ -38,8 +38,11 @@ export function createResourceScans({ request, apply, notify }) {
 
   /** @param {Connection | null} status */
   function connect(status) {
-    const next = status?.online && status.environment_id && status.instance_id ? status : null;
-    if (connection?.environment_id === next?.environment_id && connection?.instance_id === next?.instance_id) return false;
+    const next = status?.online && status.environment_id && status.instance_id && !status.switch_id ? status : null;
+    const changed = status?.instance_id && last && (last.instance_id !== status.instance_id ||
+      (last.switch_epoch ?? 0) !== (status.switch_epoch ?? 0) || status.switch_id);
+    if (changed) { last = null; results = {}; }
+    if (!changed && connection?.environment_id === next?.environment_id && connection?.instance_id === next?.instance_id) return false;
     connection = next;
     active = null;
     if (next) {
@@ -53,9 +56,10 @@ export function createResourceScans({ request, apply, notify }) {
     notify();
     return true;
   }
-  /** @param {{environment_id:string, instance_id?:string}} payload */
+  /** @param {{environment_id:string, instance_id?:string, switch_id?:string|null, switch_epoch?:number}} payload */
   function matches(payload) {
-    return Boolean(connection && payload?.environment_id === connection.environment_id &&
+    return Boolean(connection && payload?.environment_id === connection.environment_id && !payload.switch_id &&
+      (payload.switch_epoch ?? 0) === (connection.switch_epoch ?? 0) &&
       (!payload.instance_id || payload.instance_id === connection.instance_id));
   }
   /** @param {Kind} kind @param {Inventory} payload */
@@ -86,6 +90,7 @@ export function createResourceScans({ request, apply, notify }) {
     try {
       const receipt = await request("/api/resources/scan", { method: "POST", body: JSON.stringify({
         kind, model_profile: profile, environment_id: attempt.owner.environment_id, instance_id: attempt.owner.instance_id,
+        switch_epoch: attempt.owner.switch_epoch ?? 0,
       }) });
       if (active !== attempt) return;
       if (receipt?.status !== "success" || receipt.kind !== kind || !matches(receipt) ||

@@ -600,6 +600,14 @@ function singleCatalogView() {
 const observedEntryRevisions = new Map();
 
 async function request(path, options = {}) {
+  const owner = typeof refreshConnection === "function" && refreshConnection.session;
+  const guarded = owner && (/^\/api\/(?:resources|resource-ownership|loras|history\/\d+\/regenerat)/.test(path)
+    || (options.method && (path.startsWith("/api/batches") || path === "/api/prompt-jobs")));
+  if (guarded && refreshConnection.foreign) throw new Error("资料库已变化，请回到原工作台重新核对");
+  if (guarded) options = { ...options, headers: {
+    ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers,
+    "X-Atelier-Workbench": owner.instance_id + "." + owner.switch_epoch,
+  }};
   let batchReceipt;
   if (options.method === "POST" && (path === "/api/batches" || /^\/api\/history\/\d+\/regenerate$/.test(path))) {
     const { prepareBatch } = await import("./modules/batch-receipts.mjs");
@@ -647,6 +655,9 @@ async function request(path, options = {}) {
       throw new Error("入队回执不完整。再次提交相同内容时会先核对原批次。");
     }
     if (response.ok || [400, 404, 409].includes(response.status)) batchReceipt.settle();
+  }
+  if (guarded && !batchReceipt && owner !== refreshConnection.session) {
+    throw new Error("工作台或生成环境已变化，请重新核对");
   }
   if (!response.ok) {
     if (payload.code === "storage_read_only" && payload.store) {
@@ -2533,6 +2544,7 @@ async function resetLoraTriggers() {
 let currentQueue = [];
 let submitInFlight = false;
 function renderBatchPayload(payload) {
+  if (payload.instance_id && !adoptWorkbenchSession(payload)) return;
   const recovery = payload.recovery ?? currentQueue.filter(item => typeof item.can_resume === "boolean");
   renderBatch(payload.batch, [...(payload.queue || []), ...recovery]);
 }
@@ -2858,6 +2870,58 @@ async function stopCurrentBatch(clearQueue = true) {
     renderBatch(currentBatch);
   }
 }
+// The queue and status requests finish independently. Once either observes
+// a switch, an older reply cannot re-enable the previous environment.
+function adoptWorkbenchSession(payload) {
+  const { instance_id, switch_epoch = 0 } = payload;
+  const previous = refreshConnection.session;
+  const retired = refreshConnection.retired ||= new Set();
+  if (retired.has(instance_id)) return false;
+  const foreign = typeof config !== "undefined" && config.library_id && config.library_id !== payload.library_id;
+  if (foreign) {
+    if (refreshConnection.foreign) return false;
+    refreshConnection.foreign = true;
+    refreshConnection.online = false;
+  } else {
+    if (previous?.instance_id === instance_id) {
+      if (previous.switch_epoch > switch_epoch) return false;
+      if (previous.switch_epoch === switch_epoch && !refreshConnection.foreign) return true;
+    } else if (previous) retired.add(previous.instance_id);
+    refreshConnection.foreign = false;
+    refreshConnection.session = { instance_id, switch_epoch };
+    if (!previous) return true;
+  }
+  invalidateResourceInventories();
+  invalidateResourceResolution();
+  resourceResolutionState.notices.clear();
+  resourceError = loraInventoryError = "";
+  ++regenerationRequest;
+  regenerationOptions = null;
+  ui.confirmReplay.disabled = ui.confirmVariant.disabled = true;
+  ++ownershipRequest;
+  ownershipItems = [];
+  ownershipScans.connect({ ...payload, online: false });
+  if (ui.resourceOwnershipDialog.open) {
+    ui.ownershipList.replaceChildren();
+    ui.ownershipError.hidden = ui.openLoraManager.hidden = true;
+    ui.openLoraManager.removeAttribute("href");
+    ui.ownershipSummary.textContent = "生成环境已变化，等待重新读取";
+  }
+  if (foreign) {
+    refreshConnection.generationError = "当前地址已连接其他资料库，请回到原工作台";
+    ui.connection.title = refreshConnection.generationError;
+    ui.connection.className = "status-badge offline";
+    ui.connection.querySelector("span").textContent = "资料库已变化";
+    updateGenerationAvailability();
+    return false;
+  }
+  refreshConnection.generationError = payload.switch_id ? "正在切换生成环境，保留本机浏览和编辑" : "正在核对生成环境";
+  ui.connection.title = refreshConnection.generationError;
+  ui.connection.querySelector("span").textContent = payload.switch_id ? "切换中" : "正在核对";
+  updateGenerationAvailability();
+  if (!("online" in payload)) void refreshConnection();
+  return true;
+}
 async function refreshConnection() {
   if (document.hidden) return;
   if (refreshConnection.pending) return refreshConnection.pending;
@@ -2867,12 +2931,13 @@ async function refreshConnection() {
     let status = null;
     try {
       status = await request("/api/status");
-      online = Boolean(status.online);
+      if (status.instance_id && !adoptWorkbenchSession(status)) return;
+      online = Boolean(status.online && !status.switch_id);
       refreshConnection.generationError = status.capabilities?.generate === false
         ? status.error || status.generation_error || "生成条件尚未满足，请核对模型和本地存储" : "";
       ui.connection.title = refreshConnection.generationError;
       ui.connection.className = `status-badge ${status.online ? "online" : "offline"}`;
-      ui.connection.querySelector("span").textContent = status.online ? `ComfyUI ${status.version}` : "ComfyUI 离线";
+      ui.connection.querySelector("span").textContent = status.switch_id ? "切换中" : status.online ? `ComfyUI ${status.version}` : "ComfyUI 离线";
     } catch {
       refreshConnection.generationError = "暂时无法连接工作台";
       ui.connection.title = refreshConnection.generationError;
@@ -2884,12 +2949,15 @@ async function refreshConnection() {
     if (changed && previous !== undefined) {
       ++ownershipRequest;
       ownershipItems = [];
-      if (ui.resourceOwnershipDialog.open) void loadResourceOwnership();
+      if (ui.resourceOwnershipDialog.open && !status?.switch_id) void loadResourceOwnership();
     }
     if (previous === true && !online) invalidateResourceInventories();
     if (online && (previous === false || previous === true && changed)) {
       invalidateResourceInventories();
       await Promise.allSettled([loadResources({ refresh: true }), loadLoraInventory({ refresh: true })]);
+      if (typeof selectedRecord !== "undefined" && selectedRecord && (!ui.replayDrawer.hidden || !ui.variantDrawer.hidden)) {
+        await loadRegenerationOptions();
+      }
     }
     updateGenerationAvailability();
   })();
@@ -8362,6 +8430,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
     const payload = await request("/api/config");
     config = payload;
     defaults = payload.defaults;
+    if (payload.instance_id) adoptWorkbenchSession(payload);
     if (payload.model_profiles) {
       modelProfileDirectory = startup.createProfileDirectory(payload);
       ui.model_profile.replaceChildren(...modelProfileDirectory.choices.map(item => new Option(item.label, item.id)));

@@ -19,6 +19,7 @@ from .catalog import PromptCatalog, normalize_text, resolve_history_selection, s
 from .async_utils import finish_mutation
 from .batch_attempts import Attempt, BatchAttempts, valid_prompt_id
 from .batch_outputs import BatchOutputs, counts
+from .workbench_switch import WorkbenchSwitch, PAUSE_REASON
 from .batch_recovery import BatchRecovery, Continuation, replacement_settings
 from .batch_inputs import BatchCatalog, freeze_candidates, relevant_recent
 from .batch_requests import BatchConflict, BatchRequest, BatchRequests, MAX_QUEUE
@@ -134,6 +135,8 @@ class BatchManager:
         self.model_consent = ModelConsent(self.requests)
         self.attempts = BatchAttempts(self.requests)
         self.outputs = BatchOutputs(self.attempts)
+        self.switch = WorkbenchSwitch(self)
+        self._run_epoch = 0
         self.resume_service = BatchRecovery(self)
         # Only entries accepted by this process are eligible for automatic dispatch.
         self.recovery: list[dict[str, Any]] = []
@@ -166,21 +169,28 @@ class BatchManager:
     def active(self) -> bool:
         return bool(self.task and not self.task.done())
 
+    def busy(self) -> bool:
+        return bool(self.active() or self.queue or self.ai_queue.busy() or self._starting_reverse)
+
     def _ensure_accepting(self) -> None:
         if self.shutting_down:
             raise BatchConflict("服务正在关闭，无法接受新任务")
+        if self.switch.id:
+            raise BatchConflict("切换生成环境期间已暂停派发，仍可浏览和编辑")
         if self.state and self.state.get("memory_release") == "pending":
             raise BatchConflict("正在清缓存与垃圾回收，请稍后再试")
 
-    async def begin_idle_shutdown(self, export_busy: Callable[[], bool] | None = None) -> None:
+    async def begin_idle_shutdown(self, export_busy: Callable[[], bool] | None = None,
+                                  *, switch_id: str | None = None) -> None:
         """Reserve an idle manager for a launcher update without a start race."""
         async with self._preflight_lock, self._start_lock:
             if self.shutting_down:
                 return
             if export_busy and export_busy():
                 raise BatchConflict("图片正在准备、打包或下载，请在导出结束后重试")
-            if self.active() or self.queue or self.ai_queue.busy() or self._starting_reverse:
+            if self.busy():
                 raise BatchConflict("还有任务正在运行或等待，请先完成或停止任务")
+            self.switch.require_shutdown(switch_id)
             self.shutting_down = True
 
     async def shutdown(self) -> None:
@@ -674,10 +684,13 @@ class BatchManager:
             if self.active() and len(self.queue) >= MAX_QUEUE:
                 raise BatchConflict(f"队列已满(最多 {MAX_QUEUE} 个)")
             settings = await self.prompt_tagger.prepare(payload)
+            environment_id = await self._verify_environment()
             self._ensure_accepting()
             job = await self.prompt_jobs.create(settings, rewrite_fingerprint(settings))
+            job["environment_id"] = environment_id
             if self.active():
-                self.queue.append({"queue_id": job["id"], "kind": "prompt_preview", "settings": settings, "job_id": job["id"]})
+                self.queue.append({"queue_id": job["id"], "kind": "prompt_preview", "settings": settings,
+                                   "environment_id": environment_id, "job_id": job["id"]})
             else:
                 await self._begin_prompt_preview(job)
             return await self.prompt_jobs.get(job["id"])
@@ -758,6 +771,8 @@ class BatchManager:
                       "status": "running", "total": 1, "current": 1, "completed": 0,
                       "prompt_id": "", "error": "", "cancel_state": "not_requested",
                       "memory_release": "not_requested", "memory_release_message": "", "settings": job["settings"]}
+        if job.get("environment_id"):
+            self.state["environment_id"] = job["environment_id"]
         self.task = asyncio.create_task(self._run_prompt_preview(job))
         self.task.add_done_callback(lambda _: self._wake_prompt_cache())
         self._ensure_monitor()
@@ -775,19 +790,24 @@ class BatchManager:
             if settings.get("method") == "tagger":
                 snapshot = await self.prompt_tagger.transport(settings)
                 body = await self._recognition_image(settings)
+                expected = await self._verify_environment(self.state.get("environment_id"))
+                self.state["environment_id"] = expected
                 if self.stop_requested:
                     raise ComfyAborted("收到停止请求")
                 filename = "reverse-" + settings["image_id"] + ".png"
                 image = (await self.imported_images.upload_comfy(body, filename)
                          if self.imported_images is not None else await self.comfy.upload_image(body, filename))
                 graph = build_tagger_graph(snapshot, self.client_id, image)
+                await self._verify_environment(expected)
                 if self.stop_requested:
                     raise ComfyAborted("收到停止请求")
+                self.state["tagger_phase"] = "sending"
                 prompt_id = await self.comfy.submit(graph)
-                self.state["prompt_id"] = prompt_id
+                self.state.update(prompt_id=prompt_id, tagger_phase="submitted")
                 async with asyncio.timeout(PROMPT_JOB_TIMEOUT):
                     await self.prompt_jobs.update(job_id, prompt_id=prompt_id)
                     entry = await self.comfy.wait_for_history(prompt_id, should_abort=lambda: self.stop_requested)
+                    self.state["tagger_phase"] = "completed"
                     text = extract_prompt_result(entry)
                 result = recognition_result(settings, text)
             else:
@@ -1159,6 +1179,7 @@ class BatchManager:
 
     def _begin_batch(self, entry: dict) -> None:
         batch_id = entry["id"]
+        self._run_epoch = self.switch.epoch
         settings = entry["settings"]
         resource_resolution = entry["resource_resolution"]
         random_folder = entry["output_folder"] if settings["workbench"] == "random" else None
@@ -1262,12 +1283,17 @@ class BatchManager:
             return await finish_mutation(self._request_stop(batch_id, clear_queue, release_memory=True))
 
     async def _request_stop(self, batch_id: str, clear_queue: bool = True,
-                            *, release_memory: bool = False) -> dict[str, Any]:
+                            *, release_memory: bool = False, switch_attempt: str | None = None) -> dict[str, Any]:
         async with self._dispatch_lock:
             if not self.state or self.state["id"] != batch_id:
                 raise KeyError(batch_id)
             stopping = self.active() and self.state.get("status") in {"running", "stopping"}
             preview = self.state.get("kind") == "prompt_preview"
+            if switch_attempt and (not stopping or preview or self.stop_requested
+                                   or self.state.get("attempt_id") != switch_attempt
+                                   or self.state.get("attempt_status") not in {"sending", "submitted"}
+                                   or self.state.get("generation_phase") == "saving"):
+                return self.snapshot()
             pending = self.queue if clear_queue else []
             await self.requests.remove(
                 [item["id"] for item in pending if item["kind"] == "generation"],
@@ -1284,7 +1310,7 @@ class BatchManager:
                 if release_memory and not preview and self.state.get("memory_release") == "not_requested":
                     self.state.update(memory_release="pending", memory_release_message="任务停止后将清缓存与垃圾回收")
         if stopping and self.state.get("prompt_id") and self.state.get("attempt_status") != "completed":
-            await self._interrupt_current()
+            await self._interrupt_current(wait=not switch_attempt)
         return self.snapshot()
 
     async def wait(self) -> dict[str, Any] | None:
@@ -1408,7 +1434,7 @@ class BatchManager:
             start = continuation.position + 1 if continuation else 1
             positions = [replacement["sequence"]] if replacement else range(start, settings["count"] + 1)
             for sequence in positions:
-                if self.stop_requested:
+                if self.stop_requested or self._run_epoch != self.switch.epoch:
                     break
                 self.state.update(current=sequence, prompt_id="", generation_phase="preparing")
                 self._clear_preview()
@@ -1636,7 +1662,7 @@ class BatchManager:
                     resources=checked.get("resources", []), replacement_for=replacing,
                     attempt_id=protected.attempt_id if protected else None,
                 )
-                if self.stop_requested:
+                if self.stop_requested or self._run_epoch != self.switch.epoch:
                     break
                 await self._verify_environment(environment_id)
                 if replacing and await self.resume_service.check_attempt(replacing, replacing=True):
@@ -1646,7 +1672,8 @@ class BatchManager:
                 async def grant():
                     nonlocal attempt, draw_session, previous_draw, stage
                     async with self._dispatch_lock:
-                        if (self.stop_requested or self.shutting_down or self.state.get("id") != batch_id
+                        if (self.stop_requested or self.shutting_down or self._run_epoch != self.switch.epoch
+                                or self.state.get("id") != batch_id
                                 or self.state.get("status") != "running"):
                             return False
                         if getattr(self.comfy, "environment_id", environment_id) != environment_id:
@@ -1733,12 +1760,20 @@ class BatchManager:
         async with self._dispatch_lock:
             if status == "completed" and self.stop_requested:
                 status = "stopped"
+            elif (status == "error" and attempt is None and not self.stop_requested
+                  and self._run_epoch != self.switch.epoch and self.state["completed"] < self.state["total"]):
+                # Review may fail as the old peer disappears. Keep that
+                # diagnostic and retain the unsent positions for a fresh review.
+                status, error = "paused", error or PAUSE_REASON
             elif status == "completed" and self.state["unknown_count"]:
                 status, error = "unknown", "仍有先前派发的序号待核对，未重新派发"
             elif status == "completed" and self.state["completed"] < self.state["total"]:
                 position, *_ = await self.requests._call(self.requests._read_progress, batch_id)
                 if position < self.state["total"]:
-                    status, error = "interrupted", "尚有未开始的序号"
+                    if self._run_epoch != self.switch.epoch:
+                        status, error = "paused", PAUSE_REASON
+                    else:
+                        status, error = "interrupted", "尚有未开始的序号"
                 else:
                     status, error = "error", "已派发的序号中存在明确失败，未重复派发"
             if attempt is not None:
@@ -1752,7 +1787,7 @@ class BatchManager:
         # stop can still clear waiting jobs while storage acknowledges it. This
         # task remains active until the write completes and _advance_queue runs.
         await self.history.update_batch(batch_id, completed=self.state["completed"], status=status, error=error)
-        if status in ("unknown", "interrupted"):
+        if status in ("unknown", "interrupted", "paused"):
             await self.resume_service.refresh()
 
     async def _advance_queue(self) -> None:
@@ -1785,6 +1820,8 @@ class BatchManager:
                     self.queue.pop(0)
                     if job["status"] == "cancelled":
                         continue
+                    if head.get("environment_id"):
+                        job["environment_id"] = head["environment_id"]
                     await self._begin_prompt_preview(job)
                     return
 
@@ -2053,7 +2090,7 @@ class BatchManager:
                 break
             await asyncio.sleep(2.0)
 
-    async def _interrupt_current(self) -> None:
+    async def _interrupt_current(self, *, wait: bool = True) -> None:
         """Share cancellation and queue confirmation for one owned prompt."""
         state = self.state
         if state is None:
@@ -2071,7 +2108,8 @@ class BatchManager:
                 self._prompt_cancel_states[job_id] = {"prompt_id": prompt_id, "cancel_state": "pending"}
             task = asyncio.create_task(self._cancel_prompt_for_state(state, prompt_id, job_id))
             self._cancel_tasks[key] = task
-        await asyncio.shield(task)
+        if wait:
+            await asyncio.shield(task)
 
     async def _cancel_prompt_for_state(self, state: dict[str, Any], prompt_id: str,
                                      job_id: str | None = None) -> None:

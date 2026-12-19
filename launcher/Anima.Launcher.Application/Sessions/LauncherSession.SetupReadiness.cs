@@ -40,7 +40,7 @@ internal partial class LauncherSession
         await WithPortRecoveryAsync(async () =>
         {
             await EnsureCurrentVersionAsync(ct);
-            await Services.StartWebUI(Config, hostRuntime.Runtime, ct);
+            await StartSelectedWorkbenchAsync(Config, ct);
         }, ct);
         setupStartedServices.UnionWith(Services.RunningOwned().Except(previouslyOwned));
         SetupServicesReached = true;

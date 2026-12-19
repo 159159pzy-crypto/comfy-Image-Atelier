@@ -342,3 +342,15 @@ test('history shows recorded substitutions safely without recomputing choices fr
   assert.match(markup, /&lt;old&gt;.*&lt;actual&gt;/); assert.doesNotMatch(markup, /<actual>/);
   assert.equal(h.ctx.resourceResolutionRecordMarkup({ settings: { resource_replacements: [seedReplacement] } }), '');
 });
+
+test("a late compatible substitution cannot submit or update the draft after the inventory changed", async () => {
+  const h = setup();
+  const pending = h.ctx.resolveSubmissionResources(h.ctx.readSettings());
+  h.ctx.invalidateResourceResolution();
+  const rejected = assert.rejects(pending, /生成资源已变化/);
+  await h.resolve(0, {replacements:[seedReplacement]});
+  await rejected;
+  assert.equal(h.ui.seedvr2_model_name.value, "missing");
+  assert.deepEqual(h.saved, []);
+  assert.deepEqual(h.toasts, []);
+});

@@ -279,7 +279,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         if (config.ReadOnlyConnection) _ = ExternalWorkbench.RuntimeRoot(stateDir, config.ComfyRoot);
         if (!config.ReadOnlyConnection)
             log(ResourceInspectionExtension.Ensure(config, await PortOpen(config.ComfyPort, ct)).Message);
-        var before = owned.Count;
+        var before = owned.ToHashSet();
         ServiceLogSession? session = null;
         try
         {
@@ -355,26 +355,40 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             throw new IOException($"工作台端口 {config.WebPort} 的进程与本次独立 Python 不匹配。请关闭原工作台或更换工作台端口。");
     }
 
-    public async Task StartWebUI(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct)
+    public async Task StartWebUI(LauncherConfig config, RuntimeManifest manifest, CancellationToken ct,
+        WorkbenchSwitch? change = null)
     {
         config.Validate();
         ExternalWorkbench.ValidateDataDirectory(config);
         RuntimePolicies.ValidateWorkbenchDirectory(config.AppRoot);
         var supportsLocal = SupportsLocalWorkbench(config);
-        var existing = supportsLocal && await PortOpen(config.WebPort, ct)
+        var writer = await PreviousWriterAsync(change, config, manifest, ct);
+        var existing = writer is null && supportsLocal && await PortOpen(config.WebPort, ct)
             ? await InspectWorkbenchAsync(config, manifest, ct) : null;
         var nodeDirectories = Inventory.ResolveNodeDirectories(config.ComfyRoot, SetupFeatures.SelectRuntime(manifest, []));
-        var before = owned.Count;
+        var before = owned.ToHashSet();
         var keepWorkbench = false;
         try
         {
+            if (writer is not null)
+                await AwaitFrozenWriterAsync(change!, writer.Instance, writer.Id,
+                    (action, attempt, token) => SignalSwitchAsync(writer, action, attempt, token), ct);
             if (config.ReadOnlyConnection) await StartComfy(config, manifest, ct);
-            var interpreter = !await PortOpen(config.WebPort, ct) ? await WorkbenchInterpreterAsync(config, manifest, ct) : null;
+            var interpreter = writer is not null || !await PortOpen(config.WebPort, ct)
+                ? await WorkbenchInterpreterAsync(config, manifest, ct) : null;
             if (!config.ReadOnlyConnection) await StartComfy(config, manifest, ct);
             if (!config.ReadOnlyConnection) await ModelMetadata.SynchronizePendingAsync(config, ct, log);
             var resourceFile = ExternalWorkbench.ResourceBindingsFile(stateDir, config);
             var source = supportsLocal ? (await InspectComfyReuseAsync(config, ct))?.Listener
                 ?? throw new IOException("无法确认所选生成环境，已保留本机工作台。") : null;
+            if (writer is not null)
+            {
+                // Only the acknowledged old writer may exit. Its ComfyUI process and
+                // all independent clients stay alive, including when this start fails.
+                var stopped = await RequestIdleShutdownAsync(writer.Config, null, ct, null, null, [writer.Owner.Record], writer);
+                if (stopped != IdleShutdownResult.Stopped) throw new IdleShutdownException(stopped);
+                writer.Released = true;
+            }
             if (existing is { Online: false })
             {
                 // Keep the local writer available until its replacement backend
@@ -430,6 +444,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         }
         catch
         {
+            if (writer is { Released: false }) await ReleaseFrozenWriterAsync(writer);
             if (!keepWorkbench) RollbackStarted(before);
             throw;
         }
@@ -684,10 +699,13 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
         try { if (p.HasExited) return true; p.Kill(true); return p.WaitForExit(5000); }
         catch { try { return p.HasExited; } catch { return false; } }
     }
-    private void RollbackStarted(int before)
+    private void RollbackStarted(HashSet<Process> before)
     {
-        if (owned.Count <= before) return;
-        var pending = owned.Skip(before).Where(p => !p.HasExited).Select(p => p.Id).ToHashSet();
+        // A successful handoff can remove the old writer from the middle of
+        // the list. Its previous length is no longer a boundary for rollback.
+        var started = owned.Where(p => !before.Contains(p)).ToArray();
+        if (started.Length == 0) return;
+        var pending = started.Where(p => !p.HasExited).Select(p => p.Id).ToHashSet();
         try
         {
             foreach (var record in records.Where(r => r.LaunchOnly is not null && pending.Contains(r.Pid)))
@@ -704,7 +722,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             log("启动失败后未能确认所选服务空闲，保留进程和所属记录：" + error.Message);
             return;
         }
-        foreach (var p in owned.Skip(before).ToArray())
+        foreach (var p in started)
         {
             if (Stop(p)) { owned.Remove(p); p.Dispose(); }
             else log($"进程 {p.Id} 未能在 5 秒内停止，已保留其所有权记录，可从服务页重试停止。");
@@ -799,15 +817,16 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
     }
 
     private async Task<IdleShutdownResult> RequestIdleShutdownAsync(LauncherConfig config, string? versionsRoot,
-        CancellationToken ct, TimeSpan? requestTimeout, TimeSpan? exitTimeout, OwnedProcess[]? expected = null)
+        CancellationToken ct, TimeSpan? requestTimeout, TimeSpan? exitTimeout, OwnedProcess[]? expected = null,
+        FrozenWriter? writer = null)
     {
         ct.ThrowIfCancellationRequested();
-        if (!await PortOpen(config.WebPort, ct)) return IdleShutdownResult.Stopped;
+        if (!await PortOpen(config.WebPort, ct)) return writer is null ? IdleShutdownResult.Stopped : IdleShutdownResult.IdentityMismatch;
         if (versionsRoot is not null && !PathUnder(versionsRoot, config.AppRoot)) return IdleShutdownResult.IdentityMismatch;
         var health = await Json(config.WebUrl + "/api/launcher-health", ct);
         if (!IsWorkbenchHealth(health) || !IsOurWebUi(health, config)) return IdleShutdownResult.IdentityMismatch;
         var pid = await FindPortOwner(config.WebPort, ct);
-        if (pid <= 0) return !await PortOpen(config.WebPort, ct) ? IdleShutdownResult.Stopped : IdleShutdownResult.IdentityMismatch;
+        if (pid <= 0) return writer is null && !await PortOpen(config.WebPort, ct) ? IdleShutdownResult.Stopped : IdleShutdownResult.IdentityMismatch;
         try
         {
             using var process = Process.GetProcessById(pid);
@@ -826,13 +845,20 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 || SupportsLocalWorkbench(config) && !SameWorkbenchInstance(health!.Value, latest!.Value, pid)
                 || await FindPortOwner(config.WebPort, ct) != pid || !await WebUiOwnerStillMatchesAsync(ownership!, ct))
                 return IdleShutdownResult.IdentityMismatch;
+            if (writer is not null && (pid != writer.Owner.Listener.Pid
+                || latest!.Value.GetProperty("instance_id").GetString() != writer.Instance
+                || latest.Value.GetProperty("switch_id").GetString() != writer.Id
+                || latest.Value.GetProperty("switch_status").GetString() != "ready"))
+                return IdleShutdownResult.IdentityMismatch;
             ct.ThrowIfCancellationRequested();
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 deadline.CancelAfter(requestTimeout ?? TimeSpan.FromSeconds(10));
                 try
                 {
-                    using var body = new StringContent(JsonSerializer.Serialize(new { token = record.ShutdownToken }), Encoding.UTF8, "application/json");
+                    var payload = writer is null ? JsonSerializer.Serialize(new { token = record.ShutdownToken })
+                        : JsonSerializer.Serialize(new { token = record.ShutdownToken, instance_id = writer.Instance, switch_id = writer.Id });
+                    using var body = new StringContent(payload, Encoding.UTF8, "application/json");
                     using var response = await Http.PostAsync(config.WebUrl + "/api/launcher-shutdown", body, deadline.Token);
                     if (response.StatusCode == System.Net.HttpStatusCode.Conflict) return IdleShutdownResult.Busy;
                     if (response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.MethodNotAllowed)

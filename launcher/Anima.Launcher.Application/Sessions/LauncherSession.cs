@@ -79,6 +79,7 @@ internal partial class LauncherSession : IDisposable
         showWindow = showWindowAction;
         Config = File.Exists(configFile) ? LoadConfig() : new LauncherConfig { AppRoot = hostRuntime.AppRoot, DataDir = Path.Combine(hostRuntime.StateDir, "data") };
         RuntimePolicies.EnsureWorkbenchDefaults(Config, hostRuntime.AppRoot, Path.Combine(hostRuntime.StateDir, "data"));
+        workbenchBinding = Config.Clone();
         Downloads = new(hostRuntime.ReadCredential, engineOptions: new DownloadEngineOptions
         {
             Aria2PathResolver = async ct => await BundledTools.EnsureAsync("aria2", Path.Combine(hostRuntime.StateDir, "download-runtime"), ct),
@@ -286,6 +287,13 @@ internal partial class LauncherSession : IDisposable
             var leaseRoot = operationConfig.ReadOnlyConnection ? Path.Combine(hostRuntime.StateDir, "external-connection") : operationConfig.ComfyRoot;
             using var environmentLease = await EnvironmentOperationLease.AcquireAsync(leaseRoot, true, task.Token);
             await queue.RunAsync(setupOperation ? "onboarding" : "environment", action, task.Token);
+        }
+        catch (SwitchCancelledException ex)
+        {
+            retryable = false;
+            SetStatus(ex.Message);
+            AppendLog(ex.Message);
+            if (setupOperation) SetSetupInterruption(ex.Message, true);
         }
         catch (OperationCanceledException) when (task.IsCancellationRequested)
         {
@@ -723,7 +731,7 @@ internal partial class LauncherSession : IDisposable
         RequireCompletedInstallation();
         ResolvePaths();
         startingRole = "WebUI";
-        try { await Services.StartWebUI(Config, hostRuntime.Runtime, ct); }
+        try { await StartSelectedWorkbenchAsync(Config, ct); }
         finally { startingRole = null; }
         Config.SetupComplete = true;
         Save();
@@ -737,7 +745,10 @@ internal partial class LauncherSession : IDisposable
     {
         var snapshot = Config.Clone();
         RuntimePolicies.EnsureWorkbenchDefaults(snapshot, hostRuntime.AppRoot, Path.Combine(hostRuntime.StateDir, "data"));
+        if (SamePath(workbenchBinding.DataDir, snapshot.DataDir) && await ServiceManager.PortOpen(workbenchBinding.WebPort, ct))
+            snapshot = workbenchBinding.Clone();
         var access = await Services.StartLocalWorkbenchAsync(snapshot, hostRuntime.Runtime, ct);
+        workbenchBinding = snapshot;
         BrowserOpenPending = !OpenWorkbenchInBrowser(snapshot.WebUrl);
         if (!BrowserOpenPending)
             SetStatus(!access.LocalRead ? "工作台已打开，历史资料读取受限。"
@@ -914,7 +925,7 @@ internal partial class LauncherSession : IDisposable
             await WithPortRecoveryAsync(async () => { await EnsureCurrentVersionAsync(ct); await StartWebUIAsync(ct); }, ct);
         }
         catch (Exception ex) when (ExternalWorkbench.UsesIsolatedRuntime(Config) && ServiceManager.SupportsLocalWorkbench(Config)
-            && ex is IOException or InvalidOperationException or TimeoutException && ex is not (IdleShutdownException or WorkbenchRecoveryException))
+            && ex is IOException or InvalidOperationException or TimeoutException && ex is not (IdleShutdownException or WorkbenchRecoveryException or SwitchCancelledException))
         {
             ct.ThrowIfCancellationRequested();
             AppendLog("生成环境未就绪：" + ex.Message);

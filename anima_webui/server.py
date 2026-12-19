@@ -139,6 +139,7 @@ HISTORY_KEY: web.AppKey[Any] = web.AppKey("history", object)
 CREATIVE_KEY = web.AppKey("creative", CreativeStore)
 HISTORY_FILTERS_KEY: web.AppKey[Any] = web.AppKey("history_filters", object)
 MANAGER_KEY: web.AppKey[Any] = web.AppKey("manager", object)
+SWITCH_EPOCH = web.RequestKey("switch_epoch", int)
 CATALOG_KEY: web.AppKey[Any] = web.AppKey("catalog", object)
 CUSTOM_PROMPTS_KEY: web.AppKey[Any] = web.AppKey("custom_prompts", object)
 FAVORITES_KEY: web.AppKey[Any] = web.AppKey("favorites", object)
@@ -548,6 +549,11 @@ def _configure_workbench(
 
     in_flight = 0
 
+    def require_session(request: web.Request) -> None:
+        session = request.headers.get("X-Atelier-Workbench")
+        if session is not None and session != f"{instance_id}.{manager.switch.epoch}":
+            raise BatchConflict("生成环境或工作台已变化，请在当前窗口重新核对")
+
     @web.middleware
     async def workbench_requests(request: web.Request, handler: Any) -> web.StreamResponse:
         nonlocal in_flight
@@ -556,7 +562,12 @@ def _configure_workbench(
         if manager.shutting_down:
             return web.json_response({"error": "工作台正在关闭，请稍后重试", "code": "shutting_down"}, status=503)
         in_flight += 1
+        request[SWITCH_EPOCH] = manager.switch.epoch
         try:
+            # A stale window may still claim its original receipt. Both
+            # admission handlers check the session before creating any new job.
+            if handler not in (start_batch, regenerate_history):
+                require_session(request)
             return await handler(request)
         finally:
             in_flight -= 1
@@ -626,6 +637,8 @@ def _configure_workbench(
             {
                 "defaults": startup_defaults,
                 "library_id": history.library_id,
+                "instance_id": instance_id,
+                **manager.switch.describe(export_busy=exports.busy()),
                 "model_profile_version": MODEL_PROFILE_VERSION,
                 "default_model_profile": DEFAULT_MODEL_PROFILE,
                 "model_profiles": {profile_id: profile_public(profile_id) for profile_id in MODEL_PROFILE_IDS},
@@ -977,8 +990,10 @@ def _configure_workbench(
             "creative_read": creative.available,
             "creative_write": creative.available and not creative.read_only_reason and not manager.shutting_down,
             "environment_reachable": online,
-            "generate": writable and online and not local_only_reason and getattr(client, "generation_capable", True),
-            "idle_shutdown": shutdown_token is not None,
+            "generate": (writable and online and not manager.switch.id and not local_only_reason
+                         and getattr(client, "generation_capable", True)),
+            "idle_shutdown": (shutdown_token is not None and not manager.shutting_down and not exports.busy()
+                              and manager.switch.idle()),
         }
 
     async def status(_: web.Request) -> web.Response:
@@ -997,17 +1012,20 @@ def _configure_workbench(
             return web.json_response(
                 {
                     "online": True,
-                    "generation_error": problem,
+                    **manager.switch.describe(export_busy=exports.busy()),
+                    "generation_error": "正在切换生成环境，保留本机浏览和编辑" if manager.switch.id else problem,
                     "capabilities": capabilities(True),
                     "environment_id": getattr(client, "environment_id", None),
                     "instance_id": instance_id,
+                    "library_id": history.library_id,
                     "version": system.get("comfyui_version", ""),
                     "device": devices[0].get("name", "") if isinstance(devices, list) and devices and isinstance(devices[0], dict) else "",
                 }
             )
         except ComfyError as error:
             return web.json_response({"online": False, "error": str(error), "capabilities": capabilities(False),
-                                      "environment_id": None, "instance_id": instance_id})
+                                      **manager.switch.describe(export_busy=exports.busy()),
+                                      "environment_id": None, "instance_id": instance_id, "library_id": history.library_id})
 
     async def _lora_inventory_item(filename: Any) -> tuple[dict[str, Any], str]:
         target = str(filename or "")
@@ -1059,7 +1077,8 @@ def _configure_workbench(
             model_profile = normalize_model_profile(model_profile)
         except ValueError as error:
             raise WorkflowError(str(error)) from error
-        inventory = await lora_library.classifications(refresh=_query_bool(request, "refresh"))
+        inventory = await manager.switch.read(request[SWITCH_EPOCH],
+            lambda: lora_library.classifications(refresh=_query_bool(request, "refresh")))
         return web.json_response(_public_loras(inventory, model_profile))
 
     def _public_loras(inventory: dict, model_profile: str) -> dict:
@@ -1070,6 +1089,7 @@ def _configure_workbench(
             "source": inventory["source"],
             "manager_url": inventory["manager_url"],
             "instance_id": instance_id,
+            "switch_epoch": manager.switch.epoch,
             "read_sequence": next(resource_read_sequence),
             "environment_id": inventory.get("environment_id"),
             "manager_available": inventory.get("manager_available", True),
@@ -1131,11 +1151,13 @@ def _configure_workbench(
             )
         except ValueError as error:
             raise WorkflowError(str(error)) from error
-        inventory = await resource_service.inventory(refresh=_query_bool(request, "refresh"))
+        inventory = await manager.switch.read(request[SWITCH_EPOCH],
+            lambda: resource_service.inventory(refresh=_query_bool(request, "refresh")))
         return web.json_response(_public_resources(inventory, selected_profile))
 
     def _public_resources(inventory: dict, selected_profile: str) -> dict:
         inventory["instance_id"] = instance_id
+        inventory["switch_epoch"] = manager.switch.epoch
         inventory["read_sequence"] = next(resource_read_sequence)
         inventory.setdefault("clips", [])
         inventory.setdefault("vaes", [])
@@ -1212,19 +1234,22 @@ def _configure_workbench(
     async def scan_resources(request: web.Request) -> web.Response:
         body = await _json_body(request)
         kind, expected = body.get("kind"), body.get("environment_id")
-        if set(body) - {"kind", "environment_id", "instance_id", "model_profile"} or kind not in RESOURCE_KINDS:
+        if set(body) - {"kind", "environment_id", "instance_id", "model_profile", "switch_epoch"} or kind not in RESOURCE_KINDS:
             raise WorkflowError("只能扫描 models 或 loras 本地资源")
         if not isinstance(expected, str) or not expected.strip() or len(expected) > 512:
             raise WorkflowError("请先读取当前生成环境的资源清单")
-        if body.get("instance_id") != instance_id:
-            return web.json_response({"error": "工作台已重启，请重新读取资源清单", "kind": kind,
+        epoch = body.get("switch_epoch", 0)
+        if body.get("instance_id") != instance_id or type(epoch) is not int or epoch != request[SWITCH_EPOCH]:
+            return web.json_response({"error": "工作台已变化，请重新读取资源清单", "kind": kind,
                                       "code": "scan_environment_changed"}, status=409)
         try:
             profile = normalize_model_profile(body.get("model_profile", "anima"))
         except ValueError as error:
             raise WorkflowError(str(error)) from error
         try:
-            inventory = await resource_service.scan(kind, expected, lora_library)
+            inventory = await manager.switch.read(epoch, lambda: resource_service.scan(kind, expected, lora_library))
+        except BatchConflict as error:
+            return web.json_response({"error": str(error), "code": "scan_environment_changed", "kind": kind}, status=409)
         except ComfyError as error:
             code = error.code if isinstance(error, ResourceScanError) else "scan_failed"
             status = {"scan_timeout": 504, "scan_environment_changed": 409, "scan_busy": 409,
@@ -1232,7 +1257,7 @@ def _configure_workbench(
             return web.json_response({"error": str(error), "code": code, "kind": kind}, status=status)
         public = _public_loras(inventory, profile) if kind == "loras" else _public_resources(inventory, profile)
         return web.json_response({"kind": kind, "status": "success", "environment_id": expected,
-                                  "instance_id": instance_id, "inventory": public})
+                                  "instance_id": instance_id, "switch_epoch": epoch, "inventory": public})
 
     async def resource_ownership(request: web.Request) -> web.Response:
         kind = request.query.get("kind", "models")
@@ -1240,10 +1265,12 @@ def _configure_workbench(
             raise WorkflowError("kind 必须是 models 或 loras")
         refresh = _query_bool(request, "refresh")
         if kind == "loras":
-            classified = await lora_library.classifications(refresh=refresh)
+            classified = await manager.switch.read(request[SWITCH_EPOCH],
+                lambda: lora_library.classifications(refresh=refresh))
             items = classified["items"]
         else:
-            classified = await resource_service.inventory(refresh=refresh)
+            classified = await manager.switch.read(request[SWITCH_EPOCH],
+                lambda: resource_service.inventory(refresh=refresh))
             items = classified["model_items"]
             if classified.get("classification_error") and not classified.get("resource_inspection", {}).get("supported"):
                 raise ComfyError(classified["classification_error"])
@@ -1253,6 +1280,7 @@ def _configure_workbench(
                 "source": classified["source"],
                 "manager_url": classified["manager_url"],
                 "instance_id": instance_id,
+                "switch_epoch": manager.switch.epoch,
                 "read_sequence": next(resource_read_sequence),
                 "environment_id": classified.get("environment_id"),
                 "manager_available": classified.get("manager_available", True),
@@ -1492,7 +1520,9 @@ def _configure_workbench(
         defaults = body.get("default_fields", [])
         if not isinstance(defaults, list) or not all(isinstance(field, str) and field in RESOURCE_FIELDS for field in defaults):
             raise WorkflowError("待初始化的资源字段无效")
-        return web.json_response(await resolve_generation_settings(body["settings"], default_fields=frozenset(defaults)))
+        result = await manager.switch.read(request[SWITCH_EPOCH],
+            lambda: resolve_generation_settings(body["settings"], default_fields=frozenset(defaults)))
+        return web.json_response(result)
 
     async def resource_usage(request: web.Request) -> web.Response:
         if request.method == "GET":
@@ -1585,8 +1615,9 @@ def _configure_workbench(
             existing = await manager.recall(submitted)
             if existing is not None:
                 return web.json_response({**existing, "recalled": True}, status=201)
+            require_session(request)
             submitted.validate(catalog)
-            return await submit_batch(body, submitted=submitted, confirmation=request.headers.get("X-Atelier-Confirm-Model", ""))
+            return await submit_batch(request, body, submitted=submitted)
 
     async def launcher_test_generation(request: web.Request) -> web.Response:
         history.ensure_writable()
@@ -1595,20 +1626,24 @@ def _configure_workbench(
         if (set(body) - {"model_profile", "moss_variant"}
                 or ("moss_variant" in body and (profile != "moss_image" or body["moss_variant"] not in ("sft", "base")))):
             raise WorkflowError("请选择有效的模型档案。")
-        return await submit_batch({
+        return await submit_batch(request, {
             "model_profile": profile, "workbench": "single", "base_mode": "normal",
             **({"moss_variant": body["moss_variant"]} if "moss_variant" in body else {}),
             "width": 512, "height": 512, "steps": 4, "count": 1,
             "pipeline_version": startup_defaults["pipeline_version"],
             "single": {"positive_prompt": "A red apple on a wooden table"},
             "upscalers": {key: {"enabled": False} for key in startup_defaults["upscalers"]},
-        }, only_if_idle=True, confirmation=request.headers.get("X-Atelier-Confirm-Model", ""))
+        }, only_if_idle=True)
 
     async def batch_result(request: web.Request) -> web.Response:
         return web.json_response(await history.batch_result(request.match_info["batch_id"]))
 
-    async def submit_batch(body: dict[str, Any], *, only_if_idle: bool = False, confirmation: str = "",
+    async def submit_batch(request: web.Request, body: dict[str, Any], *, only_if_idle: bool = False,
                            submitted: BatchRequest | None = None) -> web.Response:
+        manager.switch.require_current(request[SWITCH_EPOCH])
+        confirmations = request.headers.getall("X-Atelier-Confirm-Model", [])
+        if len(confirmations) > 1:
+            raise WorkflowError("只能提交一次主模型风险确认")
         if local_only_reason:
             raise ComfyError(local_only_reason)
         if "model_profile" in body:
@@ -1671,9 +1706,10 @@ def _configure_workbench(
         if requested_model_name:
             body["model_name"] = requested_model_name
         trigger_revision = await hydrate_single_triggers(body)
+        manager.switch.require_current(request[SWITCH_EPOCH])
         state = await manager.start(body, seeds=seeds, resource_resolution={"replacements": valid_replacements},
                                     only_if_idle=only_if_idle, request=submitted, trigger_revision=trigger_revision,
-                                    model_confirmation=confirmation)
+                                    model_confirmation=confirmations[0] if confirmations else "")
         return web.json_response(state, status=201)
 
     async def read_uploaded_fields(request: web.Request, *, allow_crop: bool = False) -> tuple[bytes, str, Any]:
@@ -1811,6 +1847,8 @@ def _configure_workbench(
         if body.get("kind") == "rewrite":
             return web.json_response(await manager.start_rewrite(body), status=201)
         if body.get("kind") == "reverse":
+            if body.get("method") == "tagger":
+                manager.switch.require_current(request[SWITCH_EPOCH])
             return web.json_response(await manager.start_reverse(body), status=201)
         if set(body) - {"settings", "force"} or not isinstance(body.get("settings"), dict) or not isinstance(body.get("force", False), bool):
             raise WorkflowError("提示词预览需要 settings 对象及可选 force 布尔值")
@@ -1827,7 +1865,9 @@ def _configure_workbench(
 
     async def current_batch(_: web.Request) -> web.Response:
         return web.json_response({"batch": manager.snapshot(), "queue": manager.queue_snapshot(),
-                                  "recovery": manager.recovery, "ai_busy": manager.ai_queue.busy()})
+                                  "recovery": manager.recovery, "ai_busy": manager.ai_queue.busy(),
+                                  "instance_id": instance_id, "library_id": history.library_id,
+                                  **manager.switch.describe(export_busy=exports.busy())})
 
     async def stop_batch(request: web.Request) -> web.Response:
         state = await manager.request_stop(
@@ -1846,6 +1886,7 @@ def _configure_workbench(
         replacement = body.get("attempt_id") if action == "replace" else None
         if action == "replace" and (not isinstance(replacement, str) or not replacement):
             raise BatchConflict("请选择需要补图的原尝试")
+        manager.switch.require_current(request[SWITCH_EPOCH])
         status = await manager.resume_service.resume(batch_id, body.get("revision"), replacement=replacement)
         return web.json_response(status, status=201)
 
@@ -2116,7 +2157,7 @@ def _configure_workbench(
 
     async def regeneration_options(request: web.Request) -> web.Response:
         record = await _regeneration_record(_image_id(request.match_info["image_id"]))
-        context = await _regeneration_context(record)
+        context = await manager.switch.read(request[SWITCH_EPOCH], lambda: _regeneration_context(record))
         resources_ok = not context["resourceIssues"] and not history.read_only_reason
         frozen_context = {**context, "resourceIssues": context["frozenResourceIssues"]}
         frozen_resources_ok = not context["frozenResourceIssues"] and not history.read_only_reason
@@ -2174,10 +2215,12 @@ def _configure_workbench(
             existing = await manager.recall(submitted)
             if existing is not None:
                 return web.json_response({**existing, "recalled": True}, status=201)
+            require_session(request)
             submitted.validate(catalog)
-            return await submit_regeneration(image_id, body, submitted)
+            manager.switch.require_current(request[SWITCH_EPOCH])
+            return await submit_regeneration(request, image_id, body, submitted)
 
-    async def submit_regeneration(image_id: int, body: dict, submitted: BatchRequest) -> web.Response:
+    async def submit_regeneration(request: web.Request, image_id: int, body: dict, submitted: BatchRequest) -> web.Response:
         unknown = set(body) - {"mode", "count", "sections"}
         if unknown:
             raise WorkflowError(
@@ -2306,6 +2349,7 @@ def _configure_workbench(
             if not runtime.get("effective_positive"):
                 runtime = {"positive": context["positive"], "effective_positive": {"primary": context["positive"], "secondary": context["positive"]}, "negative": context["negative"]}
             regeneration["single_runtime"] = runtime
+        manager.switch.require_current(request[SWITCH_EPOCH])
         state = await manager.start(settings, seeds=seeds, regeneration=regeneration,
                                     resource_resolution=resolution, request=submitted)
         return web.json_response(state, status=201)
@@ -2430,10 +2474,11 @@ def _configure_workbench(
             "library_id": history.library_id,
             "comfy_url": getattr(client, "base_url", "local"),
             "idle_shutdown_supported": shutdown_token is not None,
+            "switch_supported": shutdown_token is not None,
+            **manager.switch.describe(export_busy=exports.busy()),
         })
 
-    async def launcher_shutdown(request: web.Request) -> web.Response:
-        nonlocal shutdown_exit_handle
+    async def launcher_proof(request: web.Request) -> dict:
         # 未配置 token 时端点不存在,旧版本天然返回 404 —— 启动器据此探测能力。
         if shutdown_token is None:
             raise web.HTTPNotFound()
@@ -2444,6 +2489,21 @@ def _configure_workbench(
             shutdown_token.encode("utf-8", errors="surrogatepass"),
         ):
             raise web.HTTPForbidden()
+        return body
+
+    async def launcher_switch(request: web.Request) -> web.Response:
+        body = await launcher_proof(request)
+        if body.get("instance_id") != instance_id:
+            raise BatchConflict("工作台实例已变化，未切换")
+        result = await manager.switch.act(body.get("switch_id"), body.get("action"), exports.busy,
+                                          attempt_id=body.get("attempt_id"))
+        return web.json_response({"instance_id": instance_id, **result})
+
+    async def launcher_shutdown(request: web.Request) -> web.Response:
+        nonlocal shutdown_exit_handle
+        body = await launcher_proof(request)
+        if ("switch_id" in body or "instance_id" in body) and body.get("instance_id") != instance_id:
+            raise BatchConflict("工作台实例已变化，未关闭")
         # Check idleness under the same lock as start; a launcher-side probe
         # alone races with requests that are still validating resources.
         def busy() -> bool:
@@ -2453,7 +2513,7 @@ def _configure_workbench(
                 raise BatchConflict("工作台还有请求处理中，请稍后重试")
             return False
 
-        await manager.begin_idle_shutdown(busy)
+        await manager.begin_idle_shutdown(busy, switch_id=body.get("switch_id"))
         try:
             await cleanup(app)
         except Exception:
@@ -2467,6 +2527,7 @@ def _configure_workbench(
         return web.json_response({"stopping": True})
 
     app.router.add_get("/api/launcher-health", launcher_health)
+    app.router.add_post("/api/launcher-switch", launcher_switch)
     app.router.add_post("/api/launcher-shutdown", launcher_shutdown)
     app.router.add_get("/api/config", config)
     app.router.add_get("/api/status", status)

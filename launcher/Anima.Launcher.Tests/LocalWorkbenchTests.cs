@@ -15,6 +15,7 @@ internal static class LocalWorkbenchTests
             Console.WriteLine("PASS: " + message);
             passed++;
         }
+        await CheckSwitchChoicesAsync(Check);
         var state = Directory.CreateDirectory(Path.Combine(work, "isolated-local")).FullName;
         using var foreign = new TcpListener(IPAddress.Loopback, 0);
         foreign.Start();
@@ -136,6 +137,7 @@ internal static class LocalWorkbenchTests
                     "a second connected launch does not replace a healthy writer");
                 Check(!child.HasExited && services.RunningOwned().All(record => record.Role == "WebUI"),
                     "a pre-existing generation listener never becomes launcher-owned");
+                await CheckEnvironmentSwitchAsync(repository, state, services, config, manifest, testPython, child, Check);
             }
             finally
             {
@@ -155,5 +157,114 @@ internal static class LocalWorkbenchTests
             if (services.RunningOwned().Length > 0) await services.StopOwnedAsync();
         }
         return passed;
+    }
+
+    private static async Task CheckSwitchChoicesAsync(Action<bool, string> check)
+    {
+        var replies = new Queue<JsonElement>();
+        var sent = new List<(string Action, string? Attempt)>();
+        var choices = new List<bool>();
+        var decision = SwitchDecision.StopCurrent;
+        var plan = new WorkbenchSwitch(new LauncherConfig(), (_, canStop) =>
+        {
+            choices.Add(canStop);
+            return Task.FromResult(decision);
+        }, _ => { });
+        JsonElement Reply(string status, string? attempt = null, string id = "ticket", string peer = "server") =>
+            JsonSerializer.SerializeToElement(new { status, attempt_id = attempt, instance_id = peer, switch_id = id, message = status });
+        async Task Run(params JsonElement[] steps)
+        {
+            sent.Clear();
+            choices.Clear();
+            replies.Clear();
+            foreach (var step in steps) replies.Enqueue(step);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await ServiceManager.AwaitFrozenWriterAsync(plan, "server", "ticket", (action, attempt, _) =>
+            {
+                sent.Add((action, attempt));
+                return Task.FromResult(replies.Dequeue());
+            }, timeout.Token);
+        }
+        await Run(Reply("waiting", "a"), Reply("unknown"), Reply("ready"));
+        check(sent.SequenceEqual([("wait", (string?)null), ("stop", "a"), ("wait", null)])
+              && choices.SequenceEqual([true, false]) && replies.Count == 0,
+            "only the displayed attempt can be stopped, unknown is never a shutdown acknowledgement");
+        decision = SwitchDecision.Wait;
+        await Run(Reply("waiting", "a"), Reply("ready"));
+        check(sent.All(s => s == ("wait", null)) && choices.SequenceEqual([true]) && replies.Count == 0,
+            "waiting to switch never sends stop");
+        foreach (var wrong in new[] { Reply("ready", id: "different"), Reply("ready", peer: "different") })
+        {
+            try { await Run(wrong); throw new Exception("accepted a foreign switch acknowledgement"); }
+            catch (IdleShutdownException) { check(sent.Count == 1, "wrong instance or switch fails closed"); }
+        }
+        decision = SwitchDecision.StopCurrent;
+        try { await Run(Reply("waiting", "a"), Reply("waiting", "b")); throw new Exception("retargeted stop"); }
+        catch (WorkbenchRecoveryException)
+        {
+            check(sent.Count == 2 && sent[^1] == ("stop", "a"), "a changed attempt never receives a second stop");
+        }
+        decision = SwitchDecision.Cancel;
+        try { await Run(Reply("unknown")); throw new Exception("did not cancel"); }
+        catch (SwitchCancelledException)
+        {
+            check(choices.SequenceEqual([false]) && sent.Count == 1, "unverified work offers wait or cancel only");
+        }
+    }
+
+    private static async Task CheckEnvironmentSwitchAsync(string repository, string state, ServiceManager services,
+        LauncherConfig config, RuntimeManifest manifest, string testPython, Process first, Action<bool, string> check)
+    {
+        var original = (await ServiceManager.Json(config.WebUrl + "/api/launcher-health"))!.Value;
+        var second = config.Clone();
+        var source = second.ComfyRoot = Path.Combine(state, "second-comfy");
+        Directory.CreateDirectory(Path.Combine(source, "output"));
+        File.Copy(Path.Combine(repository, "tests", "fixtures", "workbench_environment.py"), Path.Combine(source, "main.py"));
+        File.WriteAllText(Path.Combine(source, "folder_paths.py"), "# controlled");
+        var change = new WorkbenchSwitch(config.Clone(), (_, _) => throw new Exception("Idle writer should not need a stop choice."), Console.WriteLine);
+        try
+        {
+            await services.StartWebUI(second, manifest, default, change);
+            check(false, "the other process on the old port cannot become the selected listener");
+        }
+        catch (Exception error) when (error is PortConflictException or IOException or InvalidOperationException)
+        {
+            var live = (await ServiceManager.Json(config.WebUrl + "/api/launcher-health"))!.Value;
+            check(live.GetProperty("instance_id").GetString() == original.GetProperty("instance_id").GetString()
+                && live.GetProperty("switch_id").ValueKind == JsonValueKind.Null && !first.HasExited,
+                "same-port substitution cancels the switch and leaves the original writer available");
+        }
+        var info = Commands.Info(testPython, ["-B", Path.Combine(source, "main.py"), "--models", "--port", "0"], source);
+        using var other = Process.Start(info) ?? throw new IOException("Failed to start second controlled service.");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            var marker = Path.Combine(source, "port");
+            while (!File.Exists(marker) || !int.TryParse(await File.ReadAllTextAsync(marker, timeout.Token), out _))
+            {
+                if (other.HasExited) throw new IOException(await other.StandardError.ReadToEndAsync());
+                await Task.Delay(50, timeout.Token);
+            }
+            second.ComfyPort = int.Parse(await File.ReadAllTextAsync(marker, timeout.Token));
+            await services.StartWebUI(second, manifest, timeout.Token, change);
+            var live = (await ServiceManager.Json(second.WebUrl + "/api/launcher-health", timeout.Token))!.Value;
+            check(live.GetProperty("library_id").GetString() == original.GetProperty("library_id").GetString()
+                && live.GetProperty("environment_id").GetString() != original.GetProperty("environment_id").GetString()
+                && services.RunningOwned().Count(p => p.Role == "WebUI") == 1
+                && (await services.InspectWorkbenchAsync(second, manifest, timeout.Token)).CanGenerate,
+                "a verified second ComfyUI receives the only writer of the same library");
+            await services.StartWebUI(config, manifest, timeout.Token, change with { Previous = second });
+            var back = (await ServiceManager.Json(config.WebUrl + "/api/launcher-health", timeout.Token))!.Value;
+            check(back.GetProperty("environment_id").GetString() == original.GetProperty("environment_id").GetString()
+                && back.GetProperty("instance_id").GetString() != original.GetProperty("instance_id").GetString()
+                && !first.HasExited && !other.HasExited && !File.Exists(Path.Combine(source, "sent"))
+                && !File.Exists(Path.Combine(config.ComfyRoot, "sent")),
+                "return to the original environment leaves both independent peers running and generates nothing");
+        }
+        finally
+        {
+            if (!other.HasExited) other.Kill(entireProcessTree: true);
+            await other.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
     }
 }

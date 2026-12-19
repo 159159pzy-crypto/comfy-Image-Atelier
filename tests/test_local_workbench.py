@@ -5,6 +5,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
@@ -31,6 +32,7 @@ def running_workbench(tmp_path, comfy_port, *options):
             return json.load(response)
 
     request.origin = f"http://127.0.0.1:{port}"
+    request.shutdown_body = {"token": "local-test-only"}
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
             [*args, *options], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=errors) as process:
         try:
@@ -55,7 +57,7 @@ def running_workbench(tmp_path, comfy_port, *options):
                 until = time.monotonic() + 15
                 while True:
                     try:
-                        assert request("launcher-shutdown", {"token": "local-test-only"})["stopping"]
+                        assert request("launcher-shutdown", request.shutdown_body)["stopping"]
                         break
                     except HTTPError as error:
                         if error.code != 409 or time.monotonic() >= until:
@@ -92,6 +94,42 @@ def test_missing_or_broken_launch_mapping_is_local_only(tmp_path, mapping):
         with pytest.raises(BlockingIOError):
             foreign.accept()
     assert (path.read_text(encoding="utf-8") if path.exists() else None) == mapping
+
+
+def test_switch_shutdown_rechecks_the_owner_and_the_current_freeze_in_a_real_process(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as foreign:
+        with running_workbench(tmp_path, foreign.getsockname()[1], "--local-only") as (request, health):
+            assert health["switch_supported"] and health["switch_id"] is None
+            token = request.shutdown_body
+            proof = {**token, "instance_id": health["instance_id"], "switch_id": uuid.uuid4().hex}
+            assert request("launcher-switch", {**proof, "action": "wait"})["status"] == "ready"
+            request.shutdown_body = proof
+            for stale in (token, {**proof, "instance_id": uuid.uuid4().hex}, {**proof, "switch_id": uuid.uuid4().hex}):
+                with pytest.raises(HTTPError) as denied:
+                    request("launcher-shutdown", stale)
+                assert denied.value.code == 409
+                denied.value.close()
+            assert request("launcher-switch", {**proof, "action": "cancel"})["status"] == "cancelled"
+            request.shutdown_body = token
+            with pytest.raises(HTTPError) as cancelled:
+                request("launcher-shutdown", proof)
+            assert cancelled.value.code == 409
+            cancelled.value.close()
+            active = {**proof, "switch_id": uuid.uuid4().hex}
+            assert request("launcher-switch", {**active, "action": "wait"})["status"] == "ready"
+            request.shutdown_body = active
+            current = request("launcher-health")
+            assert current["switch_id"] == active["switch_id"] and current["switch_status"] == "ready"
+            assert request("history")["available"] is True
+        # The fixture verifies a clean exit. The new process has no inherited
+        # freeze, even though it opens the same library.
+        with running_workbench(tmp_path, foreign.getsockname()[1], "--local-only") as (request, next_health):
+            assert next_health["instance_id"] != health["instance_id"]
+            assert next_health["library_id"] == health["library_id"]
+            assert next_health["switch_id"] is None
+        foreign.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            foreign.accept()
 
 
 def test_local_mode_does_not_probe_comfy_and_has_a_fresh_instance_on_restart(tmp_path):

@@ -529,10 +529,9 @@ internal partial class LauncherSession
             UpdateSetupProgress(new("external-service", "正在确认已有 ComfyUI 服务身份", SetupStageStatus.Running));
             report = await ExternalWorkbench.VerifyAndSaveConnectionAsync(candidate, configFile, async token =>
             {
-                await Services.ConnectOrStartAsync(candidate, hostRuntime.Runtime, token);
-                UpdateSetupProgress(new("external-service", "已确认 ComfyUI 目录和进程身份", SetupStageStatus.Complete));
                 UpdateSetupProgress(new("workbench", "正在准备独立 Python 并验证工作台", SetupStageStatus.Running));
-                await Services.StartWebUI(candidate, hostRuntime.Runtime, token);
+                await StartSelectedWorkbenchAsync(candidate, token);
+                UpdateSetupProgress(new("external-service", "已确认 ComfyUI 目录和进程身份", SetupStageStatus.Complete));
                 UpdateSetupProgress(new("workbench", "独立工作台已连接所选 ComfyUI", SetupStageStatus.Complete));
                 UpdateSetupProgress(new("verify", "正在检查可用的节点、模型和功能", SetupStageStatus.Running));
                 using var readiness = new SetupRuntimeReadiness();

@@ -245,8 +245,9 @@ function scheduleResourceResolution({ immediate = false } = {}) {
   if (immediate) void run(); else state.timer = setTimeout(run, 160);
 }
 async function resolveSubmissionResources(settings) {
-  const key = resourceResolutionKey(settings);
+  const key = resourceResolutionKey(settings), generation = resourceResolutionState.inventory;
   const result = await requestResourceResolution(settings);
+  if (generation !== resourceResolutionState.inventory) throw new Error("生成资源已变化，请重新核对后提交");
   if (key === resourceResolutionKey(readSettings())) {
     applyResourceReplacements(result, settings);
     resourceResolutionState.key = resourceResolutionKey(readSettings());

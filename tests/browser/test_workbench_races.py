@@ -60,6 +60,11 @@ def first_model_use(test):
     return test
 
 
+def launcher_owned(test):
+    test.launcher_owned = True
+    return test
+
+
 def browser_socket(host, port, family):
     """Bind once in the dynamic/private range. On some hosts port zero
     yields a service port such as 6667 that Chromium refuses to navigate to.
@@ -86,11 +91,12 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.requests = []
         self.comfy = BrowserComfy()
         test_method = getattr(self, self._testMethodName)
+        self.switch_token = secrets.token_hex(32) if getattr(test_method, "launcher_owned", False) else None
         motif_pack = (patch("anima_webui.krea_motifs._read_defaults", return_value={})
                       if getattr(test_method, "empty_motif_library", False) else nullcontext())
         with motif_pack:
             self.app = create_app(app_dir=APP_DIR, comfy=self.comfy, data_dir=self.root / "data",
-                                  anima_tools_dir=_write_fake_tools(self.root))
+                                  anima_tools_dir=_write_fake_tools(self.root), shutdown_token=self.switch_token)
         if not getattr(test_method, "first_model_use", False):
             await approved_fixture_models(self.app)
 
@@ -1300,6 +1306,55 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.comfy.resource_inventory = peer.resource_inventory
         self.comfy.resource_inspection = peer.resource_inspection
         return peer
+
+    @launcher_owned
+    async def test_switch_drops_both_old_scan_replies_and_keeps_window_edits(self):
+        peer = self.use_inspected_resources()
+        peer.inventory["models"].append("old-scan.safetensors")
+        self.comfy.preview_items = [{"filename": "old-lora.safetensors"}]
+        self.comfy.scan_resources = peer.scan_resources
+        gates = [self.hold("POST", "/api/resources/scan") for _ in range(2)]
+        owner = await (await self.context.request.get(self.origin + "/api/launcher-health")).json()
+        switch_id = secrets.token_hex(16)
+
+        async def switch(action):
+            response = await self.context.request.post(self.origin + "/api/launcher-switch", data={
+                "action": action, "switch_id": switch_id, "instance_id": owner["instance_id"],
+                "token": self.switch_token,
+            })
+            self.assertEqual(response.status, 200, await response.text())
+
+        field = self.page.locator("#extra_prompt")
+        await field.locator("xpath=ancestor::details/summary").click()
+        await field.fill("geometric landscape")
+        await self.page.locator("#manageResourceOwnership").click()
+        refresh = self.page.locator("#refreshResourceClassification")
+        await refresh.click()
+        await asyncio.gather(*(self.entered(gate) for gate in gates))
+        await switch("wait")
+        await self.expect(self.page.locator("#connection")).to_contain_text("切换中", timeout=12000)
+        await self.expect(refresh).to_be_disabled()
+        await self.expect(self.page.locator("#startButton")).to_be_disabled()
+        self.assertTrue(await self.page.evaluate("!ownershipScans.busy && !resourceResolutionState.result"))
+        peer.inventory["models"][-1] = "new-scan.safetensors"
+        self.comfy.preview_items = [{"filename": "new-lora.safetensors"}]
+        await switch("cancel")
+        await self.expect(refresh).to_be_enabled(timeout=12000)
+        await self.page.wait_for_function("""resources.models.includes('new-scan.safetensors') &&
+            loraInventory.some(row => row.filename === 'new-lora.safetensors')""")
+        await self.page.locator("#ownershipKind").select_option("loras")
+        await self.page.locator("#ownershipSearch").fill("new-lora")
+        await self.expect(self.page.locator("#ownershipList")).to_contain_text("new-lora.safetensors")
+        for gate in gates:
+            await self.release(gate)
+        await self.expect(self.page.locator("#ownershipSearch")).to_have_value("new-lora")
+        await self.expect(self.page.locator("#ownershipList")).to_contain_text("new-lora.safetensors")
+        await self.expect(self.page.locator("#extra_prompt")).to_have_value("geometric landscape")
+        self.assertTrue(await self.page.evaluate("""resources.models.includes('new-scan.safetensors') &&
+            !resources.models.includes('old-scan.safetensors') &&
+            loraInventory.some(row => row.filename === 'new-lora.safetensors') &&
+            !loraInventory.some(row => row.filename === 'old-lora.safetensors')"""))
+        self.assertCountEqual(peer.scan_calls, ["models", "loras"])
 
     async def test_resource_scan_preserves_an_unsaved_and_cleared_role_and_reports_each_side(self):
         from anima_webui.comfy import ResourceScanError

@@ -123,3 +123,31 @@ test("a response delayed after an observed replacement cannot restore a stale fi
   assert.equal(state.result("models").items[0].fingerprint, "replacement");
   assert.equal(state.draft(newer).value, "");
 });
+
+test("freeze and cancellation invalidate a late receipt even when the same peer stays online", async () => {
+  for (const observed of [true, false]) {
+    const {state, applied, receipt, switchStatus, pending} = setup();
+    const current = {online:true, environment_id:"env", instance_id:"workbench"};
+    state.observe("models", {environment_id:"env", resource_catalog:[{kind:"models", name:"before"}]});
+    const run = state.scan("anima");
+    if (observed) {
+      state.connect({...current, switch_id:"new", switch_epoch:1});
+      assert.equal(state.connected, false);
+      assert.equal(state.busy, false);
+      assert.equal(state.result("models").items, undefined);
+    }
+    switchStatus({...current, switch_epoch:2});
+    receipt(0, "late");
+    receipt(1, "late");
+    await run;
+    assert.deepEqual(applied, []);
+    state.connect({...current, switch_epoch:2});
+    assert.equal(state.connected, true);
+    assert.equal(state.result("models").items, undefined);
+    const fresh = state.scan("anima");
+    assert.equal(pending[2].body.switch_epoch, 2);
+    pending[2].reject(new Error("stop"));
+    pending[3].reject(new Error("stop"));
+    await fresh;
+  }
+});

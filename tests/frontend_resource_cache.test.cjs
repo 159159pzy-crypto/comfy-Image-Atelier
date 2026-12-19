@@ -429,3 +429,57 @@ test('offline to online transition refreshes inventories once; normal polling re
   await Promise.all([ctx.loadResources(), ctx.loadLoraInventory()]);
   assert.equal(pending.length, 6);
 });
+
+test("a newer queue identity defeats stale status and inventory replies even when peers reuse filenames", async () => {
+  const {ctx, pending} = context(), invalidations = [];
+  Object.assign(ctx, {
+    resourceResolutionState: {notices:new Set(["old"])}, regenerationRequest:0,
+    regenerationOptions:{available:true}, ownershipRequest:0, ownershipItems:["old"],
+    invalidateResourceResolution: () => invalidations.push("resolution"),
+    ownershipScans:{ connect: value => invalidations.push(value.online) },
+  });
+  vm.runInContext(functionSource("adoptWorkbenchSession"), ctx);
+  const first = {instance_id:"first", online:true, switch_epoch:0};
+  assert.ok(ctx.adoptWorkbenchSession(first));
+  const reads = Promise.all([ctx.loadResources(), ctx.loadLoraInventory()]);
+  assert.deepEqual(invalidations.splice(0), ["resolution"]);
+  const freeze = {...first, switch_id:"hold", switch_epoch:1};
+  assert.ok(ctx.adoptWorkbenchSession(freeze));
+  assert.equal(ctx.adoptWorkbenchSession(first), false);
+  assert.equal(ctx.regenerationOptions, null);
+  assert.equal(ctx.resourceResolutionState.notices.size, 0);
+  assert.equal(ctx.ui.confirmReplay.disabled, true);
+  assert.equal(ctx.ui.confirmVariant.disabled, true);
+  assert.match(ctx.refreshConnection.generationError, /切换/);
+  pending[0].resolve(resourcePayload("anima", "old"));
+  pending[1].resolve(loraPayload("anima", "old"));
+  await reads;
+  assert.equal(ctx.resourcesLoaded, false);
+  assert.equal(ctx.loraInventoryLoaded, false);
+  assert.ok(ctx.adoptWorkbenchSession({...first, switch_epoch:2}));
+  assert.ok(ctx.adoptWorkbenchSession({...first, instance_id:"new"}));
+  assert.equal(ctx.adoptWorkbenchSession({...first, switch_epoch:3}), false);
+  assert.equal(ctx.refreshConnection.session.instance_id, "new");
+  assert.deepEqual(invalidations, ["resolution", false, "resolution", false, "resolution", false]);
+});
+
+test("a reused workbench address cannot adopt another library or post prompt text there", async () => {
+  const {ctx} = context(), calls = [];
+  Object.assign(ctx, {
+    config:{library_id:"original"}, fetch: (...args) => calls.push(args),
+    resourceResolutionState: {notices:new Set()}, regenerationRequest:0,
+    regenerationOptions:{available:true}, ownershipRequest:0, ownershipItems:[],
+    invalidateResourceResolution() {}, ownershipScans:{connect() {}},
+  });
+  for (const name of ["adoptWorkbenchSession", "request"]) vm.runInContext(functionSource(name), ctx);
+  const first = {instance_id:"first", library_id:"original", online:true, switch_epoch:0};
+  assert.ok(ctx.adoptWorkbenchSession(first));
+  assert.equal(ctx.adoptWorkbenchSession({...first, instance_id:"other", library_id:"foreign"}), false);
+  assert.equal(ctx.refreshConnection.session.instance_id, "first");
+  assert.match(ctx.refreshConnection.generationError, /资料库/);
+  await assert.rejects(ctx.request("/api/batches", {method:"POST", body:"{}"}), /资料库/);
+  assert.deepEqual(calls, []);
+  assert.ok(ctx.adoptWorkbenchSession({...first, instance_id:"reopened"}));
+  assert.equal(ctx.refreshConnection.session.instance_id, "reopened");
+  assert.equal(ctx.refreshConnection.foreign, false);
+});

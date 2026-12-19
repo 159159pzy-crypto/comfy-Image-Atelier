@@ -70,6 +70,8 @@ class BatchRecovery:
         reason = ""
         position = None
         try:
+            if self.manager.switch.id:
+                raise BatchConflict("切换中，请在原环境重新核对后继续")
             if row["input_version"] != INPUT_VERSION:
                 raise BatchConflict("旧批次缺少抽取进度，无法可靠续抽")
             cursor = self.requests._read_progress(batch_id)
@@ -158,6 +160,7 @@ class BatchRecovery:
             await self.requests._call(self._failure, record)
         else:
             await self.manager.outputs.receive(attempt_id, prompt_id, result)
+        self.manager.switch.verified(attempt_id)
         return True
 
     def _failure(self, record):

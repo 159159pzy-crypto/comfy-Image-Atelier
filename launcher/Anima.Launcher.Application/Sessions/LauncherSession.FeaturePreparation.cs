@@ -136,7 +136,7 @@ internal partial class LauncherSession
         await WithPortRecoveryAsync(async () =>
         {
             await EnsureCurrentVersionAsync(ct);
-            await Services.StartWebUI(Config, hostRuntime.Runtime, ct);
+            await StartSelectedWorkbenchAsync(Config, ct);
         }, ct);
         using var readiness = new SetupRuntimeReadiness();
         var report = await readiness.CheckAsync(Config, OperationRuntime, OperationModels, OperationProfiles,
