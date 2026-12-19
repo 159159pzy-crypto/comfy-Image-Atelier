@@ -148,6 +148,7 @@ async function promptAssistantLoadOptions() {
     promptAssistantState.options = { available: false, reason: error.message, services: [], templates: [] };
   }
   promptAssistantRender();
+  if (typeof mossRenderTextControls === "function") mossRenderTextControls();
 }
 function promptAssistantEdit(key, value) {
   const draft = promptAssistantDraft();

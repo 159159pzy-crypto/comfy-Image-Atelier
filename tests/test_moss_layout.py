@@ -2,7 +2,9 @@ import json
 
 import pytest
 
-from anima_webui.moss_layout import compile_layout, export_layout, import_layout, parse_vision_layout, validate_layout
+from anima_webui.moss_layout import (
+    compile_layout, export_layout, import_layout, parse_text_layout, parse_vision_layout, validate_layout,
+)
 
 
 def test_official_layout_roundtrips_pixel_edges_and_visible_text():
@@ -70,3 +72,33 @@ def test_vision_skips_only_invalid_boxes_and_reports_original_indices():
         parse_vision_layout(json.dumps({"caption": "A garden", "items": items[1:-1]}))
     assert all(f"原始第 {i} 个框{reason}" in str(error.value) for i, reason in enumerate(reasons, 1))
     assert "private-" not in str(error.value)
+
+
+_TEXT_BOX = {"label": "text", "text": "  OPEN\n  入口  ", "caption": " blue ink ", "bbox": [.1, 0, .6, 1]}
+
+
+@pytest.mark.parametrize("invalid", [
+    {}, {"caption": "  ", "items": [_TEXT_BOX]}, {"caption": "poster", "items": []},
+    {"caption": "poster", "items": [_TEXT_BOX], "settings": {"width": 1024}},
+    *[{"caption": "poster", "items": [_TEXT_BOX, item]} for item in [
+        None, {"label": "object", "caption": "cake"}, {"label": "text", "bbox": [0, .1, .8, .9]},
+        {**_TEXT_BOX, "text": " \n"}, {**_TEXT_BOX, "caption": ""}, {**_TEXT_BOX, "label": "object"},
+        {**_TEXT_BOX, "bbox": [0, 1, .8, .9]}, {**_TEXT_BOX, "bbox": [0, .1, .8, 1.1]},
+        {**_TEXT_BOX, "bbox": [True, 0, .5, 1]}, {**_TEXT_BOX, "bbox": [0, 0, .6, float("nan")]},
+        {**_TEXT_BOX, "bbox": [0, 0, .6]}, {**_TEXT_BOX, "bbox": [0, 0, 0, 1]},
+    ]],
+])
+def test_text_layout_rejects_the_whole_document_when_only_part_is_valid(invalid):
+    with pytest.raises(ValueError) as error:
+        parse_text_layout(json.dumps(invalid))
+    assert "OPEN" not in str(error.value)
+
+
+def test_text_layout_accepts_fenced_json_and_preserves_appearance_and_lettering_verbatim():
+    result = {"caption": "  poster  ", "items": [_TEXT_BOX]}
+    text = "```json\n" + json.dumps(result) + "\n```"
+    assert parse_text_layout(text) == {"caption": result["caption"], "layout": {"items": [_TEXT_BOX]}}
+    with pytest.raises(ValueError):
+        parse_text_layout("preamble " + text)
+    with pytest.raises(ValueError):
+        parse_text_layout(json.dumps(result).replace('"bbox":', '"bbox": [1, 0, 0, 1], "bbox":'))

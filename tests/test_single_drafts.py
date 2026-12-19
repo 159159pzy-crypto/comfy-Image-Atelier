@@ -234,3 +234,26 @@ class SingleDraftTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT contents FROM single_drafts").fetchone()[0], "bad bytes")
         self.assertIsNone((await self.read("/api/drafts/single/moss_image"))["draft"])
         self.assertEqual((await self.client.get("/api/history")).status, 200)
+
+    async def test_moss_versions_and_region_frame_travel_with_the_caption_not_the_shared_reference(self):
+        self.location = "/api/drafts/single/moss_image"
+        before = draft(profile="moss_image")
+        version = {"caption": "old", "layout": {"items": [
+            {"label": "text", "caption": "light", "text": " A\n ", "bbox": [0, 0, 1, 1]}]}}
+        current = {**draft("A", profile="moss_image"), "previousLayout": version,
+                   "layoutFrame": {"width": 512, "height": 512}}
+        current["settings"]["moss_layout"] = version["layout"]
+        await self.apply("a", 1, 0, before=before, draft=current)
+        alternative = {**draft("B", image="c" * 64, profile="moss_image"),
+                       "previousLayout": {**version, "caption": "other"},
+                       "layoutFrame": {"width": 1280, "height": 512}}
+        alternative["settings"]["moss_layout"] = version["layout"]
+        result = await self.apply("b", 1, 0, before=before, draft=alternative)
+        self.assertEqual(result["draft"]["layoutFrame"], current["layoutFrame"])
+        self.assertEqual(result["draft"]["previousLayout"], version)
+        self.assertEqual(result["draft"]["settings"]["single"]["input_image_id"], "c" * 64)
+        result = await self.apply("a", 2, result["revision"], action="restore", candidate="b:1")
+        self.assertEqual(result["draft"], alternative)
+        malformed = {**current, "previousLayout": {"caption": "bad", "layout": {"items": [{"bbox": []}]}}}
+        await self.apply("b", 2, result["revision"], before=alternative, draft=malformed, status=400)
+        self.assertEqual((await self.read())["draft"], alternative)

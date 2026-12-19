@@ -421,3 +421,63 @@ class PromptAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200, await response.text())
         response = await self.client.delete(f"/api/prompt-rules/{rule_id}?model_profile=krea2")
         self.assertEqual(response.status, 200, await response.text())
+
+    def layout_request(self, **overrides):
+        return {"kind": "rewrite", "model_profile": "moss_image", "source_text": "  海报\nOPEN  ",
+                "service_id": "service_1", "model_name": "test/model", "output_format": "moss_layout_v1",
+                "width": 640, "height": 480, **overrides}
+
+    async def layout_task(self):
+        response = await self.client.post("/api/prompt-jobs", json=self.layout_request())
+        self.assertEqual(response.status, 201, await response.text())
+        return await response.json()
+
+    async def test_layout_expansion_only_sends_current_caption_and_canvas_to_text_service(self):
+        item = {"label": "text", "text": " OPEN\n  北 ", "caption": "  brushed ink  ", "bbox": [0, .2, .6, .9]}
+        candidate = {"caption": "  Greeting\ncard  ", "items": [item]}
+        self.provider.result = json.dumps(candidate, ensure_ascii=False)
+        job = await self.saved(await self.layout_task())
+        self.assertEqual(job["status"], "completed", job["error"])
+        self.assertEqual(job["result"]["caption"], candidate["caption"])
+        self.assertEqual(job["result"]["layout"], {"items": candidate["items"]})
+        self.assertEqual(job["result"]["format"], "moss_layout_v1")
+        self.assertEqual(job["result"]["method"], "text")
+        self.assertNotIn("input_image_id", job["settings"])
+        self.assertEqual(len(self.provider.requests), 1)
+        _, body, _ = self.provider.requests[0]
+        self.assertEqual(body["model"], "test/model")
+        system, user = body["messages"]
+        self.assertEqual(user, {"role": "user", "content": self.layout_request()["source_text"]})
+        for part in ("640", "480", "bbox", "verbatim"):
+            self.assertIn(part, system["content"])
+        self.assertEqual(self.comfy.submissions, [])
+
+    async def test_text_layout_rejects_empty_or_mixed_sources_before_queueing(self):
+        for patch_ in [{"source_text": " \n\t"}, {"input_image_id": "0" * 64}, {"image_id": "0" * 64},
+                       {"width": 63}, {"method": "vision"}, {"model_profile": "anima"}, {"model_name": "vision/model"}]:
+            with self.subTest(invalid=patch_):
+                response = await self.client.post("/api/prompt-jobs", json=self.layout_request(**patch_))
+                self.assertEqual(response.status, 400, await response.text())
+        self.assertEqual(self.provider.requests, [])
+
+    async def test_text_layout_errors_and_cancellation_leave_no_candidate_or_generation(self):
+        item = {"label": "object", "caption": "Blue ink", "bbox": [0, .1, .3, .9]}
+        self.provider.result = json.dumps({"caption": "test", "items": [item, {**item, "bbox": [0, 1, .3, .9]}]})
+        invalid = await self.saved(await self.layout_task())
+        self.assertEqual(invalid["status"], "error")
+        self.assertIsNone(invalid["result"])
+        self.provider.block = asyncio.Event()
+        with patch("anima_webui.runner.PROMPT_JOB_TIMEOUT", .15):
+            timed_out = await self.saved(await self.layout_task())
+        self.assertEqual(timed_out["status"], "error")
+        self.assertIn("超过", timed_out["error"])
+        self.assertIsNone(timed_out["result"])
+        expected_count = len(self.provider.requests) + 1
+        pending = await self.layout_task()
+        await self.provider.submitted(expected_count)
+        cancelled = await (await self.client.post(f"/api/prompt-jobs/{pending['id']}/cancel")).json()
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.provider.block.set()
+        self.assertIsNone((await self.saved(pending))["result"])
+        self.assertEqual(self.comfy.submissions, [])
+        self.assertEqual(self.comfy.cancelled, [])

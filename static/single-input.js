@@ -129,7 +129,10 @@ async function singleWorkbenchUpload(file) {
     const result = await response.json().catch(() => ({}));
     if (!current()) return false;
     if (!response.ok) throw new Error(result.error || "参考图上传失败，请重试。");
-    singleWorkbenchSetInput(result);
+    // Replacing a layout guide must not switch generation paths or reset
+    // the sampler. An explicit history transfer still requests img2img.
+    const keepGuide = profile === "moss_image" && state.single.input_image_id && state.generationMode === "txt2img";
+    singleWorkbenchSetInput(result, { activate: !keepGuide });
     return true;
   } catch (error) {
     if (!current()) return false;

@@ -370,6 +370,8 @@ class MossWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         await page.locator("#singleInputUpload").set_input_files({
             "name": "replacement.png", "mimeType": "image/png", "buffer": replacement.getvalue()})
         await page.wait_for_function("old => singleWorkbenchState.single.input_image_id !== old", arg=previous_image)
+        await self.expect(page.locator("#mossInputUse")).to_have_value("txt2img")
+        self.assertEqual((await page.evaluate("readSettings()"))["generation_mode"], "txt2img")
         await page.locator("#mossInputUse").select_option("txt2img")
         release.set()
         await page.wait_for_function("mossEditor.job === null")

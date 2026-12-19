@@ -10,7 +10,7 @@ SeedVR2 使用 ComfyUI 原生节点，提供 3B INT8 与 7B Sharp INT8 两个选
 
 `launcher/manifests/nvidia-runtime.json` 保存官方 NVIDIA VFX wheel、VC++ 运行库、7-Zip 和 DLSS 原生文件的来源、大小及 SHA-256；Python 3.10/3.11 使用对应 ABI，3.12 及以上使用已验证的 abi3 wheel。声明 `nvidia-vfx` 的节点依赖经临时需求文件改写为固定官方 wheel，不修改节点的原始依赖文件，不启用全局附加索引。支持硬件在安装阶段完成原生运行文件准备和实际 GPU 调用验证。兼容补丁及验证脚本嵌入单 EXE，模型与 GPU 运行资产不随 EXE 再分发。
 
-AI 重写、视觉反推和 MOSS 布局识别复用工作台的 aiohttp 异步客户端，支持 OpenAI 兼容 Chat Completions 与 Ollama 原生聊天接口。密钥保护使用 Windows DPAPI。无需安装 Prompt Assistant 节点或额外常驻服务。
+AI 重写、视觉反推和 MOSS 布局任务复用工作台的 aiohttp 异步客户端，支持 OpenAI 兼容 Chat Completions 与 Ollama 原生聊天接口。MOSS 文字生成布局使用文本模型，识别参考图布局使用视觉模型。密钥保护使用 Windows DPAPI。无需安装 Prompt Assistant 节点或额外常驻服务。
 
 图像反推的本地读取适配自 MIT 许可的 [Stable Diffusion Prompt Reader v1.3.5](https://github.com/receyuki/stable-diffusion-prompt-reader/commit/1a499becb0a88fd28ac3e4e09bd8917ce95c9629)，仅包含元数据读取部分，使用现有 Pillow，不安装上游 GUI、Tk 或旧版 Pillow。随源码和应用负载保留来源、许可及本地适配说明。
 

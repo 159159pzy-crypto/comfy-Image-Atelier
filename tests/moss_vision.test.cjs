@@ -82,6 +82,85 @@ test('MOSS rejects changed references, geometry, regions and text before and dur
   }
 });
 
+test('layout service defaults are independent from the rewrite desk and an explicit clear stays cleared', () => {
+  const {ctx} = page(new Map());
+  const rewrite = {service:'text-service',model:'writer',result:'already done'};
+  ctx.promptAssistantDraft = () => rewrite;
+  ctx.promptAssistantState = {options:{available:true}};
+  ctx.promptAssistantFillDefaults = choice => { choice.model ||= 'default'; };
+  ctx.mossRenderTextControls = () => {};
+  assert.equal(ctx.mossTextChoice().model,'writer');
+  ctx.mossEditTextChoice('model','');
+  assert.equal(ctx.mossTextChoice().model,'');
+  assert.equal(rewrite.model,'writer');
+  assert.equal(rewrite.result,'already done');
+});
+
+test('a delayed text layout cannot restore a candidate after cancellation, service edits or a newer import', async () => {
+  const versions = await import('../static/modules/layout-versions.mjs');
+  const target = versions.textLayoutRequest({caption:'Private description',width:768,height:512,service:'llm',model:'writer'});
+  for (const scenario of ['valid','cancel','cancel-failed','changed-service','new-file','wrong-job']) {
+    const storage = new Map();
+    const {ctx,editor,prompt,status} = page(storage);
+    ctx.promptAssistantCancelNotice = () => '';
+    ctx.mossRenderTextControls = () => target;
+    ctx.mossTextChoice = () => ({});
+    editor.versions = versions;
+    let finish;
+    const calls = [];
+    ctx.request = async url => {
+      calls.push(url);
+      if (!url.endsWith('/cancel')) return new Promise(resolve => { finish = resolve; });
+      if (scenario === 'cancel-failed') throw new Error('cannot confirm');
+      return complete;
+    };
+    const complete = {
+      id:'pending',status:'completed',settings:scenario === 'wrong-job' ? {...target,width:640} : target,
+      result:{format:'moss_layout_v1',method:'text',caption:'new',layout:{items:[
+        {label:'object',caption:'leaf',bbox:[0,.1,.7,1]},
+      ]}},
+    };
+    const pending = ctx.mossStartText();
+    if (scenario.startsWith('cancel')) await ctx.mossCancelLayoutJob();
+    if (scenario === 'changed-service') ctx.mossEditTextChoice('model','newer');
+    if (scenario === 'new-file') {
+      ctx.mossInvalidateProposal();
+      editor.draft = {caption:'later file'};
+    }
+    finish(complete);
+    await pending;
+    assert.equal(storage.size,0);
+    assert.equal(editor.job,null);
+    assert.equal(prompt.value,'Private description');
+    assert.equal(editor.draft?.caption,scenario === 'valid' ? 'new' : scenario === 'new-file' ? 'later file' : undefined);
+    assert.equal(calls.length,scenario.startsWith('cancel') ? 2 : 1);
+    if (scenario === 'cancel-failed') assert.match(status.textContent,/仍在处理/);
+    if (scenario === 'wrong-job') assert.match(status.textContent,/不匹配/);
+  }
+});
+
+test('superseding an in-flight vision layout forgets its reload handle even after an ABA edit', async () => {
+  const storage = new Map();
+  const active = page(storage);
+  await active.ctx.mossStartVision();
+  assert.equal(storage.size, 1);
+  active.ctx.mossInvalidateProposal();
+  assert.equal(storage.size, 0);
+  const other = page(storage);
+  other.ctx.mossRestoreVision();
+  assert.equal(other.requests.length, 0);
+
+  let release;
+  active.ctx.request = () => new Promise(resolve => { release = resolve; });
+  const second = page(storage);
+  second.ctx.request = active.ctx.request;
+  const pending = second.ctx.mossStartVision();
+  second.ctx.mossInvalidateProposal();
+  release({id:'late', status:'queued'});
+  await pending;
+  assert.equal(storage.size, 0);
+});
+
 test('MOSS drops expired or mismatched jobs without retrying or offering a draft', async () => {
   for (const missing of [true, false]) {
     const storage = new Map();

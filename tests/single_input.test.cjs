@@ -263,3 +263,24 @@ test('using the reference size is explicit, clamps dimensions and rounds to mult
   assert.equal(ctx.ui.width.value, 4096);
   assert.equal(ctx.ui.height.value, 64);
 });
+
+test('MOSS uses img2img for a first upload and keeps guide-only sampling when replacing it', async () => {
+  const {ctx, state, setProfile} = setup();
+  setProfile('moss_image');
+  await ctx.singleWorkbenchUpload(file());
+  assert.equal(state.generationMode, 'img2img');
+  state.generationMode = 'txt2img';
+  ctx.ui.base_mode.value = 'dual_sampler';
+  ctx.fetch = async () => response({error: 'broken'}, false);
+  assert.equal(await ctx.singleWorkbenchUpload(file()), false);
+  assert.equal(state.generationMode, 'txt2img');
+  assert.equal(state.single.input_image_id, 'image-a');
+  ctx.fetch = async () => response(asset('second'));
+  assert.equal(await ctx.singleWorkbenchUpload(file()), true);
+  assert.equal(state.generationMode, 'txt2img');
+  assert.equal(ctx.ui.base_mode.value, 'dual_sampler');
+  assert.equal(state.single.input_image_id, 'second');
+  ctx.singleWorkbenchSetInput(null);
+  await ctx.singleWorkbenchUpload(file());
+  assert.equal(state.generationMode, 'img2img');
+});

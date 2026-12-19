@@ -138,3 +138,37 @@ def parse_vision_layout(text: str) -> dict:
     if sources and not items:
         raise _invalid(f"视觉 AI 返回的 {len(sources)} 个框均无效，请重新识别。\n" + "\n".join(warnings))
     return {"caption": caption, "layout": {"items": items}, **({"warnings": warnings} if warnings else {})}
+
+
+def parse_text_layout(text: str) -> dict:
+    """A text proposal replaces a complete composition. Never repair or drop a region."""
+    from .prompt_assistant import parse_assistant_json
+
+    if len(text) > 100000:
+        raise _invalid("AI 布局草案过长")
+    try:
+        result = parse_assistant_json(text, unique=True)
+    except (ValueError, RecursionError) as exc:
+        raise _invalid("文字扩写返回的布局 JSON 无效，请重试") from exc
+    if not isinstance(result, dict) or set(result) != {"caption", "items"}:
+        raise _invalid("文字布局需要完整的画面描述和区域列表")
+    caption = _caption(result["caption"], "画面描述")
+    if not caption.strip():
+        raise _invalid("文字布局的画面描述不能为空")
+    sources = _items(result)
+    if not sources:
+        raise _invalid("文字布局至少需要一个区域")
+    items = []
+    for index, source in enumerate(sources, 1):
+        item = _layout_item(source, index)
+        keys = {"label", "caption", "bbox"}
+        if item["label"] == "text":
+            keys.add("text")
+            if not item["text"].strip():
+                raise _invalid(f"第 {index} 个文字框缺少画面原文")
+        if not item["caption"].strip():
+            raise _invalid(f"第 {index} 个框缺少外观描述")
+        if set(source) != keys:
+            raise _invalid(f"第 {index} 个框的字段与类型不符")
+        items.append(item)
+    return {"caption": caption, "layout": {"items": items}}

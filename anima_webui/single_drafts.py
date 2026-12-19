@@ -91,6 +91,8 @@ def _validate(profile: str, value: Any) -> Draft:
             raise WorkflowError("单图稿中的 LoRA 列表无效")
     if "moss_layout" in settings:
         validate_layout(settings["moss_layout"])
+    if "previousLayout" in value or "layoutFrame" in value:
+        _validate_versions(profile, value)
     if (value.get("seedMode", "fixed") not in ("fixed", "random")
             or type(value.get("seed", "")) not in (str, int)
             or type(value.get("promptSeed", 0)) not in (str, int)
@@ -99,6 +101,24 @@ def _validate(profile: str, value: Any) -> Draft:
         raise WorkflowError("单图稿种子格式无效")
     _digest(_encode(value), _MAX_DRAFT_BYTES)
     return value
+
+
+def _validate_versions(profile: str, draft: Draft) -> None:
+    if profile != "moss_image":
+        raise WorkflowError("此单图稿不支持布局版本")
+    prior = draft.get("previousLayout", {})
+    if "previousLayout" in draft:
+        if (not isinstance(prior, dict) or set(prior) - {"caption", "layout", "pieces", "frame"}
+                or not isinstance(prior.get("caption"), str) or len(prior["caption"]) > 20000
+                or not isinstance(prior.get("pieces", []), list)):
+            raise WorkflowError("对照布局不完整")
+        validate_layout(prior.get("layout"))
+    for frame in (draft.get("layoutFrame"), prior.get("frame")):
+        if frame is None:
+            continue
+        if (not isinstance(frame, dict) or set(frame) != {"width", "height"}
+                or any(type(size) is not int or not 0 < size <= 4096 for size in frame.values())):
+            raise WorkflowError("布局原画幅无效")
 
 
 def _references(value: Draft | None) -> list[tuple[str, str]]:
@@ -110,7 +130,7 @@ def _references(value: Draft | None) -> list[tuple[str, str]]:
 # text, MOSS boxes and their anchors must always move together. The same applies
 # to an input and its use, a LoRA and owned triggers, and sampler mode snapshots.
 _GROUPS = {
-    "画面描述与区域": {"positive_prompt", "single_positive_prompt", "moss_layout", "previousLayout"},
+    "画面描述与区域": {"positive_prompt", "single_positive_prompt", "moss_layout", "layoutFrame", "previousLayout"},
     "负面词": {"negative_prompt", "singleNegative"},
     "前缀与 LoRA": {"prefix", "single_prefix", "loras", "loras_secondary", "lora_managed_triggers",
                    "lora_prefix_managed_triggers", "secondary_managed_triggers", "restored_lora_triggers"},

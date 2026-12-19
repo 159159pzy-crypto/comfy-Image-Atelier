@@ -335,7 +335,10 @@ function singleWorkbenchCapture() {
     ...(settings.workbench === "single" && typeof SinglePoolText !== "undefined" ? { poolText: SinglePoolText.snapshot() } : {}),
     ...(settings.workbench === "single" && Object.keys(singleWorkbenchState.manualPromptPreviews).length
       ? { manualPromptPreviews: singleWorkbenchClone(singleWorkbenchState.manualPromptPreviews), manualUndoField: singleWorkbenchState.manualUndoField } : {}),
-    ...(settings.model_profile === "moss_image" && settings.workbench === "single" ? { favoriteSource: document.getElementById("mossFavoriteSource")?.value || "motif" } : {}) };
+    ...(settings.model_profile === "moss_image" && settings.workbench === "single" ? {
+      favoriteSource: document.getElementById("mossFavoriteSource")?.value || "motif",
+      ...(typeof mossDraftFields === "function" ? mossDraftFields() : {}),
+    } : {}) };
 }
 function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
   // Legacy profile keys and source identities were checked before applying
@@ -512,6 +515,10 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   }
   if (globalThis.SinglePoolUI?.active()) SinglePoolUI.close();
   if (save) singleWorkbenchPersist();
+  const target = singleWorkbenchState.drafts[mode]?.[profile];
+  const layout = profile === "moss_image" && mode === "single" && typeof mossRestoreVersions === "function";
+  const versions = layout && settings && target ? mossHistoryVersions(target, settings) : target;
+  if (versions === false) return false;
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
   const state = singleWorkbenchState;
   const animateMode = save && state.mode !== mode;
@@ -522,7 +529,6 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   if (document.getElementById("singleProcessPrompt")) document.getElementById("singleProcessPrompt").disabled = false;
   if (document.getElementById("singleCancelPrompt")) document.getElementById("singleCancelPrompt").hidden = true;
   state.promptTarget = null;
-  const target = state.drafts[mode]?.[profile];
   if (profile === "moss_image" && mode === "single" && document.getElementById("mossFavoriteSource")) document.getElementById("mossFavoriteSource").value = target?.favoriteSource === "anima" ? "anima" : "motif";
   state.mode = mode;
   state.restoring = true;
@@ -533,6 +539,10 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   });
   if (!settings && mode === "single" && target?.manualPromptPreviews) singleWorkbenchRestoreManualSources(target);
   if (!settings && mode === "single" && typeof SinglePoolText !== "undefined") SinglePoolText.restore(target?.poolText);
+  if (layout) {
+    mossRestoreVersions(versions);
+    if (versions !== target) mossDiscardCaptionUndo();
+  }
   // Inactive fixed text is deliberately omitted from generation settings. Keep
   // the complete editor state when restoring a draft or importing history.
   const preservedPools = poolDraft || (!settings ? target?.profileDrafts?.[profile] : null);
@@ -798,7 +808,7 @@ async function singleWorkbenchRestoreHistory(record) {
     settings[`random_${section}_count`] = Number(poolDraft.counts[section] || 1);
     settings[`fixed_${section}`] = poolDraft.modes[section] === "fixed" ? poolDraft.fixed[section] || "" : "";
   }
-  singleWorkbenchSwitch(mode, profile, { settings, poolDraft });
+  if (singleWorkbenchSwitch(mode, profile, { settings, poolDraft }) === false) return false;
   document.getElementById("singleSeedMode").value = "fixed";
   document.getElementById("singleSampleSeed").value = record.sample_seed ?? 0;
   singleWorkbenchState.promptSeed = record.prompt_seed ?? 0;
@@ -920,7 +930,7 @@ async function singleWorkbenchFromHistory(record, asImage = false) {
   settings.single.prompt_job_id = ""; settings.single.processed_prompt_override = null; settings.single.input_image_id = "";
   settings.negative_prompt = (record.settings?.workbench === "single" ? record.single_runtime?.negative : null) ?? record.negative_prompt ?? settings.negative_prompt ?? "";
   settings.lora_managed_triggers = [];
-  singleWorkbenchSwitch("single", profile, { settings });
+  if (singleWorkbenchSwitch("single", profile, { settings }) === false) return;
   if (typeof showPipelineUpgradeNotice === "function") showPipelineUpgradeNotice(record.settings);
   document.getElementById("singleSampleSeed").value = record.sample_seed || 0;
   singleWorkbenchState.promptSeed = record.prompt_seed || 0;
@@ -981,7 +991,7 @@ async function singleWorkbenchApplyPreset(item, { isCurrent = () => true } = {})
   if (resolved.notice) toast(resolved.notice);
   return true;
 }
-async function initializeSingleWorkbench({ legacyRestored = false, independentProfiles, source, issues, restoreDrafts, createSingleDraft }) {
+async function initializeSingleWorkbench({ legacyRestored = false, independentProfiles, source, issues, restoreDrafts, createSingleDraft, layoutVersions }) {
   singleWorkbenchState.initializing = true;
   // Bootstrap from the settings that were applied, not transient DOM values
   // while the shared controls are being built or moved into their workbench.
@@ -989,7 +999,7 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
     ? { settings: singleWorkbenchClone(pipelineContractState.source), profileDrafts: singleWorkbenchClone(profileDrafts), seedMode: legacyRestored ? "random" : "fixed", seed: "0", promptSeed: 0, samplingModes: {} }
     : null;
   singleWorkbenchBuild();
-  if (typeof initializeMossWorkbench === "function") initializeMossWorkbench();
+  if (typeof initializeMossWorkbench === "function") initializeMossWorkbench(layoutVersions);
   const state = singleWorkbenchState;
   state.source = source;
   state.ready = true;

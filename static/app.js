@@ -1399,7 +1399,7 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   const previousProfile = currentProfile();
   activeProfileId = settings.model_profile;
   if (ui.model_profile) ui.model_profile.value = settings.model_profile;
-  if (typeof mossApplySettings === "function") mossApplySettings(settings);
+  if (typeof mossApplySettings === "function") mossApplySettings(settings, {preserveVersions: preservePromptProcessing});
   if (typeof invalidateCustomImport === "function") invalidateCustomImport();
   if (typeof stylePresetContextChanged === "function") stylePresetContextChanged();
   clearNormalizationUndo();
@@ -8075,7 +8075,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
         }
         if (typeof initializeSingleWorkbench === "function") {
           await initializeSingleWorkbench({ legacyRestored: restored, independentProfiles, source, issues,
-            restoreDrafts: startup.restoreDrafts, createSingleDraft: startup.createSingleDraft });
+            restoreDrafts: startup.restoreDrafts, createSingleDraft: startup.createSingleDraft, layoutVersions: startup.layoutVersions });
         }
         initializeLoraManager();
         if (typeof StudioMotion !== "undefined") {

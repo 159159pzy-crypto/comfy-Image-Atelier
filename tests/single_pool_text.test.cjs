@@ -201,3 +201,46 @@ test("unknown replacements and input-method edits with ambiguous locations relin
   assert.equal(selected(api, other), false);
   assert.equal(negative.value, "negative negative");
 });
+
+test("switching a MOSS caption restores its own ranges without stealing a card moved to a shared field", () => {
+  const { api, body, negative, open } = fixture();
+  const motif = card("morning", "Morning.", "krea2", "motif");
+  open(body); api.toggle(motif);
+  const pieces = api.snapshot().single_positive_prompt;
+  body.value = "Other version";
+  api.restoreCaption(null);
+  assert.equal(selected(api, motif), false);
+  body.value = "Morning.";
+  api.restoreCaption(pieces);
+  assert.equal(selected(api, motif), true);
+  api.toggle(motif);
+  assert.equal(body.value, "");
+
+  open(negative); api.toggle(motif);
+  body.value = "Morning.";
+  api.restoreCaption(pieces);
+  assert.equal(selected(api, motif), true);
+  api.toggle(motif);
+  assert.equal(negative.value, "");
+  assert.equal(body.value, "Morning.");
+});
+
+test("caption range conflicts release only the card moved to another field", () => {
+  const {api, body, negative, open, state} = fixture();
+  const stay = card("stay"), moved = card("moved");
+  open(body); api.toggle(stay); api.toggle(moved);
+  const pieces = api.snapshot().single_positive_prompt;
+  api.restoreCaption(null);
+  open(negative); api.toggle(moved);
+  api.restoreCaption(pieces);
+  assert.equal(selected(api, stay), true);
+  assert.equal(selected(api, moved), true);
+  api.toggle(stay); api.toggle(moved);
+  assert.equal(negative.value, "");
+  assert.equal(body.value, "moved"); // The leading card owned its generated separator.
+  const previousLayout = {caption:"stay, moved", pieces};
+  state.drafts = {single:{moss_image:{previousLayout}}};
+  api.forget("anima", "pose", ["moved"]);
+  assert.equal(previousLayout.caption, "stay, moved");
+  assert.deepEqual(Array.from(previousLayout.pieces, piece => piece.id), ["stay", undefined]);
+});

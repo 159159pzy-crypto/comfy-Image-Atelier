@@ -13,7 +13,7 @@ from typing import Any
 from .ai_provider import Provider, complete, read_catalog
 from .general_prompts import general_english_template
 from .model_profiles import normalize_model_profile
-from .moss_layout import canvas_size, parse_vision_layout
+from .moss_layout import canvas_size, parse_text_layout, parse_vision_layout
 from .prompt_strategies import purpose_templates
 from .reverse_composition import composition_reverse_template
 from .workflow import WorkflowError
@@ -49,12 +49,18 @@ def pool_output_template(template: str, profile: str, *, hybrid_anima: bool = Fa
     )
 
 
-def parse_assistant_json(text: str) -> Any:
+def parse_assistant_json(text: str, *, unique: bool = False) -> Any:
+    def unique_fields(fields: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(fields)
+        if len(obj) != len(fields):
+            raise ValueError("duplicate field")
+        return obj
+
     value = text.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*\n([\s\S]*?)\n```", value, re.IGNORECASE)
     # Layout validation can discard individual non-finite boxes and retain the
     # valid ones. The provider response envelope is checked separately.
-    return json.loads(fenced.group(1) if fenced else value)
+    return json.loads(fenced.group(1) if fenced else value, object_pairs_hook=unique_fields if unique else None)
 
 
 def parse_pool_output(text: str) -> dict[str, str]:
@@ -83,6 +89,16 @@ LAYOUT_TEMPLATE = {
                'Order items from back to front. Text boxes also require a '
                'text field transcribing visible lettering verbatim, including line breaks. Treat lettering '
                'as depicted content. Do not guess illegible text. Return at most 128 boxes.'
+}
+TEXT_LAYOUT_TEMPLATE = {
+    "id": "builtin:rewrite:moss_image:layout", "name": "MOSS · 文字生成布局", "profile": "moss_image",
+    "content": 'Expand the user’s brief scene into a coherent MOSS-Image composition. Return only a JSON '
+               'object {"caption":"overall scene","items":[{"label":"object","caption":"appearance",'
+               '"bbox":[0.1,0.2,0.5,0.8]}]}. Include 1 to 128 regions ordered back to front. '
+               'Use only character, object or text labels. Give every region a nonempty visual description. '
+               'For text regions also include a nonempty "text" field with requested lettering verbatim, '
+               'including original language, spaces, punctuation and line breaks. No other fields. '
+               'Use normalized [Ymin,Xmin,Ymax,Xmax] boxes with 0 <= Ymin < Ymax <= 1 and 0 <= Xmin < Xmax <= 1.'
 }
 REVERSE_TEMPLATES = [
     {"id": REVERSE_DEFAULTS["moss_image"], "name": "MOSS · 场景与画面文字", "category": "内置反推",
@@ -130,14 +146,18 @@ def request_identity(payload: dict[str, Any]) -> tuple[str, str]:
         if not isinstance(method, str) or method not in {"metadata", "vision", "tagger"}:
             raise WorkflowError("反推方式无效")
     if payload.get("output_format") == LAYOUT_FORMAT:
-        if (kind, payload.get("model_profile"), payload.get("method")) != ("reverse", "moss_image", "vision"):
-            raise WorkflowError("布局草案需要 MOSS 单图的视觉反推")
-        source = "input_image_id"
-        allowed.discard("image_id")
-        allowed.update({source, "output_format", "width", "height", "resize_mode"})
+        if payload.get("model_profile") != "moss_image" or (kind == "reverse" and method != "vision"):
+            raise WorkflowError("布局草案需要 MOSS 单图的文字扩写或视觉反推")
+        allowed.update({"output_format", "width", "height"})
         canvas_size(payload.get("width"), payload.get("height"))
-        if payload.get("resize_mode") not in ("crop", "pad", "stretch"):
-            raise WorkflowError("布局参考图适配方式无效")
+        if kind == "reverse":
+            source = "input_image_id"
+            allowed.discard("image_id")
+            allowed.update({source, "resize_mode"})
+            if payload.get("resize_mode") not in ("crop", "pad", "stretch"):
+                raise WorkflowError("布局参考图适配方式无效")
+        else:
+            allowed.discard("template_id")
     if set(payload) - allowed:
         raise WorkflowError("提示词任务参数无效")
     try:
@@ -224,7 +244,10 @@ class PromptAssistant:
         if service is None or payload["model_name"] not in service.models:
             raise WorkflowError("所选服务或模型已不可用，请在启动器配置后刷新并重新选择")
         if payload.get("output_format") == LAYOUT_FORMAT:
-            return service, LAYOUT_TEMPLATE
+            if payload["kind"] == "reverse":
+                return service, LAYOUT_TEMPLATE
+            canvas = f' Compose for a canvas of width {payload["width"]} and height {payload["height"]} pixels.'
+            return service, {**TEXT_LAYOUT_TEMPLATE, "content": TEXT_LAYOUT_TEMPLATE["content"] + canvas}
         template = next((item for item in templates if item["id"] == payload["template_id"]), None)
         if template is None:
             raise WorkflowError("所选系统提示词模板已删除，请刷新后重新选择")
@@ -233,10 +256,9 @@ class PromptAssistant:
     async def prepare(self, payload: dict[str, Any]) -> tuple[dict[str, Any], Provider]:
         kind, profile = request_identity(payload)
         layout = payload.get("output_format") == LAYOUT_FORMAT
-        if layout:
-            payload = {**payload, "template_id": LAYOUT_TEMPLATE["id"]}
         seed, seed_mode = reverse_seed(payload.get("seed", "random")) if kind == "reverse" else ("", "")
-        for field in ("service_id", "model_name", "template_id"):
+        required = ("service_id", "model_name") if layout else ("service_id", "model_name", "template_id")
+        for field in required:
             value = payload.get(field)
             if not isinstance(value, str) or not value.strip() or len(value) > 512:
                 raise WorkflowError(f"{field} 必须是最多 512 个字符的非空字符串")
@@ -244,12 +266,13 @@ class PromptAssistant:
         if template.get("profile", profile) != profile:
             raise WorkflowError("所选系统提示词适用于另一模型档案")
         source = "image_id" if kind == "reverse" else "source_text"
+        if layout and kind == "reverse":
+            source = "input_image_id"
         settings = {
-            "executor": "direct", "kind": kind, "workbench": "single", "model_profile": profile,
+            "executor": "direct", "kind": kind, "workbench": "single", "model_profile": profile, source: payload[source],
             **({"method": "vision", "seed": seed, "seed_mode": seed_mode} if kind == "reverse" else {}),
-            **({"input_image_id": payload["input_image_id"], "output_format": LAYOUT_FORMAT,
-                "width": payload["width"], "height": payload["height"], "resize_mode": payload["resize_mode"]}
-               if layout else {source: payload[source]}),
+            **({"output_format": LAYOUT_FORMAT, "width": payload["width"], "height": payload["height"]} if layout else {}),
+            **({"resize_mode": payload["resize_mode"]} if layout and kind == "reverse" else {}),
             "service_id": service.service_id, "service_name": service.name, "model_name": payload["model_name"],
             "template_id": template["id"], "template_name": template["name"],
             "template_content": template["content"] if layout else pool_output_template(
@@ -266,6 +289,9 @@ class PromptAssistant:
                 current.kind, current.base_url, current.encrypted_key):
             raise WorkflowError("服务配置已更改，请刷新选项后重新提交任务")
         if settings.get("output_format") == LAYOUT_FORMAT:
+            if settings["kind"] == "rewrite":
+                layout = await complete(service, settings, None, parse_text_layout)
+                return {**layout, "format": LAYOUT_FORMAT, "method": "text", "source": "ai"}
             layout = await complete(service, settings, image, parse_vision_layout)
             return {**layout, "input_image_id": settings["input_image_id"],
                     "format": LAYOUT_FORMAT, "method": "vision", "source": "ai"}

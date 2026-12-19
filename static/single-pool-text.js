@@ -241,31 +241,49 @@ globalThis.SinglePoolText = (() => {
     }
   }
 
+  function relinquish(pieces, matches) {
+    if (!Array.isArray(pieces) || !pieces.every(piece => piece && typeof piece.text === "string")) return [];
+    const copy = pieces.map(piece => ({...piece}));
+    keepNeighbourSeparators(copy, matches);
+    return copy.filter(piece => !matches(piece));
+  }
+
   function forget(source, section, deleted) {
     const removed = new Set((deleted || []).map(String));
     const matches = piece => piece.source === source && piece.section === section && removed.has(piece.id);
-    function withoutDeleted(pieces) {
-      keepNeighbourSeparators(pieces, matches);
-      return pieces.filter(piece => !matches(piece));
-    }
     for (const [fieldId, state] of readyFields()) {
-      state.pieces = withoutDeleted(state.pieces);
+      state.pieces = relinquish(state.pieces, matches);
       if (!state.pieces.some(piece => piece.id)) fields.delete(fieldId);
     }
     // Shared resource IDs may also be present in an inactive model's saved single draft.
     for (const draft of Object.values(singleWorkbenchState.drafts?.single || {})) {
       for (const [fieldId, pieces] of Object.entries(draft?.poolText || {})) {
-        if (!Array.isArray(pieces) || !pieces.every(piece => piece && typeof piece.text === "string")) {
-          delete draft.poolText[fieldId];
-          continue;
-        }
-        const kept = withoutDeleted(pieces);
+        const kept = relinquish(pieces, matches);
         if (kept.some(piece => piece.id)) draft.poolText[fieldId] = kept;
         else delete draft.poolText[fieldId];
       }
     }
+    const saved = singleWorkbenchState.drafts?.single?.moss_image?.previousLayout;
+    const active = typeof mossEditor === "undefined" ? null : mossEditor.previous;
+    for (const comparison of [saved, active]) {
+      if (!comparison?.pieces) continue;
+      const kept = relinquish(comparison.pieces, matches);
+      if (kept.some(piece => piece.id)) comparison.pieces = kept;
+      else delete comparison.pieces;
+    }
   }
 
-  return { captureTarget, toggle, has: (source, section, id) => Boolean(findItem(source, section, id)),
+  // A layout owns the ranges of its caption, never those of the shared
+  // affixes. A card moved into another field stays owned by that field.
+  function restoreCaption(pieces) {
+    const saved = snapshot();
+    delete saved.single_positive_prompt;
+    const occupied = Object.values(saved).flat().filter(piece => piece.id);
+    saved.single_positive_prompt = relinquish(pieces, piece => piece.id && occupied.some(other =>
+      sameItem(other, piece.source, piece.section, piece.id)));
+    restore(saved);
+  }
+
+  return { captureTarget, toggle, has: (source, section, id) => Boolean(findItem(source, section, id)), restoreCaption,
     ids, bind, changed: synchronize, reset, snapshot, restore, forget, migrateSaved };
 })();
