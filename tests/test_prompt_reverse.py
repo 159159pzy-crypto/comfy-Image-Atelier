@@ -16,6 +16,7 @@ from anima_webui.prompt_assistant import pool_output_template
 from anima_webui.prompt_processing import OUTPUT_NODE
 from anima_webui.workflow import WorkflowError
 from anima_webui.server import HISTORY_KEY, MANAGER_KEY, create_app
+from history_peer import verified_peer
 from test_single_backend import SingleComfy
 from ai_fixture import LocalProvider
 from test_server import APP_DIR, _write_fake_tools
@@ -189,6 +190,7 @@ class ReverseTests(unittest.IsolatedAsyncioTestCase):
         self.provider.block = asyncio.Event()
         self.comfy.block = asyncio.Event()
         asset = await self.upload()
+        verified_peer(self.comfy)
         batch = await self.manager.start({"workbench": "random", "count": 2})
         self.assertEqual(batch["total"], 2)
         await self.submitted()

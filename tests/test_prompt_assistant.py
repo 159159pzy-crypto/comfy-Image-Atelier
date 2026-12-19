@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from aiohttp.test_utils import TestServer
 from generation_client import ConfirmingClient
+from history_peer import archived_image, verified_peer
 
 from anima_webui.prompt_assistant import pool_output_template
 from anima_webui.prompt_processing import OUTPUT_NODE
@@ -218,7 +219,10 @@ class PromptAssistantTests(unittest.IsolatedAsyncioTestCase):
     async def test_ai_and_generation_overlap_and_stop_independently(self):
         self.comfy.block = asyncio.Event()
         self.provider.block = asyncio.Event()
-        batch = await self.manager.start({"workbench": "single", "single": {"positive_prompt": "test"}})
+        response = await self.client.post("/api/batches", json={
+            "workbench": "single", "count": 1, "single": {"positive_prompt": "test"}})
+        self.assertEqual(response.status, 201, await response.text())
+        batch = await response.json()
         async with asyncio.timeout(3):
             while not self.comfy.submissions:
                 await asyncio.sleep(.005)
@@ -390,15 +394,23 @@ class PromptAssistantTests(unittest.IsolatedAsyncioTestCase):
         frozen = {"positive": "frozen AI output",
                   "effective_positive": {"primary": "frozen AI output", "secondary": "frozen AI output"},
                   "negative": "frozen negative", "prompt_job_id": "deleted-job"}
-        await self.manager.start(settings, regeneration={
-            "mode": "replay", "frozen_positive_prompt": "frozen AI output",
-            "frozen_negative_prompt": "frozen negative", "single_runtime": frozen,
-        })
-        await self.manager.wait()
+        verified_peer(self.comfy)
+        source = await archived_image(
+            self.app, image={"filename": "original.png"}, prompt_id="original", sample_seed=0, prompt_seed=42,
+            settings=settings, positive_prompt=frozen["positive"], negative_prompt=frozen["negative"],
+            single_runtime=frozen,
+        )
+        response = await self.client.post(f"/api/history/{source['id']}/regenerate", json={"mode": "replay"})
+        self.assertEqual(response.status, 201, await response.text())
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        self.assertFalse(self.provider.requests)
         self.assertEqual(len(self.comfy.submissions), 1)
         self.assertNotIn(OUTPUT_NODE, self.comfy.submissions[0]["prompt"])
         image = (await self.app[HISTORY_KEY].list_images())["items"][0]
+        self.assertNotEqual(image["id"], source["id"])
+        self.assertEqual((image["sample_seed"], image["prompt_seed"]), (0, 42))
         self.assertEqual(image["single_runtime"], frozen)
+        self.assertEqual(await self.app[HISTORY_KEY].get_image(source["id"]), source)
 
     async def test_prompt_rule_api_keeps_profiles_isolated(self):
         response = await self.client.post("/api/prompt-rules", json={

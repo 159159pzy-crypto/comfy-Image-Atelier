@@ -6,6 +6,7 @@ import json
 import struct
 import tempfile
 import unittest
+from unittest.mock import AsyncMock
 from pathlib import Path
 
 from aiohttp import web
@@ -269,7 +270,7 @@ class PreviewOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.manager.preview)
         self.assertIsNone(self.manager.preview_metadata)
 
-    async def test_stop_clears_preview_and_sampling_progress(self):
+    async def _stop_preview(self):
         comfy = self.manager.comfy
         comfy.block = asyncio.Event()
         comfy.honor_abort = True
@@ -278,14 +279,32 @@ class PreviewOwnershipTests(unittest.IsolatedAsyncioTestCase):
             if self.manager.state.get("prompt_id"):
                 break
             await asyncio.sleep(.005)
+        self.assertEqual(self.manager.state["prompt_id"], "prompt-1")
         self.manager._consume_progress(event(value=1, max=30))
         self.manager._consume_progress(frame())
         self.assertIsNotNone(self.manager.preview)
         await self.manager.request_stop(self.manager.state["id"])
         result = await self.manager.wait()
-        self.assertEqual(result["status"], "stopped")
+        self.assertFalse(comfy.interrupted)
         self.assertIsNone(self.manager.preview)
         self.assertNotIn("progress", result)
+        return result
+
+    async def test_stop_clears_preview_and_sampling_progress(self):
+        comfy = self.manager.comfy
+        comfy.cancel_prompt = AsyncMock()
+        comfy.prompt_queued = AsyncMock(return_value=False)
+        result = await self._stop_preview()
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["cancel_state"], "confirmed")
+        comfy.cancel_prompt.assert_awaited_once_with("prompt-1")
+        comfy.prompt_queued.assert_awaited_once_with("prompt-1")
+
+    async def test_unsafe_global_interrupt_is_never_used_to_clear_a_preview(self):
+        result = await self._stop_preview()
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["cancel_state"], "unconfirmed")
+        self.assertEqual(result["unknown_count"], 1)
 
 
 class PreviewEndpointTests(unittest.IsolatedAsyncioTestCase):
