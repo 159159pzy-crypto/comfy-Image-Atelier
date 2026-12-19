@@ -18,7 +18,7 @@ from .regeneration import is_krea_random, retired_pool_in_history
 from .resource_resolution import resources_changed
 from .resource_service import compare_frozen_resources
 from .runner import REGENERATION_MODES, validate_seeds
-from .workflow import RETIRED_KREA_POOL, WorkflowError
+from .workflow import CURRENT_PIPELINE_VERSION, RETIRED_KREA_POOL, WorkflowError, validate_settings
 
 FROZEN = ("replay", "prompt_variant")
 _REPLAY_WARNING = "复现沿用已记录的提示词与采样条件，硬件、节点版本和后处理可能影响最终像素。"
@@ -267,10 +267,59 @@ def _replay_requirements(prompts, item, read_only):
     return reasons
 
 
-async def review_history(manager, item: dict, consent: AuxiliaryConsent, *, mode: str | None = None) -> HistoryReview:
+@dataclass(frozen=True)
+class UnsupportedHistory:
+    """Keep the original work readable. No execution plan can be built for these settings."""
+    item: dict
+    reason: str
+
+    def action(self) -> ReviewedAction:
+        issues = _issues([{"module": "历史设置", "field": "", "code": "unsupported_history_settings",
+                           "message": self.reason}])
+        return ReviewedAction({"replacements": []}, issues, [])
+
+    def public(self) -> dict:
+        settings = self.item["settings"]
+        modes = list(FROZEN)
+        if settings.get("workbench", "random") == "random":
+            modes.append("settings_reroll")
+            # Some old rows have no explicit profile. Don't infer a draw
+            # source from a record the legacy reader itself cannot interpret.
+            try:
+                cards = is_krea_random(settings)
+            except WorkflowError:
+                cards = None
+            if cards is False:
+                modes.append("content_redraw")
+        blocked = self.action()
+        return {"artwork_ref": self.item["artwork_ref"], "sections": {}, "warnings": [],
+                "resourceIssues": blocked.issues, "modes": {name: blocked.public() for name in modes}}
+
+    def prepare(self, body: dict) -> dict:
+        raise WorkflowError(self.action().reasons[0])
+
+
+async def review_history(manager, item: dict, consent: AuxiliaryConsent, *,
+                         mode: str | None = None) -> HistoryReview | UnsupportedHistory:
     """Recompute eligibility for every request. Frozen executions never consult live pools."""
-    prompts = RecordedPrompts.read(item)
     settings = {k: v for k, v in item["settings"].items() if k != "krea_prompt_pool"}
+    try:
+        return await _review(manager, item, settings, consent, mode)
+    except WorkflowError:
+        # Only project a refusal for an unsupported stored snapshot. Keep
+        # request errors and failures of the current resolver distinct.
+        try:
+            validate_settings(settings)
+        except WorkflowError as invalid:
+            version = settings.get("pipeline_version")
+            detail = (f"本版不支持记录中的流程版本 {version}" if type(version) is int
+                      and not 2 <= version <= CURRENT_PIPELINE_VERSION else str(invalid))
+            return UnsupportedHistory(item, detail + "。可查看原记录，或复制提示词另作新图。")
+        raise
+
+
+async def _review(manager, item: dict, settings: dict, consent: AuxiliaryConsent, mode: str | None) -> HistoryReview:
+    prompts = RecordedPrompts.read(item)
     single = settings.get("workbench") == "single"
     cards = is_krea_random(settings)
     if single and mode and mode not in FROZEN:

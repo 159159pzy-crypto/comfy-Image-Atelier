@@ -310,6 +310,31 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(modes.get_by_text("按配置整组重抽", exact=True)).to_be_visible()
         await self.expect(modes.locator('[value="content_redraw"]')).to_be_disabled()
 
+    async def test_future_pipeline_keeps_readable_details_and_explains_blocked_actions(self):
+        history = self.app[HISTORY_KEY]
+        settings = {"workbench": "random", "model_profile": "anima", "pipeline_version": 6}
+        await history.create_batch("future", 1, settings)
+        row = await history.add_image(
+            batch_id="future", sequence=1, prompt_id="future", image={"filename": "random.png"},
+            original=self.receipts["random.png"], positive_prompt="old clock", negative_prompt="",
+            sample_seed=0, prompt_seed=0, settings=settings,
+        )
+        self.cards["future"] = self.page.locator(f'#gallery .image-card[data-record-id="{row["id"]}"]')
+        await self.show_gallery()
+        await self.open_card("future")
+        await self.expect(self.dialog.locator('[data-detail-value="sample-seed"] dd')).to_have_text("0")
+        await self.dialog.locator('[data-detail-action="more"]').click()
+        await self.dialog.locator("#reproduceImage").click()
+        await self.expect(self.dialog.locator("#replayStatus")).to_contain_text("流程版本 6")
+        await self.expect(self.dialog.locator("#replayStatus")).to_contain_text("复制提示词")
+        await self.expect(self.dialog.locator("#confirmReplay")).to_be_disabled()
+        await self.page.keyboard.press("Escape")
+        await self.dialog.locator("#variantButton").click()
+        await self.expect(self.dialog.locator("#variantStatus")).to_contain_text("流程版本 6")
+        await self.expect(self.dialog.locator("#confirmVariant")).to_be_disabled()
+        self.assertFalse(any(url.endswith("/regenerate") for _, url in self.requests))
+        self.assertEqual((await history.get_image(row["id"]))["settings"], settings)
+
     async def test_unverified_record_explains_why_a_replay_cannot_be_submitted(self):
         await self.show_gallery()
         await self.open_card("random")

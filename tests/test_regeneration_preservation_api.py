@@ -248,6 +248,49 @@ class RegenerationPreservationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["positive_prompt"], "1girl, alpha, series, sitting")
         self.assertTrue(options["modes"]["replay"]["available"])
 
+    async def test_incompatible_record_keeps_each_readable_action_but_never_submits(self):
+        """A historical snapshot may be newer, retired, or invalid for today's editor."""
+        for index, (changes, modes, detail) in enumerate((
+            ({"pipeline_version": 6, "workbench": "single"}, 2, "流程版本 6"),
+            ({"model_profile": "krea2", "pipeline_version": 6}, 3, "流程版本 6"),
+            ({"retired_sampler_option": True}, 4, "未知参数"),
+            ({"female_count": 1, "male_count": 0, "random_character": True,
+              "random_character_count": 2}, 4, "手填总人数"),
+        )):
+            with self.subTest(index=index):
+                settings = {"workbench": "random", "model_profile": "anima", **changes}
+                batch = f"unsupported-{index}"
+                await self.history.create_batch(batch, 1, settings)
+                row = await self.history.add_image(
+                    batch_id=batch, sequence=1, prompt_id=batch, image={"filename": "clock.png"},
+                    positive_prompt="clock\nblue", negative_prompt="", sample_seed=0, prompt_seed=0,
+                    settings=settings,
+                )
+                old = await self.history.get_image(row["id"])
+                options = await self.options(old)
+                self.assertEqual(options["artwork_ref"], old["artwork_ref"])
+                self.assertEqual(len(options["modes"]), modes)
+                expected = {"replay", "prompt_variant"}
+                if modes >= 3:
+                    expected.add("settings_reroll")
+                if modes == 4:
+                    expected.add("content_redraw")
+                self.assertEqual(set(options["modes"]), expected)
+                for name, action in options["modes"].items():
+                    self.assertFalse(action["available"])
+                    self.assertEqual(action["resourceIssues"][0]["code"], "unsupported_history_settings")
+                    self.assertIn(detail, action["reasons"][0])
+                    self.assertIn("提示词", action["reasons"][0])
+                    reply = await self.client.post(f"/api/history/{row['id']}/regenerate", json={
+                        "mode": name, "artwork": old["artwork_ref"],
+                    })
+                    self.assertEqual(reply.status, 400)
+                    self.assertIn(action["reasons"][0], (await reply.json())["error"])
+                self.assertEqual(await self.history.get_image(row["id"]), old)
+        self.assertEqual(self.comfy.submissions, [])
+        self.assertIsNone(self.manager.snapshot())
+        self.assertEqual((await (await self.client.get("/api/batches/current")).json())["queue"], [])
+
     async def test_checked_history_still_requires_the_index_role_to_match_file_bytes(self):
         old = await self.create_legacy_image()
         self.assertTrue((await self.options(old))["modes"]["replay"]["available"])
