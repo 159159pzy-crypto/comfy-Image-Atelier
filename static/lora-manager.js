@@ -626,16 +626,13 @@
     const id=identity(item),added=configured(item),saving=currentState().pendingMutations.has(id)||mutationBusy.has(id);
     return `<div class="lm-detail-quick"><button class="button ${added?"ghost":"primary"} compact" type="button" data-lm-add="${escape(id)}" ${added||usable(item)&&writable()?"":"disabled"}>${added?"移出当前配置":"加入当前配置"}</button><button class="button ghost compact${saving?" is-saving":""}" type="button" data-lm-star="${escape(id)}" aria-pressed="${!!item.favorite}" aria-busy="${saving}" ${writable()&&!saving&&!item.pending_local?"":"disabled"}>${saving?"保存中…":item.pending_local?"待确认":item.favorite?"已收藏":"收藏"}</button></div>`;
   }
-  async function saveDetailUsage(item, roles, row) {
+  async function saveDetailUsage(item, roles, row, body) {
     if (!requireWritable()) return;
     const epoch = detailEpoch;
     const controls = [...row.querySelectorAll("select,button")];
     const disabled = controls.map(control => control.disabled);
     controls.forEach(control => { control.disabled = true; });
     try {
-      const body = { kind: "loras", name: item.name };
-      if (roles !== null) Object.assign(body, { roles, fingerprint: item.fingerprint });
-      else if (item.manual_fingerprint) body.fingerprint = item.manual_fingerprint;
       await host.request("/api/resource-usages", { method: roles === null ? "DELETE" : "PUT", body: JSON.stringify(body) });
       controller.invalidate();
       await Promise.all([controller.load({refresh:true}), host.onInventoryChanged?.()]);

@@ -1027,6 +1027,97 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.comfy.resource_inspection = peer.resource_inspection
         return peer
 
+    async def test_resource_explicit_unknown_has_separate_reassign_and_switch_actions(self):
+        peer = self.use_inspected_resources()
+        await self.page.wait_for_function("resourcesLoaded && resourceResolutionState.result !== null")
+        selected = await self.page.locator("#model_name").input_value()
+        self.assertTrue(selected)
+        await self.page.locator("#model_name").select_option(selected)
+        await self.page.wait_for_function(
+            "name => JSON.parse(localStorage.getItem(WORKBENCH_DRAFT_KEY))?.drafts.random.anima.settings.model_name === name",
+            arg=selected)
+        self.comfy.base_models[selected] = "Unknown"
+        peer.inventory["models"].append(selected)
+        peer.probes.append(peer.item("models", selected, []))
+        await self.page.reload()
+        await self.page.wait_for_function("initialized && resourcesLoaded && resourceResolutionState.result !== null")
+        warning = self.page.locator("#resourceWarning")
+        change = warning.get_by_role("button", name="改用 custom-anima.safetensors")
+        await self.expect(change).to_be_visible()
+        await self.expect(self.page.locator("#model_name")).to_have_value(selected)
+        await self.expect(self.page.locator("#startButton")).to_be_disabled()
+        await warning.get_by_role("button", name="重新指定用途").click()
+        await self.expect(self.page.locator("#ownershipKind")).to_have_value("models")
+        await self.expect(self.page.locator("#ownershipSearch")).to_have_value(selected)
+        await self.expect(self.page.locator("#ownershipList select")).to_be_focused()
+        await self.page.locator("#closeResourceOwnership").click()
+        await change.click()
+        await self.expect(self.page.locator("#model_name")).to_have_value("custom-anima.safetensors")
+        await self.expect(change).to_have_count(0)
+        self.assertEqual(await self.page.evaluate("readSettings().model_name"), "custom-anima.safetensors")
+
+    async def test_resource_conflict_prompts_before_saving_and_survives_reload(self):
+        peer = self.use_inspected_resources()
+        name = peer.probes[2]["name"]
+        await self.page.locator("#manageResourceOwnership").click()
+        await self.page.locator("#ownershipKind").select_option("clips")
+        row = self.page.locator(".ownership-row").filter(has_text=name)
+        await row.locator("select").select_option("krea2.clip")
+        save = row.get_by_role("button", name="保存用途")
+        prompts = []
+
+        async def decide(dialog):
+            prompts.append(dialog.message)
+            if len(prompts) == 1:
+                await dialog.dismiss()
+            else:
+                await dialog.accept()
+
+        self.page.on("dialog", decide)
+        await save.click()
+        self.assertIn("冲突", prompts[0])
+        self.assertNotIn(("PUT", "/api/resource-usages"), self.requests)
+        await save.click()
+        await self.expect(row).to_contain_text("手动用途：Krea 2 文本编码器")
+        self.assertEqual(len(prompts), 2)
+        await self.page.reload()
+        await self.page.locator("#manageResourceOwnership").click()
+        await self.page.locator("#ownershipKind").select_option("clips")
+        await self.expect(row).to_contain_text("仅供主动选择")
+        await self.expect(row.locator("select")).to_have_value("krea2.clip")
+        await row.get_by_role("button", name="恢复自动识别").click()
+        await self.expect(row).not_to_contain_text("手动用途")
+
+    async def test_resource_name_only_and_replacement_carry_never_write_to_later_file(self):
+        peer = self.use_inspected_resources()
+        name = "loader-only.safetensors"
+        peer.inventory["clips"].append(name)
+        await self.page.locator("#manageResourceOwnership").click()
+        await self.page.locator("#ownershipKind").select_option("clips")
+        row = self.page.locator(".ownership-row").filter(has_text=name)
+        await self.expect(row).to_contain_text("暂时无法核实文件身份")
+        await row.locator("select").select_option("anima.clip")
+        await row.get_by_role("button", name="保存用途").click()
+        await self.expect(row).to_contain_text("手动用途：Anima 文本编码器")
+        probe = peer.item("clips", name, [])
+        peer.probes.append(probe)
+        await self.page.reload()
+        await self.page.locator("#manageResourceOwnership").click()
+        await self.page.locator("#ownershipKind").select_option("clips")
+        carry = row.get_by_role("button", name="沿用旧文件用途", exact=False)
+        await self.expect(carry).to_be_visible()
+        original = probe["fingerprint"]
+        probe["fingerprint"] = "v2:replacement"
+        await carry.click()
+        await self.expect(self.page.locator("#ownershipError")).to_contain_text("文件已变化")
+        stored = await (await self.context.request.get(self.origin + "/api/resource-usages")).json()
+        self.assertEqual([entry["fingerprint"] for entry in stored["items"]], [""])
+        probe["fingerprint"] = original
+        await carry.click()
+        await self.expect(row).to_contain_text("手动用途：Anima 文本编码器")
+        stored = await (await self.context.request.get(self.origin + "/api/resource-usages")).json()
+        self.assertEqual([entry["fingerprint"] for entry in stored["items"]], ["", original])
+
     async def test_resource_unknown_usage_can_be_assigned_and_removed_in_narrow_dialog(self):
         peer = self.use_inspected_resources()
         unknown = peer.item("clips", "my-models/unknown-encoder.safetensors", [])

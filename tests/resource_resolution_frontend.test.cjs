@@ -62,6 +62,56 @@ function setup() {
 }
 const seedReplacement = { module: 'seedvr2', field: 'upscalers.seedvr2.model_name', from: 'missing', to: 'installed/seed-7b.safetensors' };
 
+test('review binds an assignment, explicit carry and undo to the shown file and revision', () => {
+  const h = setup(), prompts = [];
+  const item = { kind: 'models', name: 'source', usage_token: 'view-a', fingerprint: '', conflicting_roles: ['krea2.model'] };
+  h.ctx.confirm = text => { prompts.push(text); return false; };
+  assert.equal(h.ctx.reviewResourceUsage(item, ['krea2.model']), null);
+  assert.match(prompts[0], /冲突.*加载/s);
+  const target = { kind: 'models', name: 'source', fingerprint: '', usage_token: 'view-a' };
+  assert.deepEqual(plain(h.ctx.reviewResourceUsage(item, ['anima.model'])), { ...target, roles: ['anima.model'] });
+  assert.deepEqual(plain(h.ctx.reviewResourceUsage(item, null)), target);
+  assert.equal(prompts.length, 1);
+  h.ctx.confirm = () => true;
+  assert.deepEqual(plain(h.ctx.reviewResourceUsage(item, ['krea2.model'], true)),
+    { ...target, roles: ['krea2.model'], confirm_conflict: true, carry: true });
+});
+
+test('manual conflicts are opt-in and unknown explicitly selected encoders retain their full path', () => {
+  const h = setup();
+  h.ctx.resources.resource_catalog = [
+    { kind: 'clips', name: 'A/clip', status: 'unknown', roles: [] },
+    { kind: 'clips', name: 'B/clip', status: 'recognized', roles: ['anima.clip'], source: 'manual', manual_conflict: true },
+    { kind: 'clips', name: 'C/clip', status: 'recognized', roles: ['anima.clip'], source: 'manual' },
+    { kind: 'clips', name: 'D/clip', status: 'recognized', roles: ['anima.clip'], source: 'header' },
+  ];
+  h.ui.clip_name.value = 'A/clip';
+  h.ctx.resolveInventoryPath = () => 'B/clip';
+  h.ctx.populateCompatibleResources();
+  assert.equal(h.ui.clip_name.value, 'A/clip');
+  assert.deepEqual(plain(h.ui.clip_name.choices), ['D/clip', 'C/clip', 'B/clip']);
+});
+
+test('only untouched new fields request defaults and late defaults cannot replace user intent', async () => {
+  const h = setup();
+  h.ctx.beginResourceSelection(true);
+  h.start();
+  assert.ok(h.pending[0].body.default_fields.includes('model_name'));
+  h.ctx.clearDraftResourceReplacement('model_name');
+  h.start();
+  assert.ok(!h.pending[1].body.default_fields.includes('model_name'));
+  await h.resolve(0, { replacements: [{ module: 'base', field: 'model_name', from: 'base', to: 'stale' }] });
+  assert.equal(h.ui.model_name.value, 'base');
+  h.pending[1].resolve({ ready: true, issues: [], resources: [{ field: 'clip_name' }] });
+  await tick();
+  h.ctx.invalidateResourceResolution();
+  h.start();
+  assert.ok(!h.pending[2].body.default_fields.includes('clip_name'));
+  h.ctx.beginResourceSelection(false);
+  h.start();
+  assert.ok(!Object.hasOwn(h.pending[3].body, 'default_fields'));
+});
+
 test('disabled optional modules ignore old profile missing defaults and preserve their saved selection', async () => {
   const h = setup(); h.start(); await h.resolve(0);
   assert.equal(h.ui.resourceWarning.hidden, true);

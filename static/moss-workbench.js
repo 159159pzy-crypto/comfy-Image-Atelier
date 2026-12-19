@@ -62,7 +62,9 @@ function mossModelsForVariant(inventory) {
 function mossChangeVariant() {
   const variant = mossNode("mossVariant").value;
   const filename = profileConfig("moss_image").variants?.[variant]?.model_name || `moss_image_${variant}_int8_convrot.safetensors`;
-  const names = mossModelsForVariant(resources.models || []);
+  const names = mossModelsForVariant(resources.models || []).filter(name =>
+    !resources.resource_catalog?.some(row => row.kind === "models" && row.name === name && row.manual_conflict));
+  if (typeof resourceResolutionState !== "undefined") resourceResolutionState.defaults.add("model_name");
   const name = resolveInventoryPath(filename, names);
   ensureSelectValue(ui.model_name, names.includes(name) ? name : names[0] || filename);
   refreshCurrentModelSelection();

@@ -96,7 +96,7 @@ def test_other_encoder_sizes_and_vae_layouts_are_incompatible():
     assert recognize_header(header, "vaes") == ([], "incompatible")
 
 
-def test_known_encoder_in_unet_or_upscale_folder_cannot_be_manually_claimed():
+def test_known_encoder_in_unet_or_upscale_folder_reports_structural_conflict():
     header = {"model.layers.0.self_attn.q_norm.weight": {"shape": [1]},
               "model.layers.0.post_attention_layernorm.weight": {"shape": [1024]}}
     assert recognize_header(header, "models") == ([], "incompatible")
@@ -124,6 +124,56 @@ def test_manual_roles_are_bound_to_file_identity_and_persist(tmp_path):
             asyncio.run(store.set_usage(kind, path.name, ["anima.model"], "new-id"))
         with pytest.raises(WorkflowError, match="类型"):
             asyncio.run(store.remove_usage(kind, path.name))
+
+
+def test_v1_usage_requires_unique_file_evidence_before_binding_to_an_environment(tmp_path):
+    path = tmp_path / "resource_usages.json"
+    old = {"kind": "models", "name": "Models/unknown.sft", "roles": ["anima.model"], "fingerprint": "v1:old"}
+    path.write_text(json.dumps({"version": 1, "items": [old]}), encoding="utf-8")
+    original = path.read_bytes()
+    store = ResourceUsageStore(path)
+    row = {**old, "fingerprint": "v2:A", "legacy_fingerprint": "v1:old"}
+    asyncio.run(store.upgrade_fingerprints([row, {**row, "fingerprint": "v2:B"}], environment_id="first"))
+    assert path.read_bytes() == original
+    assert not store.lookup("models", row["name"], row["fingerprint"], environment_id="first")
+    asyncio.run(store.upgrade_fingerprints([row], environment_id="first"))
+    assert path.with_name(path.name + ".v1.bak").read_bytes() == original
+    assert json.loads(path.read_text())["version"] == 2
+    store = ResourceUsageStore(path)
+    assert store.lookup("models", row["name"], "v2:A", environment_id="first")["roles"] == old["roles"]
+    asyncio.run(store.upgrade_fingerprints([row], environment_id="second"))
+    assert store.lookup("models", row["name"], "v2:A", environment_id="second") is None
+    assert len(list(path.parent.glob("*.bak"))) == 1
+
+
+@pytest.mark.parametrize("version", [1, 3])
+def test_future_or_ambiguous_usage_file_is_kept_intact(tmp_path, version):
+    path = tmp_path / "resource_usages.json"
+    item = {"kind": "clips", "name": "a", "roles": ["anima.clip"], "fingerprint": "v2:A"}
+    path.write_text(json.dumps({"version": version, "items": [item, {**item, "roles": ["krea2.clip"]}]}))
+    original = path.read_bytes()
+    store = ResourceUsageStore(path)
+    assert store.read_only_reason and not store.entries
+    assert path.read_bytes() == original
+
+
+def test_default_compatibility_order_does_not_promote_conflicting_overrides():
+    settings = validate_settings({"base_mode": "normal"})
+    inventory = catalog_inventory(settings)
+    catalog = inventory["resource_catalog"]
+    prototype = catalog.pop(0)
+    manual = {**prototype, "name": "A", "source": "manual", "automatic_roles": []}
+    override = {**manual, "name": "B", "manual_conflict": True}
+    auto = {**prototype, "name": "Z"}
+    catalog.extend([override, manual, auto])
+    inventory["models"] = ["A", "B", "Z"]
+    assert resolve_resources(settings, inventory)["effective_settings"]["model_name"] == "Z"
+    catalog.remove(auto)
+    assert resolve_resources(settings, inventory)["effective_settings"]["model_name"] == "A"
+    catalog.remove(manual)
+    assert not resolve_resources(settings, inventory)["ready"]
+    explicit = resolve_resources({**settings, "model_name": "B"}, inventory)
+    assert explicit["ready"] and explicit["effective_settings"]["model_name"] == "B"
 
 
 def test_catalog_uses_classification_not_canonical_names_and_accepts_upscale_loader():
@@ -274,14 +324,20 @@ def test_disabled_stages_do_not_report_missing_and_enabled_seed_uses_other_model
     assert settings["upscalers"]["seedvr2"]["model_name"] == before[0]["upscalers"]["seedvr2"]["model_name"]
 
 
-def test_current_valid_selection_is_kept_and_missing_selection_uses_stable_order():
+def test_missing_custom_selection_is_kept_and_only_a_template_default_uses_stable_order():
     settings = validate_settings({"base_mode": "normal", "model_name": "other.safetensors"})
     inventory = catalog_inventory(settings)
     inventory["models"] += ["z.safetensors", "a.safetensors"]
     inventory["resource_catalog"] += [{"kind": "models", "name": name, "roles": ["anima.model"], "status": "recognized"} for name in ["z.safetensors", "a.safetensors"]]
     assert resolve_resources(settings, inventory)["replacements"] == []
     settings["model_name"] = "missing.safetensors"
-    assert resolve_resources(settings, inventory)["effective_settings"]["model_name"] == "a.safetensors"
+    missing = resolve_resources(settings, inventory)
+    assert not missing["ready"] and missing["effective_settings"]["model_name"] == "missing.safetensors"
+    assert missing["issues"][0]["suggestion"] == "a.safetensors"
+    fresh = resolve_resources(settings, inventory, default_fields=frozenset({"model_name"}))
+    assert fresh["effective_settings"]["model_name"] == "a.safetensors"
+    settings["model_name"] = "previous/a.safetensors"
+    assert resolve_resources(settings, inventory)["effective_settings"]["model_name"] == "previous/a.safetensors"
 
 
 def test_basename_collision_does_not_silently_select_a_path():

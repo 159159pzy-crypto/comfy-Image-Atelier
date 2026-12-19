@@ -607,7 +607,7 @@
   <dialog id="resourceOwnershipDialog" class="resource-ownership-dialog">
     <form method="dialog" class="resource-ownership-form">
       <div class="dialog-heading"><div><span class="kicker">MODEL RESOURCES</span><h2>模型用途 / LoRA 分类</h2></div><button id="closeResourceOwnership" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button></div>
-      <p class="field-hint">查看文件架构和自动兼容用途，在可选范围内指定用途或排除此文件。恢复自动识别会清除该文件的手动设置。</p>
+      <p class="field-hint">可指定用途或排除此文件。结构冲突需单独确认，保存后仍可能无法加载。恢复自动识别只撤销当前环境中此文件的手动设置。</p>
       <div class="ownership-actions"><a id="openLoraManager" class="button ghost compact" target="_blank" rel="noopener noreferrer" hidden>打开 LoRA Manager</a><button id="refreshResourceClassification" class="button ghost compact" type="button">刷新分类</button></div>
       <div class="ownership-toolbar">
         <label class="field"><span>资源类型</span><select id="ownershipKind"><option value="models">主模型 / 修复模型</option><option value="clips">文本编码器 / CLIP</option><option value="vaes">VAE</option><option value="upscale_models">放大模型</option><option value="loras">LoRA</option></select></label>

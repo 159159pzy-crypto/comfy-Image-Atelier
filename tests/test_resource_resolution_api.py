@@ -121,7 +121,167 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["effective_settings"]["vae_name"], settings["vae_name"])
         self.assertFalse(any(item["field"] in {"clip_name", "vae_name"} for item in result["replacements"]))
 
-    async def test_manual_usage_requires_current_fingerprint_and_rejects_proven_conflicts(self):
+    async def usage_row(self, kind, name):
+        if kind == "loras":
+            response = await self.client.get("/api/resource-ownership?kind=loras")
+            key = "items"
+        else:
+            response = await self.client.get("/api/resources")
+            key = "resource_catalog"
+        self.assertEqual(response.status, 200, await response.text())
+        return next(row for row in (await response.json())[key] if row["kind"] == kind and row["name"] == name)
+
+    @staticmethod
+    def usage_target(row):
+        return {key: row[key] for key in ("kind", "name", "fingerprint", "usage_token")}
+
+    async def test_unknown_explicit_model_is_never_replaced_until_user_accepts_suggestion(self):
+        name = "unclassified.safetensors"
+        self.comfy.inventory["models"].append(name)
+        self.comfy.base_models[name] = "Unknown"
+        self.comfy.probes.append(self.comfy.item("models", name, []))
+        settings = self.settings(model_name=name)
+        result = await self.resolve(settings)
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["effective_settings"]["model_name"], name)
+        self.assertFalse(any(row["field"] == "model_name" for row in result["replacements"]))
+        issue = next(row for row in result["issues"] if row["field"] == "model_name")
+        self.assertEqual(issue["code"], "unknown_compatibility")
+        self.assertEqual(issue["suggestion"], "custom-anima.safetensors")
+        blocked = await self.client.post("/api/batches", json=settings)
+        self.assertEqual(blocked.status, 400, await blocked.text())
+        self.assertEqual(self.comfy.submissions, [])
+        self.assertTrue((await self.resolve({**settings, "model_name": issue["suggestion"]}))["ready"])
+
+    async def test_same_manual_conflict_can_be_selected_explicitly_but_never_as_a_template_default(self):
+        seed = self.comfy.probes[1]
+        saved = await self.client.put("/api/resource-usages", json={
+            **self.usage_target(await self.usage_row("models", seed["name"])),
+            "roles": ["anima.model"], "confirm_conflict": True,
+        })
+        self.assertEqual(saved.status, 200, await saved.text())
+        settings = self.settings(model_name=seed["name"])
+        explicit = await self.resolve(settings)
+        self.assertTrue(explicit["ready"], explicit["issues"])
+        self.assertEqual(explicit["effective_settings"]["model_name"], seed["name"])
+        request = {"settings": settings, "default_fields": ["model_name"]}
+        fresh = await (await self.client.post("/api/resources/resolve", json=request)).json()
+        self.assertEqual(fresh["effective_settings"]["model_name"], self.comfy.probes[0]["name"])
+        self.comfy.inventory["models"] = [seed["name"]]
+        fresh = await (await self.client.post("/api/resources/resolve", json=request)).json()
+        self.assertFalse(fresh["ready"])
+        self.assertIn("explicit_choice_required", [issue["code"] for issue in fresh["issues"]])
+        for invalid in (None, True, ["model_name", "positive_prompt"], [["model_name"]]):
+            response = await self.client.post("/api/resources/resolve", json={**request, "default_fields": invalid})
+            self.assertEqual(response.status, 400)
+
+    async def test_all_five_loader_kinds_accept_explicit_structural_conflict_only_after_review(self):
+        self.comfy.preview_items = [{"filename": "manual.lora", "structural_status": "recognized",
+                                    "structural_roles": ["anima.lora"], "fingerprint": "v2:lora"}]
+        self.comfy.probes.append({**self.comfy.item("upscale_models", "alternate.pth", []), "status": "incompatible"})
+        for kind, name, role in (
+            ("models", "custom-anima.safetensors", "seedvr2.model"),
+            ("models", "seedvr2_7b_sharp_int8_convrot.safetensors", "anima.model"),
+            ("clips", "renamed-encoder.safetensors", "krea2.clip"),
+            ("vaes", "renamed-main-vae.safetensors", "moss_image.vae"),
+            ("upscale_models", "alternate.pth", "upscale"),
+            ("loras", "manual.lora", "krea2.lora"),
+        ):
+            with self.subTest(kind=kind, role=role):
+                row = await self.usage_row(kind, name)
+                self.assertIn(role, row["conflicting_roles"])
+                target = self.usage_target(row)
+                body = {**target, "roles": [role]}
+                refused = await self.client.put("/api/resource-usages", json=body)
+                self.assertEqual(refused.status, 400)
+                self.assertIn("冲突", (await refused.json())["error"])
+                saved = await self.client.put("/api/resource-usages", json={**body, "confirm_conflict": True})
+                self.assertEqual(saved.status, 200, await saved.text())
+                result = await self.usage_row(kind, name)
+                self.assertEqual(result["manual_roles"], [role])
+                self.assertTrue(result["manual_conflict"])
+                self.assertEqual(result["automatic_roles"], row["automatic_roles"])
+                stale = await self.client.delete("/api/resource-usages", json=target)
+                self.assertEqual(stale.status, 400)
+                self.assertEqual((await self.usage_row(kind, name))["manual_roles"], [role])
+
+    async def test_aba_and_cross_environment_reuse_are_explicit_and_current(self):
+        from anima_webui.server import RESOURCE_USAGE_KEY
+        store = self.app[RESOURCE_USAGE_KEY]
+        probe = self.comfy.probes[2]
+        name = probe["name"]
+
+        async def read():
+            return await self.usage_row("clips", name)
+
+        async def write(row, roles, expected=200, **extra):
+            body = {**self.usage_target(row), "roles": roles, **extra}
+            response = await self.client.put("/api/resource-usages", json=body)
+            self.assertEqual(response.status, expected, await response.text())
+
+        probe.update(fingerprint="v2:A", roles=[], status="unknown")
+        await write(await read(), ["anima.clip"])
+        probe["fingerprint"] = "v2:B"
+        replacement = await read()
+        self.assertIsNone(replacement["manual_roles"])
+        self.assertEqual(replacement["carry_usage"]["roles"], ["anima.clip"])
+        await write(replacement, ["krea2.clip"])
+        probe["fingerprint"] = "v2:A"
+        store.reload()
+        self.assertEqual((await read())["manual_roles"], ["anima.clip"])
+        probe["fingerprint"] = "v2:B"
+        old = await read()
+        self.assertEqual(old["manual_roles"], ["krea2.clip"])
+        self.comfy.environment_id = "another-installation"
+        alternate = await read()
+        self.assertIsNone(alternate["manual_roles"])
+        self.assertFalse(alternate["carry_usage"]["same_environment"])
+        await write(old, ["anima.clip"], expected=400)
+        probe["fingerprint"] = "v2:C"
+        await write(alternate, ["krea2.clip"], expected=400, carry=True)
+        self.assertIsNone((await read())["manual_roles"])
+        probe["fingerprint"] = "v2:B"
+        await write(await read(), ["krea2.clip"], carry=True)
+        store.reload()
+        self.assertEqual((await read())["manual_roles"], ["krea2.clip"])
+
+    async def test_loader_choice_without_fingerprint_is_assignable_but_never_proves_the_file(self):
+        from anima_webui.server import RESOURCE_USAGE_KEY
+        name = "manual-unverified.safetensors"
+        self.comfy.inventory["models"].append(name)
+        self.comfy.base_models[name] = "Unknown"
+        row = await self.usage_row("models", name)
+        self.assertTrue(row["can_assign"])
+        self.assertEqual(row["fingerprint"], "")
+        target = self.usage_target(row)
+        response = await self.client.put("/api/resource-usages", json={**target, "roles": ["anima.model"]})
+        self.assertEqual(response.status, 200, await response.text())
+        self.app[RESOURCE_USAGE_KEY].reload()
+        self.assertEqual((await self.usage_row("models", name))["manual_roles"], ["anima.model"])
+        result = await self.resolve(self.settings(model_name=name))
+        self.assertTrue(result["ready"], result["issues"])
+        actual = next(item for item in result["resources"] if item["field"] == "model_name")
+        self.assertEqual(actual["fingerprint"], "")
+        self.assertNotIn("verified_sha256", actual)
+        self.comfy.probes.append(self.comfy.item("models", name, []))
+        self.assertIsNone((await self.usage_row("models", name))["manual_roles"])
+
+    async def test_undo_invalidates_delayed_save_and_duplicate_loader_names_block_claims(self):
+        item = self.comfy.probes[2]
+        target = self.usage_target(await self.usage_row("clips", item["name"]))
+        body = {**target, "roles": []}
+        self.assertEqual((await self.client.put("/api/resource-usages", json=body)).status, 200)
+        claimed = self.usage_target(await self.usage_row("clips", item["name"]))
+        self.assertEqual((await self.client.delete("/api/resource-usages", json=claimed)).status, 200)
+        self.assertEqual((await self.client.put("/api/resource-usages", json=body)).status, 400)
+        self.comfy.inventory["clips"].append(item["name"].upper())
+        ambiguous = await self.usage_row("clips", item["name"])
+        self.assertFalse(ambiguous["can_assign"])
+        self.assertEqual(ambiguous["status"], "ambiguous")
+        self.assertEqual((await self.client.put("/api/resource-usages", json=body)).status, 400)
+        self.assertEqual((await (await self.client.get("/api/resource-usages")).json())["items"], [])
+
+    async def test_manual_usage_requires_current_fingerprint_and_rejects_unconfirmed_conflicts(self):
         unknown = self.comfy.item("clips", "unknown.safetensors", [])
         self.comfy.inventory["clips"] = [unknown["name"]]
         self.comfy.probes.append(unknown)
@@ -292,7 +452,7 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
                 self.comfy.probes[2]["roles"] = [profile + ".clip"]
                 self.comfy.base_models[lora_name] = family
                 self.comfy.lora_files = [{"name": lora_name, "fingerprint": "lora-before", "status": "available"}]
-                settings = self.settings(model_profile=profile, workbench="single",
+                settings = self.settings(model_profile=profile, model_name=self.comfy.probes[0]["name"], workbench="single",
                     single={"positive_prompt": "a cat"},
                     loras=[{"filename": lora_name, "enabled": True, "strength": 1}])
                 entered, release = asyncio.Event(), asyncio.Event()

@@ -11,6 +11,7 @@ from .workflow import WorkflowError, WorkflowTemplates
 from .workflow_requirements import graph_issues, main_model_loader, submission_issues
 from .model_profiles import MODEL_PROFILE_IDS
 from .resource_resolution import build_resource_catalog, changed_frozen_resources, resolve_resources
+from .resource_usage import resource_environment
 
 
 async def _verify_old_digests(client: Any, expected: list[dict], actual: list[dict]) -> list[dict]:
@@ -49,6 +50,7 @@ class ResourceService:
         self.usage_store = usage_store
 
     async def inventory(self, *, refresh: bool = False, modules: list[str] | None = None) -> dict[str, Any]:
+        initial = resource_environment(self.client)
         classification_error = None
         try:
             classified = await self.client.resource_classifications("models", refresh=refresh)
@@ -70,11 +72,15 @@ class ResourceService:
             except ComfyError as error:
                 inventory["resource_inspection"] = {"supported": False, "version": 1, "items": [], "error": str(error)}
         scanned = inventory.get("resource_inspection", {})
+        environment_id = resource_environment(self.client)
+        if initial and environment_id != initial:
+            raise ComfyError("读取资源时生成环境已变化，请重新刷新")
+        inventory["environment_id"] = environment_id
         if self.usage_store and scanned.get("items"):
             legacy = self.usage_store.legacy_entries
             if legacy and not self.usage_store.read_only_reason:
                 rows = await _verify_old_digests(self.client, list(legacy.values()), scanned["items"])
-                await self.usage_store.upgrade_fingerprints(rows)
+                await self.usage_store.upgrade_fingerprints(rows, environment_id=environment_id)
         if classification_error and scanned.get("supported"):
             inventory["source"] = "local-inspection"
             inventory["manager_warning"] = inventory.pop("classification_error")
@@ -143,5 +149,6 @@ class ResourceService:
         resolution["ready"] = not issues
 
     @staticmethod
-    def resolve(settings: dict[str, Any], inventory: dict[str, Any], *, frozen_spectrum: dict | None = None) -> dict[str, Any]:
-        return resolve_resources(settings, inventory, frozen_spectrum=frozen_spectrum)
+    def resolve(settings: dict[str, Any], inventory: dict[str, Any], *, frozen_spectrum: dict | None = None,
+                default_fields: frozenset[str] = frozenset()) -> dict[str, Any]:
+        return resolve_resources(settings, inventory, frozen_spectrum=frozen_spectrum, default_fields=default_fields)

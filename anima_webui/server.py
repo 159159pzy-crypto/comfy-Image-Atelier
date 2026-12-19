@@ -82,7 +82,7 @@ from .model_profiles import (
 )
 from .launcher import configure_resources, read_resource_mapping
 from .resource_service import ResourceService, compare_frozen_resources
-from .resource_resolution import resources_changed
+from .resource_resolution import RESOURCE_FIELDS, resources_changed
 from .resource_usage import ResourceUsageStore
 
 
@@ -1350,6 +1350,7 @@ def _configure_workbench(
 
     async def resolve_generation_settings(raw: dict[str, Any], *, refresh: bool = False,
                                           frozen_spectrum: dict | None = None,
+                                          default_fields: frozenset[str] = frozenset(),
                                           submission: dict[str, Any] | None = None) -> dict[str, Any]:
         settings = validate_settings(raw)
         if raw.get("model_name"):
@@ -1362,7 +1363,7 @@ def _configure_workbench(
         except ComfyError as error:
             return {"version": 1, "effective_settings": settings, "replacements": [], "ready": False,
                     "issues": [{"module": "connection", "field": "", "code": "inventory_unavailable", "message": str(error)}]}
-        resolution = resource_service.resolve(settings, inventory, frozen_spectrum=frozen_spectrum)
+        resolution = resource_service.resolve(settings, inventory, frozen_spectrum=frozen_spectrum, default_fields=default_fields)
         effective = resolution["effective_settings"]
         issues = resolution["issues"]
         try:
@@ -1404,36 +1405,47 @@ def _configure_workbench(
 
     async def resolve_resources_request(request: web.Request) -> web.Response:
         body = await _json_body(request)
-        if set(body) != {"settings"} or not isinstance(body["settings"], dict):
+        if set(body) - {"settings", "default_fields"} or not isinstance(body.get("settings"), dict):
             raise WorkflowError("请求必须包含 settings 对象")
-        return web.json_response(await resolve_generation_settings(body["settings"]))
+        defaults = body.get("default_fields", [])
+        if not isinstance(defaults, list) or not all(isinstance(field, str) and field in RESOURCE_FIELDS for field in defaults):
+            raise WorkflowError("待初始化的资源字段无效")
+        return web.json_response(await resolve_generation_settings(body["settings"], default_fields=frozenset(defaults)))
 
     async def resource_usage(request: web.Request) -> web.Response:
         if request.method == "GET":
             return web.json_response(resource_usages.public())
+        resource_usages.ensure_writable()
         body = await _json_body(request)
-        if request.method == "DELETE":
-            if set(body) not in ({"kind", "name"}, {"kind", "name", "fingerprint"}):
-                raise WorkflowError("撤销用途需要 kind 和 name")
-            if "fingerprint" in body and not isinstance(body["fingerprint"], str):
-                raise WorkflowError("文件身份必须是字符串")
-            await resource_usages.remove_usage(body["kind"], body["name"], fingerprint=body.get("fingerprint"))
-            return web.json_response({"deleted": True})
-        if set(body) != {"kind", "name", "roles", "fingerprint"}:
-            raise WorkflowError("指定用途需要 kind、name、roles、fingerprint")
+        deleting = request.method == "DELETE"
+        required = {"kind", "name"} if deleting else {"kind", "name", "roles", "fingerprint"}
+        optional = {"usage_token", "fingerprint"} if deleting else {"usage_token", "confirm_conflict", "carry"}
+        if not required <= body.keys() or body.keys() - required - optional:
+            raise WorkflowError("请提供当前模型的类型、名称和用途信息")
+        for field in ("kind", "name", "usage_token", "fingerprint"):
+            if field in body and not isinstance(body[field], str):
+                raise WorkflowError("模型类型、名称和文件身份必须是字符串")
+        if any(type(body.get(field, False)) is not bool for field in ("confirm_conflict", "carry")):
+            raise WorkflowError("用途确认状态无效")
         if body["kind"] == "loras":
-            classified = await lora_library.classifications(refresh=True)
-            candidates = classified["items"]
+            candidates = (await lora_library.classifications(refresh=True))["items"]
         else:
-            inventory = await resource_service.inventory(refresh=True)
-            candidates = inventory["resource_catalog"]
-        item = next((item for item in candidates if item["kind"] == body["kind"] and item["name"] == body["name"]), None)
-        if item is None or not item.get("fingerprint") or item["fingerprint"] != body["fingerprint"]:
+            candidates = (await resource_service.inventory(refresh=True))["resource_catalog"]
+        matches = [row for row in candidates if row["kind"] == body["kind"] and row["name"] == body["name"]]
+        if len(matches) != 1 or "fingerprint" in body and body["fingerprint"] != matches[0]["fingerprint"]:
             raise WorkflowError("模型文件已变化或无法确认身份，请刷新后重试")
-        if not item["can_assign"]:
-            raise WorkflowError("当前文件无有效身份、已损坏或具有明确不兼容的架构")
+        item = matches[0]
+        if not item.get("can_assign"):
+            raise WorkflowError("文件已损坏、加载名称不唯一或无法核对所属环境")
+        if getattr(client, "environment", None) is not None:
+            await client.verify_environment(item["environment_id"])
+        if deleting:
+            await resource_usages.remove_usage(body["kind"], body["name"], item=item, fingerprint=body.get("fingerprint"),
+                                               usage_token=body.get("usage_token"))
+            return web.json_response({"deleted": True})
         result = await resource_usages.set_usage(body["kind"], body["name"], body["roles"], body["fingerprint"],
-                                                assignable_roles=item["assignable_roles"])
+                                                item=item, usage_token=body.get("usage_token"),
+                                                confirm_conflict=body.get("confirm_conflict", False), carry=body.get("carry", False))
         return web.json_response(result)
 
     async def hydrate_single_triggers(settings: dict[str, Any]) -> None:
@@ -1513,9 +1525,7 @@ def _configure_workbench(
         if not isinstance(editor_replacements, list) or len(editor_replacements) > 32:
             raise WorkflowError("resource_replacements 必须是最多 32 项的数组")
         valid_replacements = []
-        resource_fields = {"model_name", "clip_name", "vae_name", "clip_type",
-                           "upscalers.pixel_hires.model_name", "upscalers.seedvr2.model_name",
-                           "upscalers.seedvr2.vae_name", "upscalers.face_refine.upscaler_model"}
+        resource_fields = RESOURCE_FIELDS | {"clip_type"}
         for replacement in editor_replacements:
             if (not isinstance(replacement, dict) or not {"module", "field", "from", "to"} <= set(replacement)
                     or set(replacement) - {"module", "field", "from", "to", "reason"}

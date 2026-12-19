@@ -46,6 +46,14 @@ class ComfyTransportError(ComfyError):
     """A failed connection/read, distinct from a reported execution failure."""
 
 
+class LoraClassificationUnavailable(ComfyError):
+    """The loader advertised these choices, but no file catalog was available."""
+
+    def __init__(self, message: str, names: list[str]):
+        super().__init__(message)
+        self.names = names.copy()
+
+
 class ComfyImageReadError(ComfyError):
     """An original-image transfer failed with a reason suitable for export results."""
 
@@ -418,7 +426,10 @@ class ComfyClient:
                     items = classify_resources(names, manager_items, roots)
             except (ComfyError, ValueError, WorkflowError) as error:
                 if not isinstance(local_files, list):
-                    raise ComfyError(f"LoRA Manager 分类读取失败: {error}；请确认资源检查扩展或插件可用") from error
+                    message = f"LoRA Manager 分类读取失败: {error}；请确认资源检查扩展或插件可用"
+                    if kind == "loras":
+                        raise LoraClassificationUnavailable(message, names) from error
+                    raise ComfyError(message) from error
                 manager_error = str(error)
                 roots, manager_items = [], []
                 items, roots = merge_inspected_loras(names, local_files, manager_items, roots)

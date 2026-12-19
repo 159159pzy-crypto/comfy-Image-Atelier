@@ -17,12 +17,13 @@ from typing import Any, Callable
 from aiohttp import web
 
 from .async_utils import serialized_mutation
-from .comfy import ComfyError, ComfyMetadataPendingError
+from .comfy import ComfyError, ComfyMetadataPendingError, LoraClassificationUnavailable
 from .http_security import strict_json_loads
 from .lora_triggers import normalize_trigger_words
 from .model_profiles import MODEL_PROFILE_IDS
 from .persistence import StorageProtection
-from .resource_classification import _absolute_path, _path_key, _trigger_words, classify_base_model
+from .resource_classification import _absolute_path, _path_key, _trigger_words, classify_base_model, classify_resources
+from .resource_usage import resource_environment
 from .workflow import MAX_LORA_STRENGTH, MIN_LORA_STRENGTH, WorkflowError, normalize_lora_path
 
 
@@ -255,13 +256,27 @@ class LoraLibraryService:
         return float(matches[0].get("default_strength", 1)) if len(matches) == 1 else 1.0
 
     async def classifications(self, *, refresh: bool = False) -> dict[str, Any]:
-        raw = await self.client.resource_classifications("loras", refresh=refresh)
+        initial = resource_environment(self.client)
+        try:
+            raw = await self.client.resource_classifications("loras", refresh=refresh)
+        except LoraClassificationUnavailable as error:
+            if self.usage_store is None:
+                raise
+            items = classify_resources(error.names, [], [])
+            for item in items:
+                item.update(classification_source="loader", classification_reason="加载器可选，暂时无法核实文件身份和用途")
+            raw = {"items": items, "count": len(items), "source": "loader", "manager_url": "",
+                   "manager_available": False, "manager_error": str(error)}
         if self.usage_store is None:
             return raw
+        environment_id = resource_environment(self.client)
+        if initial and initial != environment_id:
+            raise ComfyError("读取 LoRA 时生成环境已变化，请重新刷新")
         # Both upstream snapshots and the usage map are replaced on update.
-        if raw is not self._raw_classifications or self._usage_entries is not self.usage_store.entries:
-            await self.usage_store.upgrade_fingerprints(raw.get("items", []), kind="loras")
-            self._classified = self.usage_store.classify_loras(raw)
+        if (raw is not self._raw_classifications or self._usage_entries is not self.usage_store.entries
+                or self._classified.get("environment_id") != environment_id):
+            await self.usage_store.upgrade_fingerprints(raw.get("items", []), kind="loras", environment_id=environment_id)
+            self._classified = self.usage_store.classify_loras(raw, environment_id=environment_id)
             self._raw_classifications, self._usage_entries = raw, self.usage_store.entries
         return self._classified
 
@@ -300,6 +315,9 @@ class LoraLibraryService:
         # the target separately before saving.
         try:
             inventory = await self.classifications(refresh=refresh)
+            if inventory.get("source") == "loader":
+                # A loader name cannot authorize any file metadata operation.
+                raise ComfyError(inventory["manager_error"])
         except ComfyError as error:
             self._offline_error = str(error)
             if not allow_cached or self._inventory_snapshot is None:
@@ -404,6 +422,7 @@ class LoraLibraryService:
                 result[-1].update({key: match[key] for key in (
                     "kind", "source", "status", "can_assign", "automatic_source", "automatic_status", "automatic_reason", "manual_fingerprint",
                     "classification_source", "architecture", "automatic_roles", "manual_roles", "assignable_roles",
+                    "environment_id", "usage_token", "conflicting_roles", "manual_conflict", "review_roles", "carry_usage",
                     "evidence", "roles", "compatible_roles", "incompatible_roles", "fingerprint", "legacy_fingerprint", "locally_inspected", "manager_indexed",
                     "metadata_source", "declared_base_model", "manager_base_model", "warnings") if key in match})
                 if match.get("locally_inspected"):

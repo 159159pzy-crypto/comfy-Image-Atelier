@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from anima_webui.comfy import ComfyClient, ComfyHTTPError
 from anima_webui.comfy_extension.atelier_resources.inspection_cache import cache_for
@@ -95,6 +96,25 @@ class LocalLoraCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(indexed["trigger_words"], ["extra", "artist-style"])
         self.assertIn("Krea 2", indexed["classification_reason"])
         self.assertTrue(indexed["manager_indexed"])
+
+    async def test_loader_only_lora_can_have_a_name_scoped_role_without_forging_plugin_data(self):
+        with patch.object(self.peer, "resource_inspection", AsyncMock(return_value={"supported": False})):
+            result = await self.library.classifications(refresh=True)
+            self.assertEqual(result["source"], "loader")
+            self.assertFalse(result["manager_available"])
+            self.assertTrue(result["manager_error"])
+            item, = result["items"]
+            self.assertEqual(item["name"], self.peer.filename)
+            self.assertTrue(item["can_assign"])
+            self.assertFalse(item["fingerprint"])
+            await self.usage.set_usage("loras", item["name"], ["anima.lora"], "", item=item, usage_token=item["usage_token"])
+            self.usage.reload()
+            current, = (await self.library.classifications(refresh=True))["items"]
+            self.assertEqual(current["model_profile"], "anima")
+            self.assertEqual(current["classification_source"], "manual")
+            self.assertFalse(current["sha256"])
+            self.assertFalse(current["file_path"])
+            self.assertEqual(self.peer.digest_requests, 0)
 
     async def test_legacy_binding_verifies_actual_bytes_after_manager_is_removed(self):
         filename = self.peer.filename

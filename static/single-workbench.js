@@ -535,6 +535,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   profileDrafts = singleWorkbenchClone(target?.profileDrafts || {});
   const next = settings || target?.settings || (mode === "single" ? singleWorkbenchDefaultSettings(profile) : randomWorkbenchDefaultSettings(profile));
   applySettings({ ...next, workbench: mode, model_profile: profile }, {
+    freshResources: !settings && !target?.settings,
     promptPreviews: !settings && mode === "random" ? target?.profileDrafts?.[profile]?.promptPreviews : null,
   });
   if (!settings && mode === "single" && target?.manualPromptPreviews) singleWorkbenchRestoreManualSources(target);

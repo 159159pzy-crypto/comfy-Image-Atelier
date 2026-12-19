@@ -407,7 +407,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["settings"]["model_name"], actual_path)
         await self.client.server.app[MANAGER_KEY].wait()
 
-    async def test_exact_unknown_model_uses_recognized_alternative_with_explicit_record(self):
+    async def test_exact_unknown_model_requires_explicit_choice_of_recognized_alternative(self):
         exact = "anima-base-v1.0.safetensors"
         nested = "Anima/anima-base-v1.0.safetensors"
         async def inventory():
@@ -418,11 +418,19 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["models"], [nested])
         self.assertFalse(payload["model_profiles"]["anima"]["available"]["model"])
         self.assertEqual(payload["model_profiles"]["anima"]["model_name"], exact)
-        response = await self.client.post("/api/batches", json={**DEFAULT_SETTINGS, "model_name": exact})
+        selected = {**DEFAULT_SETTINGS, "model_name": exact}
+        response = await self.client.post("/api/batches", json=selected)
+        self.assertEqual(response.status, 400, await response.text())
+        self.assertEqual(self.comfy.submissions, [])
+        resolution = await (await self.client.post("/api/resources/resolve", json={"settings": selected})).json()
+        self.assertEqual(resolution["effective_settings"]["model_name"], exact)
+        issue = next(row for row in resolution["issues"] if row["field"] == "model_name")
+        self.assertEqual((issue["code"], issue["suggestion"]), ("unknown_compatibility", nested))
+        response = await self.client.post("/api/batches", json={**selected, "model_name": issue["suggestion"]})
         self.assertEqual(response.status, 201, await response.text())
         state = await response.json()
         self.assertEqual(state["settings"]["model_name"], nested)
-        self.assertIn({"module": "base", "field": "model_name", "from": exact, "to": nested, "reason": "unknown_compatibility"}, state["resource_resolution"]["replacements"])
+        self.assertFalse(any(row["field"] == "model_name" for row in state["resource_resolution"]["replacements"]))
         await self.client.server.app[MANAGER_KEY].wait()
 
     async def test_batch_rejects_ambiguous_model_basename_but_accepts_exact_path(self):

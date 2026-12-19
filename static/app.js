@@ -1385,7 +1385,7 @@ function invalidateResourceInventories() {
   loraInventoryLoaded = false;
 }
 
-function applySettings(raw, { useProfileDraft = false, preservePromptProcessing = false, preservePoolDraft = false, promptPreviews = null } = {}) {
+function applySettings(raw, { useProfileDraft = false, preservePromptProcessing = false, preservePoolDraft = false, promptPreviews = null, freshResources = false } = {}) {
   const keptPreviews = preservePoolDraft ? draft.promptPreviews : null;
   const keptPools = preservePoolDraft ? clone({
     krea_cast: draft.krea_cast, modes: draft.modes, counts: draft.counts, fixed: draft.fixed, pools: draft.pools,
@@ -1393,6 +1393,7 @@ function applySettings(raw, { useProfileDraft = false, preservePromptProcessing 
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
   invalidatePromptNormalization();
   const settings = normalizeSettings(raw || defaults || {});
+  if (typeof beginResourceSelection === "function") beginResourceSelection(freshResources);
   pipelineContractState.version = settings.pipeline_version;
   pipelineContractState.source = { ...clone(settings), upscalers: clone(raw?.upscalers || settings.upscalers) };
   showPipelineUpgradeNotice(settings);
@@ -6733,9 +6734,10 @@ async function loadResources({ refresh = false } = {}) {
     populateResourceSelect(ui.sampler_name, resources.samplers, ui.sampler_name.value || selectedSampler, "没有可用 Sampler");
     populateResourceSelect(ui.scheduler, resources.schedulers, ui.scheduler.value || selectedScheduler, "没有可用 Scheduler");
     const seedValues = resources.seedvr2_models;
-    populateResourceSelect(ui.seedvr2_model_name, seedValues, resolveInventoryPath(ui.seedvr2_model_name.value || selectedSeed, resources.seedvr2_models), "没有可用 SeedVR2 模型");
+    const selectPath = typeof catalogSelection === "function" ? catalogSelection : resolveInventoryPath;
+    populateResourceSelect(ui.seedvr2_model_name, seedValues, selectPath(ui.seedvr2_model_name.value || selectedSeed, resources.seedvr2_models, "models"), "没有可用 SeedVR2 模型");
     const seedVaeValues = resources.seedvr2_vaes;
-    populateResourceSelect(ui.seedvr2_vae_name, seedVaeValues, resolveInventoryPath(ui.seedvr2_vae_name.value || selectedSeedVae, resources.seedvr2_vaes), "没有可用 SeedVR2 VAE");
+    populateResourceSelect(ui.seedvr2_vae_name, seedVaeValues, selectPath(ui.seedvr2_vae_name.value || selectedSeedVae, resources.seedvr2_vaes, "vaes"), "没有可用 SeedVR2 VAE");
     if (ui.pixel_hires_model_name) populateResourceSelect(ui.pixel_hires_model_name, resources.upscale_models, resolveInventoryPath(ui.pixel_hires_model_name.value, resources.upscale_models), "没有可用像素放大模型");
     for (const id of ["latent_sampler_name", "latent_second_sampler_name", "seedvr2_sampler_name", "face_sampler"].filter(id => ui[id])) populateResourceSelect(ui[id], resources.samplers, controlValue(id), "没有可用 Sampler");
     for (const id of ["latent_sampler_scheduler", "latent_second_scheduler", "seedvr2_scheduler", "face_scheduler"].filter(id => ui[id])) populateResourceSelect(ui[id], resources.schedulers, controlValue(id), "没有可用 Scheduler");
@@ -7958,8 +7960,8 @@ ui.resetSettings.addEventListener("click", () => {
   if (!confirm("恢复全部模板默认设置？")) return;
   const profile = currentProfile();
   pipelineContractState.persistenceBlocked = false;
-  if (typeof singleWorkbenchActive === "function" && singleWorkbenchActive()) applySettings(singleWorkbenchDefaultSettings(profile));
-  else applySettings(typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(profile) : { ...profileSettingsDefaults(profile), model_profile: profile });
+  if (typeof singleWorkbenchActive === "function" && singleWorkbenchActive()) applySettings(singleWorkbenchDefaultSettings(profile), { freshResources: true });
+  else applySettings(typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(profile) : { ...profileSettingsDefaults(profile), model_profile: profile }, { freshResources: true });
   schedulePersist();
   toast("已恢复当前模型档案默认设置");
 });
@@ -7995,7 +7997,7 @@ ui.clearDraft.addEventListener("click", () => {
     window.location.reload(); return;
   }
   poolViews = Object.fromEntries(SECTIONS.map((section) => [section, defaultView()]));
-  applySettings(typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(defaults.model_profile) : defaults);
+  applySettings(typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(defaults.model_profile) : defaults, { freshResources: true });
   ui.draftStatus.textContent = "本地草稿已清除";
   toast("已清除本地草稿");
 });
@@ -8070,7 +8072,7 @@ async function initialize(startupModule = import("./modules/startup.mjs")) {
           }
         }
         if (!restored) {
-          applySettings(typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(defaults.model_profile) : defaults);
+          applySettings(typeof randomWorkbenchDefaultSettings === "function" ? randomWorkbenchDefaultSettings(defaults.model_profile) : defaults, { freshResources: !source.saved });
           ui.draftStatus.textContent = "使用模板默认设置";
         }
         if (typeof initializeSingleWorkbench === "function") {

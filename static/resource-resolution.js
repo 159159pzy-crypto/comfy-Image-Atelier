@@ -1,5 +1,5 @@
 /* Resource choices and generation readiness share the server's effective settings. */
-const resourceResolutionState = { serial: 0, inventory: 0, timer: null, key: "", pending: null, result: null, notices: new Set() };
+const resourceResolutionState = { serial: 0, inventory: 0, timer: null, key: "", pending: null, result: null, notices: new Set(), defaults: new Set() };
 const RESOURCE_MODULE_LABELS = { base: "底图", base_dual: "双采样器", pixel_hires: "像素高清", latent: "潜空间放大", post_sampler: "整图后采样", face_refine: "脸部细化", seedvr2: "SeedVR2", nvidia: "N 卡 VSR", dlss: "DLSS", loras: "LoRA", connection: "连接" };
 const RESOURCE_CONTROL_PATHS = { model_name: "model_name", clip_name: "clip_name", vae_name: "vae_name", "upscalers.pixel_hires.model_name": "pixel_hires_model_name", "upscalers.seedvr2.model_name": "seedvr2_model_name", "upscalers.seedvr2.vae_name": "seedvr2_vae_name", "upscalers.face_refine.upscaler_model": "face_upscaler_model" };
 function resourceResolutionKey(settings) {
@@ -10,6 +10,7 @@ function resourceResolutionKey(settings) {
     "model_name", "clip_name", "vae_name", "clip_type", "sampler_name", "scheduler", "steps", "cfg", "base_denoise",
     "zero_negative", "dual", "krea_variance", "loras", "moss_variant", "spectrum_enabled"].map(key => [key, settings[key]]));
   if (settings.model_profile === "moss_image") relevant.layout = Boolean(settings.moss_layout?.items?.length);
+  if (resourceResolutionState.defaults.size) relevant.default_fields = [...resourceResolutionState.defaults];
   relevant.upscalers = post;
   relevant.single = Object.fromEntries(["normal_pipeline", "face_pipeline", "dual", "latent", "loras_secondary", "input_image_id",
     "vae_encode", "vae_decode", "zero_negative", "secondary_zero_negative", "weight_dtype", "denoise"].map(key => [key, single[key]]));
@@ -25,7 +26,21 @@ function invalidateResourceResolution() {
 }
 function resourceCatalogChoices(role, fallback = []) {
   if (!Array.isArray(resources.resource_catalog)) return fallback;
-  return resources.resource_catalog.filter(item => item.status === "recognized" && item.roles?.includes(role)).map(item => item.name);
+  const priority = item => item.manual_conflict ? 2 : item.source === "manual" && !item.automatic_roles?.includes(role) ? 1 : 0;
+  return resources.resource_catalog.filter(item => item.status === "recognized" && item.roles?.includes(role))
+    .sort((a, b) => priority(a) - priority(b)).map(item => item.name);
+}
+function catalogSelection(current, choices, kind) {
+  // A filtered list can hide an exact path and expose a different file with the same basename.
+  const normalize = path => String(path || "").replaceAll("\\", "/").toLowerCase();
+  const catalog = resources.resource_catalog?.filter(row => row.kind === kind) || [];
+  const exact = catalog.find(row => normalize(row.name) === normalize(current));
+  if (exact) return exact.name;
+  if (catalog.length && current) {
+    const matches = catalog.filter(row => normalize(row.name).split("/").pop() === normalize(current));
+    return matches.length === 1 ? matches[0].name : current;
+  }
+  return resolveInventoryPath(current, choices);
 }
 function populateCompatibleResources() {
   const profile = currentProfile();
@@ -38,7 +53,8 @@ function populateCompatibleResources() {
   ]) {
     if (!ui[id]) continue;
     const choices = resourceCatalogChoices(role, fallback);
-    populateResourceSelect(ui[id], choices, resolveInventoryPath(ui[id].value, choices), `没有可用${label}`);
+    const kind = role === "upscale" ? "upscale_models" : role.split(".").pop() + "s";
+    populateResourceSelect(ui[id], choices, catalogSelection(ui[id].value, choices, kind), `没有可用${label}`);
   }
   if (ui.face_upscaler_model && Array.isArray(resources.resource_catalog)) {
     const spec = resources.node_inputs?.ForbiddenVisionFaceProcessorIntegrated?.upscaler_model;
@@ -90,6 +106,34 @@ function renderResourceResolution(settings = readSettings()) {
     target.hidden = messages.length === 0;
     target.textContent = [...new Set(messages)].join("；");
   }
+  for (const issue of issues) {
+    const control = ui[RESOURCE_CONTROL_PATHS[issue.field]];
+    if (!control || !issue.name || !issue.kind || !resourceModuleEnabled(issue.module || "base", settings)) continue;
+    const target = resourceWarningTarget(issue.module || "base");
+    if (!target) continue;
+    const action = (label, run) => {
+      const button = document.createElement("button");
+      button.type = "button"; button.className = "button ghost compact"; button.textContent = label;
+      button.addEventListener("click", () => {
+        if (state.result === result && state.key === resourceResolutionKey(readSettings())) run();
+      });
+      target.append(button);
+    };
+    const choice = issue.code === "explicit_choice_required" ? issue.name : issue.suggestion;
+    if (choice) action((issue.code === "explicit_choice_required" ? "主动选择 " : "改用 ") + choice, () => {
+      clearDraftResourceReplacement(RESOURCE_CONTROL_PATHS[issue.field]);
+      ensureSelectValue(control, choice);
+      control.dispatchEvent(new Event("change", { bubbles: true }));
+      scheduleResourceResolution({ immediate: true });
+    });
+    if (issue.code !== "missing_model") action("重新指定用途", async () => {
+      ui.ownershipKind.value = issue.kind;
+      ui.ownershipSearch.value = issue.name;
+      motionDialog(ui.resourceOwnershipDialog, true);
+      await loadResourceOwnership();
+      ui.ownershipList.querySelector("select")?.focus();
+    });
+  }
 }
 function resourceResolutionIssues(settings) {
   if (!resourcesLoaded || resourceInventoryProfile !== currentProfile()) return [resourceError || "正在读取模型资源"];
@@ -131,15 +175,25 @@ function mergeResourceReplacements(previous = [], changes = []) {
 }
 function clearDraftResourceReplacement(controlId) {
   const field = Object.keys(RESOURCE_CONTROL_PATHS).find(path => RESOURCE_CONTROL_PATHS[path] === controlId);
+  resourceResolutionState.defaults.delete(field);
   if (!field || typeof pipelineContractState === "undefined") return;
   pipelineContractState.source.resource_replacements = (pipelineContractState.source.resource_replacements || []).filter(item => item.field !== field);
+}
+function beginResourceSelection(fresh) {
+  resourceResolutionState.defaults = new Set(fresh ? Object.keys(RESOURCE_CONTROL_PATHS) : []);
 }
 function resourceResolutionRequestSettings(settings) {
   const result = { ...settings };
   delete result.resource_replacements;
   return result;
 }
+function requestResourceResolution(settings) {
+  const body = { settings: resourceResolutionRequestSettings(settings) };
+  if (resourceResolutionState.defaults.size) body.default_fields = [...resourceResolutionState.defaults];
+  return request("/api/resources/resolve", { method: "POST", body: JSON.stringify(body) });
+}
 function applyResourceReplacements(result, settings) {
+  for (const item of result.resources || []) resourceResolutionState.defaults.delete(item.field);
   const replacements = (result.replacements || []).filter(item => resourceModuleEnabled(item.module || "base", settings));
   for (const item of replacements) {
     const id = RESOURCE_CONTROL_PATHS[item.field];
@@ -169,7 +223,7 @@ function scheduleResourceResolution({ immediate = false } = {}) {
   const serial = state.serial;
   const run = async () => {
     if (serial !== state.serial) return;
-    const pending = request("/api/resources/resolve", { method: "POST", body: JSON.stringify({ settings: resourceResolutionRequestSettings(settings) }) });
+    const pending = requestResourceResolution(settings);
     state.pending = pending;
     try {
       const result = await pending;
@@ -192,7 +246,7 @@ function scheduleResourceResolution({ immediate = false } = {}) {
 }
 async function resolveSubmissionResources(settings) {
   const key = resourceResolutionKey(settings);
-  const result = await request("/api/resources/resolve", { method: "POST", body: JSON.stringify({ settings: resourceResolutionRequestSettings(settings) }) });
+  const result = await requestResourceResolution(settings);
   if (key === resourceResolutionKey(readSettings())) {
     applyResourceReplacements(result, settings);
     resourceResolutionState.key = resourceResolutionKey(readSettings());
@@ -265,6 +319,15 @@ function resourceUsageRoles(kind) {
     loras: [["anima.lora", "Anima"], ["krea2.lora", "Krea 2"], ["moss_image.lora", "MOSS-Image"]],
     upscale_models: [["upscale", "像素 / 脸部放大模型"]] }[kind] || [];
 }
+function reviewResourceUsage(item, roles, carry = false) {
+  const target = { kind: item.kind, name: item.name, fingerprint: item.fingerprint || "" };
+  if (item.usage_token) target.usage_token = item.usage_token;
+  if (roles === null) return target;
+  const conflict = roles.some(role => item.conflicting_roles?.includes(role));
+  if (conflict && !confirm("所选用途与文件结构冲突，可能无法加载。\n" + item.name +
+      "\n保存后仍需主动选择此资源。此设置不能证明它是历史作品使用的原件。仍要保存吗？")) return null;
+  return { ...target, roles, ...(conflict ? { confirm_conflict: true } : {}), ...(carry ? { carry: true } : {}) };
+}
 function renderResourceUsageItem(item, onSave = saveResourceUsage, draftValue) {
   const row = document.createElement("article"); row.className = "ownership-row";
   const copy = document.createElement("div"); copy.className = "ownership-row-copy";
@@ -287,6 +350,16 @@ function renderResourceUsageItem(item, onSave = saveResourceUsage, draftValue) {
   evidence.textContent = [...new Set([sources[source] || source, ...(item.evidence || []), item.message,
     item.automatic_reason || item.classification_reason].filter(Boolean))].join(" · ");
   if (evidence.textContent) copy.append(evidence);
+  if (item.can_assign && (!item.fingerprint || item.fingerprint.startsWith("sha256:"))) {
+    const note = document.createElement("small");
+    note.textContent = "暂时无法核实文件身份。用途按当前环境和加载名称保存，不能证明文件未更换。";
+    copy.append(note);
+  }
+  if (item.manual_conflict || item.review_roles) {
+    const note = document.createElement("small");
+    note.textContent = item.manual_conflict ? "与文件结构冲突，仅供主动选择，实际加载可能失败。" : "文件结构与旧用途冲突，请重新确认。";
+    copy.append(note);
+  }
   const manual = Array.isArray(item.manual_roles);
   if (manual || !item.can_assign || item.variant_assignment_only) {
     const status = document.createElement("small");
@@ -297,33 +370,44 @@ function renderResourceUsageItem(item, onSave = saveResourceUsage, draftValue) {
   }
   row.append(copy);
   const actions = document.createElement("div"); actions.className = "ownership-metadata";
+  const submit = (roles, carry = false) => {
+    const payload = reviewResourceUsage(item, roles, carry);
+    if (payload) void onSave(item, roles, row, payload);
+  };
   if (item.can_assign) {
     const select = document.createElement("select"); select.setAttribute("aria-label", `${name.textContent} 的用途`);
-    const allowed = new Set(item.assignable_roles);
+    const conflicts = new Set(item.conflicting_roles || []);
+    const allowed = new Set([...(item.assignable_roles || []), ...conflicts]);
     const roles = resourceUsageRoles(item.kind).filter(([value]) => allowed.has(value));
-    select.append(new Option("选择用途", ""), ...roles.map(([value, label]) => new Option(label, value)));
-    if (allowed.has("anima.vae") && allowed.has("krea2.vae")) select.append(new Option("Anima / Krea 2 共用", "anima.vae,krea2.vae"));
+    const option = (value, label) => new Option(label + (value.split(",").some(role => conflicts.has(role)) ? "（结构冲突）" : ""), value);
+    select.append(new Option("选择用途", ""), ...roles.map(([value, label]) => option(value, label)));
+    if (allowed.has("anima.vae") && allowed.has("krea2.vae")) select.append(option("anima.vae,krea2.vae", "Anima / Krea 2 共用"));
     select.append(new Option("排除全部用途", "exclude"));
     select.value = manual ? [...item.manual_roles].sort().join(",") || "exclude" : "";
     if (draftValue !== undefined && [...select.options].some(option => option.value === draftValue)) select.value = draftValue;
     const save = document.createElement("button"); save.type = "button"; save.className = "button ghost compact"; save.textContent = "保存用途";
-    save.disabled = !select.value || !item.fingerprint; select.addEventListener("change", () => { save.disabled = !select.value || !item.fingerprint; });
-    save.addEventListener("click", () => void onSave(item, select.value === "exclude" ? [] : select.value.split(","), row));
+    const sync = () => { save.disabled = !select.value || !(item.fingerprint || item.usage_token); };
+    sync(); select.addEventListener("change", sync);
+    save.addEventListener("click", () => submit(select.value === "exclude" ? [] : select.value.split(",")));
     actions.append(select, save);
+    if (item.carry_usage && item.usage_token) {
+      const carry = document.createElement("button"); carry.type = "button"; carry.className = "button ghost compact";
+      carry.textContent = (item.carry_usage.same_environment ? "沿用旧文件用途" : "沿用其他环境用途")
+        + " · " + (formatRoles(item.carry_usage.roles) || "排除全部用途");
+      carry.addEventListener("click", () => submit(item.carry_usage.roles, true));
+      actions.append(carry);
+    }
   }
   if (manual) {
     const remove = document.createElement("button"); remove.type = "button"; remove.className = "button ghost compact"; remove.textContent = "恢复自动识别";
-    remove.addEventListener("click", () => void onSave(item, null, row)); actions.append(remove);
+    remove.addEventListener("click", () => submit(null)); actions.append(remove);
   }
   row.append(actions); return row;
 }
-async function saveResourceUsage(item, roles, row) {
+async function saveResourceUsage(item, roles, row, payload) {
   const owner = { kind: ui.ownershipKind.value, request: ownershipRequest };
   row.querySelectorAll("button, select").forEach(element => { element.disabled = true; });
   try {
-    const payload = { kind: item.kind, name: item.name };
-    if (roles !== null) Object.assign(payload, { roles, fingerprint: item.fingerprint });
-    else if (item.manual_fingerprint) payload.fingerprint = item.manual_fingerprint;
     await request("/api/resource-usages", { method: roles !== null ? "PUT" : "DELETE", body: JSON.stringify(payload) });
     await refreshResourceClassification();
     toast(roles ? "模型用途已保存" : "已撤销指定用途");

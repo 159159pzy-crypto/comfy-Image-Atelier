@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from typing import Any
 
 from .model_profiles import MODEL_PROFILE_IDS, MOSS_VARIANTS, base_resource_roles, get_model_profile
@@ -9,8 +10,27 @@ from .comfy_extension.atelier_resources.inspector import MOSS_MODEL_DIGESTS
 from .resource_usage import RESOURCE_ROLES, ResourceUsageStore, apply_usage
 
 
+RESOURCE_FIELDS = frozenset({
+    "model_name", "clip_name", "vae_name", "upscalers.pixel_hires.model_name",
+    "upscalers.seedvr2.model_name", "upscalers.seedvr2.vae_name", "upscalers.face_refine.upscaler_model",
+})
+
+
 def _identity(value: Any) -> str:
     return str(value or "").replace("\\", "/").casefold()
+
+
+def default_resources(items: list[dict], role: str, recommended: str) -> list[dict]:
+    """Automatic compatibility wins. Conflicting overrides are opt-in only."""
+    preferred = _identity(recommended)
+
+    def rank(row):
+        name = _identity(row["name"])
+        return (row.get("source") == "manual" and role not in row.get("automatic_roles", []),
+                name != preferred, name.rsplit("/", 1)[-1] != preferred.rsplit("/", 1)[-1], name, row["name"])
+
+    return sorted((row for row in items if row.get("status") == "recognized" and role in row.get("roles", [])
+                   and not row.get("manual_conflict")), key=rank)
 
 
 def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str, Any]] | None = None,
@@ -21,8 +41,11 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
     The inspector is authoritative about malformed or recognized tensor data.
     """
     inspection = inventory.get("resource_inspection") or {}
-    inspected = {(item.get("kind"), _identity(item.get("name"))): item
-                 for item in inspection.get("items", []) if isinstance(item, dict)}
+    inspected = {}
+    for row in inspection.get("items", []):
+        if isinstance(row, dict):
+            key = (row.get("kind"), _identity(row.get("name")))
+            inspected[key] = row if key not in inspected else {"structural_status": "ambiguous"}
     classified = {_identity(item.get("name") or item.get("filename")): item
                   for item in model_items or inventory.get("model_items", [])}
     result = []
@@ -30,6 +53,7 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
         if kind == "loras":
             continue  # LoRA loader rows are merged with their library metadata separately.
         seen = set()
+        names = Counter(_identity(name) for name in inventory.get(kind) or [])
         for raw_name in inventory.get(kind) or []:
             # Combo validation compares the exact loader string on the peer.
             # Normalize only the identity used to find the corresponding row.
@@ -79,7 +103,9 @@ def build_resource_catalog(inventory: dict[str, Any], model_items: list[dict[str
                 item.update(roles=["upscale"], status="recognized", source="loader")
             if item["roles"] == ["moss_image.model"] and verified_variant:
                 item["roles"].append("moss_image." + verified_variant)
-            apply_usage(item, usage_store)
+            if names[identity] > 1:
+                item["structural_status"] = "ambiguous"
+            apply_usage(item, usage_store, environment_id=inventory.get("environment_id", ""))
             if item["automatic_roles"] == ["moss_image.model"]:
                 item["variant_assignment_only"] = True
             for variant in MOSS_VARIANTS:
@@ -159,7 +185,8 @@ def capability_issue(inventory: dict[str, Any], profile_id: str, module: str, ke
             "message": str(value.get("message") or "尚未确认模块依赖，请检查运行环境")}
 
 
-def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, frozen_spectrum: dict | None = None) -> dict[str, Any]:
+def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, frozen_spectrum: dict | None = None,
+                      default_fields: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Resolve missing weights without mutating settings or choosing unknowns.
 
     Missing enabled LoRAs remain errors. Every caller, including historical
@@ -195,11 +222,30 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
         compatible = [item for item in items if item.get("status") == "recognized" and role in item.get("roles", [])]
         exact = next((item for item in items if _identity(item["name"]) == _identity(current)), None)
         # A basename is accepted only when it names one actual loader choice.
-        matches = [item for item in items if _identity(item["name"]).rsplit("/", 1)[-1] == _identity(current).rsplit("/", 1)[-1]] if current else []
+        matches = [item for item in items if _identity(item["name"]).rsplit("/", 1)[-1] == _identity(current)] if current else []
         if not exact and len(matches) > 1:
             issue(module, field, "ambiguous_path", f"{current} 的 basename 匹配不唯一，请选择完整模型路径")
             return
         selected = exact or (matches[0] if len(matches) == 1 else None)
+        initial = field in default_fields or not _get(settings, field)
+        defaults = default_resources(compatible, role, current if initial and current else recommended)
+        if (field == "model_name" and selected is None and not initial
+                and _identity(current) not in {_identity(name) for name in (recommended, *profile.get("legacy_model_names", ()))}):
+            message = f"所选主模型不在加载器清单中：{current}"
+            same_name = [item for item in items
+                         if _identity(item["name"]).rsplit("/", 1)[-1] == _identity(current).rsplit("/", 1)[-1]]
+            if len(same_name) == 1 and same_name[0].get("status") == "recognized" and role not in same_name[0]["roles"]:
+                message += f"；同名文件 {same_name[0]['name']} 也不适用于当前模块"
+            issue(module, field, "missing_model", message)
+            if defaults:
+                issues[-1].update(kind=kind, name=current, suggestion=defaults[0]["name"])
+            return
+        if initial and selected in compatible and selected.get("manual_conflict") and not defaults:
+            issue(module, field, "explicit_choice_required", f"{current} 与文件结构冲突，必须主动选择后才可使用")
+            issues[-1].update(kind=kind, name=selected["name"])
+            return
+        if initial and defaults and defaults[0] is not selected:
+            selected = None
         if kind == "models" and role in {"moss_image.base", "moss_image.sft"} and selected:
             selected_variant = selected.get("moss_variant")
             if selected_variant and role != "moss_image." + selected_variant:
@@ -208,22 +254,18 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
             if selected.get("roles") == ["moss_image.model"]:
                 issue(module, field, "unknown_variant", f"请先确认 {current} 的 MOSS 变体（Base 或 SFT）")
                 return
-        if selected in compatible:
-            target = selected
-        else:
-            preferred = [item for item in compatible if _identity(item["name"]) == _identity(recommended)]
-            if not preferred:
-                preferred = [item for item in compatible if _identity(item["name"]).rsplit("/", 1)[-1] == _identity(recommended).rsplit("/", 1)[-1]]
-            target = sorted(preferred or compatible, key=lambda item: (_identity(item["name"]), item["name"]))[0] if compatible else None
+        # Keep a present loader choice, even if classification has changed.
+        # A replacement for a missing default must not overwrite that choice.
+        target = selected if selected in compatible else (defaults[0] if not selected and defaults else None)
         if target:
             _set(effective, field, target["name"])
             selected_resources.append({"field": field, "kind": kind, "name": target["name"],
                                        "fingerprint": str(target.get("fingerprint") or ""),
                                        **{k: target[k] for k in ("legacy_fingerprint", "verified_sha256") if target.get(k)}})
             if current != target["name"]:
-                reason = ("path_normalized" if selected is target else
-                          "unknown_compatibility" if selected and selected.get("status") == "unknown" else
-                          "incompatible_model" if selected else "missing_model")
+                reason = "template_default" if initial else "missing_model"
+                if selected is target:
+                    reason = "path_normalized"
                 replacements.append({"module": module, "field": field, "from": current, "to": target["name"], "reason": reason})
             return
         status = selected.get("status") if selected else None
@@ -232,11 +274,15 @@ def resolve_resources(settings: dict[str, Any], inventory: dict[str, Any], *, fr
             issue(module, field, "unknown_compatibility", f"无法确认 {current} 的兼容用途（{reason}），请先指定用途或安装兼容模型")
         elif status in {"invalid", "incompatible"} or selected and role not in selected.get("roles", []):
             reason = selected.get("classification_reason") or selected.get("base_model") or ", ".join(selected.get("roles", []))
-            issue(module, field, "incompatible_model", f"{current} 不适用于当前模块（{reason}），未找到兼容替代模型")
+            issue(module, field, "incompatible_model", f"{current} 不适用于当前模块（{reason}），请核对用途或更换模型")
         elif len(matches) > 1:
             issue(module, field, "ambiguous_model", f"{current} 存在多个同名路径，请选择完整模型路径")
         else:
             issue(module, field, "missing_model", f"缺少可用于当前模块的模型：{current or recommended}")
+        if selected:
+            issues[-1].update(kind=kind, name=selected["name"])
+            if defaults:
+                issues[-1]["suggestion"] = defaults[0]["name"]
 
     roles = base_resource_roles(settings)
     if profile_id == "moss_image":
