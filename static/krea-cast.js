@@ -711,8 +711,8 @@ function openKreaMotifEditor(item = null) {
   castElement("kreaMotifAuthor").value = item?.author || "";
   const cover = castElement("kreaMotifEditorCover");
   cover.replaceChildren();
-  appendKreaMotifCover(cover, item, "eager");
-  castElement("motifEntryCover").hidden = !item?.entry_revision;
+  if (item?.builtin) appendKreaMotifCover(cover, item, "eager");
+  prepareEntryImage(castElement("motifCoverInput"), item);
   const sourceDetails = castElement("kreaMotifSources");
   sourceDetails.open = false;
   sourceDetails.hidden = !item?.sources?.length;
@@ -773,6 +773,7 @@ function openKreaMotifImport() {
   clearKreaMotifFile();
   resetKreaMotifImport();
   kreaMotifShow("kreaMotifImportDialog");
+  void setupCoverImport(castElement("kreaMotifImportDialog"), "motif");
 }
 function openKreaMotifBrowser({ immediate = false, focusTarget = castElement("kreaMotifSearch") } = {}) {
   kreaCastView.page = 1;
@@ -918,7 +919,7 @@ function initializeKreaCast() {
       // Textareas normalize CRLF and CR to LF. Preserve untouched source bytes.
       const edited = (key, value) => !previous || value !== previous[key].replace(/\r\n?/g, "\n");
       const selected = name => Array.from(document.getElementsByName(name)).filter(input => input.checked).map(input => input.value);
-      await motifRequest(id ? "/items/" + encodeURIComponent(id) : "/items", id ? "PATCH" : "POST", {
+      const fields = {
         title: castElement("kreaMotifTitle").value,
         ...(previous ? {entry_revision: previous.entry_revision} : {}),
         ...(edited("text", text) ? {text} : {}),
@@ -930,7 +931,11 @@ function initializeKreaCast() {
         weight: Number(castElement("kreaMotifWeight").value),
         group_ids: [...castElement("kreaMotifGroupChecks").querySelectorAll("input:checked")].map(input => input.value),
         folder_ids: [...castElement("kreaMotifFolderChecks").querySelectorAll("input:checked")].map(input => input.value),
-      });
+      };
+      const file = castElement("motifCoverInput").files?.[0];
+      const options = file ? entryImageRequest(file, fields, previous) : {body:JSON.stringify(fields)};
+      await request("/api/krea-motifs/items" + (id ? "/" + encodeURIComponent(id) : ""),
+        {method: id ? "PATCH" : "POST", ...options});
       kreaMotifHide("kreaMotifEditor", session);
     });
   });
@@ -987,10 +992,6 @@ function initializeKreaCast() {
     });
   });
   on("kreaMotifImport", "click", openKreaMotifImport);
-  on("motifEntryCovers", "click", () => openEntryCovers("motif"));
-  on("motifEntryCover", "click", () => {
-    if (kreaCastView.editingItem?.entry_revision) openEntryCovers("motif", kreaCastView.editingItem);
-  });
   for (const id of ["kreaMotifFormat", "kreaMotifImportMode", "kreaMotifImportText"]) on(id, "input", () => {
     if (id === "kreaMotifImportText" || (id === "kreaMotifFormat" && kreaCastView.fileLoading)) clearKreaMotifFile();
     resetKreaMotifImport(kreaCastView.validatedImport ? "内容或选项已更改，请重新检查。" : "");

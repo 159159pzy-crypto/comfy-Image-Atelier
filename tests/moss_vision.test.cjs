@@ -82,29 +82,13 @@ test('MOSS rejects changed references, geometry, regions and text before and dur
   }
 });
 
-test('layout service defaults are independent from the rewrite desk and an explicit clear stays cleared', () => {
-  const {ctx} = page(new Map());
-  const rewrite = {service:'text-service',model:'writer',result:'already done'};
-  ctx.promptAssistantDraft = () => rewrite;
-  ctx.promptAssistantState = {options:{available:true}};
-  ctx.promptAssistantFillDefaults = choice => { choice.model ||= 'default'; };
-  ctx.mossRenderTextControls = () => {};
-  assert.equal(ctx.mossTextChoice().model,'writer');
-  ctx.mossEditTextChoice('model','');
-  assert.equal(ctx.mossTextChoice().model,'');
-  assert.equal(rewrite.model,'writer');
-  assert.equal(rewrite.result,'already done');
-});
-
 test('a delayed text layout cannot restore a candidate after cancellation, service edits or a newer import', async () => {
   const versions = await import('../static/modules/layout-versions.mjs');
   const target = versions.textLayoutRequest({caption:'Private description',width:768,height:512,service:'llm',model:'writer'});
   for (const scenario of ['valid','cancel','cancel-failed','changed-service','new-file','wrong-job']) {
     const storage = new Map();
-    const {ctx,editor,prompt,status} = page(storage);
+    const {ctx,editor,prompt} = page(storage);
     ctx.promptAssistantCancelNotice = () => '';
-    ctx.mossRenderTextControls = () => target;
-    ctx.mossTextChoice = () => ({});
     editor.versions = versions;
     let finish;
     const calls = [];
@@ -120,9 +104,9 @@ test('a delayed text layout cannot restore a candidate after cancellation, servi
         {label:'object',caption:'leaf',bbox:[0,.1,.7,1]},
       ]}},
     };
-    const pending = ctx.mossStartText();
+    const pending = ctx.mossStartLayoutJob(target);
     if (scenario.startsWith('cancel')) await ctx.mossCancelLayoutJob();
-    if (scenario === 'changed-service') ctx.mossEditTextChoice('model','newer');
+    if (scenario === 'changed-service') ctx.mossResetRewrite();
     if (scenario === 'new-file') {
       ctx.mossInvalidateProposal();
       editor.draft = {caption:'later file'};
@@ -132,10 +116,11 @@ test('a delayed text layout cannot restore a candidate after cancellation, servi
     assert.equal(storage.size,0);
     assert.equal(editor.job,null);
     assert.equal(prompt.value,'Private description');
-    assert.equal(editor.draft?.caption,scenario === 'valid' ? 'new' : scenario === 'new-file' ? 'later file' : undefined);
+    assert.equal(editor.draft?.caption,scenario === 'new-file' ? 'later file' : undefined);
+    assert.equal(editor.rewrite?.caption,scenario === 'valid' ? 'new' : undefined);
     assert.equal(calls.length,scenario.startsWith('cancel') ? 2 : 1);
-    if (scenario === 'cancel-failed') assert.match(status.textContent,/仍在处理/);
-    if (scenario === 'wrong-job') assert.match(status.textContent,/不匹配/);
+    if (scenario === 'cancel-failed') assert.match(editor.rewriteStatus,/仍在处理/);
+    if (scenario === 'wrong-job') assert.match(editor.rewriteStatus,/不匹配/);
   }
 });
 

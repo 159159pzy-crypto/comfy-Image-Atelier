@@ -363,19 +363,14 @@ function singleDraftStatus() {
   const state = singleWorkbenchState;
   const single = singleWorkbenchActive(), kind = single ? "单图稿" : "随机稿";
   const session = single ? state.sessions?.[currentProfile()] : state.randomDraft?.transport;
-  const button = document.getElementById("reviewSingleDraft");
-  button.hidden = !session;
   if (!session) return;
-  const head = session.head, count = head?.candidates.length || 0;
+  const head = session.head;
   const label = state.changingDraft ? "正在更新" + kind + "…"
     : session.problem ? kind + "未保存，当前输入已保留 · " + session.problem
     : session.pending ? "正在保存" + kind + "…"
-    : session.conflict ? "其他窗口也有修改，当前输入已另存副本"
-    : session.changed ? "其他窗口有修改，请核对本机稿"
-    : head?.revision ? "本机" + kind + (head.draft ? "已保存" : "已清空") + " · 第 " + head.revision + " 版" : kind + "尚未编辑";
-  button.textContent = session.problem ? "保存与重试" : count ? `恢复副本 (${count})` : "核对草稿";
+    : head?.revision ? "本机" + kind + (head.draft ? "已保存" : "已清空") : kind + "尚未编辑";
   ui.draftStatus.textContent = [label, session.warning, state.browserIssue].filter(Boolean).join(" · ");
-  ui.draftStatus.title = session.problem || session.changed || state.browserIssue ? ui.draftStatus.textContent : "";
+  ui.draftStatus.title = session.problem || state.browserIssue ? ui.draftStatus.textContent : "";
 }
 
 function applySavedSingleDraft(profile, session) {
@@ -420,121 +415,15 @@ async function clearWorkbenchDraft() {
   if (singleWorkbenchState.changingDraft) return;
   const profile = currentProfile(), single = singleWorkbenchActive();
   const session = single ? singleWorkbenchState.sessions[profile] : singleWorkbenchState.randomDraft.transport;
-  if (!confirm(single ? "清除当前模型档案的本机单图稿？其他档案与未处理的恢复副本仍会保留。"
-    : "清除所有模型的本机随机稿和共享的五池、三卡搭配？单图稿、收藏及未处理的恢复副本仍会保留。")) return;
+  if (!confirm(single ? "清除当前模型档案的本机单图稿？其他档案仍会保留。"
+    : "清除所有模型的本机随机稿和共享的五池、三卡搭配？单图稿和收藏仍会保留。")) return;
   singleWorkbenchPersist();
   try {
     await changeWorkbenchDraft(async () => {
-      await session.resolve("clear");
+      await session.clear();
       applySavedSingleDraft(profile, session);
     });
   } catch (error) { toast((single ? "单图稿" : "随机稿") + "未清除 · " + error.message); }
-}
-
-function describeRandomDraft(settings) {
-  const lines = [];
-  for (const [profile, entry] of Object.entries(settings.profiles || {})) {
-    lines.push(`${profile} · ${entry.settings.count ?? "未记录"} 张 · 额外词　${entry.settings.extra_prompt || "（空）"}`);
-  }
-  const scope = pool => pool?.mode === "all" ? "全库，排除 " + (pool.excluded_ids?.length || 0)
-    : "已选 " + (pool?.ids?.length || 0);
-  const mode = value => ({off:"关闭", pool:"随机池", fixed:"固定"})[value] || "未记录";
-  for (const [axis, item] of Object.entries(settings.five || {})) {
-    lines.push(`五池 · ${SECTION_META[axis]?.label || axis} · ${mode(item.mode)} · ${scope(item.pool)} · 每张 ${item.count} · 固定词　${item.fixed || "（空）"}`);
-  }
-  const cards = settings.cards;
-  if (cards) {
-    lines.push("三卡 · " + (cards.people_count ?? "未记录") + " 人");
-    for (const [axis, label] of [["character","人物"], ["clothing","服装"], ["motif","母题"]]) {
-      lines.push(`${label} · ${mode(cards[axis + "_mode"])} · ${scope(cards[axis + "_pool"])} · 固定词　${cards[axis + "_fixed"] || "（空）"}`);
-    }
-    lines.push("组合正文　" + (cards.motif_composition_fixed || "（空）"));
-  }
-  return lines.join("\n");
-}
-
-async function reviewSingleDraft() {
-  const state = singleWorkbenchState;
-  if (state.changingDraft) return;
-  const review = state.draftReview = {};
-  const profile = currentProfile(), single = singleWorkbenchActive();
-  const session = single ? singleWorkbenchState.sessions[profile] : singleWorkbenchState.randomDraft.transport;
-  const dialog = document.getElementById("singleDraftDialog");
-  const ownsReview = () => state.draftReview === review && dialog.open && currentProfile() === profile
-    && singleWorkbenchActive() === single && (single ? state.sessions[profile] : state.randomDraft.transport) === session;
-  document.getElementById("singleDraftHeading").textContent = single ? "核对单图稿" : "核对随机稿";
-  const notice = document.getElementById("singleDraftNotice"), versions = document.getElementById("singleDraftVersions");
-  singleWorkbenchPersist();
-  versions.replaceChildren();
-  notice.textContent = "正在核对本机修订…";
-  motionDialog(dialog, true);
-  await session.settled();
-  if (ownsReview() && !session.problem) await session.refresh();
-  if (!ownsReview()) return;
-  function action(parent, name, callback) {
-    const button = document.createElement("button");
-    button.className = "button ghost compact";
-    button.type = "button";
-    button.textContent = name;
-    button.addEventListener("click", async () => {
-      if (!ownsReview() || state.changingDraft) return;
-      dialog.inert = true;
-      try {
-        if (await changeWorkbenchDraft(callback) !== false && ownsReview()) motionDialog(dialog, false);
-      } catch (error) {
-        if (!ownsReview()) return;
-        notice.textContent = error.message + " 请关闭后重新核对。";
-        versions.replaceChildren();
-      } finally {
-        if (state.draftReview === review) dialog.inert = false;
-      }
-    });
-    parent.append(button);
-  }
-  if (session.problem) {
-    notice.textContent = session.problem + " 当前输入仍在本窗口。";
-    action(versions, "重试保存", async () => {
-      if (single) await session.retry();
-      else await singleWorkbenchState.randomDraft.retry();
-      if (session.problem) throw new Error(session.problem);
-    });
-    return;
-  }
-  notice.textContent = "恢复时仅合入标明的内容，并保留恢复前的本机稿。再恢复会替换该临时副本。";
-  const head = session.head;
-  function showVersion(name, entry) {
-    const card = document.createElement("section"), heading = document.createElement("strong");
-    heading.textContent = name;
-    const preview = document.createElement("pre");
-    const settings = entry?.settings;
-    preview.textContent = !single && settings ? describeRandomDraft(settings) : settings
-      ? `画面描述　${settings.single.positive_prompt || "（空）"}\n负面词　${settings.negative_prompt || "（空）"}\n图像种子　${entry.seed ?? "未记录"}`
-      : "已清空";
-    const all = document.createElement("details"), summary = document.createElement("summary"), data = document.createElement("pre");
-    summary.textContent = "查看完整参数和原文";
-    data.textContent = JSON.stringify(entry, null, 2);
-    all.append(summary, data);
-    card.append(heading, preview, all);
-    versions.append(card);
-    return card;
-  }
-  const current = showVersion(`本机稿 · 第 ${head.revision} 版`, head.draft);
-  if (session.changed) action(current, "接续本机稿", () => applySavedSingleDraft(profile, session));
-  for (const item of head.candidates) {
-    const source = item.reason === "legacy" ? "旧浏览器稿 " + (item.origin.savedAt || "v" + item.origin.version)
-      + (item.origin.source ? " · " + item.origin.source : "")
-      : item.reason === "previous" ? "恢复前的本机稿" : "窗口 " + item.source.slice(0, 8);
-    const scope = item.groups.includes("*") ? "整份草稿" : item.groups.join("、");
-    const card = showVersion(`${source} · 第 ${item.revision} 版（基于第 ${item.base} 版） · ${scope}`, item.draft);
-    for (const restore of [true, false]) {
-      const name = restore ? "恢复这份内容" : "丢弃此副本";
-      action(card, name, async () => {
-        if (!confirm(restore ? "恢复所选内容，并保留恢复前的本机稿？" : "丢弃这份副本并接续本机稿？")) return false;
-        await session.resolve(restore ? "restore" : "dismiss", item.operation, head.revision);
-        if (ownsReview()) applySavedSingleDraft(profile, session);
-      });
-    }
-  }
 }
 
 function singleWorkbenchPersist(event) {
@@ -549,10 +438,13 @@ function singleWorkbenchPersist(event) {
   const entry = singleWorkbenchCapture();
   state.drafts[state.mode][currentProfile()] = entry;
   if (session && !state.composing) {
-    if (random) random.edit(currentProfile(), entry, event?.replace === true);
-    else session.edit(entry, event?.replace === true);
+    const time = {defer:true, editedAt:event?.editedAt};
+    if (random) random.edit(currentProfile(), entry, event?.replace === true, time);
+    else session.edit(entry, event?.replace === true, undefined, time);
+    if (!event?.stage) void session.flush();
+    else singleDraftStatus();
   }
-  if (blocked) return true;
+  if (blocked || event?.stage) return true;
   try {
     const savedAt = new Date().toISOString();
     const value = JSON.stringify({ version: 1, mode: state.mode, profile: currentProfile(), drafts: state.drafts, savedAt,
@@ -597,8 +489,6 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   const source = random && !settings && profile === "moss_image" &&
     (fromProfile === "anima" ? "anima_tags" : fromProfile === "krea2" ? "krea_cards" : null);
   const layout = profile === "moss_image" && mode === "single" && typeof mossRestoreVersions === "function";
-  const versions = layout && settings && target ? mossHistoryVersions(target, settings) : target;
-  if (versions === false) return false;
   if (typeof invalidatePoolContext === "function") invalidatePoolContext();
   const state = singleWorkbenchState;
   const animateMode = save && state.mode !== mode;
@@ -620,10 +510,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   });
   if (!settings && mode === "single" && target?.manualPromptPreviews) singleWorkbenchRestoreManualSources(target);
   if (!settings && mode === "single" && typeof SinglePoolText !== "undefined") SinglePoolText.restore(target?.poolText);
-  if (layout) {
-    mossRestoreVersions(versions);
-    if (versions !== target) mossDiscardCaptionUndo();
-  }
+  if (layout) mossRestoreVersions(target, Boolean(settings));
   // Inactive fixed text is deliberately omitted from generation settings. Keep
   // the complete editor state when restoring a draft or importing history.
   const preservedPools = poolDraft || (!settings ? target?.profileDrafts?.[profile] : null);
@@ -914,7 +801,7 @@ function singleWorkbenchSettingsImportCurrent(owner, reportChange = false) {
       && (typeof detailContext === "undefined" || detailContext === owner.detail)));
   if (!current) return false;
   if (owner.targetCurrent()) return true;
-  if (reportChange) toast("目标草稿已变化或无法核对，保留当前输入。请核对后重新载入。");
+  if (reportChange) toast("目标草稿已变化或暂时无法读取，保留当前输入。请稍后重新载入。");
   return false;
 }
 function singleWorkbenchCommitHistory(intent) {
@@ -1312,16 +1199,15 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
   if (state.sessions) {
     ui.settingsForm.addEventListener("compositionstart", () => { state.composing = true; });
     ui.settingsForm.addEventListener("compositionend", () => { state.composing = false; schedulePersist(); });
-    document.getElementById("reviewSingleDraft").addEventListener("click", reviewSingleDraft);
-    document.getElementById("singleDraftDialog").addEventListener("cancel", event => {
-      if (state.changingDraft) event.preventDefault();
-    });
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && !state.changingDraft && !document.getElementById("singleDraftDialog").open) {
-        const session = singleWorkbenchActive() ? state.sessions[currentProfile()] : state.randomDraft?.transport;
-        void session?.refresh();
+    const reconnect = () => {
+      if (document.hidden || state.changingDraft) return;
+      const current = singleWorkbenchActive() ? state.sessions[currentProfile()] : state.randomDraft?.transport;
+      for (const session of [...Object.values(state.sessions), state.randomDraft?.transport]) {
+        if (session && (session === current || session.problem)) session.reconnect();
       }
-    });
+    };
+    window.addEventListener("online", reconnect);
+    document.addEventListener("visibilitychange", reconnect);
     singleDraftStatus();
   }
 }

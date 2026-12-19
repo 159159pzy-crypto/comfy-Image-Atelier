@@ -44,7 +44,7 @@ class PairBrowserTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(fixture, "create_app", side_effect=activate):
             await fixture.WorkbenchRaceTests.asyncSetUp(self)
 
-    async def test_an_old_browser_is_recoverable_only_in_the_new_pair_after_rollback_and_return(self):
+    async def test_an_old_browser_is_archived_only_in_the_new_pair_after_rollback_and_return(self):
         root = self.root / "data"
         older = await self.other(script="""(() => {
           localStorage.setItem("anima-studio:workbenches:v1", JSON.stringify({
@@ -54,8 +54,7 @@ class PairBrowserTests(unittest.IsolatedAsyncioTestCase):
           }));
         })()""")
         await self.expect(older.locator("#single_positive_prompt")).to_have_value(self.prompt)
-        await older.locator("#reviewSingleDraft").click()
-        await self.expect(older.locator("#singleDraftDialog")).to_contain_text("old browser")
+        await self.expect(older.locator("#reviewSingleDraft, #singleDraftDialog")).to_have_count(0)
         state = await (await older.request.get(self.origin + self.path)).json()
         self.assertEqual(state["draft"], draft(self.prompt))
         self.assertEqual(len(state["candidates"]), 1)

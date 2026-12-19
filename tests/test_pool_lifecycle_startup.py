@@ -1,4 +1,4 @@
-"""Old journals are recovered into an explicit local import, never replayed to the plugin."""
+"""Old journals are isolated from local favorites and never replayed to the plugin."""
 import asyncio
 import copy
 import hashlib
@@ -79,20 +79,8 @@ async def leave_pending(world, section="pose"):
     return SimpleNamespace(saved=saved, before=before, source=source, source_bytes=source_bytes, journal=journal)
 
 
-async def import_snapshot(client, section, status=200):
-    url = f"/api/favorites/{section}/legacy-import"
-    response = await client.post(url, json={"action": "preview"})
-    data = await response.json()
-    assert response.status == status, data
-    if status == 200:
-        response = await client.post(url, json={"action": "apply", "token": data["token"]})
-        assert response.status == 200, await response.text()
-        return (await (await client.get(f"/api/favorites/{section}")).json())["items"]
-    return data
-
-
 @pytest.mark.parametrize("section", ["pose", "expression"])
-def test_old_journal_is_reconciled_only_inside_the_confirmed_import(tmp_path, section):
+def test_old_journal_keeps_uncertain_items_out_of_local_favorites(tmp_path, section):
     async def run():
         world = prepare(tmp_path)
         pending = await leave_pending(world, section)
@@ -102,8 +90,9 @@ def test_old_journal_is_reconciled_only_inside_the_confirmed_import(tmp_path, se
         with patch.object(world.comfy, "save_favorites", wraps=world.comfy.save_favorites) as write:
             async with TestClient(TestServer(app)) as client:
                 assert not app[FAVORITES_KEY].expression_store.get("anima", section)["items"]
-                assert await import_snapshot(client, section) == pending.before["items"]
-                assert await import_snapshot(client, section) == pending.before["items"]
+                assert (await (await client.get(f"/api/favorites/{section}")).json())["items"] == []
+                assert (await client.post(f"/api/favorites/{section}/legacy-import",
+                                          json={"action": "preview"})).status == 404
                 assert pending.journal.read_bytes() == original
                 assert pending.source.path.read_bytes() == pending.source_bytes
                 assert world.comfy.favorites_data == plugin
@@ -128,8 +117,6 @@ def test_unproven_journal_is_isolated_even_at_same_comfy_address(tmp_path, sourc
             async with TestClient(TestServer(app)) as client:
                 assert (await client.get("/api/config")).status == 200
                 assert (await client.get("/api/custom-prompts?section=pose")).status == 200
-                payload = await import_snapshot(client, "pose", status=503)
-                assert payload["recovery_required"] and "环境" in payload["error"]
                 assert (await (await client.get("/api/favorites/pose")).json())["items"] == []
                 assert pending.journal.read_bytes() == raw
                 assert pending.source.path.read_bytes() == pending.source_bytes
@@ -187,10 +174,9 @@ def test_offline_recovery_does_not_block_motifs_or_config(tmp_path, caplog):
             for endpoint in ("/api/favorites/pose", "/api/pools/pose?collection=__all__",
                              "/api/custom-prompts?section=pose", "/api/custom-groups/pose"):
                 assert (await client.get(endpoint)).status == 200
-            assert "temporarily offline" in (await import_snapshot(client, "pose", status=503))["error"]
             assert anima.source.path.read_bytes() == anima.source_bytes
             world.comfy.offline = False
-            assert await import_snapshot(client, "pose") == anima.before["items"]
+            assert (await (await client.get("/api/favorites/pose")).json())["items"] == []
             assert anima.journal.exists()
             assert world.comfy.favorites_data["pose"] != anima.before
     asyncio.run(run())
@@ -254,7 +240,7 @@ async def leave_v4_character_journal(world, committed):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_v4_migration_recovers_both_journal_endpoints_without_rewriting_source(tmp_path, committed):
+def test_v4_migration_reads_local_content_without_replaying_either_journal_endpoint(tmp_path, committed):
     async def run():
         world = prepare(tmp_path)
         pending = await leave_v4_character_journal(world, committed)
@@ -263,7 +249,7 @@ def test_v4_migration_recovers_both_journal_endpoints_without_rewriting_source(t
         raw = pending.journal.read_bytes()
         original = copy.deepcopy(world.comfy.favorites_data)
         async with TestClient(TestServer(app)) as client:
-            assert (await import_snapshot(client, "character")) == (pending.after if committed else pending.before)["items"]
+            assert (await (await client.get("/api/favorites/character")).json())["items"] == []
             assert pending.journal.read_bytes() == raw and store.path.read_bytes() == pending.source_bytes
             assert world.comfy.favorites_data == original
             assert not store.migration_pending and not store.storage_status()["read_only"]
@@ -289,7 +275,7 @@ def test_v4_migration_recovers_both_journal_endpoints_without_rewriting_source(t
     asyncio.run(run())
 
 
-def test_failed_v4_import_preserves_source_and_does_not_block_local_reads(tmp_path):
+def test_offline_v4_journal_preserves_source_and_does_not_block_local_reads(tmp_path):
     async def run():
         world = prepare(tmp_path)
         pending = await leave_v4_character_journal(world, False)
@@ -301,11 +287,10 @@ def test_failed_v4_import_preserves_source_and_does_not_block_local_reads(tmp_pa
             assert store.path.read_bytes() == pending.source_bytes
             assert not list(tmp_path.glob("custom_prompts.json.pre-v5*.bak"))
             assert (await client.get("/api/custom-prompts?section=character")).status == 200
-            await import_snapshot(client, "character", status=503)
             assert store.path.read_bytes() == pending.source_bytes
             assert (await (await client.get("/api/favorites/character")).json())["items"] == []
             world.comfy.offline = False
-            assert await import_snapshot(client, "character") == pending.before["items"]
+            assert (await (await client.get("/api/favorites/character")).json())["items"] == []
             assert pending.journal.exists() and not store.migration_pending
             assert store.path.read_bytes() == pending.source_bytes
             assert json.loads(store.documents.read("custom"))["version"] == CUSTOM_DATA_VERSION

@@ -146,7 +146,8 @@ class EntryCovers:
                 yield self.motifs.cover_targets()
         else:
             async with self.lifecycle._lock, self.natural._lock:
-                yield self.documents.catalog.selected_records(section, {"mode": "all"})
+                entries = self.documents.catalog.selected_records(section, {"mode": "all"})
+                yield [item for item in entries if item.get("origin") == "custom"]
 
     async def plan(self, section: str, images: list[Upload], target: dict | None):
         async with self._sources(section) as entries:
@@ -154,21 +155,40 @@ class EntryCovers:
         plan, _ = await asyncio.to_thread(review, *values)
         return plan
 
-    @serialized_mutation
     async def apply(self, section: str, images: list[Upload], target: dict | None, token: str):
+        # Keep the same lock order as the editor: source, then cover registry.
+        async with self._sources(section) as entries:
+            return await self._apply(section, entries, images, target, token)
+
+    @serialized_mutation
+    async def _apply(self, section, entries, images, target, token):
+        plan, matched = await asyncio.to_thread(
+            review, section, entries, images, target, self._covers, self.documents.versions.get(DOCUMENT), self._nonce)
+        if plan["token"] != token:
+            raise EntryConflict("图片、词条或已有封面已变化，请重新核对配对结果")
+        if not matched:
+            raise WorkflowError("没有可更换的唯一匹配项")
+        await self._publish(section, matched, {})
+        return {"updated": len(matched), "items": [
+            {"id": item["id"], "cover_url": self.url(section, item["id"])} for item, _ in matched]}
+
+    @serialized_mutation
+    async def save_with_cover(self, image: Upload, previous: str, section: str, item_id: str,
+                              values: dict, **options):
+        """Called only after an editor has validated its item under its source lock."""
+        if self.reason:
+            raise StorageReadOnlyError(self.path, "creative", self.reason)
+        if previous != self.url(section, item_id):
+            raise EntryConflict("封面已变化，请重新打开词条后核对")
+        await self._publish(section, [({"id": item_id}, image)], values, **options)
+
+    async def _publish(self, section, matched, values, **options):
         try:
-            async with self._sources(section) as entries:
-                plan, matched = await asyncio.to_thread(
-                    review, section, entries, images, target, self._covers, self.documents.versions.get(DOCUMENT), self._nonce)
-                if plan["token"] != token:
-                    raise EntryConflict("图片、词条或已有封面已变化，请重新核对配对结果")
-                if not matched:
-                    raise WorkflowError("没有可更换的唯一匹配项")
-                return await self._publish(section, matched)
+            await self._commit(section, matched, values, **options)
         except OSError as error:
             raise StorageReadOnlyError(self.path, "creative", f"封面未能保存 ({error})") from error
 
-    async def _publish(self, section: str, matched: list[tuple[dict, Upload]]):
+    async def _commit(self, section: str, matched: list[tuple[dict, Upload]], values: dict, **options):
         changes = {section + ":" + item["id"]: image.identity for item, image in matched}
         after = {**self._covers, **changes}
         files = {image.identity: image for _, image in matched}
@@ -200,7 +220,5 @@ class EntryCovers:
                     if staged is not None:
                         move_exclusive(staged, destination)
 
-            await self.documents.save({DOCUMENT: encode(after)}, keep=[item for item, _ in matched], extra=register)
+            await self.documents.save({**values, DOCUMENT: encode(after)}, extra=register, **options)
             self._covers = after
-        return {"updated": len(changes), "items": [
-            {"id": item["id"], "cover_url": self.url(section, item["id"])} for item, _ in matched]}

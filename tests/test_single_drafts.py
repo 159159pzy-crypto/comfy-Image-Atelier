@@ -87,21 +87,24 @@ class SingleDraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received["receipt"]["operation"], "a:3")
         self.assertEqual(received["receipt"]["revision"], 3)
 
-    async def test_overlapping_edits_keep_both_and_coalesce_continued_typing(self):
-        await self.apply("a", 1, 0, before=draft(), draft=draft("first"))
-        for seq, text in [(1, "oth"), (2, "other")]:
-            result = await self.apply("b", seq, 0, before=draft(), draft=draft(text))
-            self.assertEqual(result["draft"], draft("first"))
-            self.assertEqual(len(result["candidates"]), 1)
-            copy = result["candidates"][0]
-            self.assertEqual(copy["draft"], draft(text))
-            self.assertEqual(copy["operation"], f"b:{seq}")
-            self.assertEqual(copy["base"], 0)
+    async def test_author_time_orders_overlapping_edits_even_after_restart_and_a_delayed_delivery(self):
+        await self.apply("a", 1, 0, before=draft(), draft=draft("left"), edited_at=1000)
+        result = await self.apply("b", 1, 0, before=draft(), draft=draft("right"), edited_at=3000)
+        self.assertEqual(result["draft"], draft("right"))
+        self.assertEqual(result["candidates"], [])
         await self.stop()
         await self.start()
-        self.assertEqual((await self.read())["candidates"], result["candidates"])
+        # The old prompt was delayed by a connection loss. Other fields still merge.
+        result = await self.apply("a", 2, 0, before=draft("left"),
+                                  draft=draft("center", negative="clouds"), edited_at=2000)
+        self.assertEqual(result["draft"], draft("right", negative="clouds"))
+        self.assertEqual(result["candidates"], [])
+        result = await self.apply("a", 3, 0, before=draft("center", negative="clouds"),
+                                  draft=draft("latest", negative="clouds"), edited_at=4000)
+        self.assertEqual(result["draft"], draft("latest", negative="clouds"))
+        await self.apply("a", 4, 0, before=draft(), draft=draft("bad"), edited_at=True, status=400)
 
-    async def test_late_legacy_import_is_recoverable_once_and_restoring_protects_current_text(self):
+    async def test_late_legacy_import_is_archived_once_without_restore_or_dismiss_actions(self):
         origin = {"key": "anima-studio:workbenches:v1", "version": 1, "savedAt": "2024-01-07"}
         old = draft("legacy", image="a" * 64)
         head = draft("now", image="b" * 64)
@@ -111,37 +114,23 @@ class SingleDraftTests(unittest.IsolatedAsyncioTestCase):
         candidate, = result["candidates"]
         self.assertEqual(candidate["reason"], "legacy")
         self.assertEqual(candidate["origin"], origin)
-        await self.apply("new", 1, result["revision"], action="edit", before=head, draft=draft("now2"))
-        await self.apply("old", 2, result["revision"], action="restore", candidate=candidate["operation"], status=409)
-        current = await self.read()
-        result = await self.apply("old", 3, current["revision"], action="restore", candidate=candidate["operation"])
-        self.assertEqual(result["draft"], old)
-        previous, = result["candidates"]
-        self.assertEqual(previous["draft"], draft("now2"))
-        self.assertEqual(previous["reason"], "previous")
-        result = await self.apply("old", 4, result["revision"], action="restore", candidate=previous["operation"])
-        self.assertEqual(result["draft"], draft("now2"))
-        self.assertEqual(len(result["candidates"]), 1)
-        result = await self.apply("old", 5, result["revision"], action="dismiss", candidate=result["candidates"][0]["operation"])
-        self.assertEqual(result["candidates"], [])
+        for seq, action in enumerate(("restore", "dismiss"), start=2):
+            await self.apply("old", seq, result["revision"], action=action, candidate=candidate["operation"], status=400)
         again = await self.apply("other", 1, 0, action="import", origin=origin, draft=old)
-        self.assertEqual(again["candidates"], [])
+        self.assertEqual(again["candidates"], [candidate])
         self.assertEqual(again["revision"], result["revision"])
-        self.assertEqual(again["draft"], draft("now2"))
+        self.assertEqual(again["draft"], head)
 
-    async def test_history_import_keeps_settings_with_seed_and_preserves_independent_head_updates(self):
-        await self.apply("a", 1, 0, before=draft(), draft=draft("first", seed="8"))
+    async def test_history_import_keeps_settings_with_seed_and_preserves_newer_edits(self):
+        original = draft("first", seed="8")
+        await self.apply("a", 1, 0, before=draft(), draft=original, edited_at=40)
         history = draft("from history", negative="replace all", seed="43")
-        result = await self.apply("b", 1, 0, action="replace", before=draft(), draft=history)
-        self.assertEqual(result["draft"], draft("first", seed="8"))
-        self.assertEqual(result["candidates"][0]["draft"], history)
-        # Choosing a regular conflict only changes the overlapping field.
-        result = await self.apply("other", 1, 0, before=draft(), draft=draft("typed"))
-        head = draft("first", negative="retained", seed="8")
-        result = await self.apply("a", 2, result["revision"], before=result["draft"], draft=head)
-        result = await self.apply("a", 3, result["revision"], action="restore", candidate="other:1")
-        self.assertEqual(result["draft"], draft("typed", negative="retained", seed="8"))
-        self.assertCountEqual([x["draft"] for x in result["candidates"]], [head, history])
+        late = await self.apply("b", 1, 0, action="replace", before=draft(), draft=history, edited_at=30)
+        self.assertEqual(late["draft"], original)
+        self.assertEqual(late["candidates"], [])
+        result = await self.apply("b", 2, 0, action="replace", before=draft(), draft=history, edited_at=50)
+        self.assertEqual(result["draft"], history)
+        self.assertEqual(result["candidates"], [])
 
     async def test_an_explicit_reset_cannot_be_replaced_by_a_late_edit_or_legacy_record(self):
         await self.apply("a", 1, 0, before=draft(), draft=draft("first"))
@@ -158,11 +147,14 @@ class SingleDraftTests(unittest.IsolatedAsyncioTestCase):
         result = await self.apply("legacy", 1, 0, action="import", origin=origin, draft=draft("very old"))
         self.assertIsNone(result["draft"])
         self.assertCountEqual([c["draft"]["settings"]["single"]["positive_prompt"]
-                               for c in result["candidates"]], ["new in old page", "very old"])
+                               for c in result["candidates"]], ["very old"])
         result = await self.apply("fresh", 1, result["revision"], before=draft(), draft=draft("fresh"))
         self.assertEqual(result["draft"], draft("fresh"))
 
-    async def test_missing_references_change_in_the_same_transaction_as_recovery(self):
+        stale = await self.apply("stale", 3, 1, before=draft(), draft=draft(negative="before clear"), edited_at=200)
+        self.assertEqual(stale["draft"], draft("fresh"))
+
+    async def test_missing_references_change_in_the_same_transaction_as_autosave(self):
         head, other = draft("head", image="a" * 64), draft("alt", image="b" * 64)
         self.app[HISTORY_KEY]._protect_storage("isolated read-only history")
         capabilities = (await self.read("/api/status"))["capabilities"]
@@ -170,29 +162,28 @@ class SingleDraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(capabilities["generate"])
         self.assertTrue(capabilities["creative_read"] and capabilities["creative_write"])
         await self.apply("a", 1, 0, before=draft(), draft=head)
-        result = await self.apply("b", 1, 0, before=draft(), draft=other)
+        result = await self.read()
         path = self.app[CREATIVE_KEY].path
         with closing(sqlite3.connect(path)) as db:
             def owners():
                 return sorted(db.execute("SELECT owner_kind,kind,asset_id FROM asset_references"))
-            self.assertEqual(owners(), [("draft", "input", "a"*64), ("draft_branch", "input", "b"*64)])
+            self.assertEqual(owners(), [("draft", "input", "a"*64)])
             db.execute("""CREATE TRIGGER cannot_save BEFORE INSERT ON asset_references
                 WHEN NEW.owner_kind='draft' BEGIN SELECT RAISE(ABORT, 'fixture disk failure'); END""")
-            await self.apply("a", 2, result["revision"], action="restore", candidate="b:1", status=503)
+            await self.apply("b", 1, 0, before=draft(), draft=other, status=503)
             current = await self.read()
             self.assertEqual(current["revision"], result["revision"])
             self.assertEqual(current["draft"], head)
             self.assertEqual(current["candidates"], result["candidates"])
-            self.assertEqual(owners(), [("draft", "input", "a"*64), ("draft_branch", "input", "b"*64)])
+            self.assertEqual(owners(), [("draft", "input", "a"*64)])
             db.execute("DROP TRIGGER cannot_save")
-            result = await self.apply("a", 2, current["revision"], action="restore", candidate="b:1")
-            self.assertEqual(owners(), [("draft", "input", "b"*64), ("draft_branch", "input", "a"*64)])
-            await self.apply("a", 3, result["revision"], action="dismiss", candidate="a:2")
+            await self.apply("b", 1, 0, before=draft(), draft=other)
             self.assertEqual(owners(), [("draft", "input", "b"*64)])
 
     async def test_missing_draft_table_does_not_regenerate_an_empty_head(self):
         await self.apply("a", 1, 0, before=draft(), draft=draft("head"))
-        await self.apply("b", 1, 0, before=draft(), draft=draft("unresolved"))
+        await self.apply("b", 1, 0, action="import", draft=draft("unresolved"),
+                         origin={"key": "anima-studio:workbenches:v1", "version": 1})
         path = self.app[CREATIVE_KEY].path
         await self.stop()
         with closing(sqlite3.connect(path)) as db:
@@ -210,7 +201,8 @@ class SingleDraftTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_draft_does_not_hide_an_unresolved_branch(self):
         await self.apply("a", 1, 0, before=draft(), draft=draft("head"))
-        await self.apply("b", 1, 0, before=draft(), draft=draft("unresolved"))
+        await self.apply("b", 1, 0, action="import", draft=draft("unresolved"),
+                         origin={"key": "anima-studio:workbenches:v1", "version": 1})
         with closing(sqlite3.connect(self.app[CREATIVE_KEY].path)) as db:
             db.execute("DELETE FROM single_drafts")
             db.commit()
@@ -254,11 +246,31 @@ class SingleDraftTests(unittest.IsolatedAsyncioTestCase):
                        "layoutFrame": {"width": 1280, "height": 512}}
         alternative["settings"]["moss_layout"] = version["layout"]
         result = await self.apply("b", 1, 0, before=before, draft=alternative)
-        self.assertEqual(result["draft"]["layoutFrame"], current["layoutFrame"])
-        self.assertEqual(result["draft"]["previousLayout"], version)
+        self.assertEqual(result["draft"]["layoutFrame"], alternative["layoutFrame"])
+        self.assertEqual(result["draft"]["previousLayout"], alternative["previousLayout"])
         self.assertEqual(result["draft"]["settings"]["single"]["input_image_id"], "c" * 64)
-        result = await self.apply("a", 2, result["revision"], action="restore", candidate="b:1")
         self.assertEqual(result["draft"], alternative)
         malformed = {**current, "previousLayout": {"caption": "bad", "layout": {"items": [{"bbox": []}]}}}
         await self.apply("b", 2, result["revision"], before=alternative, draft=malformed, status=400)
         self.assertEqual((await self.read())["draft"], alternative)
+
+    async def test_moss_undo_is_one_validated_snapshot_and_survives_reopening_the_draft(self):
+        self.location = "/api/drafts/single/moss_image"
+        before = draft("left", profile="moss_image")
+        old = {"caption": "legacy", "layout": {"items": []}}
+        undo = {"caption": "left", "action": "append", "pieces": [{"text": "left"}],
+                "layout": {"items": [{"label": "object", "caption": "tree", "bbox": [0, 0, 1, .3]}]},
+                "frame": {"width": 512, "height": 512}}
+        current = {**draft("left\n\nright", profile="moss_image"), "previousLayout": old, "layoutUndo": undo}
+        await self.apply("a", 1, 0, before=before, draft=current)
+        await self.stop()
+        await self.start()
+        self.location = "/api/drafts/single/moss_image"
+        self.assertEqual((await self.read())["draft"], current)
+        for index, patch in enumerate(({"action": "swap"}, {"layoutUndo": undo}, {"layout": {"items": [{}]}},
+                                       {"frame": {"width": 0, "height": 512}}), 2):
+            bad = {**current, "layoutUndo": {**undo, **patch}}
+            await self.apply("a", index, 1, before=current, draft=bad, status=400)
+        self.assertEqual((await self.read())["draft"], current)
+        self.location = "/api/drafts/single/anima"
+        await self.apply("a", 1, 0, before=draft(), draft={**draft(), "layoutUndo": undo}, status=400)

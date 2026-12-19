@@ -10,7 +10,7 @@ import os
 import re
 import tempfile
 import uuid
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -646,10 +646,10 @@ class KreaMotifStore(StorageProtection):
         finally:
             Path(tmp).unlink(missing_ok=True)
 
-    async def _save(self, **changed: Any) -> None:
+    async def _save(self, *, save=None, **changed: Any) -> None:
         self.ensure_writable()
         state = {**self._state, **changed}
-        if state == self._state:
+        if save is None and state == self._state:
             return
         if "items" in changed:
             previous = {item["id"]: item for item in self._state["items"]}
@@ -666,7 +666,8 @@ class KreaMotifStore(StorageProtection):
             state.update(revisions=revisions, deleted=deleted)
         if self.documents:
             encoded = await asyncio.to_thread(self._encode, state)
-            await self.documents.save({self.store_name: encoded})
+            write = save or self.documents.save
+            await write({self.store_name: encoded})
             self._state = state
             return
         # A failed v3 migration must be retried on restart after ordinary edits.
@@ -691,9 +692,14 @@ class KreaMotifStore(StorageProtection):
         return expected == {item["id"]: self._revision(item)
                             for item in self._state["items"] if item["id"] in expected}
 
+    def _builtin(self, item_id: str) -> bool:
+        # A packaged motif keeps its identity across edits and temporary loss
+        # of the defaults manifest. Its current title and text are user-editable.
+        return item_id in self._defaults or item_id in self._state["applied_defaults"]
+
     def cover_targets(self) -> list[dict[str, str]]:
         return [{"id": item["id"], "title": item["title"], "entry_revision": self._revision(item)}
-                for item in self._state["items"]]
+                for item in self._state["items"] if not self._builtin(item["id"])]
 
     def cover_path(self, filename: str) -> Path | None:
         key = filename.removesuffix(".webp")
@@ -703,6 +709,8 @@ class KreaMotifStore(StorageProtection):
     def _public_item(self, item: dict[str, Any]) -> dict[str, Any]:
         result = copy.deepcopy(item)
         result["entry_revision"] = self._revision(item)
+        if self._builtin(item["id"]):
+            result["builtin"] = True
         entry = self._defaults.get(item["id"])
         if entry:
             result.update(sources=list(entry["sources"]), cover_url=f"/api/krea-motifs/covers/{item['id']}.webp")
@@ -727,8 +735,13 @@ class KreaMotifStore(StorageProtection):
                 "folders": self.folders(), "count": len(items)}
 
     @serialized_mutation
-    async def save_item(self, fields: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
-        return await self._save_item(fields, item_id)
+    async def save_item(self, fields: dict[str, Any], item_id: str | None = None, *, save_with_cover=None) -> dict[str, Any]:
+        if save_with_cover is not None:
+            if not self.documents or (item_id and self._builtin(item_id)):
+                raise WorkflowError("仅允许为自建母题设置封面")
+            if item_id and not fields.get("entry_revision"):
+                raise EntryConflict()
+        return await self._save_item(fields, item_id, save_with_cover=save_with_cover)
 
     @serialized_mutation
     async def favorite_text(self, fields: dict[str, Any]) -> dict[str, Any]:
@@ -737,6 +750,7 @@ class KreaMotifStore(StorageProtection):
 
     async def _save_item(
         self, fields: dict[str, Any], item_id: str | None = None, *, favorite_by_text: bool = False,
+        save_with_cover=None,
     ) -> dict[str, Any]:
         self.ensure_writable()
         _check_fields(fields, ITEM_FIELDS | {"entry_revision"})
@@ -779,7 +793,8 @@ class KreaMotifStore(StorageProtection):
                 raise WorkflowError(f"母题库最多支持 {MAX_PROMPTS} 条")
             item = {"id": item_id or f"motif_{uuid.uuid4().hex}", **values}
         updated = [item if r["id"] == item_id else r for r in items] if item_id else [*items, item]
-        await self._save(items=updated)
+        save = partial(save_with_cover, "motif", item["id"]) if save_with_cover else None
+        await self._save(items=updated, save=save)
         return self._public_item(item)
 
     @serialized_mutation

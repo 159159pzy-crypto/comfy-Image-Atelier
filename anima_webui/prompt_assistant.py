@@ -91,7 +91,7 @@ LAYOUT_TEMPLATE = {
                'as depicted content. Do not guess illegible text. Return at most 128 boxes.'
 }
 TEXT_LAYOUT_TEMPLATE = {
-    "id": "builtin:rewrite:moss_image:layout", "name": "MOSS · 文字生成布局", "profile": "moss_image",
+    "id": "builtin:rewrite:moss_image:layout", "name": "MOSS 构图生成", "profile": "moss_image",
     "content": 'Return only a JSON object for MOSS-Image. Compose the scene with the requested positions. Give a '
                'concise overall "caption" and 1 to 128 "items" in back-to-front order. Add each subject once. '
                'Labels: character for people, object for things, text for visible writing. Only if lettering is '

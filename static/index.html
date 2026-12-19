@@ -16,9 +16,9 @@
     })();
   </script>
   <link rel="icon" href="/static/atelier.svg?v=pixel-1" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261218-single-drafts">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219-workbench-edits">
   <link rel="stylesheet" href="/static/single-layout.css?v=20261204-motif-pool">
-  <link rel="stylesheet" href="/static/moss-layout.css?v=20261127-model-spacing">
+  <link rel="stylesheet" href="/static/moss-layout.css?v=20261219-workbench-edits">
   <link rel="stylesheet" href="/static/prompt-editor.css?v=20261204-dialog">
   <link rel="stylesheet" href="/static/single-details.css?v=20261024-motion">
   <link rel="stylesheet" href="/static/history-detail.css?v=20261218-artwork-details">
@@ -62,7 +62,6 @@
         <div class="panel-title">
           <div><span class="kicker">COMPOSITION</span><h1>生成设置</h1><small id="draftStatus" class="draft-status" role="status">正在恢复草稿…</small></div>
           <div class="draft-actions">
-            <button id="reviewSingleDraft" class="button ghost compact" hidden type="button">核对草稿</button>
             <button id="resetSettings" class="icon-button dark" type="button" title="恢复默认设置" aria-label="恢复默认设置">↺</button>
             <button id="clearDraft" class="icon-button dark" type="button" title="清除本地草稿" aria-label="清除本地草稿">⌫</button>
           </div>
@@ -426,9 +425,7 @@
       <button id="favoriteSelection" class="button ghost" type="button" disabled>收藏本次选择</button>
       </div>
       <div class="pool-content-actions" role="group" aria-label="管理词条">
-      <button id="importLegacyFavorites" class="button ghost compact" type="button">导入旧收藏</button>
       <button id="importCustom" class="button ghost compact" type="button">批量导入</button>
-      <button id="poolEntryCovers" class="button ghost compact" type="button" hidden>批量配图</button>
       <button id="addCustom" class="button primary compact" type="button"><span aria-hidden="true">+</span> 自定义</button>
       <button id="reviewPoolCharacters" class="button ghost compact" type="button" hidden>待确认角色</button>
       </div>
@@ -477,7 +474,6 @@
       <div class="pool-content-actions" role="group" aria-label="管理母题">
         <button id="kreaMotifCreate" type="button" class="button primary compact">新建母题</button>
         <button id="kreaMotifImport" type="button" class="button ghost compact">导入母题</button>
-        <button id="motifEntryCovers" type="button" class="button ghost compact">批量配图</button>
       </div>
     </div>
     <div class="pool-browser">
@@ -513,7 +509,12 @@
         <label class="field"><span>标题 <small class="motif-required" aria-hidden="true">必填</small></span><input id="kreaMotifTitle" required maxlength="200" placeholder="为母题起个名字" autofocus></label>
         <label class="field"><span id="kreaMotifAuthorLabel">作者</span><input id="kreaMotifAuthor" type="text" maxlength="100" placeholder="填写署名（可选）"></label>
         <div id="kreaMotifEditorCover" class="motif-editor-cover"></div>
-        <button id="motifEntryCover" type="button" class="button ghost compact" hidden>更换封面</button>
+        <div class="entry-image">
+          <img alt="封面预览" hidden>
+          <label class="button ghost compact file-button"><span>导入配图</span><input id="motifCoverInput" class="file-input" type="file" accept=".png,.jpg,.jpeg,.webp"></label>
+          <button type="button" class="button ghost compact" hidden>撤回选择</button>
+          <small role="status"></small>
+        </div>
         <details id="kreaMotifSources" class="krea-motif-help" hidden>
           <summary>来源图片</summary>
           <ul id="kreaMotifSourceFiles"></ul><p id="kreaMotifSourceNote"></p>
@@ -586,6 +587,11 @@
         <button type="button" class="icon-button dark" aria-label="关闭母题导入" data-motif-close="kreaMotifImportDialog">×</button>
       </header>
       <div class="motif-form-body">
+        <div class="import-switch" role="group" aria-label="导入类型">
+          <button type="button" data-items aria-pressed="true">母题导入</button>
+          <button type="button" data-covers aria-pressed="false">批量配图</button>
+        </div>
+        <div class="import-fields">
         <div class="motif-file-field">
           <div class="motif-field-heading">
             <label for="kreaMotifFile">导入文件</label>
@@ -607,6 +613,7 @@
         <label class="field"><span>导入内容</span><textarea id="kreaMotifImportText" rows="8" required placeholder="在这里粘贴 JSON 或 CSV，或修改已选文件的内容。"></textarea></label>
         <p id="kreaMotifImportStatus" role="status"></p>
         <div id="kreaMotifImportPreview"></div>
+        </div>
       </div>
       <footer class="motif-form-footer">
         <button type="button" class="button ghost" data-motif-close="kreaMotifImportDialog">取消</button>
@@ -636,17 +643,6 @@
     </form>
   </dialog>
 
-  <dialog id="singleDraftDialog" class="compact-dialog" aria-labelledby="singleDraftHeading">
-    <form method="dialog">
-      <div class="dialog-heading"><h2 id="singleDraftHeading">核对单图稿</h2>
-        <button class="icon-button dark" type="submit" aria-label="关闭">×</button>
-      </div>
-      <p id="singleDraftNotice" class="field-hint" role="status"></p>
-      <div id="singleDraftVersions"></div>
-      <div class="dialog-actions"><button class="button ghost" type="submit">关闭</button></div>
-    </form>
-  </dialog>
-
   <dialog id="customDialog" class="compact-dialog" aria-labelledby="customDialogTitle">
     <form id="customForm" method="dialog">
       <p id="customMutationError" class="field-hint" role="alert" hidden></p>
@@ -654,6 +650,12 @@
       <input id="customId" type="hidden">
       <label class="field"><span>名称</span><input id="customTitle" type="text" maxlength="200" required></label>
       <div id="customMetadata">
+      <div class="entry-image">
+        <img alt="封面预览" hidden>
+        <label class="button ghost compact file-button"><span>导入配图</span><input id="customCoverInput" class="file-input" type="file" accept=".png,.jpg,.jpeg,.webp"></label>
+        <button type="button" class="button ghost compact" hidden>撤回选择</button>
+        <small role="status"></small>
+      </div>
       <label class="field"><span>副标题</span><input id="customSubtitle" type="text" maxlength="300"></label>
       <label id="customGenderField" class="field"><span>角色性别</span><select id="customGender"><option value="unknown">未指定</option><option value="female">女性</option><option value="male">男性</option></select></label>
       <div id="customCharacterMeta" hidden>
@@ -698,24 +700,25 @@
     </form>
   </dialog>
 
-  <dialog id="entryCoverDialog" class="import-dialog" aria-labelledby="entryCoverHeading">
-    <form method="dialog">
-      <div class="dialog-heading"><h2 id="entryCoverHeading">配图</h2></div>
+  <template id="coverImport">
+    <section class="cover-import" aria-label="批量配图" hidden>
       <p class="helper"></p>
-      <label class="field"><span>选择本地图片</span><input type="file" accept=".png,.jpg,.jpeg,.webp"></label>
+      <label class="button primary compact file-button">选择本地图片<input class="file-input" type="file" multiple accept=".png,.jpg,.jpeg,.webp"></label>
       <div role="status" aria-live="polite"></div>
       <ol aria-label="图片配对结果"></ol>
       <details hidden></details>
-      <div class="dialog-actions">
-        <button data-close type="button" class="button ghost">取消</button>
-        <button data-retry type="button" class="button ghost" hidden>重新核对</button>
-        <button data-apply type="button" class="button primary" disabled>确认替换</button>
-      </div>
-    </form>
-  </dialog>
+      <button data-retry type="button" class="button ghost" hidden>重新核对</button>
+    </section>
+    <button data-apply type="button" class="button primary" disabled hidden>确认配图</button>
+  </template>
   <dialog id="importDialog" class="import-dialog">
     <form method="dialog">
       <div class="dialog-heading"><div><span class="kicker">BATCH IMPORT</span><h2 id="importDialogTitle">批量导入自定义项</h2></div><button id="closeImport" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button></div>
+      <div class="import-switch" role="group" aria-label="导入类型">
+        <button type="button" data-items aria-pressed="true">词条导入</button>
+        <button type="button" data-covers aria-pressed="false">批量配图</button>
+      </div>
+      <div class="import-fields">
       <div class="import-tools">
         <label class="button primary compact file-button" for="importFile">选择 JSON / CSV</label><input id="importFile" class="file-input" type="file" accept=".json,.csv,application/json,text/csv">
         <a id="importJsonTemplate" class="button ghost compact" href="/api/custom-prompts/templates/character/json" download>角色 JSON 模板</a>
@@ -728,21 +731,8 @@
       <p id="importHint" class="import-hint">选择文件后会先校验，不会立即写入。</p>
       <div id="importSummary" class="import-summary" hidden></div>
       <div id="importRows" class="import-rows"></div>
-      <div class="dialog-actions"><span></span><span></span><button id="cancelImport" class="button ghost" type="button">取消</button><button id="commitImport" class="button primary" type="button" disabled>确认导入</button></div>
-    </form>
-  </dialog>
-
-  <dialog id="legacyFavoritesDialog" class="compact-dialog" aria-labelledby="legacyFavoritesTitle">
-    <form method="dialog">
-      <div class="dialog-heading"><h2 id="legacyFavoritesTitle">导入旧收藏</h2>
-        <button class="icon-button dark" type="submit" aria-label="关闭">×</button></div>
-      <p class="import-hint">只把能核对的条目加入本机，保留已有备注和分组。原插件和旧文件保持不变。</p>
-      <p id="legacyFavoritesStatus" role="status" aria-live="polite"></p>
-      <div id="legacyFavoritesRows" class="import-rows"></div>
-      <div class="dialog-actions"><span></span><span></span>
-        <button type="submit" class="button ghost">取消</button>
-        <button id="applyLegacyFavorites" type="button" class="button primary" disabled>确认导入</button>
       </div>
+      <div class="dialog-actions"><span></span><span></span><button id="cancelImport" class="button ghost" type="button">取消</button><button id="commitImport" class="button primary" type="button" disabled>确认导入</button></div>
     </form>
   </dialog>
 
@@ -1078,17 +1068,17 @@
   <script src="/static/detail-image-intent.js?v=20261120-sharp-detail" defer></script>
   <script src="/static/single-layout.js?v=20261127-prompt-layout" defer></script>
   <script src="/static/single-gallery.js?v=20261120-detail-image" defer></script>
-  <script src="/static/single-pool-text.js?v=20261218-layout-versions" defer></script>
+  <script src="/static/single-pool-text.js?v=20261219-workbench-edits" defer></script>
   <script src="/static/single-pool-ui.js?v=20261204-pool-switch" defer></script>
   <script src="/static/shared-favorites.js?v=20261204-motif-pool" defer></script>
   <script src="/static/prompt-reverse.js?v=20261211-direct-ai" defer></script>
-  <script src="/static/prompt-assistant.js?v=20261219-layout-text" defer></script>
-  <script src="/static/single-workbench.js?v=20261219-draft-requests" defer></script>
+  <script src="/static/prompt-assistant.js?v=20261219-workbench-edits" defer></script>
+  <script src="/static/single-workbench.js?v=20261219-workbench-edits" defer></script>
   <script src="/static/single-input.js?v=20261219-draft-requests" defer></script>
-  <script src="/static/moss-workbench.js?v=20261219-layout-text" defer></script>
+  <script src="/static/moss-workbench.js?v=20261219-workbench-edits" defer></script>
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
   <script src="/static/single-details.js?v=20261218-artwork-details" defer></script>
-  <script src="/static/krea-cast.js?v=20261218-profiles" defer></script>
+  <script src="/static/krea-cast.js?v=20261219-workbench-edits" defer></script>
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filters.js?v=20261115-filter-window" defer></script>
@@ -1100,7 +1090,7 @@
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20261219-draft-requests" defer></script>
+  <script src="/static/app.js?v=20261219-workbench-edits" defer></script>
   <script src="/static/prompt-editor.js?v=20261218-moss-description" defer></script>
 </body>
 </html>

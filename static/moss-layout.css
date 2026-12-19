@@ -1,3 +1,25 @@
+#mossCandidateJSON {
+  font: 13px/1.5 ui-monospace, Consolas, monospace;
+  min-height: 15.5em;
+  tab-size: 2;
+}
+#rewriteAppend { min-width: calc(5em + 26px); }
+#rewriteReplace { min-width: calc(4em + 26px); }
+#singleProcessedSection { container: prompt-desk / inline-size; }
+@container prompt-desk (min-width: 44rem) {
+  #promptRewritePanel:has(#rewriteLayoutField:not([hidden])) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #promptRewritePanel > :not(#rewriteResultField, #rewriteLayoutField) { grid-column: 1 / -1; }
+  #promptRewritePanel:has(#rewriteLayoutField:not([hidden])) :is(#rewriteResultField, #rewriteLayoutField) {
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+  }
+}
+@container prompt-desk (width < 44rem) {
+  #promptRewritePanel:has(#rewriteLayoutField:not([hidden])) #rewriteResult { height: 6.5rem; }
+}
+
 #mossModelControls {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   align-items: end;
@@ -10,6 +32,7 @@
 .moss-actions,.moss-bounds {display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
 #mossLayoutPanel {margin-block:.8rem;container-type:inline-size}
 #mossLayoutPanel summary {cursor:pointer;font-weight:600}
+#mossLayoutStatus { min-block-size: 1lh; }
 .moss-layout-tools {display:grid;gap:.7rem;margin-block:.7rem}
 .moss-columns,.moss-editor-column,.moss-canvas-column,#mossFields {display:grid;gap:.7rem;align-content:start;min-width:0}
 .moss-layout-tools [hidden] {display:none!important}

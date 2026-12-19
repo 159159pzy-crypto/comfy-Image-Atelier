@@ -239,8 +239,11 @@ test("caption range conflicts release only the card moved to another field", () 
   assert.equal(negative.value, "");
   assert.equal(body.value, "moved"); // The leading card owned its generated separator.
   const previousLayout = {caption:"stay, moved", pieces};
-  state.drafts = {single:{moss_image:{previousLayout}}};
+  const layoutUndo = { ...previousLayout, action: "append" };
+  state.drafts = {single:{moss_image:{previousLayout, layoutUndo}}};
   api.forget("anima", "pose", ["moved"]);
-  assert.equal(previousLayout.caption, "stay, moved");
-  assert.deepEqual(Array.from(previousLayout.pieces, piece => piece.id), ["stay", undefined]);
+  for (const snapshot of [previousLayout, layoutUndo]) {
+    assert.equal(snapshot.caption, "stay, moved");
+    assert.deepEqual(Array.from(snapshot.pieces, piece => piece.id), ["stay", undefined]);
+  }
 });

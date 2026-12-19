@@ -396,7 +396,7 @@ def _check_legacy_journals(root: Path, guard: ExitStack) -> None:
     for profile in ("anima", "krea2"):
         path = root / f"favorites-lifecycle-{profile}.json"
         message = (f"旧收藏恢复记录尚未核对，不能交给旧版：{path.name}。"
-                   "请保留完整资料，在新版中核对原环境和收藏，或恢复已确认没有待处理记录的整套备份。")
+                   "请保留完整资料和日志，在原环境核对收藏，或恢复已确认没有待处理记录的整套备份。")
         try:
             try:
                 info = _ordinary(path)

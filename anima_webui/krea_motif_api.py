@@ -13,6 +13,7 @@ from .krea_motifs import KreaMotifStore, MotifImportError, import_template
 def register_krea_motif_routes(
     app: web.Application, store: KreaMotifStore,
     read_json: Callable[[web.Request], Awaitable[dict[str, Any]]],
+    read_editor: Callable,
 ) -> None:
     async def library(request: web.Request) -> web.Response:
         return web.json_response(store.list(request.query.get("q", "")))
@@ -25,7 +26,8 @@ def register_krea_motif_routes(
 
     async def save_item(request: web.Request) -> web.Response:
         item_id = request.match_info.get("id")
-        item = await store.save_item(await read_json(request), item_id)
+        fields, save = await read_editor(request)
+        item = await store.save_item(fields, item_id, save_with_cover=save)
         return web.json_response(item, status=200 if item_id else 201)
 
     async def delete_item(request: web.Request) -> web.Response:

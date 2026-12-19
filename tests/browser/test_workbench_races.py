@@ -1770,37 +1770,18 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["manual_roles"])
         self.assertEqual(result["roles"], vae["roles"])
 
-    async def test_one_way_legacy_import_previews_the_source_and_rechecks_on_apply(self):
-        row = {"id": "stand", "groupIds": ["default"], "nickname": "原备注"}
-        self.comfy.favorites_data["pose"]["items"] = [row]
-        initial = self.hold("POST", "/api/favorites/pose/reconcile")
+    async def test_pool_and_import_dialog_keep_favorites_local(self):
+        self.comfy.favorites_data["pose"]["items"] = [{"id": "stand", "groupIds": ["default"]}]
         await self.page.locator('[data-manage="pose"]').click()
-        await self.entered(initial)
-        preview = self.page.locator("#importLegacyFavorites")
-        status = self.page.locator("#legacyFavoritesStatus")
-        apply = self.page.locator("#applyLegacyFavorites")
-        dialog = self.page.locator("#legacyFavoritesDialog")
-        await preview.click()
-        await self.expect(status).to_contain_text("新增 1 项")
-        await self.expect(self.page.locator("#legacyFavoritesRows")).to_contain_text("pose:stand")
-        await self.release(initial)
         star = self.page.locator('[data-item-id="pose:stand"] .favorite-toggle')
         await self.expect(star).to_have_attribute("title", "加入收藏")
-        row["nickname"] = "新备注"
-        await apply.click()
-        await self.expect(status).to_contain_text("重新预览")
-        await self.expect(star).to_have_attribute("title", "加入收藏")
-        await dialog.get_by_role("button", name="取消").click()
-        await self.expect(dialog).not_to_be_visible()
-        await preview.click()
-        await self.expect(apply).to_be_enabled()
-        await apply.click()
-        await self.expect(dialog).not_to_be_visible()
-        await self.expect(star).to_have_attribute("title", "取消收藏")
-        await self.expect(self.page.locator('[data-item-id="pose:stand"] small')).to_have_text("新备注")
-        await preview.click()
-        await self.expect(status).to_contain_text("新增 0 项")
-        await self.expect(apply).to_be_disabled()
+        await self.expect(self.page.locator("#importLegacyFavorites, #legacyFavoritesDialog")).to_have_count(0)
+        # An empty thumbnail is part of the selection label, not an upload action.
+        await self.expect(self.page.locator('[data-item-id="pose:stand"] .pool-thumb')).to_have_text("")
+        await self.page.locator("#importCustom").click()
+        await self.expect(self.page.locator("#importDialog")).to_be_visible()
+        await self.expect(self.page.get_by_text("导入旧收藏", exact=True)).to_have_count(0)
+        self.assertFalse(any(path.endswith("/legacy-import") for _, path in self.requests))
 
     async def test_clothing_review_applies_only_the_selected_update_and_keeps_explicit_triggers(self):
         page = self.page

@@ -1,4 +1,5 @@
 /* The rewrite desk owns text drafts, never generation settings or credentials. */
+const MOSS_LAYOUT_PURPOSE = {id: "builtin:rewrite:moss_image:layout", name: "MOSS 构图生成"};
 const PROMPT_ASSISTANT_KEY = "anima-studio:prompt-assistant:v1";
 const promptAssistantState = { ready: false, options: null, optionsRequest: 0, drafts: {}, timers: {}, epoch: 0 };
 function promptAssistantDraft(profile = currentProfile()) {
@@ -26,7 +27,7 @@ function promptPoolMetadataForText(profile, text, source = null) {
   const draft = promptAssistantState.drafts[profile];
   if (target.id === "single_positive_prompt") return promptPoolReadMetadata(draft?.bodyPoolItem, text);
   if (target.id === "rewriteResult") {
-    if (!draft || draft.busy || draft.legacy || draft.resultFor !== promptAssistantFingerprint(draft)) return null;
+    if (!draft || promptAssistantUsesLayout(draft) || draft.busy || draft.legacy || draft.resultFor !== promptAssistantFingerprint(draft)) return null;
     return promptPoolReadMetadata(draft.poolItem, text);
   }
   if (target.id === "reverseResult" && typeof promptReverseState !== "undefined") {
@@ -45,7 +46,7 @@ function promptAssistantMarkup() {
     <div class="section-heading prompt-desk-heading"><h2>提示词工作台</h2><div id="promptDeskTabs" class="prompt-desk-switch" role="tablist" aria-label="提示词工作台"><span class="prompt-desk-thumb" aria-hidden="true"></span><button id="promptDeskRewrite" type="button" role="tab" aria-controls="promptRewritePanel" aria-selected="true">重写台</button><button id="promptDeskReverse" type="button" role="tab" aria-controls="promptReversePanel" aria-selected="false" tabindex="-1">反推台</button></div></div>
     <div id="promptRewritePanel" class="prompt-desk-panel" role="tabpanel" aria-labelledby="promptDeskRewrite">
     <div class="single-inline-actions"><button id="rewriteRefresh" class="button ghost compact" type="button">刷新选项</button></div>
-    <p class="field-hint">重写可与生图同时进行。开始后，输入文字将发送给所选 AI 服务，结果可编辑后再导入正文。</p>
+    <p id="rewriteHint" class="field-hint">重写可与生图同时进行。开始后，输入文字将发送给所选 AI 服务，结果可编辑后再导入正文。</p>
     <div class="prompt-assistant-selectors">
       <label class="field"><span>服务</span><select id="rewriteService" aria-describedby="rewriteStatus"></select></label>
       <label class="field"><span>模型</span><select id="rewriteModel"></select></label>
@@ -54,7 +55,11 @@ function promptAssistantMarkup() {
     <label class="field"><span>重写输入</span><textarea id="rewriteSource" rows="5" maxlength="20000" placeholder="在这里粘贴或编写待处理文本，不会改变当前画面描述。"></textarea></label>
     <div class="single-inline-actions"><button id="rewriteRead" class="button ghost compact" type="button">读取当前正文</button><button id="rewriteStart" class="button primary compact" type="button">开始重写</button><button id="rewriteCancel" class="button ghost compact" type="button" hidden>取消重写</button></div>
     <p id="rewriteStatus" class="field-hint" role="status" aria-live="polite"></p>
-    <label class="field"><span>结果预览 · 可编辑</span><textarea id="rewriteResult" rows="6" maxlength="20000" placeholder="重写结果会显示在这里；生图只使用上方画面描述中的文本。"></textarea></label>
+    <label class="field" id="rewriteResultField"><span id="rewriteResultLabel">结果预览 · 可编辑</span><textarea id="rewriteResult" rows="6" maxlength="20000"></textarea></label>
+    <label class="field" id="rewriteLayoutField" hidden><span id="rewriteLayoutLabel">区域 JSON · 可编辑</span>
+      <textarea id="mossCandidateJSON" rows="8" spellcheck="false" aria-describedby="rewriteLayoutHint"></textarea>
+      <small id="rewriteLayoutHint" class="field-hint">坐标依次为上、左、下、右（0–1）。最多 128 个区域，从后到前排列。</small>
+    </label>
     <div class="single-inline-actions"><button id="rewriteAppend" class="button ghost compact" type="button">追加到正文</button><button id="rewriteReplace" class="button primary compact" type="button">替换正文</button><button id="rewriteUndo" class="button ghost compact" type="button" hidden>撤销导入</button></div>
     </div>${typeof promptReverseMarkup === "function" ? promptReverseMarkup() : ""}
   </section>`;
@@ -79,6 +84,14 @@ function promptAssistantSelect(id, entries, selected, placeholder) {
 }
 function promptAssistantTemplates(options, profile = currentProfile()) {
   return (options.templates || []).filter(item => !item.profile || item.profile === profile);
+}
+function promptAssistantUsesLayout(draft) {
+  return currentProfile() === "moss_image" && draft.template === MOSS_LAYOUT_PURPOSE.id;
+}
+function promptRewriteTemplates(options) {
+  const templates = promptAssistantTemplates(options);
+  if (currentProfile() === "moss_image") templates.unshift(MOSS_LAYOUT_PURPOSE);
+  return templates;
 }
 function promptAssistantDefaultModel(options, serviceId) {
   const models = options?.services?.find(service => service.id === serviceId)?.models || [];
@@ -105,8 +118,12 @@ function promptAssistantIssue(draft) {
   const service = (options.services || []).find(item => item.id === draft.service);
   if (!service) return draft.service ? "所选服务已不可用，请重新选择。" : "请选择服务、模型与系统提示词。";
   if (!(service.models || []).some(item => item.name === draft.model)) return draft.model ? "所选模型已不可用，请重新选择。" : "请选择可用模型。";
-  if (!promptAssistantTemplates(options).some(item => item.id === draft.template)) return draft.template ? "所选模板已不可用，请重新选择。" : "请选择用途或系统提示词。";
+  if (!promptRewriteTemplates(options).some(item => item.id === draft.template)) return draft.template ? "所选模板已不可用，请重新选择。" : "请选择用途或系统提示词。";
   if (!draft.source.trim()) return "请输入待重写文本，或读取当前正文。";
+  if (promptAssistantUsesLayout(draft)) {
+    try { mossRewriteTarget(draft); }
+    catch (error) { return error.message; }
+  }
   return "";
 }
 function promptAssistantRender() {
@@ -122,15 +139,48 @@ function promptAssistantRender() {
   promptAssistantSelect("rewriteService", options.services || [], draft.service, "选择服务");
   const service = (options.services || []).find(item => item.id === draft.service);
   promptAssistantSelect("rewriteModel", (service?.models || []).map(item => ({ id: item.name, name: item.name })), draft.model, "选择模型");
-  promptAssistantSelect("rewriteTemplate", promptAssistantTemplates(options), draft.template, "选择用途或系统提示词");
+  promptAssistantSelect("rewriteTemplate", promptRewriteTemplates(options), draft.template, "选择用途或系统提示词");
   document.getElementById("rewriteSource").value = draft.source;
-  document.getElementById("rewriteResult").value = draft.result;
+  const layout = promptAssistantUsesLayout(draft);
+  const preview = layout && mossEditor.rewrite;
+  const displayed = layout && (preview || mossEditor.appliedPreview);
+  const readOnly = Boolean(layout && !preview);
+  const result = document.getElementById("rewriteResult");
+  document.getElementById("rewriteHint").textContent = layout
+    ? "只发送重写输入和画布尺寸。追加会保留原区域并把新区域放在前景，替换会同时更新画面描述和全部区域。"
+    : "重写可与生图同时进行。开始后，输入文字将发送给所选 AI 服务，结果可编辑后再导入正文。";
+  document.getElementById("rewriteResultField").hidden = layout && !displayed;
+  const label = readOnly ? "已应用" : "可编辑";
+  document.getElementById("rewriteResultLabel").textContent = layout ? "整体描述 · " + label : "结果预览 · 可编辑";
+  result.placeholder = layout ? "填写整体描述" : "重写结果会显示在这里；生图只使用上方画面描述中的文本。";
+  result.value = layout ? displayed?.caption ?? "" : draft.result;
+  result.readOnly = readOnly;
+  document.getElementById("rewriteLayoutField").hidden = !displayed;
+  document.getElementById("rewriteLayoutLabel").textContent = "区域 JSON · " + label;
+  const json = document.getElementById("mossCandidateJSON");
+  json.value = displayed?.json ?? "";
+  json.readOnly = readOnly;
   const issue = promptAssistantIssue(draft);
   const stale = Boolean(draft.result && !draft.legacy && draft.resultFor !== promptAssistantFingerprint(draft));
-  document.getElementById("rewriteStart").disabled = draft.busy || Boolean(issue);
-  document.getElementById("rewriteCancel").hidden = !draft.busy;
-  for (const id of ["rewriteAppend", "rewriteReplace"]) document.getElementById(id).disabled = !draft.result.trim() || draft.busy || stale;
-  document.getElementById("rewriteUndo").hidden = !draft.undo;
+  const layoutJob = currentProfile() === "moss_image" && typeof mossEditor !== "undefined" && mossEditor.job?.fromText;
+  document.getElementById("rewriteStart").disabled = draft.busy || Boolean(issue || layoutJob || layout && mossEditor.job);
+  document.getElementById("rewriteCancel").hidden = !draft.busy && !layoutJob;
+  const undo = layout && mossEditor.layoutUndo;
+  for (const [id, mode, label] of [["rewriteAppend", "append", "追加到正文"], ["rewriteReplace", "replace", "替换正文"]]) {
+    const button = document.getElementById(id);
+    const restore = undo?.action === mode && !preview;
+    button.textContent = restore ? "撤销" : label;
+    button.disabled = layout ? !restore && !preview : !draft.result.trim() || draft.busy || stale;
+  }
+  const undoButton = document.getElementById("rewriteUndo");
+  // A new preview needs both actions. Retain the last undo until the next successful application.
+  undoButton.hidden = layout ? !undo || !preview : !draft.undo;
+  undoButton.textContent = layout ? "撤销上次构图" : "撤销导入";
+  if (layout) {
+    document.getElementById("rewriteStatus").textContent = mossEditor.rewriteStatus || issue ||
+      (undo ? "撤销会恢复上次导入前的描述和区域，并丢弃此后的手动修改。" : "输入构图要求后，点击「开始重写」。");
+    return;
+  }
   document.getElementById("rewriteStatus").textContent = draft.status || (stale ? "输入或选项已变化，请重新重写；旧预览保留供参考。" : issue || "准备就绪。开始重写后才会调用所选服务。");
 }
 async function promptAssistantLoadOptions() {
@@ -148,10 +198,26 @@ async function promptAssistantLoadOptions() {
     promptAssistantState.options = { available: false, reason: error.message, services: [], templates: [] };
   }
   promptAssistantRender();
-  if (typeof mossRenderTextControls === "function") mossRenderTextControls();
 }
 function promptAssistantEdit(key, value) {
   const draft = promptAssistantDraft();
+  const layout = promptAssistantUsesLayout(draft);
+  if (key === "template" && (layout || value === MOSS_LAYOUT_PURPOSE.id)
+      && typeof sharedFavoritesState !== "undefined" && sharedFavoritesState.saveTargets.single?.id === "rewriteResult") {
+    // The same textarea will represent a different result after switching purposes.
+    delete sharedFavoritesState.saveTargets.single;
+  }
+  if (layout) {
+    if (key === "result" || key === "json") {
+      if (!mossEditor.rewrite) { promptAssistantRender(); return; }
+      mossEditor.rewrite[key === "result" ? "caption" : "json"] = value;
+      mossEditor.rewriteStatus = "已编辑构图，追加或替换后生效。";
+      document.getElementById("rewriteStatus").textContent = mossEditor.rewriteStatus;
+      return;
+    }
+    mossResetRewrite();
+  }
+  if (key === "json") return;
   draft[key] = value;
   draft.poolItem = null;
   draft.revision++;
@@ -172,6 +238,10 @@ function promptAssistantReadCurrent() {
 async function promptAssistantStart() {
   const profile = currentProfile(), draft = promptAssistantDraft(profile);
   if (draft.busy || promptAssistantIssue(draft)) return;
+  if (promptAssistantUsesLayout(draft)) {
+    if (!mossEditor.job && singleWorkbenchActive()) return mossStartLayoutJob(mossRewriteTarget(draft));
+    return;
+  }
   const revision = ++draft.revision, epoch = promptAssistantState.epoch;
   const fingerprint = promptAssistantFingerprint(draft);
   draft.busy = true; draft.status = "正在创建重写任务…"; draft.jobId = "";
@@ -246,6 +316,7 @@ async function promptAssistantCancelJob(profile, draft, id) {
 }
 async function promptAssistantCancel() {
   const profile = currentProfile(), draft = promptAssistantDraft(profile);
+  if (profile === "moss_image" && typeof mossEditor !== "undefined" && mossEditor.job?.fromText) return mossCancelLayoutJob();
   if (!draft.busy) return;
   draft.cancelRequested = true;
   draft.status = draft.jobId ? "正在请求取消重写…" : "已请求取消，等待任务创建完成…";
@@ -281,6 +352,7 @@ function appendSinglePrompt(before, addition, profile, preserveWhitespace = fals
 
 function promptAssistantAdopt(mode) {
   const draft = promptAssistantDraft();
+  if (promptAssistantUsesLayout(draft)) return mossRewriteAction(mode);
   if (draft.busy || !draft.result.trim() || (!draft.legacy && draft.resultFor !== promptAssistantFingerprint(draft))) return;
   const target = document.getElementById("single_positive_prompt"), before = target.value;
   const text = draft.result.trim();
@@ -300,6 +372,7 @@ function promptAssistantAdopt(mode) {
 }
 function promptAssistantUndo() {
   const draft = promptAssistantDraft(), target = document.getElementById("single_positive_prompt");
+  if (promptAssistantUsesLayout(draft)) return mossRewriteAction("undo");
   if (!draft.undo) return;
   if (target.value !== draft.undo.after) {
     draft.undo = null; draft.status = "正文已继续编辑，已保留你的新内容。";
@@ -368,6 +441,7 @@ function initializePromptAssistant() {
     document.getElementById(id).addEventListener(id === "rewriteSource" || id === "rewriteResult" ? "input" : "change", event => promptAssistantEdit(key, event.target.value));
   }
   for (const [id, callback] of [["rewriteRead", promptAssistantReadCurrent], ["rewriteStart", promptAssistantStart], ["rewriteCancel", promptAssistantCancel], ["rewriteRefresh", promptAssistantLoadOptions], ["rewriteAppend", () => promptAssistantAdopt("append")], ["rewriteReplace", () => promptAssistantAdopt("replace")], ["rewriteUndo", promptAssistantUndo]]) document.getElementById(id).addEventListener("click", callback);
+  document.getElementById("mossCandidateJSON").addEventListener("input", event => promptAssistantEdit("json", event.target.value));
   document.getElementById("single_positive_prompt").addEventListener("input", () => {
     const draft = promptAssistantDraft();
     draft.bodyPoolItem = null; promptAssistantPersist();

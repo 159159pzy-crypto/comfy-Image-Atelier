@@ -69,7 +69,7 @@ class SingleDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.page.wait_for_function("initialized")
         await self.expect(self.page.locator("#single_positive_prompt")).to_have_value("")
 
-    async def test_parallel_tabs_merged_text_conflict_review_and_protection(self):
+    async def test_parallel_tabs_keep_the_last_actual_edit_without_review(self):
         page = self.page
         await page.locator("#singleWorkbenchTab").click()
         await page.locator("#single_positive_prompt").fill("first")
@@ -79,24 +79,45 @@ class SingleDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.saved(other, "new head")
         prompt = page.locator("#single_positive_prompt")
         await prompt.fill("conflicting edit")
-        await self.expect(page.locator("#draftStatus")).to_contain_text("已另存副本")
-        await self.expect(prompt).to_have_value("conflicting edit")
-        await self.saved(page, "new head")
-        await page.locator("#reviewSingleDraft").click()
-        dialog = page.locator("#singleDraftDialog")
-        await self.expect(dialog).to_contain_text("new head")
-        await self.expect(dialog).to_contain_text("conflicting edit")
-        page.once("dialog", lambda confirm: confirm.accept())
-        await dialog.get_by_role("button", name="恢复这份内容").click()
-        await self.expect(dialog).to_be_hidden()
         await self.saved(page, "conflicting edit")
-        await page.locator("#reviewSingleDraft").click()
-        await self.expect(dialog).to_contain_text("恢复前")
-        await self.expect(dialog).to_contain_text("new head")
-        page.once("dialog", lambda confirm: confirm.accept())
-        await dialog.get_by_role("button", name="恢复这份内容").click()
-        await self.expect(prompt).to_have_value("new head")
-        await self.saved(page, "new head")
+        await self.expect(prompt).to_have_value("conflicting edit")
+        await self.expect(page.locator("#draftStatus")).not_to_contain_text("版")
+        await other.reload()
+        await other.wait_for_function("initialized")
+        await self.expect(other.locator("#single_positive_prompt")).to_have_value("conflicting edit")
+        self.assertEqual((await (await page.request.get(self.origin + self.path)).json())["candidates"], [])
+
+    async def test_debounced_old_text_is_not_redated_by_a_seed_change_or_delayed_post(self):
+        page = self.page
+        await page.locator("#singleWorkbenchTab").click()
+        other = await self.other(same_browser=True)
+        # Keep both changes in one debounce interval, then deliver them out
+        # of order. No sleep or dependence on scheduler speed.
+        await page.evaluate("""() => {
+            const timeout = window.setTimeout;
+            window.setTimeout = (fn, ms, ...args) => fn === persistNow ? 0 : timeout(fn, ms, ...args);
+        }""")
+        prompt = page.locator("#single_positive_prompt")
+        await prompt.fill("left")
+        await other.locator("#single_positive_prompt").fill("right")
+        await page.locator("#singleSampleSeed").fill("42")
+        await other.evaluate("persistNow(); singleWorkbenchState.sessions.anima.settled()")
+        await self.saved(other, "right")
+        await page.evaluate("persistNow(); singleWorkbenchState.sessions.anima.settled()")
+        head = await (await page.request.get(self.origin + self.path)).json()
+        self.assertEqual(head["draft"]["settings"]["single"]["positive_prompt"], "right")
+        self.assertEqual(head["draft"]["seed"], "42")
+        self.assertEqual(head["candidates"], [])
+
+        # Even changing back to the original text before the debounce fires
+        # must supersede the edit made between the two keystrokes.
+        await prompt.fill("intermediate")
+        await other.locator("#single_positive_prompt").fill("middle")
+        await prompt.fill("left")
+        await other.evaluate("persistNow(); singleWorkbenchState.sessions.anima.settled()")
+        await self.saved(other, "middle")
+        await page.evaluate("persistNow(); singleWorkbenchState.sessions.anima.settled()")
+        await self.saved(page, "left")
 
     async def test_lost_reply_keeps_newer_text_and_does_not_retry_committed_write(self):
         await self.page.locator("#singleWorkbenchTab").click()
@@ -168,15 +189,13 @@ class SingleDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(page.locator("#draftStatus")).to_contain_text("临时无法写入")
         await self.expect(page.locator("#single_positive_prompt")).to_have_value("held in this window")
         await page.unroute("**/api/drafts/single/anima", fail_write)
-        await page.locator("#reviewSingleDraft").click()
-        await page.get_by_role("button", name="重试保存").click()
         await self.saved(page, "held in this window")
         await self.expect(page.locator("#draftStatus")).to_contain_text("已保存")
         await page.reload()
         await page.wait_for_function("initialized")
         await self.expect(page.locator("#single_positive_prompt")).to_have_value("held in this window")
 
-    async def test_late_old_browser_is_only_a_candidate_and_pagehide_does_not_edit(self):
+    async def test_late_old_browser_is_archived_and_pagehide_does_not_edit(self):
         first = self.page
         await first.locator("#singleWorkbenchTab").click()
         await first.locator("#single_positive_prompt").fill("live")
@@ -190,11 +209,7 @@ class SingleDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
           }));
         })()""")
         await self.expect(older.locator("#single_positive_prompt")).to_have_value("live")
-        await older.locator("#reviewSingleDraft").click()
-        dialog = older.locator("#singleDraftDialog")
-        await self.expect(dialog).to_contain_text("旧浏览器稿 2025-07-22")
-        await self.expect(dialog).to_contain_text("legacy original")
-        await older.keyboard.press("Escape")
+        await self.expect(older.locator("#reviewSingleDraft, #singleDraftDialog")).to_have_count(0)
         await older.reload()
         await older.wait_for_function("initialized")
         await older.evaluate("window.dispatchEvent(new Event('pagehide'))")
@@ -277,26 +292,11 @@ class SingleDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await page.evaluate("singleWorkbenchState.mode"), other)
             self.assertIsNone((await (await page.request.get(self.origin + path)).json())["draft"])
 
-    async def test_late_single_review_does_not_append_to_a_reopened_random_review(self):
-        page = self.page
-        await page.locator("#singleWorkbenchTab").click()
-        await page.locator("#single_positive_prompt").fill("teapot unique to the single draft")
-        await self.saved(page, "teapot unique to the single draft")
-        gate = self.hold("GET", self.path)
-        await page.locator("#reviewSingleDraft").click()
-        await self.entered(gate)
-        await page.keyboard.press("Escape")
-        await self.expect(page.locator("#singleDraftDialog")).to_be_hidden()
-        await page.locator("#randomWorkbenchTab").click()
-        await page.locator("#reviewSingleDraft").click()
-        await self.expect(page.locator("#singleDraftHeading")).to_have_text("核对随机稿")
-        versions = page.locator("#singleDraftVersions")
-        await self.expect(versions.locator("section")).to_have_count(1)
-        before = await versions.inner_text()
-        await self.release(gate)
-        self.assertEqual(await versions.inner_text(), before)
-        self.assertEqual(await versions.locator("section").count(), 1)
-        self.assertNotIn("teapot unique", await versions.text_content())
+    async def test_both_workbenches_autosave_without_a_review_button_or_dialog(self):
+        for mode in ("single", "random"):
+            await self.page.locator(f"#{mode}WorkbenchTab").click()
+            await self.expect(self.page.locator("#reviewSingleDraft, #singleDraftDialog")).to_have_count(0)
+            await self.expect(self.page.locator("#clearDraft")).to_be_enabled()
 
     async def test_explicit_clear_is_preserved_after_switch_and_reopen(self):
         page = self.page

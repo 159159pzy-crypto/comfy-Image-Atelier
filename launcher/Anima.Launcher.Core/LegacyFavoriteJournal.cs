@@ -15,7 +15,7 @@ internal static class LegacyFavoriteJournal
         foreach (var profile in new[] { "anima", "krea2" })
         {
             var name = $"favorites-lifecycle-{profile}.json";
-            var message = $"旧收藏恢复记录尚未核对，不能交给旧版：{name}。请保留完整资料，在新版中核对原环境和收藏，或恢复已确认没有待处理记录的整套备份。";
+            var message = $"旧收藏恢复记录尚未核对，不能交给旧版：{name}。请保留完整资料和日志，在原环境核对收藏，或恢复已确认没有待处理记录的整套备份。";
             try
             {
                 if (AbsentOrInert(Path.Combine(target.DataDir, name))) continue;

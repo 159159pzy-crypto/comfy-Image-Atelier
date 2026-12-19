@@ -102,7 +102,7 @@ def _validate(profile: str, value: Any) -> Draft:
             raise WorkflowError("单图稿中的 LoRA 列表无效")
     if "moss_layout" in settings:
         validate_layout(settings["moss_layout"])
-    if "previousLayout" in value or "layoutFrame" in value:
+    if "layoutUndo" in value or "previousLayout" in value or "layoutFrame" in value:
         _validate_versions(profile, value)
     _validate_seed(value)
     _digest(_encode(value), _MAX_DRAFT_BYTES)
@@ -121,14 +121,25 @@ def _validate_seed(value: Draft) -> None:
 def _validate_versions(profile: str, draft: Draft) -> None:
     if profile != "moss_image":
         raise WorkflowError("此单图稿不支持布局版本")
-    prior = draft.get("previousLayout", {})
-    if "previousLayout" in draft:
-        if (not isinstance(prior, dict) or set(prior) - {"caption", "layout", "pieces", "frame"}
+    # Previous releases persisted a second composition. Keep its original
+    # format readable without treating it as the user's latest undo action.
+    frames = [draft.get("layoutFrame")]
+    for key in ("previousLayout", "layoutUndo"):
+        if key not in draft:
+            continue
+        prior = draft[key]
+        allowed = {"caption", "layout", "pieces", "frame"}
+        if key == "layoutUndo":
+            allowed.add("action")
+            if not isinstance(prior, dict) or prior.get("action") not in ("append", "replace"):
+                raise WorkflowError("构图撤销操作无效")
+        if (not isinstance(prior, dict) or set(prior) - allowed
                 or not isinstance(prior.get("caption"), str) or len(prior["caption"]) > 20000
                 or not isinstance(prior.get("pieces", []), list)):
-            raise WorkflowError("对照布局不完整")
+            raise WorkflowError("已保存的构图不完整")
         validate_layout(prior.get("layout"))
-    for frame in (draft.get("layoutFrame"), prior.get("frame")):
+        frames.append(prior.get("frame"))
+    for frame in frames:
         if frame is None:
             continue
         if (not isinstance(frame, dict) or set(frame) != {"width", "height"}
@@ -145,7 +156,8 @@ def _references(value: Draft | None) -> list[tuple[str, str]]:
 # text, MOSS boxes and their anchors must always move together. The same applies
 # to an input and its use, a LoRA and owned triggers, and sampler mode snapshots.
 _GROUPS = {
-    "画面描述与区域": {"positive_prompt", "single_positive_prompt", "moss_layout", "layoutFrame", "previousLayout"},
+    "画面描述与区域": {"positive_prompt", "single_positive_prompt", "moss_layout", "layoutFrame",
+                   "previousLayout", "layoutUndo"},
     "负面词": {"negative_prompt", "singleNegative"},
     "前缀与 LoRA": {"prefix", "single_prefix", "loras", "loras_secondary", "lora_managed_triggers",
                    "lora_prefix_managed_triggers", "secondary_managed_triggers", "restored_lora_triggers"},
@@ -255,39 +267,41 @@ def _edit(db: sqlite3.Connection, profile: str, state: Draft, command: Draft) ->
             changed.update(random_drafts.replacement(command.get("target"), value, saved, proposed))
         else:
             changed.update(saved.keys() | proposed.keys())
-    conflicts = set()
+    # One timestamp per author action, recorded before debouncing or retry.
+    # Old libraries have two-part clocks (revision, window). A causally later
+    # edit already saw the previous value, so only compare concurrent changes.
+    edited = command.get("edited_at", 0)
+    if type(edited) is not int or not 0 <= edited < 2**53:
+        raise WorkflowError("草稿的编辑时间无效")
+    barrier = clocks.get("*", (0, ""))
+    if barrier[0] > base and (state["draft"] is None or len(barrier) == 3):
+        # A clear also fences delayed requests after fresh typing has started.
+        return "unchanged"
+    accepted = set()
     for key in changed:
-        revision, author = clocks.get(key, clocks.get("*", (0, "")))
-        if revision > base and author != source and saved.get(key) != proposed.get(key):
-            conflicts.add(key)
-    # A whole history import also owns unchanged settings and seeds. It cannot
-    # be partially applied if any of these were edited in another window.
-    if state["draft"] is None and clocks.get("*", (0, ""))[0] > base:
-        # The cleared document has no independent fields to merge into.
-        conflicts = changed
-    elif conflicts and whole:
-        conflicts = changed
-    accepted = changed - conflicts
-    if accepted:
-        current = state["draft"]
-        merged = value if current is None or whole and not random else _combine(current, value, accepted)
-        state["draft"] = _validate(profile, merged)
-        for key in accepted:
-            clocks[key] = (state["revision"], source)
-    if conflicts:
-        # Continued typing in the same unresolved branch replaces that branch,
-        # not the head or an independent editor's candidate.
-        branch = f"{source}:{base}"
-        previous = next((item for item in state["candidates"] if item["source"] == branch), None)
-        if previous:
-            conflicts.update(previous["groups"])
-        _keep(db, profile, state, branch, command, conflicts, "conflict")
-        return "conflict"
+        clock = clocks.get(key, barrier)
+        revision, author = clock[:2]
+        if revision > base and author != source:
+            stamp = clock[2] if len(clock) == 3 else 0
+            if stamp and (edited, source) <= (stamp, author):
+                continue
+            if whole and not edited:
+                # A legacy queued history load has no trustworthy edit time.
+                return "unchanged"
+        accepted.add(key)
+    # A whole history import owns its settings and seeds together.
+    if not accepted or (whole and accepted != changed):
+        return "unchanged"
+    current = state["draft"]
+    merged = value if current is None or whole and not random else _combine(current, value, accepted)
+    state["draft"] = _validate(profile, merged)
+    for key in accepted:
+        clocks[key] = (state["revision"], source, edited)
     return "saved"
 
 
 def _replace(state: Draft, value: Draft | None) -> None:
-    state.update(draft=value, clocks={"*": (state["revision"], "")})
+    state.update(draft=value, clocks={"*": (state["revision"], "", 0) if value is None else (state["revision"], "")})
 
 
 def _import(db: sqlite3.Connection, profile: str, state: Draft, command: Draft) -> str:
@@ -321,31 +335,6 @@ def _import(db: sqlite3.Connection, profile: str, state: Draft, command: Draft) 
     return "conflict"
 
 
-def _resolve(db: sqlite3.Connection, profile: str, state: Draft, command: Draft) -> str:
-    if command["base"] != state["revision"] - 1:
-        raise web.HTTPConflict(reason="草稿已被其他窗口更新，请先核对新版本")
-    if command["action"] == "clear":
-        _replace(state, None)
-        return "cleared"
-    chosen = next((c for c in state["candidates"] if c["operation"] == command.get("candidate")), None)
-    if not chosen:
-        raise web.HTTPConflict(reason="恢复副本已更新，请重新核对")
-    source = chosen["source"]
-    db.execute("DELETE FROM single_draft_branches WHERE profile=? AND source=?", (profile, source))
-    replace_asset_references(db, "draft_branch", f"single:{profile}:{source}", [])
-    if command["action"] == "dismiss":
-        return "dismissed"
-    current, incoming = state["draft"], chosen["draft"]
-    groups = set(chosen["groups"])
-    if current and "*" not in groups:
-        incoming = _combine(current, incoming, groups)
-    # Keep one reversible recovery. Unresolved candidates have no time limit.
-    if current and current != incoming:
-        _keep(db, profile, state, "previous", {**command, "draft": current}, {"*"}, "previous")
-    _replace(state, _validate(profile, incoming))
-    return "restored"
-
-
 def _write(db: sqlite3.Connection, profile: str, command: Draft) -> Draft:
     current = _read(db, profile)
     source, seq = command["window"], command["sequence"]
@@ -362,8 +351,11 @@ def _write(db: sqlite3.Connection, profile: str, command: Draft) -> Draft:
         outcome = _edit(db, profile, current, command)
     elif command.get("action") == "import":
         outcome = _import(db, profile, current, command)
-    elif command.get("action") in ("restore", "dismiss", "clear"):
-        outcome = _resolve(db, profile, current, command)
+    elif command.get("action") == "clear":
+        if command["base"] != current["revision"] - 1:
+            raise web.HTTPConflict(reason="草稿已被其他窗口更新，请刷新后再清空")
+        _replace(current, None)
+        outcome = "cleared"
     else:
         raise WorkflowError("未知的草稿操作")
     if outcome == "unchanged":

@@ -1,8 +1,8 @@
 /* MOSS controls keep layout coordinates relative to the final generation canvas. */
 const mossEditor = {
   items: [], summary: null, selected: -1, revision: 0, draft: null, job: null, drag: null,
-  previous: null, frame: null, undoBoundary: null,
-  ready: false, geometry: "", textChoice: null, visionChecked: false,
+  previous: null, layoutUndo: null, frame: null, undoBoundary: null,
+  ready: false, geometry: "", rewrite: null, appliedPreview: null, rewriteStatus: "", visionChecked: false,
 };
 const MOSS_VISION_KEY = "anima.moss.vision.v1";
 const mossNode = id => document.getElementById(id);
@@ -29,7 +29,9 @@ function mossApplySettings(settings, {preserveVersions = false} = {}) {
   mossEditor.items = mossClone(active && settings.workbench === "single" ? settings.moss_layout?.items || [] : []);
   mossEditor.summary = mossEditor.items.length && settings.moss_layout?.summary ? mossClone(settings.moss_layout.summary) : null;
   if (!preserveVersions) {
-    mossEditor.previous = mossEditor.frame = mossEditor.undoBoundary = null;
+    mossEditor.previous = mossEditor.layoutUndo = mossEditor.frame = mossEditor.undoBoundary = null;
+    mossEditor.appliedPreview = null;
+    mossEditor.rewriteStatus = "";
   }
   mossEditor.selected = mossEditor.items.length ? 0 : -1;
   mossInvalidateProposal();
@@ -214,6 +216,11 @@ function mossInvalidateProposal() {
   // Import, text expansion, and vision share exactly one preview. A newer
   // intent must supersede any pending response, even if the content is equal.
   mossEditor.revision++;
+  if (mossEditor.rewrite || mossEditor.job?.fromText) {
+    mossEditor.rewrite = null;
+    mossEditor.rewriteStatus = "";
+    if (mossEditor.ready) promptAssistantRender();
+  }
   if (mossEditor.job && !mossEditor.job.fromText) mossRememberVision(null);
   if (mossEditor.draft) {
     mossEditor.draft = null;
@@ -223,14 +230,13 @@ function mossInvalidateProposal() {
 function mossShowCandidate() {
   const candidate = mossEditor.draft, panel = mossNode("mossCandidate");
   if (!panel) return;
-  const preview = mossNode("mossDraftStage"), json = mossNode("mossCandidateJSON");
+  const preview = mossNode("mossDraftStage");
   const description = mossNode("mossCandidateText"), apply = mossNode("mossApplyCandidate");
   panel.hidden = !candidate;
   apply.disabled = !candidate || candidate.context !== mossContextKey();
-  json.hidden = !candidate?.fromText;
   preview.replaceChildren();
   if (!candidate) {
-    description.textContent = json.textContent = "";
+    description.textContent = "";
     return;
   }
   const stage = mossNode("mossStage");
@@ -248,7 +254,6 @@ function mossShowCandidate() {
     lines.push(`${index + 1}. ${mossLabels[item.label]} · ${item.caption || ""}`, item.text);
   }
   description.textContent = lines.filter(Boolean).join("\n");
-  json.textContent = candidate.fromText ? JSON.stringify({caption:candidate.caption, items:candidate.layout.items}, null, 2) : "";
 }
 function mossCanvasFrame(settings = mossDimensions()) {
   const {width, height} = settings;
@@ -258,43 +263,31 @@ function mossCanvasFrame(settings = mossDimensions()) {
 function mossDraftFields() {
   return {
     ...(mossEditor.items.length && mossEditor.frame ? {layoutFrame: mossClone(mossEditor.frame)} : {}),
+    // Older drafts may include a second layout. Preserve it without making it an undo target.
     ...(mossEditor.previous ? {previousLayout: mossClone(mossEditor.previous)} : {}),
+    ...(mossEditor.layoutUndo ? {layoutUndo: mossClone(mossEditor.layoutUndo)} : {}),
   };
 }
 
 function mossRenderVersions() {
-  const button = mossNode("mossSwapLayout");
-  if (!button || !mossEditor.versions) return;
+  if (!mossEditor.ready) return;
   const count = mossEditor.items.length;
   mossNode("mossClearAll").disabled = !count || Boolean(mossEditor.drag);
-  button.disabled = !mossEditor.previous || Boolean(mossEditor.drag);
   const warning = mossNode("mossAspectNote");
   warning.hidden = !mossEditor.versions.aspectChanged({layout: {items: mossEditor.items}, frame: mossEditor.frame}, mossDimensions());
   if (!warning.hidden) {
-    warning.textContent = `此版以 ${mossEditor.frame.width} × ${mossEditor.frame.height} 画幅排布。区域按宽高比例适配，请在生成前核对位置和参考图裁切。`;
+    warning.textContent = `原布局以 ${mossEditor.frame.width} × ${mossEditor.frame.height} 画幅排布。区域按宽高比例适配，请在生成前核对位置和参考图裁切。`;
   }
 }
 
-function mossRestoreVersions(entry) {
+function mossRestoreVersions(entry, fromHistory) {
   mossEditor.previous = entry?.previousLayout ? mossClone(entry.previousLayout) : null;
-  mossEditor.frame = mossEditor.items.length ? mossCanvasFrame(entry?.layoutFrame || mossDimensions()) : null;
-  mossEditor.undoBoundary = mossEditor.previous ? mossNode("single_positive_prompt").value : null;
+  mossEditor.layoutUndo = !fromHistory && entry?.layoutUndo ? mossClone(entry.layoutUndo) : null;
+  const frame = fromHistory ? null : entry?.layoutFrame;
+  mossEditor.frame = mossEditor.items.length ? mossCanvasFrame(frame || mossDimensions()) : null;
+  mossEditor.undoBoundary = mossEditor.layoutUndo ? mossNode("single_positive_prompt").value : null;
+  if (fromHistory) mossDiscardCaptionUndo();
   mossRenderVersions();
-}
-
-function mossConfirmReplacement(step) {
-  return !step?.replacePrevious || confirm("应用后，将用当前的画面描述和全部区域取代已有的对照版。继续吗？");
-}
-
-function mossHistoryVersions(entry, settings) {
-  const fromSettings = data => ({caption: data.single?.positive_prompt ?? "",
-    layout: data.moss_layout || {items: []}, frame: mossCanvasFrame(data)});
-  const before = {...fromSettings(entry.settings), pieces: entry.poolText?.single_positive_prompt};
-  if (entry.layoutFrame) before.frame = entry.layoutFrame;
-  const step = mossEditor.versions.planLayout(before, entry.previousLayout, {action: "replace", value: fromSettings(settings)});
-  if (!step) return entry;
-  if (!mossConfirmReplacement(step)) return false;
-  return {previousLayout: step.previous, layoutFrame: step.current.frame};
 }
 
 function mossDiscardCaptionUndo() {
@@ -309,13 +302,25 @@ function mossDiscardCaptionUndo() {
 function mossChangeLayout(operation) {
   if (mossEditor.drag || !singleWorkbenchActive() || currentProfile() !== "moss_image") return;
   const prompt = mossNode("single_positive_prompt");
-  const before = {caption: prompt.value, layout: mossLayoutSnapshot(), frame: mossEditor.frame || mossCanvasFrame(),
+  const before = {caption: prompt.value, layout: mossLayoutSnapshot(), frame: mossEditor.frame || undefined,
     pieces: SinglePoolText.snapshot().single_positive_prompt};
-  const step = mossEditor.versions.planLayout(before, mossEditor.previous, operation);
-  if (!step) { mossStatus("布局没有变化，已保留对照版。"); return; }
-  if (!mossConfirmReplacement(step)) return;
-  const next = step.current;
-  mossEditor.previous = step.previous;
+  const undo = operation.action === "undo";
+  const next = undo ? mossEditor.layoutUndo : mossEditor.versions.planLayout(before, operation);
+  if (!next) {
+    if (operation.rewrite) throw new Error("描述和区域没有变化。");
+    mossStatus("布局没有变化。");
+    return;
+  }
+  // Only an explicit rewrite adoption replaces this one-step undo. Hand edits
+  // and clearing boxes leave it intact, even if the caption has changed.
+  if (undo) mossEditor.layoutUndo = null;
+  else if (operation.rewrite) {
+    const snapshot = {action: operation.action, ...before};
+    mossEditor.versions.checkLayoutDraft(singleWorkbenchCapture(), next, snapshot);
+    mossEditor.layoutUndo = snapshot;
+    // The reusable output belongs only to this window. Persist the undo, never the proposal.
+    mossEditor.appliedPreview = mossEditor.rewrite;
+  }
   mossEditor.frame = next.frame || null;
   mossEditor.items = next.layout.items;
   mossEditor.summary = next.layout.summary || null;
@@ -329,8 +334,31 @@ function mossChangeLayout(operation) {
   SinglePoolText.restoreCaption(next.pieces);
   mossEdited();
   mossDrawRegions();
-  mossStatus(operation.action === "swap" ? "已交换两版，可继续编辑。" :
-    operation.action === "clear" ? "已清空所有区域，原布局已存为对照版。" : "已应用布局，原布局已存为对照版。");
+  mossStatus(operation.action === "clear" ? "已清空所有区域。" : undo ? "已恢复原布局。" : "已更新画面描述和区域。");
+}
+
+function mossRewriteAction(action) {
+  if (mossEditor.drag || !singleWorkbenchActive() || currentProfile() !== "moss_image") return;
+  const preview = mossEditor.rewrite;
+  if (action === "undo" || !preview && mossEditor.layoutUndo?.action === action) {
+    if (!mossEditor.layoutUndo) return;
+    const reusable = preview || mossEditor.appliedPreview;
+    mossChangeLayout({action:"undo"});
+    mossEditor.appliedPreview = null;
+    if (reusable) mossEditor.rewrite = {...reusable, context:mossContextKey()};
+    mossEditor.rewriteStatus = "已撤销，画面描述和区域已恢复。";
+  } else {
+    if (!preview || preview.context !== mossContextKey() || mossEditor.job) return;
+    try {
+      const candidate = mossEditor.versions.readLayoutPreview(preview.caption, preview.json);
+      mossChangeLayout({action, rewrite:true, value:{...candidate, frame:mossCanvasFrame()}});
+      mossEditor.rewriteStatus = (action === "append" ? "已追加" : "已替换") +
+        "画面描述和区域。撤销会一并丢弃此后对描述和区域的修改。";
+    } catch (error) {
+      mossEditor.rewriteStatus = error.message;
+    }
+  }
+  promptAssistantRender();
 }
 
 function mossAccept(result) {
@@ -393,48 +421,24 @@ function mossVisionChoices() {
   return promptVisionServiceIssue(draft);
 }
 
-function mossTextChoice() {
-  // Start with the text desk's service, but editing a layout must not mark
-  // an existing ordinary rewrite result as outdated.
-  if (mossEditor.textChoice) return mossEditor.textChoice;
-  const {service, model} = promptAssistantDraft("moss_image");
-  const choice = {service, model};
-  if (promptAssistantState.options?.available) {
-    promptAssistantFillDefaults(choice, promptAssistantState.options);
-    mossEditor.textChoice = choice;
-  }
-  return choice;
+function mossRewriteTarget(draft) {
+  return mossEditor.versions.textLayoutRequest({caption:draft.source, service:draft.service, model:draft.model, ...mossDimensions()});
 }
 
-function mossRenderTextControls() {
-  if (!mossEditor.ready || currentProfile() !== "moss_image" || !singleWorkbenchActive()) return null;
-  const choice = mossTextChoice(), options = promptAssistantState.options;
-  const available = mossServiceChoices("mossText", "文本", options, choice);
-  let issue = "", target = null;
-  if (!options) issue = "正在读取文本服务…";
-  else if (!options.available || !available) issue = options.reason || "请选择可用的文本服务和模型。";
-  else try {
-    target = mossEditor.versions.textLayoutRequest({...choice, ...mossDimensions(), caption:mossNode("single_positive_prompt").value});
-  } catch (error) { issue = error.message; }
-  const job = mossEditor.job;
-  mossNode("mossTextStart").disabled = !target || Boolean(job);
-  mossNode("mossTextHint").textContent = issue || "只向文本服务发送画面描述和画布尺寸。参考图、框内文字和其他参数留在本机。";
-  mossNode("mossTextCancel").hidden = !job?.fromText;
-  mossNode("mossTextCancel").disabled = Boolean(job?.cancel);
-  return target;
+function mossResetRewrite() {
+  if (mossEditor.job?.fromText) mossEditor.revision++;
+  mossEditor.rewrite = null;
+  mossEditor.rewriteStatus = "";
 }
 
-function mossEditTextChoice(key, value) {
-  const choice = mossTextChoice();
-  choice[key] = value;
-  if (key === "service") choice.model = promptAssistantDefaultModel(promptAssistantState.options, value);
-  mossEditor.textChoice = choice;
-  if (mossEditor.job?.fromText || mossEditor.draft?.fromText) {
-    mossInvalidateProposal();
-    mossStatus("文本服务或模型已变更，请重新扩写。");
+function mossJobStatus(job, message) {
+  if (!job.fromText) { mossStatus(message); return; }
+  mossEditor.rewriteStatus = message;
+  if (mossEditor.ready && currentProfile() === "moss_image") {
+    mossNode("rewriteStatus").textContent = message;
   }
-  mossRenderTextControls();
 }
+
 function mossVisionTarget() {
   return { kind: "reverse", method: "vision", model_profile: "moss_image", output_format: "moss_layout_v1", ...mossGeometry() };
 }
@@ -473,13 +477,13 @@ async function mossCancelLayoutJob() {
   job.cancel = true;
   if (!job.fromText) mossRememberVision(null);
   mossRenderControls();
-  if (job.context === mossContextKey()) mossStatus("正在取消，本页不再接收本次布局。");
+  if (job.context === mossContextKey()) mossJobStatus(job, "正在取消，本页不再接收本次布局。");
   if (!job.id) return; // The pending submission sends the cancellation once its ID arrives.
   try { mossReceiveLayoutJob(job, await mossCancelRequest(job)); }
   catch (error) {
     if (mossEditor.job !== job) return;
     mossEndLayoutJob(job);
-    if (job.context === mossContextKey()) mossStatus("本页已停止接收布局，服务可能仍在处理。" + error.message);
+    if (job.context === mossContextKey()) mossJobStatus(job, "本页已停止接收布局，服务可能仍在处理。" + error.message);
   }
 }
 function mossRestoreVision() {
@@ -506,12 +510,6 @@ async function mossStartVision() {
   return mossStartLayoutJob({...mossVisionTarget(), service_id:draft.service, model_name:draft.model, seed:draft.seed || "random"});
 }
 
-async function mossStartText() {
-  if (mossEditor.job) return;
-  const target = mossRenderTextControls();
-  if (target) return mossStartLayoutJob(target);
-}
-
 async function mossStartLayoutJob(target) {
   const fromText = target.kind === "rewrite";
   mossInvalidateProposal();
@@ -519,7 +517,7 @@ async function mossStartLayoutJob(target) {
     fingerprint:fromText ? null : mossVisionFingerprint()};
   mossEditor.job = job;
   mossRenderControls();
-  mossStatus(fromText ? "正在提交文字布局任务…" : "正在提交视觉布局任务…");
+  mossJobStatus(job, fromText ? "正在提交文字布局任务…" : "正在提交视觉布局任务…");
   try {
     const result = await request("/api/prompt-jobs", {method:"POST", body:JSON.stringify(target)});
     if (!result.id || typeof result.id !== "string") throw new Error("没有收到任务编号，请重试。");
@@ -530,7 +528,7 @@ async function mossStartLayoutJob(target) {
     if (mossEditor.job !== job) return;
     mossEndLayoutJob(job);
     if (job.context === mossContextKey()) {
-      mossStatus((job.cancel ? "本页已停止接收布局，服务可能仍在处理。" : "布局请求失败。") + error.message);
+      mossJobStatus(job, (job.cancel ? "本页已停止接收布局，服务可能仍在处理。" : "布局请求失败。") + error.message);
     }
   }
 }
@@ -547,21 +545,26 @@ function mossReceiveLayoutJob(job, result) {
     mossRenderControls();
   }
   if (["queued", "running", "stopping"].includes(result.status)) {
-    if (current) mossStatus(job.cancel ? "正在取消…" : job.fromText ? "正在扩写文字布局…" : "正在识别参考图布局…");
+    if (current) mossJobStatus(job, job.cancel ? "正在取消…" : job.fromText ? "正在扩写文字布局…" : "正在识别参考图布局…");
     job.timer = setTimeout(() => mossPollLayoutJob(job), 1200);
     return;
   }
   if (current && !job.cancel) {
     if (result.status === "completed") {
       try {
-        const data = job.fromText ? mossEditor.versions.textLayoutCandidate(job.target, job.id, result) : result.result;
-        if (!Array.isArray(data?.layout?.items)) throw new Error("布局草案不完整，请重试。");
-        const {layout, caption, warnings} = data;
-        mossEditor.draft = {layout, caption, warnings, fromText:job.fromText, context:job.context};
-        mossStatus(job.fromText ? "文字布局已就绪，检查 JSON 和画面后可应用。" : "视觉草案已就绪，检查布局后可应用。");
-      } catch (error) { mossStatus(error.message); }
-    } else mossStatus(result.error || "布局任务已结束。");
-  } else if (current) mossStatus(promptAssistantCancelNotice(result, false) || "布局请求已取消。");
+        if (job.fromText) {
+          const {layout, caption} = mossEditor.versions.textLayoutCandidate(job.target, job.id, result);
+          mossEditor.rewrite = {caption, json: mossEditor.versions.formatLayoutPreview(layout), context: job.context};
+          mossJobStatus(job, "构图已生成，可编辑整体描述和区域 JSON。");
+        } else {
+          if (!Array.isArray(result.result?.layout?.items)) throw new Error("布局草案不完整，请重试。");
+          const {layout, caption, warnings} = result.result;
+          mossEditor.draft = {layout, caption, warnings, context:job.context};
+          mossStatus("视觉草案已就绪，检查布局后可应用。");
+        }
+      } catch (error) { mossJobStatus(job, error.message); }
+    } else mossJobStatus(job, result.error || "布局任务已结束。");
+  } else if (current) mossJobStatus(job, promptAssistantCancelNotice(result, false) || "布局请求已取消。");
   mossEndLayoutJob(job);
 }
 
@@ -573,10 +576,10 @@ async function mossPollLayoutJob(job) {
     if (mossEditor.job !== job) return;
     if (error.status === 404) {
       mossEndLayoutJob(job);
-      if (job.context === mossContextKey()) mossStatus("原布局任务已不存在，请重新识别或扩写。");
+      if (job.context === mossContextKey()) mossJobStatus(job, "原布局任务已不存在，请重新识别或扩写。");
       return;
     }
-    if (job.context === mossContextKey()) mossStatus("读取任务失败，正在重试：" + error.message);
+    if (job.context === mossContextKey()) mossJobStatus(job, "读取任务失败，正在重试：" + error.message);
     job.timer = setTimeout(() => mossPollLayoutJob(job), 3000);
   }
 }
@@ -620,7 +623,7 @@ function mossRenderControls() {
   mossNode("mossAdd").disabled = mossEditor.items.length >= 128;
   mossRenderVersions();
   mossRestoreVision();
-  mossRenderTextControls();
+  if (promptAssistantState.ready) promptAssistantRender();
   const issue = mossVisionChoices();
   mossNode("mossVisionStart").disabled = Boolean(issue) || !reference || Boolean(mossEditor.job);
   mossNode("mossVisionHint").textContent = !reference ? "添加参考图后可用所选视觉服务识别布局。" : issue || "识别布局时，适配画布后的参考图将发送给所选视觉服务。";
@@ -649,16 +652,13 @@ function initializeMossWorkbench(layoutVersions) {
     <div class="moss-bounds">${[["y0","上"],["x0","左"],["y1","下"],["x1","右"]].map(([key,label]) => `<label class="field"><span>${label} (%)</span><input type="number" min="0" max="100" step="0.001" id="moss-${key}"></label>`).join("")}</div></div></div></div>
     <div class="moss-actions"><label class="button ghost compact">导入 JSON<input type="file" class="sr-only" id="mossImportFile" accept=".json,application/json"></label><button class="button ghost compact" type="button" id="mossExport">导出 JSON</button>
       <button id="mossClearAll" type="button" class="button ghost compact">清空所有区域</button>
-      <button id="mossSwapLayout" type="button" class="button ghost compact">切换对照版</button></div>
+    </div>
     <small class="field-hint" id="mossAspectNote" role="status" hidden></small>
-    <div class="parameter-grid"><label class="field"><span>文本服务</span><select id="mossTextService"></select></label><label class="field"><span>文本模型</span><select id="mossTextModel"></select></label></div>
-    <div class="moss-actions"><button type="button" id="mossTextStart" class="button ghost compact" aria-describedby="mossTextHint">文字生成布局</button><button type="button" id="mossTextCancel" class="button ghost compact" hidden>取消扩写</button><button type="button" id="mossTextRefresh" class="button ghost compact">刷新文本服务</button></div>
-    <small class="field-hint" id="mossTextHint"></small>
     <div class="parameter-grid"><label class="field"><span>视觉服务</span><select id="mossVisionService"></select></label><label class="field"><span>视觉模型</span><select id="mossVisionModel"></select></label></div>
     <div class="moss-actions"><button type="button" id="mossVisionStart" class="button ghost compact">识别参考图布局</button><button type="button" id="mossVisionCancel" class="button ghost compact" hidden>取消识别</button><button type="button" id="mossVisionRefresh" class="button ghost compact">刷新视觉服务</button></div>
     <small class="field-hint" id="mossVisionHint"></small>
     <div class="moss-vision-pending" id="mossCandidate" hidden><h3>候选布局</h3><div class="moss-stage" id="mossDraftStage" aria-hidden="true"></div><pre id="mossCandidateText"></pre>
-    <pre id="mossCandidateJSON" aria-label="布局 JSON" tabindex="0" hidden></pre><button type="button" class="button primary compact" id="mossApplyCandidate">应用布局与画面描述</button></div>
+    <button type="button" class="button primary compact" id="mossApplyCandidate">应用布局与画面描述</button></div>
     <p id="mossLayoutStatus" class="field-hint" role="status"></p></div></details>`);
   const on = (id, type, fn) => mossNode(id).addEventListener(type, fn);
   on("mossVariant", "change", mossChangeVariant); on("mossPromptSource", "change", mossChangeSource);
@@ -681,7 +681,6 @@ function initializeMossWorkbench(layoutVersions) {
     mossEdited(); mossDrawRegions();
   });
   on("mossClearAll", "click", () => mossChangeLayout({action: "clear"}));
-  on("mossSwapLayout", "click", () => mossChangeLayout({action: "swap"}));
   on("mossItem", "change", () => { mossEditor.selected = Number(mossNode("mossItem").value); mossDrawRegions(); });
   on("mossBackward", "click", () => mossMoveLayer(-1)); on("mossForward", "click", () => mossMoveLayer(1));
   on("mossLabel", "change", () => mossUpdateField("label"));
@@ -697,11 +696,6 @@ function initializeMossWorkbench(layoutVersions) {
   on("mossExport", "click", mossExport); on("mossVisionStart", "click", mossStartVision);
   on("mossVisionRefresh", "click", promptReverseLoadOptions);
   on("mossVisionCancel", "click", mossCancelLayoutJob);
-  on("mossTextStart", "click", mossStartText);
-  on("mossTextCancel", "click", mossCancelLayoutJob);
-  on("mossTextRefresh", "click", promptAssistantLoadOptions);
-  on("mossTextService", "change", event => mossEditTextChoice("service", event.target.value));
-  on("mossTextModel", "change", event => mossEditTextChoice("model", event.target.value));
   on("mossApplyCandidate", "click", () => {
     const candidate = mossEditor.draft;
     if (candidate && candidate.context === mossContextKey()) mossAccept(candidate);
@@ -721,7 +715,6 @@ function initializeMossWorkbench(layoutVersions) {
     if (currentProfile() !== "moss_image") return;
     if (mossEditor.draft || mossEditor.job) mossStatus("画面描述已变更，请重新生成或导入布局。");
     mossInvalidateProposal();
-    mossRenderTextControls();
   });
   for (const el of [ui.width, ui.height, document.querySelector('[data-single-path="resize_mode"]')]) el.addEventListener("change", mossRenderControls);
   mossEditor.ready = true; mossRenderControls(); mossDrawRegions();

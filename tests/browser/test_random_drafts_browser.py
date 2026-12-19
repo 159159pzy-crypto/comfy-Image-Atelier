@@ -147,7 +147,7 @@ class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response.ok, await response.text())
         return await response.json()
 
-    async def test_cross_browser_concurrent_edits_and_choosing_an_earlier_revision(self):
+    async def test_cross_browser_concurrent_edits_keep_the_final_modification_after_pagehide(self):
         first = await self.extra(self.page)
         async with self.page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(self.path)):
             await first.fill("  Local text\n  preserved  ")
@@ -156,22 +156,12 @@ class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(second).to_have_value("  Local text\n  preserved  ")
         async with other.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(self.path)):
             await second.fill("Second browser")
-        await first.fill("First browser")
-        await self.expect(self.page.locator("#draftStatus")).to_contain_text("已另存副本")
+        async with self.page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(self.path)):
+            await first.fill("First browser")
         await self.expect(first).to_have_value("First browser")
-        conflict = await self.read()
-        self.assertEqual(conflict["draft"]["settings"]["profiles"]["anima"]["settings"]["extra_prompt"], "Second browser")
-        self.assertEqual(len(conflict["candidates"]), 1)
-        await self.page.locator("#reviewSingleDraft").click()
-        dialog = self.page.locator("#singleDraftDialog")
-        await self.expect(dialog).to_contain_text("First browser")
-        await self.expect(dialog).to_contain_text("Second browser")
-        self.page.once("dialog", lambda confirm: confirm.accept())
-        await dialog.get_by_role("button", name="恢复这份内容").click()
-        await self.expect(dialog).to_be_hidden()
         after = await self.read()
         self.assertEqual(after["draft"]["settings"]["profiles"]["anima"]["settings"]["extra_prompt"], "First browser")
-        self.assertEqual(after["candidates"][0]["reason"], "previous")
+        self.assertEqual(after["candidates"], [])
         await other.evaluate("window.dispatchEvent(new Event('pagehide'))")
         self.assertEqual((await self.read())["revision"], after["revision"])
         await other.reload()
@@ -270,7 +260,7 @@ class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(head["revision"], 2)
         self.assertEqual(self.requests.count(("POST", self.path)), 2)
 
-    async def test_late_local_slots_offer_recovery_and_reviewing_does_not_replace_current_choices(self):
+    async def test_late_local_slots_are_archived_and_do_not_replace_current_choices(self):
         script = """(() => {
             const entry = (profile, ids, extra) => ({
               settings: {model_profile: profile, workbench:"random", pipeline_version:5, count:12,
@@ -297,9 +287,7 @@ class RandomDraftBrowserTests(unittest.IsolatedAsyncioTestCase):
         later = await self.read()
         self.assertEqual(later["draft"], state["draft"])
         self.assertGreater(len(later["candidates"]), len(state["candidates"]))
-        await late.locator("#reviewSingleDraft").click()
-        await self.expect(late.locator("#singleDraftDialog")).to_contain_text("Another")
-        await late.keyboard.press("Escape")
+        await self.expect(late.locator("#reviewSingleDraft, #singleDraftDialog")).to_have_count(0)
         self.assertEqual((await self.read())["draft"], state["draft"])
 
     async def test_legacy_wardrobe_switch_survives_shared_draft_migration_and_switching(self):

@@ -7,39 +7,70 @@ const text = {label:'text',text:' North\n  风 ',caption:'blue sign',bbox:[.1,.2
 const scene = () => ({caption:'  morning  ',layout:{items:[text],summary:{palette:['blue']}},frame,
   pieces:[{start:2, id:'scene', text:'morning'}]});
 
-test('clear owns only the old region set and the two editable versions never share mutable values', () => {
+test('appending a composition adds its description and foreground together and keeps the previous text anchors', () => {
   const original = scene();
-  const step = versions.planLayout(original, null, {action:'clear'});
-  assert.equal(step.replacePrevious, false);
-  assert.deepEqual(step.current, {caption:'  morning  ', layout:{items:[]}, pieces:original.pieces});
-  assert.deepEqual(step.previous, original);
-  step.current.caption = 'evening';
-  step.current.pieces[0].text = 'evening';
-  assert.deepEqual(step.previous, original);
-  const switched = versions.planLayout(step.current, step.previous, {action:'swap'});
-  assert.equal(switched.replacePrevious, false);
-  assert.equal(switched.current.layout.items[0].text, ' North\n  风 ');
-  switched.current.layout.items[0].text = 'new sign';
-  const back = versions.planLayout(switched.current, switched.previous, {action:'swap'});
-  assert.equal(back.current.caption,'evening');
-  assert.equal(back.previous.layout.items[0].text,'new sign');
+  const tree = {label:'object',caption:'tree',bbox:[.1,.2,.3,.4]};
+  const result = versions.planLayout(original, {action:'append', value:{caption:'  tree ',layout:{items:[tree]},frame}});
+  assert.deepEqual(result, {...original, caption:'  morning\n\ntree',
+    layout:{items:[text,tree],summary:{palette:['blue']}}});
+  result.layout.items[0].text = 'new sign';
+  result.pieces[0].text = 'evening';
   assert.deepEqual(original,scene());
+  assert.equal(tree.caption,'tree');
 });
 
-test('only effective replacements consume a comparison, preserving raw text and layer order', () => {
+test('clearing and replacing regions preserves raw text, layer order and original aspect ratio', () => {
   const current = scene(), old = {caption:'old', layout:{items:[]}};
-  assert.equal(versions.planLayout(old,current,{action:'clear'}),null);
-  assert.equal(versions.planLayout(old,null,{action:'swap'}),null);
+  assert.equal(versions.planLayout(old,{action:'clear'}),null);
+  assert.deepEqual(versions.planLayout(current,{action:'clear'}),{...old,caption:current.caption,pieces:current.pieces});
   const equivalent = {caption:current.caption,layout:{summary:{palette:['blue']},items:[text]}};
-  assert.equal(versions.planLayout(current,old,{action:'replace',value:equivalent}),null);
+  assert.equal(versions.planLayout(current,{action:'replace',value:equivalent}),null);
   const incoming = {caption:'  next\n', layout:{items:[{label:'object',caption:'sky',bbox:[0,0,1,1]},text]},frame};
-  const step = versions.planLayout(current,old,{action:'replace',value:incoming});
-  assert.equal(step.replacePrevious,true);
-  assert.deepEqual(step.previous,current);
-  assert.deepEqual(step.current,incoming);
-  assert.equal(versions.aspectChanged(step.current, {width:1280,height:960}),false);
-  assert.equal(versions.aspectChanged(step.current, {width:480,height:640}),true);
+  const next = versions.planLayout(current,{action:'replace',value:incoming});
+  assert.deepEqual(next,incoming);
+  assert.equal(versions.aspectChanged(next, {width:1280,height:960}),false);
+  assert.equal(versions.aspectChanged(next, {width:480,height:640}),true);
   assert.equal(versions.aspectChanged(old, frame),false);
+});
+
+test('a combined composition must fit before either the text or boxes change', () => {
+  const full = {caption:'x'.repeat(19997), layout:{items:Array(127).fill(text)}};
+  const value = {caption:'树', layout:{items:[text]}};
+  assert.equal(versions.planLayout(full,{action:'append',value}).layout.items.length,128);
+  assert.throws(() => versions.planLayout(full,{action:'append',value:{...value,caption:'两棵树'}}), /20,000/);
+  assert.throws(() => versions.planLayout(full,{action:'append',value:scene()}), /20,000/);
+  assert.throws(() => versions.planLayout(full,{action:'append',value:{...value,layout:{items:[text,text]}}}), /128/);
+  assert.equal(full.layout.items.length,127);
+});
+
+test('a region shows its four coordinates together without changing quoted or multiline text', () => {
+  const layout = {items:[{...text, text:'"bbox": [3, 4]\n  北'}]};
+  const json = versions.formatLayoutPreview(layout);
+  assert.match(json, /"bbox": \[0\.1, 0\.2, 0\.3, 0\.4\]/);
+  assert.deepEqual(versions.readLayoutPreview('sign', json).layout, layout);
+});
+
+test('a composition and its undo must fit the draft together before applying either field', () => {
+  const original = scene();
+  const large = {...scene(), layout:{items:Array(22).fill({...text, caption:'雪'.repeat(19000)})}};
+  const draft = {settings:{single:{positive_prompt:original.caption},moss_layout:original.layout},
+    profileDrafts:{another:large},layoutUndo:large};
+  const undo = {action:'replace', ...original};
+  versions.checkLayoutDraft(draft, large, undo);
+  assert.throws(() => versions.checkLayoutDraft(draft, large, {action:'append', ...large}), /2 MiB/);
+  assert.equal(draft.settings.moss_layout, original.layout);
+  assert.equal(draft.layoutUndo, large);
+});
+
+test('editable JSON accepts a complete composition and rejects invalid regions before applying', () => {
+  const caption = "  A sign  ";
+  const valid = JSON.stringify({items:[text]});
+  assert.deepEqual(versions.readLayoutPreview(caption,valid),{caption,layout:{items:[text]}});
+  assert.throws(() => versions.readLayoutPreview("   ",valid), /描述/);
+  for (const invalid of ["", "not json", "null", "{}", '{"items":[]}', JSON.stringify({items:[text],extra:1}),
+    JSON.stringify({items:[text, {...text, text:" "}]}), JSON.stringify({items:[{...text,bbox:[0,.8,1,.5]}]})]) {
+    assert.throws(() => versions.readLayoutPreview(caption,invalid), /JSON|区域/);
+  }
 });
 
 test('text layouts send only the caption, canvas and selected text model, and bind responses to the exact job', () => {

@@ -50,6 +50,54 @@ function setup(saved = null) {
   }
   return { ctx, state, elements, element, calls, timers, storage, configured };
 }
+test('MOSS keeps the last applied result in place, while a new proposal can still undo the last application', () => {
+  const {ctx,configured,element} = setup();
+  ctx.profile = 'moss_image';
+  configured().template = 'builtin:rewrite:moss_image:layout';
+  ctx.mossRewriteTarget = () => ({});
+  const json = '{"items":[{"label":"object","caption":"tree","bbox":[0,0,1,1]}]}';
+  ctx.mossEditor = {layoutUndo:{action:'append'}, appliedPreview:{caption:'A tree', json}};
+  ctx.promptAssistantRender();
+  assert.equal(element('rewriteResult').value,'A tree');
+  assert.equal(element('rewriteResult').readOnly,true);
+  assert.equal(element('mossCandidateJSON').value,json);
+  assert.equal(element('mossCandidateJSON').readOnly,true);
+  assert.equal(element('rewriteAppend').textContent,'撤销');
+  assert.equal(element('rewriteUndo').hidden,true);
+  ctx.mossEditor.rewrite = {caption:'Another scene',json};
+  ctx.promptAssistantRender();
+  assert.equal(element('rewriteResult').value,'Another scene');
+  assert.equal(element('rewriteResult').readOnly,false);
+  assert.equal(element('mossCandidateJSON').readOnly,false);
+  assert.equal(element('rewriteAppend').textContent,'追加到正文');
+  assert.equal(element('rewriteUndo').hidden,false);
+  ctx.mossEditor = {layoutUndo:{action:'replace'}};
+  ctx.promptAssistantRender();
+  assert.equal(element('rewriteResultField').hidden,true);
+  assert.equal(element('rewriteReplace').textContent,'撤销');
+});
+test('MOSS applied results resist editor input and never transfer the favorite target to an ordinary result', () => {
+  const { ctx, configured, element } = setup();
+  ctx.profile = 'moss_image';
+  const draft = configured();
+  draft.result = 'ordinary preview';
+  draft.template = 'builtin:rewrite:moss_image:layout';
+  ctx.mossRewriteTarget = () => ({});
+  ctx.mossResetRewrite = () => {};
+  ctx.mossEditor = { layoutUndo: { action: 'append' }, appliedPreview: { caption: 'A tree', json: '{"items":[{}]}' } };
+  ctx.promptAssistantRender();
+  for (const id of ['rewriteResult', 'mossCandidateJSON']) {
+    const target = element(id), before = target.value;
+    target.value = 'unsolicited change';
+    target.dispatchEvent(new ctx.Event('input'));
+    assert.equal(target.value, before);
+  }
+  ctx.sharedFavoritesState = { saveTargets: { single: element('rewriteResult') } };
+  ctx.promptAssistantEdit('template', 'template');
+  assert.equal(element('rewriteResult').value, 'ordinary preview');
+  assert.equal(element('rewriteResult').readOnly, false);
+  assert.equal(ctx.sharedFavoritesState.saveTargets.single, undefined);
+});
 test('initial rewrite input is blank and independent from generation; reading remains local', async () => {
   const { ctx, calls, elements } = setup();
   await new Promise(setImmediate);

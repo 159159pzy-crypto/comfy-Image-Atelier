@@ -31,7 +31,7 @@ function fixture() {
   return {calls, data, create, onSave(callback) { save = callback; }};
 }
 
-test('a late read failure cannot obscure a later successful review or write', async () => {
+test('a late read failure cannot obscure a later successful refresh or write', async () => {
   const {createSingleDraft} = await import('../static/modules/single-drafts.mjs');
   let hold;
   const head = {database_id:'db', revision:0, candidates:[], draft:null};
@@ -98,7 +98,7 @@ test('navigation and browser-only controls do not create active edits', async ()
   assert.equal(f.calls.length, 0);
 });
 
-test('a focus read cannot consume a failed first import and an explicit retry saves the displayed single draft', async () => {
+test('a focus read cannot consume a failed first import and a retry saves the displayed single draft', async () => {
   const {createSingleDraft} = await import('../static/modules/single-drafts.mjs');
   const legacy = text('legacy');
   const writes = [];
@@ -145,4 +145,85 @@ test('an initial read and a retry both require the database known when the edito
     assert.equal(session.head, null);
     assert.deepEqual(writes, []);
   }
+});
+
+test('debouncing keeps the edit time of each independent change and does not redate retries', async () => {
+  const f = fixture(), session = await f.create();
+  const edit = (value, editedAt) => session.edit(value, false, undefined, {defer:true, editedAt});
+  edit(text('l'), 1000);
+  edit(text('left'), 1100);
+  // A second window writes "right" at 1200, before this window changes its seed.
+  edit({...text('left'), seed:'42'}, 1300);
+  assert.equal(f.calls.length, 0);
+  f.onSave(() => { throw new Error('offline'); });
+  await session.flush();
+  assert.equal(session.pending, true);
+  f.onSave(null);
+  await session.retry();
+  assert.deepEqual(f.calls.map(item => item.edited_at), [1100, 1100, 1300]);
+  assert.deepEqual(f.calls[0], f.calls[1]);
+  assert.deepEqual(f.calls[2].before, text('left'));
+  assert.equal(f.calls[2].draft.seed, '42');
+});
+
+test('a transient write failure is retried automatically with the original identity', async () => {
+  const f = fixture(), session = await f.create();
+  let confirm;
+  const saved = new Promise(resolve => { confirm = resolve; });
+  f.onSave(() => {
+    if (f.calls.length === 1) throw Object.assign(new Error('offline'), {status:503});
+    confirm();
+  });
+  session.edit(text('held offline'));
+  await session.settled();
+  assert.equal(session.problem, 'offline');
+  const timeout = setTimeout(() => confirm(), 2000);
+  try { await saved; } finally { clearTimeout(timeout); }
+  await session.settled();
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.calls[0], f.calls[1]);
+  assert.equal(session.problem, '');
+  assert.equal(session.pending, false);
+});
+
+test('typing the original value again still updates its clock after a concurrent edit', async () => {
+  const f = fixture(), session = await f.create();
+  session.baseline(text('x'));
+  session.edit(text('y'), false, undefined, {defer:true, editedAt:1000});
+  // A different tab commits "z" at 1100, before local typing returns to "x".
+  session.edit(text('x'), false, undefined, {defer:true, editedAt:1200});
+  await session.flush();
+  const latest = f.calls.at(-1);
+  assert.equal(latest.edited_at, 1200);
+  assert.deepEqual(latest.before, text('y'));
+  assert.deepEqual(latest.draft, text('x'));
+});
+
+test('an interrupted autosave verifies the library before retrying any pending writes', async () => {
+  const {createSingleDraft} = await import('../static/modules/single-drafts.mjs');
+  let database = 'original';
+  const writes = [];
+  const session = createSingleDraft({profile:'anima', databaseId:database, storage:()=>({}), change() {},
+    request: async (url, options) => {
+      if (options.body) writes.push(database);
+      if (!database) throw new Error('offline');
+      const cmd = options.body && JSON.parse(options.body);
+      return {database_id:database, revision:cmd ? 1 : 0, draft:cmd?.draft ?? null, candidates:[],
+        receipt:cmd && {operation:cmd.operation, revision:1, outcome:'saved'}};
+    }});
+  await session.open();
+  session.baseline(text(''));
+  database = null;
+  session.edit(text('pending'));
+  await session.settled();
+  database = 'other';
+  await session.retry();
+  assert.match(session.problem, /创作库已更换/);
+  assert.equal(session.pending, true);
+  assert.deepEqual(writes, [null]);
+  database = 'original';
+  await session.retry();
+  assert.deepEqual(writes, [null, 'original']);
+  assert.equal(session.pending, false);
+  assert.deepEqual(session.head.draft, text('pending'));
 });

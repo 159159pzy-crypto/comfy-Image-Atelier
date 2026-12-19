@@ -141,12 +141,6 @@ const ui = Object.fromEntries(
     "favoriteSelection",
     "addCustom",
     "importCustom",
-    "importLegacyFavorites",
-    "legacyFavoritesDialog",
-    "legacyFavoritesStatus",
-    "legacyFavoritesRows",
-    "legacyFavoritesTitle",
-    "applyLegacyFavorites",
     "poolSidebar",
     "poolGrid",
     "poolEmpty",
@@ -162,6 +156,7 @@ const ui = Object.fromEntries(
     "cancelCustom",
     "customDialogTitle",
     "customId",
+    "customCoverInput",
     "customTitle",
     "customSubtitle",
     "customGenderField",
@@ -699,13 +694,12 @@ async function request(path, options = {}) {
       if (item?.id && item.entry_revision) observedEntryRevisions.set(item.id, item.entry_revision);
     }
   }
-  const previewFavorites = favoriteSection && path.includes("/legacy-import") && options.preview;
-  if (!previewFavorites && typeof historyFiltersCatalogChanged === "function" && options.method && !["GET", "HEAD"].includes(options.method)
+  if (typeof historyFiltersCatalogChanged === "function" && options.method && !["GET", "HEAD"].includes(options.method)
     && /^\/api\/(?:favorites|custom-prompts|custom-groups)(?:\/|\?|$)/.test(path)
     && !/\/(?:query|preview|character-analysis|reconcile)(?:\?|$)/.test(path)) {
     historyFiltersCatalogChanged();
   }
-  if (!previewFavorites && path.startsWith("/api/favorites/") && !path.split("?")[0].endsWith("/reconcile") && options.method && options.method !== "GET") {
+  if (path.startsWith("/api/favorites/") && !path.split("?")[0].endsWith("/reconcile") && options.method && options.method !== "GET") {
     if (typeof singleWorkbenchFavoritesChanged === "function") singleWorkbenchFavoritesChanged({
       model_profile: favoriteProfile, section: favoriteSection,
       ...Object.fromEntries(["updatedItemIds", "deletedItemIds", "favoritesSync"].filter(key => payload[key] !== undefined).map(key => [key, payload[key]])),
@@ -1595,7 +1589,19 @@ function persistNow() {
   singleWorkbenchPersist();
 }
 
+// Date each edit in the event turn that produced it, before debouncing I/O.
+// A later seed edit must not give an earlier caption a newer timestamp.
+let draftCaptureQueued = false;
 function schedulePersist() {
+  if (initialized && !draftCaptureQueued && typeof singleWorkbenchState !== "undefined"
+      && singleWorkbenchState.sessions && !singleWorkbenchState.restoring && !singleWorkbenchState.initializing) {
+    draftCaptureQueued = true;
+    const editedAt = Math.floor((performance.timeOrigin + performance.now()) * 1000);
+    queueMicrotask(() => {
+      draftCaptureQueued = false;
+      singleWorkbenchPersist({stage:true, editedAt});
+    });
+  }
   clearTimeout(persistTimer);
   persistTimer = setTimeout(persistNow, 180);
 }
@@ -5053,9 +5059,6 @@ async function openPool(section, { immediate = false, focusTarget = ui.poolSearc
   const revision = poolContextRevision;
   activeSection = section;
   ui.poolDrawer.dataset.section = section;
-  ui.importLegacyFavorites.hidden = section === "artist" || poolBrowserProfile() !== "anima";
-  const coverAction = document.getElementById("poolEntryCovers");
-  if (coverAction) coverAction.hidden = section === "artist";
   if (single) {
     poolItems = []; poolFacets = {}; customGroups = [];
     favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false;
@@ -5796,7 +5799,8 @@ function renderPoolItems() {
       const favorite = Boolean(savedFavorite?.groupIds?.length);
       article.className = `pool-item ${selected ? "selected" : ""}${favorite ? " favorite" : ""}`;
       const preview = item.cover_url || item.preview;
-      article.innerHTML = `<label><input type="checkbox" ${selected ? "checked" : ""}><span class="pool-thumb">${preview ? `<img loading="lazy" src="${escapeHtml(preview)}" alt="">` : "<span>+</span>"}</span><span class="pool-item-copy"><strong title="${escapeHtml(displayTitle(item))}">${escapeHtml(displayTitle(item))}</strong><span class="item-badges">${itemBadges(
+      article.innerHTML = `<label><input type="checkbox" ${selected ? "checked" : ""}><span class="pool-thumb" aria-hidden="true">${preview ? `<img loading="lazy" src="${escapeHtml(preview)}" alt="">` :
+        '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 4-4 3 3 5-6 5 6"/></svg>'}</span><span class="pool-item-copy"><strong title="${escapeHtml(displayTitle(item))}">${escapeHtml(displayTitle(item))}</strong><span class="item-badges">${itemBadges(
         item,
       )
         .map((value) => `<em>${escapeHtml(value)}</em>`)
@@ -5806,15 +5810,6 @@ function renderPoolItems() {
       article
         .querySelector("label input")
         .addEventListener("change", (event) => toggleSelection(activeSection, item.id, event.target.checked));
-      if (!picker && item.entry_revision && activeSection !== "artist") {
-        const cover = document.createElement("button");
-        cover.type = "button";
-        cover.className = "pool-entry-cover";
-        cover.textContent = item.cover_url ? "换图" : "配图";
-        cover.setAttribute("aria-label", "更换封面 · " + displayTitle(item));
-        cover.addEventListener("click", () => openEntryCovers(item.section, item));
-        article.append(cover);
-      }
       if (single) {
         const input = article.querySelector("label input");
         input.disabled = !selected && !item.prompt?.trim();
@@ -6456,6 +6451,7 @@ function openCustom(item = null) {
   ui.customTitle.readOnly = builtin;
   ui.customPrompt.readOnly = builtin;
   ui.customMetadata.hidden = builtin;
+  prepareEntryImage(ui.customCoverInput, item);
   ui.customNaturalField.hidden = !["character", "clothing"].includes(activeSection);
   ui.customClothingTriggerField.hidden = builtin || activeSection !== "clothing";
   ui.customClothingTrigger.value = activeSection === "clothing" ? (item?.trigger || []).join("\n") : "";
@@ -6554,10 +6550,17 @@ async function saveCustom(event) {
       delete payload.traits;
     }
     if (classified) Object.assign(payload, CharacterClassification.fields(classified));
+    if (previousId) payload.entry_revision = revision;
+    const file = ui.customCoverInput?.files?.[0];
+    const options = file ? entryImageRequest(file, payload, editingCustom) : { body: JSON.stringify(payload) };
     const item = previousId
-      ? await request(`/api/custom-prompts/${encodeURIComponent(previousId)}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "PUT", body: JSON.stringify({ ...payload, entry_revision: revision }) })
-      : await request("/api/custom-prompts", { method: "POST", body: JSON.stringify(payload) });
-    if ((!previousId || !sharedEntry) && !single && !globalThis.SinglePoolUI?.active() && session === customEditorSession && context.model_profile === currentProfile(activeSection) && context.section === activeSection && !selectionHas(activeSection, item.id)) toggleSelection(activeSection, item.id, true);
+      ? await request(`/api/custom-prompts/${encodeURIComponent(previousId)}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "PUT", ...options })
+      : await request("/api/custom-prompts", { method: "POST", ...options });
+    if ((!previousId || (!file && !sharedEntry)) && !single && !globalThis.SinglePoolUI?.active()
+        && session === customEditorSession && context.model_profile === currentProfile(activeSection)
+        && context.section === activeSection && !selectionHas(activeSection, item.id)) {
+      toggleSelection(activeSection, item.id, true);
+    }
     if (typeof poolSourceChanged === "function") poolSourceChanged({ ...context, ...item, updatedItemIds: item.updatedItemIds || [item.id] });
     if (session !== customEditorSession || context.model_profile !== currentProfile(activeSection) || context.section !== activeSection) return;
     motionDialog(ui.customDialog, false);
@@ -6670,52 +6673,6 @@ function customImportCurrent(context) {
   return context.owner.current() && context.model_profile === currentProfile(activeSection) && context.section === activeSection
     && context.file === ui.importFile.files?.[0] && ui.importDialog.open;
 }
-let legacyImportEpoch = 0;
-async function openLegacyFavorites() {
-  const section = activeSection, epoch = ++legacyImportEpoch, owner = importViewEpoch.capture();
-  const profile = currentProfile();
-  const dialog = ui.legacyFavoritesDialog, apply = ui.applyLegacyFavorites;
-  const attached = () => epoch === legacyImportEpoch && owner.current() &&
-    profile === currentProfile() && activeSection === section;
-  const current = () => attached() && dialog.open;
-  const path = `/api/favorites/${section}/legacy-import?model_profile=anima`;
-  const send = (data) => request(path, { method: "POST", preview: data.action === "preview", body: JSON.stringify(data) });
-  ui.legacyFavoritesTitle.textContent = `导入${SECTION_META[section].label}池旧收藏`;
-  ui.legacyFavoritesRows.replaceChildren();
-  ui.legacyFavoritesStatus.textContent = "正在核对当前来源…";
-  apply.disabled = true;
-  apply.onclick = null;
-  motionDialog(dialog, true);
-  try {
-    const value = await send({ action: "preview" });
-    if (!current()) return;
-    ui.legacyFavoritesStatus.textContent =
-      `来源 ${value.source.slice(0, 12)} · 新增 ${value.add_count} 项和 ${value.group_count} 个分组 · 跳过 ${value.skipped} 项 · 待核对 ${value.unresolved.length} 项`;
-    const rows = [...value.unresolved.map(row => `待核对 · ${row.key} · ${row.reason}`),
-      ...value.targets.map(row => `新增 · ${row.title} · ${row.id}`)];
-    ui.legacyFavoritesRows.textContent = rows.join("\n");
-    ui.legacyFavoritesRows.style.whiteSpace = "pre-wrap";
-    apply.disabled = !value.add_count && !value.group_count && !value.unresolved.length;
-    apply.onclick = async () => {
-      if (apply.disabled || !current()) return;
-      apply.disabled = true;
-      try {
-        const saved = await send({ action: "apply", token: value.token });
-        if (!attached()) return;
-        if (dialog.open) motionDialog(dialog, false);
-        toast(`本机已新增 ${saved.add_count} 项收藏和 ${saved.group_count} 个分组`);
-        await loadFavorites(section);
-        if (attached()) await loadPool();
-      } catch (error) {
-        if (current()) ui.legacyFavoritesStatus.textContent = error.message;
-        else toast(error.message);
-      }
-    };
-  } catch (error) {
-    if (current()) ui.legacyFavoritesStatus.textContent = error.message;
-  }
-}
-
 function openImportDialog() {
   invalidateCustomImport();
   const label = SECTION_META[activeSection].label;
@@ -6734,6 +6691,7 @@ function openImportDialog() {
   ui.commitImport.disabled = true;
   renderImportTargetGroups();
   motionDialog(ui.importDialog, true);
+  void setupCoverImport(ui.importDialog, activeSection);
 }
 async function previewImportFile() {
   invalidateCustomImport();
@@ -8240,19 +8198,65 @@ ui.cancelFavoriteSelection.addEventListener("click", () => motionDialog(ui.favor
 ui.addCustom.addEventListener("click", () => openCustom());
 const ENTRY_COVER_UPDATE = "atelier:entry-covers";
 
+function entryImageRequest(file, fields, item) {
+  const body = new FormData();
+  body.append("entry", JSON.stringify({fields, previous_cover: item?.cover_url || ""}));
+  body.append("image", file);
+  // Let the browser supply the multipart boundary instead of the default JSON type.
+  return { body, headers: {} };
+}
+
+function prepareEntryImage(input, item) {
+  const field = input.closest(".entry-image");
+  const dialog = input.closest("dialog");
+  const img = field.querySelector("img"), discard = field.querySelector("button");
+  const label = field.querySelector("span"), status = field.querySelector("small");
+  let url;
+  function release() {
+    if (url) URL.revokeObjectURL(url);
+    url = null;
+    img.onerror = null;
+    img.removeAttribute("src");
+    input.setCustomValidity("");
+  }
+  function show() {
+    release();
+    const file = input.files?.[0];
+    discard.hidden = !file;
+    label.textContent = file || item?.cover_url ? "更换配图" : "导入配图";
+    status.textContent = file ? file.name + " · 保存后生效" : "可选 · PNG、JPEG 或 WebP，最多 20 MiB";
+    img.hidden = true;
+    if (file) {
+      const invalid = message => {
+        img.hidden = true;
+        status.textContent = message;
+        input.setCustomValidity(message);
+      };
+      if (file.size > 20 * 1024 * 1024) return invalid("图片超过 20 MiB，请重新选择。");
+      img.onerror = () => invalid("图片无法预览，请重新选择或撤回选择。");
+      img.src = url = URL.createObjectURL(file);
+    } else if (item?.cover_url && !item.builtin) {
+      img.src = item.cover_url;
+    } else return;
+    img.hidden = false;
+  }
+  field.hidden = input.disabled = !!item?.builtin;
+  input.value = "";
+  input.onchange = show;
+  discard.onclick = () => { input.value = ""; show(); input.focus(); };
+  dialog.addEventListener("close", () => {
+    if (input.onchange !== show) return;
+    release();
+    input.value = "";
+    input.onchange = discard.onclick = null;
+  }, {once:true});
+  show();
+}
+
 async function refreshEntryCovers(section) {
   try {
     if (section === "motif") {
       await loadKreaMotifs({ throwOnError: true });
-      const dialog = document.getElementById("kreaMotifEditor");
-      const editing = kreaCastView.editingItem;
-      if (!dialog.open || !editing) return;
-      const changed = kreaCastView.library?.items.find(item => item.id === editing.id);
-      if (changed) {
-        const preview = document.getElementById("kreaMotifEditorCover");
-        preview.replaceChildren();
-        appendKreaMotifCover(preview, changed, "eager");
-      }
     } else if (section === activeSection && ui.poolDrawer.classList.contains("open")) {
       await loadPool({throwOnError: true, preserveView: true});
     }
@@ -8261,18 +8265,28 @@ async function refreshEntryCovers(section) {
   }
 }
 
-async function openEntryCovers(section, item = null) {
+async function setupCoverImport(dialog, section) {
+  const tabs = dialog.querySelector(".import-switch");
+  tabs.hidden = section === "artist";
+  if (tabs.hidden) return;
+  const covers = tabs.querySelector("[data-covers]");
+  covers.disabled = true;
+  const library = config.library_id;
   try {
-    const {openCoverDialog} = await import("./modules/entry-covers.mjs");
-    const library = config.library_id;
-    openCoverDialog(section, item, count => {
+    const {mountCoverImport} = await import("./modules/entry-covers.mjs");
+    if (!dialog.open || (section !== "motif" && activeSection !== section)) return;
+    mountCoverImport(dialog, section, count => {
+      motionDialog(dialog, false);
       toast("已更换 " + count + " 项封面");
       try {
         localStorage.setItem(ENTRY_COVER_UPDATE, JSON.stringify({library, section, time:Date.now()}));
       } catch { /* Local updates still work with browser storage disabled. */ }
       void refreshEntryCovers(section);
     });
+    covers.disabled = false;
   } catch (error) {
+    covers.disabled = false;
+    covers.onclick = () => setupCoverImport(dialog, section);
     toast("无法打开封面工具。" + error.message, true);
   }
 }
@@ -8284,9 +8298,7 @@ window.addEventListener("storage", event => {
     if (update.library && update.library === config.library_id) void refreshEntryCovers(update.section);
   } catch { /* Ignore unrelated or incomplete storage events. */ }
 });
-document.getElementById("poolEntryCovers").addEventListener("click", () => openEntryCovers(activeSection));
 ui.importCustom.addEventListener("click", openImportDialog);
-ui.importLegacyFavorites.addEventListener("click", openLegacyFavorites);
 ui.customForm.addEventListener("submit", saveCustom);
 for (const input of [ui.customTitle, ui.customSubtitle, ui.customSeries, ui.customPrompt]) input.addEventListener("input", customCharacterInputChanged);
 ui.customDialog.addEventListener("close", () => { disposeCustomCharacter(); restoreCustomEditFocus(); });

@@ -571,8 +571,8 @@ def _configure_workbench(
 
     app = web.Application(middlewares=[error_middleware, local_only_middleware, workbench_requests],
                           client_max_size=MAX_IMAGE_BYTES + 1024 * 1024)
-    register_krea_motif_routes(app, krea_motifs, _json_body)
-    register_entry_cover_routes(app, covers)
+    read_entry_editor = register_entry_cover_routes(app, covers, _json_body)
+    register_krea_motif_routes(app, krea_motifs, _json_body, read_entry_editor)
     register_prompt_editor_routes(app, storage, _json_body, _query_bool)
     register_export_routes(app, exports, _json_body)
     register_single_drafts(app, creative, _json_body)
@@ -778,11 +778,6 @@ def _configure_workbench(
         service = request_favorites(request)
         return web.json_response(await pool_lifecycle.reconcile(service.model_profile, request.match_info["section"]))
 
-    async def import_favorites(request: web.Request) -> web.Response:
-        request_favorites(request)
-        return web.json_response(await pool_lifecycle.import_favorites(
-            request.match_info["section"], await _json_body(request)))
-
     async def update_favorite(request: web.Request) -> web.Response:
         return web.json_response(
             await pool_lifecycle.favorite(request_favorites(request).model_profile,
@@ -880,8 +875,10 @@ def _configure_workbench(
             body["id"], body["natural_text"], expected_revision=entry_revision(request, body))})
 
     async def create_custom_prompt(request: web.Request) -> web.Response:
-        body = await _json_body(request)
-        result = await pool_lifecycle.source("anima", body.get("section", ""), "create", body)
+        body, save = await read_entry_editor(request)
+        result = await pool_lifecycle.source("anima", body.get("section", ""), "create", body, save_with_cover=save)
+        if save:
+            result["cover_url"] = covers.url(result["section"], result["id"])
         return web.json_response(result, status=201)
 
     async def update_custom_prompt(request: web.Request) -> web.Response:
@@ -889,11 +886,15 @@ def _configure_workbench(
         item = catalog.get(request.match_info["item_id"])
         if item is None:
             raise KeyError(request.match_info["item_id"])
-        body = await _json_body(request)
+        body, save = await read_entry_editor(request)
+        if save and item.get("origin") != "custom":
+            raise CatalogError("仅允许为自定义词条设置封面")
         if body.get("section", item["section"]) != item["section"]:
             raise CatalogError("不能将已有词条改为其他分类")
         result = await pool_lifecycle.source("anima", item["section"], "update", item["id"], body,
-                                             expected_revision=entry_revision(request, body))
+                                             expected_revision=entry_revision(request, body), save_with_cover=save)
+        if save:
+            result["cover_url"] = covers.url(item["section"], item["id"])
         return web.json_response(result)
 
     async def delete_custom_prompt(request: web.Request) -> web.Response:
@@ -2327,7 +2328,6 @@ def _configure_workbench(
     app.router.add_post("/api/prompts/normalize", normalize_prompts)
     app.router.add_get("/api/favorites/{section}", get_favorites)
     app.router.add_post("/api/favorites/{section}/reconcile", reconcile_favorites)
-    app.router.add_post("/api/favorites/{section}/legacy-import", import_favorites)
     app.router.add_put("/api/favorites/{section}/item", update_favorite)
     app.router.add_post("/api/favorites/{section}/text", save_favorite_text)
     app.router.add_post("/api/favorites/{section}/selection", update_favorite_selection)

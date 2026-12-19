@@ -24,7 +24,7 @@ Linux / macOS 使用 `.venv/bin/python`。质量检查还需要 Node.js 22 或�
 
 每个模型档案通过 `/api/drafts/single/{profile}` 独立读取、保存。浏览器的 `single-drafts.mjs` 保存当前已显示的基础修订，提交编辑前后的值、创作库标识、窗口与操作顺序。渲染控件只设定对照值。收到较新的其他窗口修订时，先保留光标下的内容，核对后再接续。回执丢失时先查询对应窗口的已提交序号，未确认的编辑按原操作标识重试。
 
-`anima_webui/single_drafts.py` 按用户一次要共同修改的内容决定合并范围。新增关联字段时同步检查分组、恢复副本以及同事务内的图片引用。历史载入将提示词、设置、种子和适用的参考图一次提交。浏览器旧键只用作迁移来源及本地暂存，重开时以当前资料目录的创作库为准。回归入口为 `tests/test_single_drafts.py`、`tests/single_drafts.test.cjs` 和 `tests/browser/test_single_drafts_browser.py`。
+`anima_webui/single_drafts.py` 按用户一次要共同修改的内容决定合并范围。不同组可以合并，同组以最后一次实际编辑为准。自动重试沿用原操作标识与编辑顺序。新增关联字段时同步检查分组以及同事务内的图片引用。MOSS 的正文、区域、画幅标记与单步撤销记录 `layoutUndo` 属于同一组。历史载入将提示词、设置、种子和适用的参考图一次提交。浏览器旧键只用作迁移来源及本地暂存，重开时以当前资料目录的创作库为准。回归入口为 `tests/test_single_drafts.py`、`tests/single_drafts.test.cjs` 和 `tests/browser/test_single_drafts_browser.py`。
 
 ### 针对性检查
 
@@ -88,10 +88,12 @@ LoRA 缓存回归通过标准化重建次数检查性能，避免机器速度影
 - 只有反推临时副本参与容量淘汰。清理时按批次准入、图片服务、创作库写入的顺序取得保护，复核历史侧持久任务和文件身份。长期参考图始终保留。迁移副本保留升级前的缓存登记及活跃租约，新程序使用独立归属，禁止沿用旧程序的删除权限。测试入口为 `tests/test_creative_assets.py`、`tests/test_prompt_image_cache*.py` 和 `tests/test_data_pair.py`。
 - 一个数据目录同时只运行一个工作台进程。启动时先取得资料目录的独占写锁。后续窗口连接原实例。
 
-## 词池和旧收藏
+## 词池、配图与本机收藏
 
 自定义批量导入先调 `/api/custom-prompts/import/preview`，再把完整的 `rows` 连同各行决定提交到 `/api/custom-prompts/import`。校验绑定原字段、目标 ID 与修订、组结构及完整行集。用户可以在预览中确认角色标签和修改目标大项名。字段省略保留旧值，空文本和空列表表示主动清空对应可选字段。文件有错误行时整批拒绝。
 
 正式入口在 `LocalPools` 发布修改。规划器持有私有副本，检查后由 `PoolDocuments` 在创作库一次提交词条、分组、收藏、删除标记与个人保留正文。提交后再替换内存视图。旧 JSON 只用于首次迁入，缺失已登记的数据表或文档时保留现场。恢复时应配套恢复整份资料和标记。
 
-词条写入使用稳定 ID。修改或删除时传入列表中的 `entry_revision`，也可发送 `If-Match`。409 表示需要重新核对。插件提供的 ID 限定在对应来源内，只有名称的记录不能直接认作旧收藏。读取本机收藏不会访问 ComfyUI。显式 `POST /api/favorites/{section}/legacy-import` 先传 `{"action":"preview"}`，再传 `{"action":"apply","token":"…"}`。提交时重新读取并核对原环境、旧日志、源内容和本机修订。旧版恢复器仅用于兼容性验证。
+词条写入使用稳定 ID。修改或删除时传入列表中的 `entry_revision`，也可发送 `If-Match`。409 表示需要重新核对。插件提供的 ID 限定在对应来源内，旧插件中同名的词条不会自动关联。本机收藏不读写远端插件。检测到旧版未完成的事务时，保留原记录并隔离，不重放旧变更。
+
+单张配图随自定义词条或自建母题的编辑请求提交。无图片时沿用 JSON，有图片时用 multipart 表单提交 `entry`（含 `fields` 和 `previous_cover`）与 `image`。批量配图的预览和确认必须使用同一套来源检查，先排除所有内置、插件及保留的插件条目，再匹配文件名。已有封面不改变条目来源。

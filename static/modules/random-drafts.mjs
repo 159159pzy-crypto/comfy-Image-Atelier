@@ -200,8 +200,8 @@ export function createRandomDraft(dependencies) {
     visible = {profile, state:project(entry, profile)};
     transport.baseline(doc);
   }
-  /** @param {string} profile @param {Entry} entry @param {boolean} [replace] */
-  function edit(profile, entry, replace = false) {
+  /** @param {string} profile @param {Entry} entry @param {boolean} [replace] @param {import("./single-drafts.mjs").EditTime} [time] */
+  function edit(profile, entry, replace = false, time) {
     if (!visible || visible.profile !== profile) return;
     const current = project(entry, profile);
     const prior = visible.state;
@@ -226,13 +226,13 @@ export function createRandomDraft(dependencies) {
     }
     visible = {profile, state:current};
     if (!changed) return;
-    submit(before, next, replace ? profile : undefined);
+    submit(before, next, replace ? profile : undefined, time);
   }
-  /** @param {Document} before @param {Document} next @param {string} [target] */
-  function submit(before, next, target) {
+  /** @param {Document} before @param {Document} next @param {string} [target] @param {import("./single-drafts.mjs").EditTime} [time] */
+  function submit(before, next, target, time) {
     doc = next;
     transport.baseline(before);
-    transport.edit(doc, Boolean(target), target);
+    transport.edit(doc, Boolean(target), target, time);
   }
   /**
    * Only an explicit deletion, never an incomplete catalog or filter, removes

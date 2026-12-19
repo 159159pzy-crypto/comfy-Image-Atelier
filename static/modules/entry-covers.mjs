@@ -1,35 +1,51 @@
-/** @typedef {{id:string, entry_revision:string, title:string}} Target */
 /** @typedef {{filename:string, title?:string, status:string, reason?:string, replaces?:boolean}} Match */
 /** @typedef {{token:string, rows:Match[], missing:string[], matches:number}} Plan */
 
 /**
  * File objects and an unapplied decision live only in this dialog. The same
  * bytes go back on confirmation, so the server can repeat every check.
+ * @param {HTMLDialogElement} dialog
  * @param {string} section
- * @param {Target|null} item
  * @param {(count:number) => void} committed
  */
-export function openCoverDialog(section, item, committed) {
-  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("entryCoverDialog"));
-  if (dialog.open) return;
-  const input = /** @type {HTMLInputElement} */ (dialog.querySelector("input"));
-  const apply = /** @type {HTMLButtonElement} */ (dialog.querySelector("[data-apply]"));
-  const retry = /** @type {HTMLButtonElement} */ (dialog.querySelector("[data-retry]"));
-  const cancel = /** @type {HTMLButtonElement} */ (dialog.querySelector("[data-close]"));
-  const status = /** @type {HTMLElement} */ (dialog.querySelector("[role=status]"));
-  const results = /** @type {HTMLElement} */ (dialog.querySelector("ol"));
-  const missing = /** @type {HTMLDetailsElement} */ (dialog.querySelector("details"));
-  const title = /** @type {HTMLElement} */ (dialog.querySelector("h2"));
-  const help = /** @type {HTMLElement} */ (dialog.querySelector("p"));
-  const target = item ? {id:item.id, entry_revision:item.entry_revision} : undefined;
-  const name = ({character:"人物", clothing:"服装", pose:"姿势", background:"背景", expression:"表情", motif:"母题"})[section];
-  if (!name) throw new Error("当前分类不支持配图");
-  title.textContent = item ? "更换封面 · " + item.title : name + "批量配图";
-  help.textContent = (item ? "请核对所选图片和目标词条。" :
-    "仅匹配当前分类。去掉扩展名后，文件名须与完整名称或别名一致。重名和多图命中会跳过。每批最多 128 张。") +
-    "支持 PNG、JPEG 和 WebP，合计不超过 20 MiB。确认后替换匹配项的个人封面，原文件不变。";
-  input.value = "";
-  input.multiple = !item;
+export function mountCoverImport(dialog, section, committed) {
+  if (dialog.querySelector(".cover-import")) return;
+  const template = /** @type {HTMLTemplateElement} */ (document.getElementById("coverImport"));
+  const fragment = /** @type {DocumentFragment} */ (template.content.cloneNode(true));
+  const panel = /** @type {HTMLElement} */ (fragment.querySelector(".cover-import"));
+  const input = /** @type {HTMLInputElement} */ (panel.querySelector("input"));
+  const apply = /** @type {HTMLButtonElement} */ (fragment.querySelector("[data-apply]"));
+  const retry = /** @type {HTMLButtonElement} */ (panel.querySelector("[data-retry]"));
+  const status = /** @type {HTMLElement} */ (panel.querySelector("[role=status]"));
+  const results = /** @type {HTMLElement} */ (panel.querySelector("ol"));
+  const missing = /** @type {HTMLDetailsElement} */ (panel.querySelector("details"));
+  const help = /** @type {HTMLElement} */ (panel.querySelector("p"));
+  const entries = /** @type {HTMLElement} */ (dialog.querySelector(".import-fields"));
+  const itemsTab = /** @type {HTMLButtonElement} */ (dialog.querySelector("[data-items]"));
+  const coversTab = /** @type {HTMLButtonElement} */ (dialog.querySelector("[data-covers]"));
+  const actions = dialog.querySelectorAll("#commitImport, #kreaMotifValidate, #kreaMotifCommit");
+  const close = dialog.querySelectorAll("#closeImport, #cancelImport, [data-motif-close]");
+  entries.after(panel);
+  dialog.querySelector(".dialog-actions, .motif-form-footer")?.append(apply);
+  help.textContent = (section === "motif" ? "仅匹配已保存的自建母题。" : "仅匹配当前词池中已保存的自定义项。") +
+    "文件名去掉扩展名后须与名称一致，重名或多图命中会跳过。每批最多 128 张 PNG、JPEG 或 WebP，合计不超过 20 MiB。";
+
+  /** @param {boolean} covers */
+  function select(covers) {
+    itemsTab.setAttribute("aria-pressed", String(!covers));
+    coversTab.setAttribute("aria-pressed", String(covers));
+    panel.hidden = apply.hidden = !covers;
+    entries.hidden = covers;
+    actions.forEach(action => action.toggleAttribute("hidden", covers));
+  }
+  itemsTab.onclick = () => select(false);
+  coversTab.onclick = () => select(true);
+
+  /** @param {boolean} busy */
+  function lock(busy) {
+    input.disabled = itemsTab.disabled = coversTab.disabled = busy;
+    close.forEach(button => button.toggleAttribute("disabled", busy));
+  }
   /** @type {File[]} */
   let files = [];
   let token = "";
@@ -40,7 +56,7 @@ export function openCoverDialog(section, item, committed) {
   const urls = [];
   function reset() {
     token = "";
-    apply.textContent = "确认替换";
+    apply.textContent = "确认配图";
     apply.disabled = true;
     retry.hidden = true;
     results.replaceChildren();
@@ -84,7 +100,7 @@ export function openCoverDialog(section, item, committed) {
     status.textContent = "匹配 " + plan.matches + " 项，跳过 " + (plan.rows.length - plan.matches) + " 张。尚未保存。";
     if (plan.matches) {
       token = plan.token;
-      apply.textContent = "确认替换 " + plan.matches + " 项";
+      apply.textContent = "确认配图 " + plan.matches + " 项";
       apply.disabled = false;
     }
   }
@@ -101,12 +117,12 @@ export function openCoverDialog(section, item, committed) {
       return;
     }
     const form = new FormData();
-    form.append("review", JSON.stringify({ target, token: submit ? token : undefined }));
+    form.append("review", JSON.stringify({token: submit ? token : undefined}));
     for (const file of files) form.append("image", file);
     saving = submit;
     retry.hidden = true;
     apply.disabled = true;
-    input.disabled = cancel.disabled = saving;
+    lock(saving);
     status.textContent = submit ? "正在核对并保存…" : "正在核对图片和词条…";
     try {
       const response = await fetch("/api/entry-covers/" + section + (submit ? "/apply" : "/preview"),
@@ -116,7 +132,6 @@ export function openCoverDialog(section, item, committed) {
       if (!response.ok) throw new Error(result.error || "请刷新后重新核对");
       if (!submit) return show(result);
       if (!Number.isInteger(result.updated) || !result.updated) throw new Error("未能核实保存结果，请刷新列表");
-      dialog.close();
       committed(result.updated);
     } catch (error) {
       if (current.signal.aborted) return;
@@ -125,26 +140,36 @@ export function openCoverDialog(section, item, committed) {
       status.textContent = (error instanceof Error ? error.message : "请求失败") +
         (submit ? "。请核对最新封面后再操作。" : "");
     } finally {
-      if (!current.signal.aborted) saving = input.disabled = cancel.disabled = false;
+      if (!current.signal.aborted) {
+        saving = false;
+        lock(false);
+      }
     }
   }
   reset();
-  input.disabled = cancel.disabled = false;
   input.onchange = () => {
     files = Array.from(input.files || []);
     void send(false);
   };
   retry.onclick = () => void send(false);
   apply.onclick = () => void send(true);
-  cancel.onclick = () => dialog.close();
-  dialog.oncancel = event => { if (saving) event.preventDefault(); };
-  dialog.onclose = () => {
+  const events = new AbortController();
+  dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); },
+    {signal:events.signal, capture:true});
+  dialog.addEventListener("submit", event => {
+    if (!panel.hidden) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, {signal:events.signal, capture:true});
+  dialog.addEventListener("close", () => {
+    events.abort();
     controller?.abort();
     reset();
-    files = [];
-    input.value = "";
-    input.onchange = cancel.onclick = retry.onclick = apply.onclick = null;
-    dialog.oncancel = dialog.onclose = null;
-  };
-  dialog.showModal();
+    lock(false);
+    select(false);
+    itemsTab.onclick = coversTab.onclick = null;
+    panel.remove();
+    apply.remove();
+  }, {once:true});
 }

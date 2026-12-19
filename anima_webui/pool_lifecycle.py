@@ -12,6 +12,7 @@ import hashlib
 import json
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -373,7 +374,7 @@ class PoolLifecycleService:
 
     @serialized_mutation
     async def source(self, profile: str, section: str, method: str, *args: Any,
-                     expected_revision: str | None = None, **kwargs: Any) -> dict[str, Any]:
+                     expected_revision: str | None = None, save_with_cover=None, **kwargs: Any) -> dict[str, Any]:
         profile = self._validate(profile, section)
         async with self._participants():
             await self._recover(profile)
@@ -396,7 +397,13 @@ class PoolLifecycleService:
             self._check_missing_source(source, before)
             after = copy.deepcopy(before)
             self._sync(source, planned, after)
-            meta = await self._commit(profile, planned, before, after)
+            if save_with_cover is not None:
+                if not getattr(self, "local", False) or method not in {"create", "update"}:
+                    raise CatalogError("仅允许为自定义词条设置封面")
+                save = partial(save_with_cover, section, result["id"])
+                meta = await self._commit(profile, planned, before, after, save=save)
+            else:
+                meta = await self._commit(profile, planned, before, after)
             if method in {"create", "update"} and getattr(self, "local", False):
                 result = self.with_identity(result)
             return {**result, "model_profile": profile, "section": section, **meta}

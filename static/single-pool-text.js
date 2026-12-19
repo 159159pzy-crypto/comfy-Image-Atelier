@@ -263,13 +263,13 @@ globalThis.SinglePoolText = (() => {
         else delete draft.poolText[fieldId];
       }
     }
-    const saved = singleWorkbenchState.drafts?.single?.moss_image?.previousLayout;
-    const active = typeof mossEditor === "undefined" ? null : mossEditor.previous;
-    for (const comparison of [saved, active]) {
-      if (!comparison?.pieces) continue;
-      const kept = relinquish(comparison.pieces, matches);
-      if (kept.some(piece => piece.id)) comparison.pieces = kept;
-      else delete comparison.pieces;
+    const saved = singleWorkbenchState.drafts?.single?.moss_image;
+    const active = typeof mossEditor === "undefined" ? null : mossEditor;
+    for (const version of [saved?.previousLayout, active?.previous, saved?.layoutUndo, active?.layoutUndo]) {
+      if (!version?.pieces) continue;
+      const kept = relinquish(version.pieces, matches);
+      if (kept.some(piece => piece.id)) version.pieces = kept;
+      else delete version.pieces;
     }
   }
 

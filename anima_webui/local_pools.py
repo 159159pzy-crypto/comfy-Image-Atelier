@@ -12,7 +12,7 @@ from .catalog import SECTIONS, CatalogError
 from .creative_pools import PoolDocuments, encode
 from .entry_identity import revision
 from .favorites import FavoritesExtensionStore, _extension_section, favorite_key, normalize_section
-from .legacy_favorites import defer_expression_import, plan_import, read_snapshot
+from .legacy_favorites import defer_expression_import
 from .persistence import StorageProtection, StorageReadOnlyError
 from .pool_lifecycle import PoolLifecycleError, PoolLifecycleService
 
@@ -128,22 +128,7 @@ class LocalPools(PoolLifecycleService):
         # Reading the local view never triggers repair or a connection.
         return None
 
-    async def import_favorites(self, section, request):
-        self._validate("anima", section)
-        action = request.get("action")
-        if not ((action == "preview" and set(request) == {"action"})
-                or (action == "apply" and set(request) == {"action", "token"}
-                    and isinstance(request["token"], str))):
-            raise CatalogError("请先预览旧收藏并核对来源和变更")
-        snapshot = await read_snapshot(self, section)
-        return await self._accept_snapshot(section, snapshot, request)
-
-    @serialized_mutation
-    async def _accept_snapshot(self, section, snapshot, request):
-        async with self._participants():
-            return await plan_import(self, section, snapshot, request)
-
-    async def _commit(self, profile, planned, before, after):
+    async def _commit(self, profile, planned, before, after, *, save=None):
         source = self.custom
         old, new = self._source_items(source), self._source_items(planned)
         deleted = [key for key in old if key not in new]
@@ -161,10 +146,11 @@ class LocalPools(PoolLifecycleService):
                    for patch in self._patches(section, before[section], value)]
         local = {**self.extension.profiles["anima"], **after}
         text = self._source_text(planned)
-        if self._source_text(source) != text or patches:
+        if save is not None or self._source_text(source) != text or patches:
             self._trusted(source)
             self._trusted(self.extension)
-            await source.documents.save(
+            write = save or source.documents.save
+            await write(
                 {"custom": text, "favorites": encode(local)},
                 removed=[old[key] for key in deleted],
                 keep=self.extension.retained_items(after),

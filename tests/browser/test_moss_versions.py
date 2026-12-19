@@ -1,4 +1,4 @@
-"""Two editable layouts share the same canvas, reference and generation controls."""
+"""Editing or importing a MOSS layout keeps the canvas and generation controls intact."""
 import asyncio
 import importlib
 import io
@@ -56,7 +56,7 @@ class MossVersionTests(unittest.IsolatedAsyncioTestCase):
         await self.page.wait_for_function("typeof initialized !== 'undefined' && initialized")
         await self.page.locator("#mossLayoutPanel summary").click()
 
-    async def test_switch_clear_and_reopen_keep_every_region_and_shared_conditions(self):
+    async def test_import_clear_and_reopen_keep_shared_conditions(self):
         page = self.page
         await self.caption.fill("A")
         await page.locator("#single_prefix").fill("prefix")
@@ -77,35 +77,26 @@ class MossVersionTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(page.locator("#mossText")).to_have_value(" North\n  北 ")
         await page.locator("#mossAdd").click()
         await page.locator("#mossCaption").fill("new foreground")
-        await page.locator("#mossSwapLayout").click()
-        await self.expect(self.caption).to_have_value("A")
-        await self.expect(page.locator("#mossCaption")).to_have_value("A box")
-        await page.locator("#mossCaption").fill("edited box")
-        await self.caption.fill("A2")
-        await page.locator("#mossSwapLayout").click()
-        await self.expect(self.caption).to_have_value("  B  ")
-        await self.expect(page.locator("#mossText")).to_have_value(" North\n  北 ")
+        await self.expect(page.locator("#mossSwapLayout")).to_have_count(0)
+        await self.caption.fill("pending")
+        await self.saved("pending", 2)
+        await self.caption.fill("  B  ")
         before = (await self.saved("  B  ", 2))["settings"]
         self.assertEqual(before["moss_layout"]["summary"]["palette"], ["blue"])
         self.assertEqual(before["moss_layout"]["items"][1]["caption"], "new foreground")
         await self.reopen()
-        await page.locator("#mossSwapLayout").click()
-        await self.expect(self.caption).to_have_value("A2")
-        await self.expect(page.locator("#mossCaption")).to_have_value("edited box")
-        await page.locator("#mossSwapLayout").click()
+        await self.expect(page.locator("#mossStage .moss-region")).to_have_count(2)
+        await self.expect(page.locator("#mossText")).to_have_value(" North\n  北 ")
         await self.import_file({"items": []})
         await self.expect(page.locator("#mossLayoutStatus")).to_contain_text("导入失败")
-        page.once("dialog", lambda dialog: dialog.dismiss())
-        await page.locator("#mossClearAll").click()
-        await self.expect(page.locator("#mossStage .moss-region")).to_have_count(2)
-        page.once("dialog", lambda dialog: dialog.accept())
         await page.locator("#mossClearAll").click()
         await self.expect(page.locator("#mossClearAll")).to_be_disabled()
         await self.expect(page.locator("#mossCaption")).to_have_value("")
         await self.expect(page.locator("#mossText")).to_have_value("")
         cleared = await self.saved("  B  ", 0)
         self.assertEqual(cleared["settings"]["moss_layout"], {"items": []})
-        self.assertEqual(cleared["previousLayout"]["layout"], before["moss_layout"])
+        self.assertNotIn("previousLayout", cleared)
+        self.assertNotIn("layoutUndo", cleared)
         self.assertEqual(cleared["settings"], {**before, "moss_layout": {"items": []}})
         self.assertEqual(cleared["seed"], "29")
         await self.reopen()
@@ -114,19 +105,15 @@ class MossVersionTests(unittest.IsolatedAsyncioTestCase):
         await page.locator("#mossAdd").click()
         await page.locator("#mossCaption").fill("brand new")
         self.assertEqual((await self.saved("  B  ", 1))["settings"]["moss_layout"].keys(), {"items"})
-        await page.locator("#mossSwapLayout").click()
-        await self.expect(page.locator("#mossStage .moss-region")).to_have_count(2)
-        await self.expect(page.locator("#mossText")).to_have_value(" North\n  北 ")
         value = "672" if before["width"] != 672 else "704"
         await page.locator("#width").fill(value)
         await page.locator("#width").press("Tab")
         await self.expect(page.locator("#mossAspectNote")).to_be_visible()
-        await page.locator("#mossSwapLayout").click()
         await self.expect(page.locator("#width")).to_have_value(value)
         await self.expect(page.locator("#mossCaption")).to_have_value("brand new")
         await self.expect(page.locator("#singleSampleSeed")).to_have_value("29")
 
-    async def test_identical_or_rejected_replacement_preserves_comparison_and_clears_stale_undo(self):
+    async def test_identical_and_repeated_imports_no_longer_ask_to_replace_comparison(self):
         page = self.page
         await self.caption.fill("first")
         await page.locator("#singleCategory_prompt").click()
@@ -147,10 +134,10 @@ class MossVersionTests(unittest.IsolatedAsyncioTestCase):
         await page.locator("#mossApplyCandidate").click()
         await self.expect(page.locator("#mossLayoutStatus")).to_contain_text("没有变化")
         await self.import_file(document("third", "Third", palette="cyan"))
-        page.once("dialog", lambda dialog: dialog.dismiss())
+        await self.expect(page.locator("#mossCandidateText")).to_contain_text("Third")
         await page.locator("#mossApplyCandidate").click()
-        await self.expect(self.caption).to_have_value("second")
-        await self.expect(page.locator("#mossText")).to_have_value(" North\n  北 ")
+        await self.expect(self.caption).to_have_value("third")
+        await self.expect(page.locator("#mossText")).to_have_value("Third")
 
     async def test_original_browser_layout_comes_over_once_and_clear_survives_restart(self):
         draft_fixture = importlib.import_module("test_single_drafts_browser")
@@ -158,7 +145,8 @@ class MossVersionTests(unittest.IsolatedAsyncioTestCase):
           if (localStorage.getItem("anima-studio:workbenches:v1")) return;
           localStorage.setItem("anima-studio:workbenches:v1", JSON.stringify({
             version: 1, mode: "single", profile: "moss_image", savedAt: "2025-07-22",
-            drafts: {single: {moss_image: {settings: {pipeline_version: 5, workbench:"single",
+            drafts: {single: {moss_image: {previousLayout: {caption:"unused", layout:{items:[]}},
+              settings: {pipeline_version: 5, workbench:"single",
               model_profile:"moss_image", single:{positive_prompt:"old"}, width:640, height:480,
               moss_layout:{summary:{palette:["green"]},items:[{label:"text", text:"  EARTH  ",
                 caption:"green ink", bbox:[0,.25,1,.5]}]}}}}}
@@ -166,20 +154,19 @@ class MossVersionTests(unittest.IsolatedAsyncioTestCase):
         })()""")
         await old.locator("#mossLayoutPanel summary").click()
         await self.expect(old.locator("#mossText")).to_have_value("  EARTH  ")
-        await self.expect(old.locator("#mossSwapLayout")).to_be_disabled()
+        await self.expect(old.locator("#mossSwapLayout")).to_have_count(0)
         await old.locator("#mossClearAll").click()
         cleared = await self.saved("old", 0)
         self.assertEqual(cleared["settings"]["moss_layout"], {"items": []})
-        self.assertEqual(cleared["previousLayout"]["layout"]["summary"]["palette"], ["green"])
+        self.assertEqual(cleared["previousLayout"], {"caption": "unused", "layout": {"items": []}})
+        self.assertNotIn("layoutUndo", cleared)
         await old.reload()
         await old.wait_for_function("typeof initialized !== 'undefined' && initialized")
         await old.locator("#mossLayoutPanel summary").click()
         await self.expect(old.locator("#mossStage .moss-region")).to_have_count(0)
-        await old.locator("#mossSwapLayout").click()
-        await self.expect(old.locator("#mossText")).to_have_value("  EARTH  ")
-        await self.expect(old.locator("#mossCaption")).to_have_value("green ink")
+        await self.expect(old.locator("#single_positive_prompt")).to_have_value("old")
 
-    async def test_conflict_recovers_the_complete_pair_instead_of_mixing_layouts(self):
+    async def test_second_window_can_edit_composition_without_a_recovery_dialog(self):
         page = self.page
         await self.caption.fill("original")
         await self.import_file(document("second"))
@@ -191,33 +178,17 @@ class MossVersionTests(unittest.IsolatedAsyncioTestCase):
         await other.wait_for_function("typeof initialized !== 'undefined' && initialized")
         await other.locator("#mossLayoutPanel summary").click()
         await self.expect(other.locator("#mossText")).to_have_value(" North\n  北 ")
-        other.once("dialog", lambda confirmation: confirmation.accept())
         await other.locator("#mossClearAll").click()
         await self.saved("second", 0)
 
-        await page.locator("#mossSwapLayout").click()
-        await self.expect(page.locator("#draftStatus")).to_contain_text("已另存副本")
-        await self.saved("second", 0)
-        await page.locator("#reviewSingleDraft").click()
-        dialog = page.locator("#singleDraftDialog")
-        await self.expect(dialog).to_contain_text("original")
-        page.once("dialog", lambda confirmation: confirmation.accept())
-        await dialog.get_by_role("button", name="恢复这份内容").click()
-        await self.expect(dialog).to_be_hidden()
-        await self.saved("original", 0)
-        await self.reopen()
-        await self.expect(self.caption).to_have_value("original")
-        await page.locator("#mossSwapLayout").click()
-        await self.expect(self.caption).to_have_value("second")
-        await self.expect(page.locator("#mossText")).to_have_value(" North\n  北 ")
-        await page.locator("#mossSwapLayout").click()
-        await self.expect(page.locator("#mossStage .moss-region")).to_have_count(0)
-        await page.locator("#mossSwapLayout").click()
         await self.import_file(document("third", "Third", palette="cyan"))
-        page.once("dialog", lambda dialog: dialog.accept())
         await page.locator("#mossApplyCandidate").click()
-        await self.expect(self.caption).to_have_value("third")
-        await self.expect(page.locator("#mossText")).to_have_value("Third")
-        await page.locator("#mossSwapLayout").click()
-        await self.expect(self.caption).to_have_value("second")
-        await self.expect(page.locator("#mossText")).to_have_value(" North\n  北 ")
+        saved = await self.saved("third", 1)
+        self.assertEqual(saved["settings"]["moss_layout"]["items"][0]["text"], "Third")
+        self.assertNotIn("previousLayout", saved)
+        await other.reload()
+        await other.wait_for_function("typeof initialized !== 'undefined' && initialized")
+        await other.locator("#mossLayoutPanel summary").click()
+        await self.expect(other.locator("#single_positive_prompt")).to_have_value("third")
+        await self.expect(other.locator("#mossText")).to_have_value("Third")
+        await self.expect(other.locator("#reviewSingleDraft, #singleDraftDialog, #mossSwapLayout")).to_have_count(0)

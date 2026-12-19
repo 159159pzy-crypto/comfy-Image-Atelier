@@ -2,7 +2,7 @@ import { artworkFacts } from "./artwork-details.mjs";
 
 /** @typedef {Record<string, unknown>} Fields
  * @typedef {"settings" | "single" | "reference"} Action
- * @typedef {{pending?: boolean, problem?: string, changed?: boolean, conflict?: boolean,
+ * @typedef {{pending?: boolean, problem?: string, changed?: boolean,
  *   head?: {database_id?: string, revision?: number} | null}} Session
  */
 
@@ -125,16 +125,16 @@ export function protect(mode, target, dirty, confirm) {
   const version = session?.head;
   const revision = version?.revision, database = version?.database_id;
   const pending = session?.pending, problem = session?.problem;
-  const changed = session?.changed, conflict = session?.conflict;
+  const changed = session?.changed;
   const before = JSON.stringify(draft);
-  if (dirty || pending || problem || changed || conflict) {
+  if (dirty || pending || problem || changed) {
     const name = mode === "single" ? "单图" : "随机";
-    if (!confirm(name + "工作台有尚未保存或待核对的编辑。用这件作品的内容替换目标草稿吗？取消将保留当前输入。")) return null;
+    if (!confirm(name + "工作台有尚未保存的修改，或另一窗口已更新草稿。用这件作品的内容替换目标草稿吗？取消将保留当前输入。")) return null;
   }
   return () => {
     const current = target();
     return current.session === session && database === session?.head?.database_id && revision === session?.head?.revision
       && pending === session?.pending && problem === session?.problem && changed === session?.changed
-      && conflict === session?.conflict && JSON.stringify(current.draft) === before;
+      && JSON.stringify(current.draft) === before;
   };
 }
