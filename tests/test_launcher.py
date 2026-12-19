@@ -8,7 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from anima_webui.launcher import configure_resources
 from anima_webui.server import create_app
-from anima_webui.workflow import DEFAULT_SETTINGS, WorkflowError, WorkflowTemplates
+from anima_webui.workflow import DEFAULT_SETTINGS, WorkflowError, WorkflowTemplates, validate_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,13 +28,24 @@ class ResourceMappingTests(unittest.TestCase):
             self.assertNotIn(removed, defaults)
         self.assertEqual(DEFAULT_SETTINGS, original)
 
-    def test_legacy_launch_preserves_defaults(self):
+    def test_launch_without_a_mapping_uses_fresh_random_draft_defaults(self):
         templates = WorkflowTemplates.load(ROOT / "templates")
         defaults = configure_resources(templates, None)
         expected = copy.deepcopy(DEFAULT_SETTINGS)
+        expected.update(count=4, female_count=0)
         for removed in ("hires", "detailers", "cfg_zero_star", "second_sampler"):
             expected.pop(removed)
         self.assertEqual(defaults, expected)
+
+    def test_launch_with_or_without_mapping_does_not_change_saved_random_counts(self):
+        for mapping in (None, {"model.safetensors": "Anima/model.safetensors"}):
+            defaults = configure_resources(WorkflowTemplates.load(ROOT / "templates"), mapping)
+            self.assertEqual((defaults["count"], defaults["female_count"]), (4, 0))
+            for saved in ({}, {"count": 10}, {"count": 7, "female_count": 2}):
+                with self.subTest(mapping=mapping, saved=saved):
+                    actual = validate_settings({"workbench": "random", **saved})
+                    self.assertEqual(actual["count"], saved.get("count", 10))
+                    self.assertEqual(actual["female_count"], saved.get("female_count", 1))
 
     def test_mapping_rejects_unsafe_paths(self):
         templates = WorkflowTemplates.load(ROOT / "templates")
