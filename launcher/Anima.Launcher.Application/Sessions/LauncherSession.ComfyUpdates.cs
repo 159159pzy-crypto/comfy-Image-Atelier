@@ -246,7 +246,8 @@ internal partial class LauncherSession
             nodeRequirements: ComfyDependencyResolver.ExistingNodeRequirements(config),
             environment: new Dictionary<string, string> { ["PATH"] = Path.GetDirectoryName(git) + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"),
                 ["PYTHONDONTWRITEBYTECODE"] = "1", ["PYTHONNOUSERSITE"] = "1" },
-            sam2Commit: hostRuntime.Runtime.Sam2Commit, dependencyProgress: DependencyProgressObserver(), includeWorkbench: true);
+            sam2Commit: hostRuntime.Runtime.Sam2Commit, dependencyProgress: DependencyProgressObserver(),
+            includeWorkbench: true, requireInstalledTorch: true);
 
     private async Task ValidateComfyCoreAsync(LauncherConfig config, CancellationToken ct)
     {

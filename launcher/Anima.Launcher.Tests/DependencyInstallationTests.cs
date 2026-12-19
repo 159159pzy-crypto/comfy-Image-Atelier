@@ -133,6 +133,8 @@ internal static class DependencyInstallationTests
         foreach (var gpu in new[] { "torch", "torchvision", "torchaudio" })
         {
             var gpuChange = gpuPlan with { Packages = [new() { Name = gpu, Version = "99.0" }] };
+            RejectState(() => DependencyPlans.ValidateEnvironment(gpuChange, gpuPlan.EnvironmentPackages),
+                "conflicting GPU targets must be rejected before installation " + gpu);
             RejectState(() => DependencyPlans.ValidateEnvironment(gpuChange,
                     gpuPlan.EnvironmentPackages.Select(line => line.StartsWith(gpu + "==", StringComparison.Ordinal) ? gpu + "==99.0" : line)),
                 "a target entry cannot authorize changing installed GPU package " + gpu);

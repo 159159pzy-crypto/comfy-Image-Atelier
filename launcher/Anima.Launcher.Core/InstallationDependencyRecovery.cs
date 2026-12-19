@@ -23,6 +23,7 @@ public static class InstallationDependencyRecovery
         if (saved.ComfyCommit != expected.ComfyCommit || saved.RequirementsText != expected.RequirementsText
             || saved.ManagerRequirementsText != expected.ManagerRequirementsText)
             throw new InvalidDataException("续装依赖计划与已确认的 ComfyUI 版本不同。");
+        ManagedGpu.RequireSamePins(saved.Constraints, expected.Constraints);
     }
 
     internal static ReviewedDependencyAdditions? Review(ComfyDependencySnapshot saved, string[] current)

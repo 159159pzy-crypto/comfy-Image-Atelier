@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
+from urllib.parse import unquote
 
 from jsonschema import Draft202012Validator
 
@@ -38,6 +40,28 @@ def validate_config(config: dict) -> None:
         raise ValueError("Workbench and ComfyUI ports must be distinct")
 
 
+def validate_gpu_wheels(runtime: dict) -> None:
+    """Validate the same Windows archives that the installer will download."""
+    index = runtime["torchIndex"]
+    if not re.fullmatch(r"https://download\.pytorch\.org/whl/cu[0-9]+", index):
+        raise ValueError("Expected an official CUDA wheel index")
+    build = index.rsplit("/", 1)[1]
+    abi = "cp" + "".join(runtime["pythonVersion"].split(".")[:2])
+    names = {"torch": "torchVersion", "torchvision": "torchVisionVersion", "torchaudio": "torchAudioVersion"}
+    wheels = {wheel["id"]: wheel for wheel in runtime["torchWheels"]}
+    if wheels.keys() != names.keys():
+        raise ValueError("Missing or unexpected GPU wheel")
+    for name, field in names.items():
+        version = f"{runtime[field]}+{build}"
+        pins = [pin for pin in runtime["pythonConstraints"] if pin.partition("==")[0].strip().lower() == name]
+        if pins != [f"{name}=={version}"]:
+            raise ValueError(f"{name} constraint does not match the CUDA build")
+        expected = f"{name}-{version}-{abi}-{abi}-win_amd64.whl"
+        wheel = wheels[name]
+        if wheel.get("executable") != expected or unquote(wheel["url"]) != f"{index}/{expected}":
+            raise ValueError(f"{name} wheel does not match the Windows runtime")
+
+
 def validate_manifests(directory: Path) -> None:
     schema = read(ROOT / "schemas/manifests.schema.json")
     Draft202012Validator.check_schema(schema)
@@ -64,6 +88,7 @@ def validate_manifests(directory: Path) -> None:
             if not model or model["category"] != category or model["relativePath"] != profile[role + "Name"]:
                 raise ValueError(f"{profile['id']}: missing or mismatched {role} resource")
     runtime = manifests["launcher-manifest"]
+    validate_gpu_wheels(runtime)
     if runtime["version"] != (ROOT / "version.txt").read_text().strip():
         raise ValueError("Launcher version mismatch")
     if runtime["comfy"]["commit"] != manifests["comfy-pinned-requirements"]["comfyCommit"]:

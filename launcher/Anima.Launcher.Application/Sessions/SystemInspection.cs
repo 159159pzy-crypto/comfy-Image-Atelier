@@ -12,7 +12,7 @@ internal static class SystemInspection
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            try { gpu = (await Commands.Run(smi, ["--query-gpu=name,driver_version", "--format=csv,noheader"], directory, null, timeout.Token)).Trim(); }
+            try { gpu = (await Commands.Run(smi, ["--query-gpu=name,compute_cap,driver_version", "--format=csv,noheader"], directory, null, timeout.Token)).Trim(); }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 log("NVIDIA 检测失败：" + ex.Message);

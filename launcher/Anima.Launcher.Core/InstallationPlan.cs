@@ -149,36 +149,54 @@ public static class InstallationPlanner
         };
     }
 
+    private static StableInstallSnapshot? ReadActiveInstall(string root, string stateDir)
+    {
+        var path = StablePlanPath(root, stateDir);
+        if (!File.Exists(path)) return null;
+        var saved = JsonFile.ReadStrict<StableInstallSnapshot>(path);
+        var marker = Path.Combine(root, ".anima-revision.json");
+        if (saved.Completed && !File.Exists(marker)) return null;
+        if (!Path.GetFullPath(saved.Root).Equals(Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase)
+            || saved.Runtime.Comfy.Commit != saved.Release.Commit || saved.Dependencies.ComfyCommit != saved.Release.Commit)
+            throw new InvalidDataException("已保存的稳定版本安装计划身份不匹配。");
+        Safety.ValidateRuntime(saved.Runtime);
+        ManagedGpu.CheckPreset(saved.Runtime, saved.Dependencies);
+        if (saved.NodeVersions.Any(node => !saved.Runtime.Nodes.Any(repository => repository.Id == node.Id
+            && repository.Url == node.Url && repository.Commit == node.Commit)))
+            throw new InvalidDataException("已保存的节点版本与安装清单不一致。");
+        return saved;
+    }
+
     private static async Task<InstallationPlan> ResolveSnapshotAsync(InstallationPlan plan, RuntimeManifest runtime, string stateDir,
         CancellationToken ct, ComfyReleases? releases, NodeReleases? nodeReleases)
     {
         if (!plan.Fresh) return await ResolveMissingNodesAsync(plan, runtime, stateDir, ct, nodeReleases);
-        if (plan.ResolvedRuntime is not null) return plan;
+        var saved = ReadActiveInstall(plan.ComfyRoot, stateDir);
+        if (plan.ResolvedRuntime is { } frozen)
+        {
+            if (saved is not null)
+                ManagedGpu.RequireSamePins(saved.Runtime.PythonConstraints, frozen.PythonConstraints);
+            return plan;
+        }
         var path = StablePlanPath(plan.ComfyRoot, stateDir);
         StableInstallSnapshot snapshot;
-        var saved = File.Exists(path) ? JsonFile.Read<StableInstallSnapshot>(path) : null;
-        if (saved is not null && (!saved.Completed || File.Exists(Path.Combine(plan.ComfyRoot, ".anima-revision.json")))
-            && (plan.ResourcePolicyVersion == 0 || runtime.Nodes.All(node => saved.Runtime.Nodes.Any(old => old.Id == node.Id))))
+        if (saved is not null && (plan.ResourcePolicyVersion == 0 ||
+            runtime.Nodes.All(node => saved.Runtime.Nodes.Any(old => old.Id == node.Id))))
         {
             snapshot = saved;
-            if (!Path.GetFullPath(snapshot.Root).Equals(Path.GetFullPath(plan.ComfyRoot), StringComparison.OrdinalIgnoreCase)
-                || snapshot.Runtime.Comfy.Commit != snapshot.Release.Commit || snapshot.Dependencies.ComfyCommit != snapshot.Release.Commit)
-                throw new InvalidDataException("已保存的稳定版本安装计划身份不匹配。");
-            Safety.ValidateRuntime(snapshot.Runtime);
-            if (snapshot.NodeVersions.Any(node => !snapshot.Runtime.Nodes.Any(repository => repository.Id == node.Id
-                && repository.Url == node.Url && repository.Commit == node.Commit)))
-                throw new InvalidDataException("已保存的节点版本与安装清单不一致。");
         }
         else
         {
+            if (saved is not null) runtime = ManagedGpu.Retain(runtime, saved.Runtime);
+            else if (File.Exists(Path.Combine(plan.ComfyRoot, ".anima-revision.json"))
+                || Directory.Exists(Path.Combine(plan.ComfyRoot, ".venv")))
+                throw new InvalidDataException("此目录已有安装记录，却找不到原 GPU 安装计划。请恢复原计划、导入已有环境或选择新目录。");
             var config = plan.CreateConfig();
             var git = Commands.Find("git.exe");
             using var ownedReleases = releases is null ? new ComfyReleases(resolveTag: git is null ? null : (tag, token) =>
                 ComfyReleases.ResolveTagWithGit(git, tag, stateDir, config, token), config: config, metadataDirectory: Path.Combine(stateDir, "release-metadata")) : null;
             releases ??= ownedReleases!;
-            var marker = Path.Combine(plan.ComfyRoot, ".anima-revision.json");
-            var existing = saved?.Release ?? (File.Exists(marker)
-                ? new ComfyRelease("继续已安装提交", JsonFile.Read<Repository>(marker).Commit, null, "https://github.com/Comfy-Org/ComfyUI") : null);
+            var existing = saved?.Release;
             ComfyRelease release;
             ComfyDependencySnapshot dependencies;
             try
@@ -287,11 +305,34 @@ public static class InstallationPlanner
     private const long GiB = 1024L * 1024 * 1024;
     private const long MiB = 1024L * 1024;
     private static readonly string[] CoreStages = ["准备隔离安装工具", "拉取锁定版本的 ComfyUI", "安装 Python 并创建独立虚拟环境", "安装锁定 CUDA / PyTorch", "安装 ComfyUI 依赖"];
-    // CUDA 12.8 GA's Windows driver version, deliberately a conservative fresh-install baseline.
-    // https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html
-    public const string MinimumNvidiaDriver = "570.65";
-    public static bool IsNvidiaDriverSupported(string driver) => Version.TryParse(driver.Trim(), out var version)
-        && version >= Version.Parse(MinimumNvidiaDriver);
+    // CUDA 13.x requires the R580 driver family. A frozen cu128 plan keeps
+    // the original Windows 12.8 GA requirement, including during recovery.
+    public const string MinimumNvidiaDriver = "580.00";
+    private const string LegacyNvidiaDriver = "570.65";
+    internal static (string Cuda, string Minimum) DriverFor(RuntimeManifest? runtime) =>
+        runtime?.TorchIndex.TrimEnd('/').EndsWith("/cu128", StringComparison.OrdinalIgnoreCase) == true
+            ? ("12.8", LegacyNvidiaDriver) : ("13.0", MinimumNvidiaDriver);
+
+    public static bool IsNvidiaDriverSupported(string driver, RuntimeManifest? runtime = null) =>
+        Version.TryParse(driver.Trim(), out var version) && version >= Version.Parse(DriverFor(runtime).Minimum);
+
+    internal static bool MayExceedPackagePathLimit(InstallationPlan plan)
+    {
+        // The longest installed file in the verified Windows torch 2.13.0
+        // cu130 wheel is a transitive license, 173 characters below site-packages.
+        var packages = Path.Combine(plan.ComfyRoot, ".venv", "Lib", "site-packages");
+        var longest = plan.Fresh && DriverFor(plan.ResolvedRuntime).Cuda == "13.0" ? 173 :
+            Path.Combine("torch", "include", "ATen", "ops", "_scaled_dot_product_flash_attention_for_cpu_backward_native.h").Length;
+        return packages.Length + 1 + longest >= 260;
+    }
+
+    // The welcome screen has no destination yet. Only the selected, frozen
+    // plan can decide which driver is required for the actual installation.
+    public static bool CanReviewLegacyInstall(string driver) =>
+        Version.TryParse(driver.Trim(), out var version) && version >= Version.Parse(LegacyNvidiaDriver);
+
+    public static bool SupportsCuda13(string capability) =>
+        Version.TryParse(capability, out var compute) && compute >= new Version(7, 5);
 
     public static string ResolveRuntimeRoot(LauncherConfig config, string stateDir) =>
         Path.GetFullPath(string.IsNullOrWhiteSpace(config.RuntimeRoot) ? stateDir : config.RuntimeRoot);
@@ -319,6 +360,8 @@ public static class InstallationPlanner
         if (!fresh) snapshot.Python = Inventory.FindPython(snapshot.ComfyRoot, snapshot.Python, snapshot.PythonExplicit);
         snapshot.RuntimeRoot = ResolveRuntimeRoot(snapshot, stateDir);
         if (!fresh) manifest = PreserveExistingNodeVersions(snapshot.ComfyRoot, manifest);
+        else if (ReadActiveInstall(snapshot.ComfyRoot, stateDir) is { } retained)
+            manifest = ManagedGpu.Retain(manifest, retained.Runtime);
         if (SameOrInside(snapshot.RuntimeRoot, snapshot.ComfyRoot) || SameOrInside(snapshot.ComfyRoot, snapshot.RuntimeRoot))
             throw new InvalidDataException("运行工具目录与 ComfyUI 目录不能相同或互相包含，请使用同一安装目录下的 ComfyUI 和 runtime。");
         if (optionalModelIds is not null && (models is null || profiles is null))
@@ -707,7 +750,7 @@ public static class InstallationPlanner
             issues.Add(new("model_paths_deferred", "依赖尚未安装完整，先按环境内模型目录预留空间；恢复依赖后会重新解析额外模型目录，并在下载前检查实际目标磁盘。", false));
         if (plan.RuntimeArtifactHost is { Generation.Length: 0 } && plan.Features.Any(feature => feature is "nvidia" or "dlss"))
             issues.Add(new("optional_gpu", "所选 N 卡放大或 DLSS 需要 RTX 30/40/50 系列。当前设备未检测到支持的显卡，可取消该选项后重新检查。", false));
-        if (OperatingSystem.IsWindows() && Path.Combine(plan.ComfyRoot, ".venv", "Lib", "site-packages", "torch", "include", "ATen", "ops", "_scaled_dot_product_flash_attention_for_cpu_backward_native.h").Length >= 260)
+        if (OperatingSystem.IsWindows() && MayExceedPackagePathLimit(plan))
             issues.Add(new("long_path", "安装路径较深，部分 Python 包或 Git 工具可能超出 Windows 路径长度限制。建议使用更短的位置。", false));
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763) || RuntimeInformation.OSArchitecture != Architecture.X64)
             issues.Add(new("system", "安装启动器需要 Windows 10 1809 或更新版本的 x64 系统。"));
@@ -728,11 +771,16 @@ public static class InstallationPlanner
             {
                 try
                 {
-                    var versions = await Commands.Run(smi, ["--query-gpu=driver_version", "--format=csv,noheader"],
+                    var preset = DriverFor(plan.ResolvedRuntime);
+                    var query = preset.Cuda == "13.0" ? "driver_version,compute_cap" : "driver_version";
+                    var versions = await Commands.Run(smi, ["--query-gpu=" + query, "--format=csv,noheader"],
                         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), null, ct, timeout: TimeSpan.FromSeconds(15));
-                    var drivers = versions.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                    if (drivers.Length == 0 || !drivers.All(IsNvidiaDriverSupported))
-                        issues.Add(new("nvidia_driver", $"当前 NVIDIA 驱动 {versions.Trim()}；此 CUDA 12.8 新建环境要求 {MinimumNvidiaDriver} 或更新驱动。请更新驱动后重试，或导入已有环境。"));
+                    var devices = versions.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                        .Select(row => row.Split(',', StringSplitOptions.TrimEntries)).ToArray();
+                    if (devices.Length == 0 || devices.Any(row => !IsNvidiaDriverSupported(row[0], plan.ResolvedRuntime)))
+                        issues.Add(new("nvidia_driver", $"当前 NVIDIA 驱动 {string.Join("、", devices.Select(row => row[0]))}。CUDA {preset.Cuda} 要求 {preset.Minimum} 或更新驱动。请更新驱动后重试，或导入已有环境。"));
+                    else if (preset.Cuda == "13.0" && !devices.Any(device => device.Length == 2 && SupportsCuda13(device[1])))
+                        issues.Add(new("nvidia_gpu", "新建 CUDA 13 环境需要计算能力 7.5 或更高的 NVIDIA 显卡。请检查显卡信息或导入已可用的环境。"));
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex) { issues.Add(new("nvidia_probe", "无法检查 NVIDIA 驱动：" + ex.Message)); }

@@ -717,13 +717,17 @@ internal partial class LauncherSession
     {
         var supportedSystem = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763)
             && RuntimeInformation.OSArchitecture == Architecture.X64;
-        var lines = gpu.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        var supportedGpu = lines.Length > 0 && lines.All(line =>
-            InstallationPlanner.IsNvidiaDriverSupported(line.Split(',').Last().Trim()));
-        SetupSystemSupported = supportedSystem && supportedGpu;
+        var devices = gpu.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Split(',', StringSplitOptions.TrimEntries)).ToArray();
+        var canReview = devices.Length > 0 && devices.All(d => InstallationPlanner.CanReviewLegacyInstall(d[^1]));
+        var canCreate = canReview && devices.All(d => InstallationPlanner.IsNvidiaDriverSupported(d[^1]))
+            && devices.Any(d => d.Length >= 3 && InstallationPlanner.SupportsCuda13(d[^2]));
+        SetupSystemSupported = supportedSystem && canReview;
+        const string deviceFields = "显卡、计算能力、驱动版本\n";
         SetupSystemSummary = !supportedSystem ? "此系统不支持自动安装，需要 Windows 10 1809 或更新版本的 x64 系统。"
-            : supportedGpu ? "这台电脑支持自动安装。\n" + gpu
-            : gpu + $"\n自动安装需要支持的 NVIDIA 显卡和 {InstallationPlanner.MinimumNvidiaDriver} 或更新驱动；也可导入已可用的 ComfyUI。";
+            : canCreate ? "这台电脑支持自动安装。\n" + deviceFields + gpu
+            : (canReview ? "仅可续装已有的 CUDA 12.8 计划。请选择原安装位置进行检查。\n" + deviceFields : "") +
+                gpu + $"\n新建 CUDA 13 环境需要 NVIDIA 显卡计算能力 7.5 或以上，以及 {InstallationPlanner.MinimumNvidiaDriver} 或更新驱动。也可以导入已有环境。";
         NotifySetup();
     }
 

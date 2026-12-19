@@ -118,7 +118,7 @@ public static class ComfyDependencyResolver
     public static async Task<ComfyDependencySnapshot> ResolveAsync(LauncherConfig config, ComfyDependencySnapshot snapshot,
         string cacheRoot, CancellationToken ct, Action<string>? log = null, IEnumerable<string>? nodeRequirements = null,
         IDictionary<string, string>? environment = null, string? sam2Commit = null, IReadOnlyDictionary<string, string>? logicalPaths = null,
-        Action<DependencyProgress>? dependencyProgress = null, bool? includeWorkbench = null)
+        Action<DependencyProgress>? dependencyProgress = null, bool? includeWorkbench = null, bool requireInstalledTorch = false)
     {
         Safety.Commit(snapshot.ComfyCommit);
         if (snapshot.ComfySourceKind is not ("git" or "requirements")) throw new InvalidDataException("依赖快照的 ComfyUI 来源类型无效。");
@@ -139,12 +139,21 @@ public static class ComfyDependencyResolver
         var reporter = new DependencyProgressReporter(dependencyProgress, log);
         reporter.Phase("resolving", "正在检查已安装依赖与固定版本");
         var (identity, installed, gpu) = await DependencyPlans.ReadEnvironmentAsync(config, ct);
+        // Updates must not adopt a fresh-install GPU lock, including from an earlier
+        // cached resolution. Vision and Audio may legitimately be absent.
+        if (requireInstalledTorch) await ManagedGpu.VerifyInstalledAsync(config, gpu, true, ct);
+        void ValidateCached(ComfyDependencySnapshot plan)
+        {
+            if (!plan.Resolved) throw new InvalidDataException("已有依赖计划尚未完成解析。");
+            if (requireInstalledTorch) ManagedGpu.CheckTargets(plan, gpu);
+            DependencyPlans.ValidateEnvironment(plan, installed);
+        }
         var additional = (nodeRequirements ?? []).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
         var nodeIdentity = NodeRequirementsIdentity(additional, sam2Commit, logicalPaths);
         if (snapshot.Resolved)
         {
             if (snapshot.PythonIdentity != identity) throw new InvalidOperationException("Python 或 GPU 版本已变化，请重新检查依赖计划。");
-            DependencyPlans.ValidateEnvironment(snapshot, installed);
+            ValidateCached(snapshot);
             if (snapshot.NodeRequirementsIdentity == nodeIdentity && SameWorkbench(snapshot))
             {
                 reporter.Complete("已复用固定依赖计划");
@@ -171,7 +180,7 @@ public static class ComfyDependencyResolver
                 throw new InvalidDataException("已有依赖快照身份不匹配，已保留原文件。");
             try
             {
-                DependencyPlans.ValidateEnvironment(existing, installed);
+                ValidateCached(existing);
                 reporter.Complete("已复用缓存中的固定依赖计划");
                 return existing;
             }
@@ -188,7 +197,7 @@ public static class ComfyDependencyResolver
                     if (checkWorkbench) reviewed = await WorkbenchDistribution.BindAsync(config, reviewed, ct, cacheRoot);
                     if (reviewed.PythonIdentity != identity || reviewed.NodeRequirementsIdentity != nodeIdentity || reviewed.ComfyCommit != snapshot.ComfyCommit || reviewed.ComfySourceKind != snapshot.ComfySourceKind || !SameWorkbench(reviewed))
                         throw new InvalidDataException("新检查的依赖快照身份不符。");
-                    DependencyPlans.ValidateEnvironment(reviewed, installed);
+                    ValidateCached(reviewed);
                     reporter.Complete("已复用当前环境的依赖计划");
                     return reviewed;
                 }

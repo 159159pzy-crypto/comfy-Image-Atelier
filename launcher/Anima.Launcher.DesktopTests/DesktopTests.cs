@@ -100,6 +100,25 @@ public sealed partial class DesktopTests(DesktopFixture desktop) : IClassFixture
         Assert.Equal(name, peer.GetName());
     }
 
+    [Fact]
+    public Task WelcomeAllowsLegacyInstallReviewWithoutPromisingCuda13() =>
+        desktop.RunAsync(async shell =>
+        {
+            var choice = ById<Button>(Page<SetupPage>(shell), "InstallChoice");
+            shell.State.UpdateSetupSystem("NVIDIA test, 8.9, 570.64");
+            await WaitForUiAsync(shell, () => !choice.IsEffectivelyEnabled);
+            shell.State.UpdateSetupSystem("NVIDIA test, 7.0, 580.10");
+            Assert.Contains("仅可续装", shell.State.SetupSystemSummary);
+            shell.State.UpdateSetupSystem("NVIDIA test, 8.9, 580.00");
+            Assert.DoesNotContain("仅可续装", shell.State.SetupSystemSummary);
+            shell.State.UpdateSetupSystem("NVIDIA test, 8.9, 570.65");
+            Assert.Contains("仅可续装", shell.State.SetupSystemSummary);
+            await WaitForUiAsync(shell, () => choice.IsEffectivelyEnabled);
+            await PointerClickAsync(shell, choice);
+            Assert.Equal(SetupStep.Location, shell.State.Setup.Step);
+            Assert.True(shell.State.Setup.Fresh);
+        });
+
     [Theory]
     [InlineData("InstallChoice", true)]
     [InlineData("ImportChoice", false)]

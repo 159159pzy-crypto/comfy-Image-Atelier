@@ -155,6 +155,11 @@ if (args.Contains("--install-new"))
 var work = Path.Combine(string.IsNullOrWhiteSpace(testArtifacts) ? Path.Combine(root, "output", "launcher-tests") : Path.GetFullPath(testArtifacts), Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(work);
 var count = 0;
+if (args is ["--gpu-plan-only"])
+{
+    Console.WriteLine($"{await ManagedGpuTests.Run(work, manifest)} managed GPU planning checks passed");
+    return;
+}
 if (args is ["--process-recovery-only"])
 {
     Console.WriteLine($"{ProcessRecoveryTests.Run(work)} process recovery checks passed; artifacts: {work}");
@@ -508,6 +513,7 @@ if (beforeNodes && Includes("dependencies"))
 }
 if (beforeNodes && Includes("versions"))
 {
+    count += await ManagedGpuTests.Run(work, manifest);
     count += await ComfyReleaseUpdateTests.Run(work, manifest);
     count += ComfyUpdatePresentationTests.Run();
     count += await ComfyUpdateProbeTests.Run(work);
@@ -917,7 +923,7 @@ var legacyInstallRoot = Path.Combine(work, "legacy-comfy-root");
 var legacyPlan = InstallationPlanner.Create(new LauncherConfig { ComfyRoot = legacyInstallRoot }, manifest, planState, true);
 Check(legacyPlan.ComfyRoot == legacyInstallRoot && legacyPlan.RuntimeRoot == planState, "legacy direct ComfyUI install path remains compatible");
 await ThrowsType<InvalidDataException>(() => Task.FromResult(InstallationPlanner.Create(new LauncherConfig { ComfyRoot = legacyInstallRoot, RuntimeRoot = Path.Combine(legacyInstallRoot, "runtime") }, manifest, planState, true)), "nested runtime directory is rejected before installation");
-Check(InstallationPlanner.IsNvidiaDriverSupported("570.65") && InstallationPlanner.IsNvidiaDriverSupported("580.10") && !InstallationPlanner.IsNvidiaDriverSupported("570.64") && !InstallationPlanner.IsNvidiaDriverSupported("not-a-driver"), "CUDA driver preflight accepts the minimum and rejects older or invalid versions");
+Check(InstallationPlanner.IsNvidiaDriverSupported("580.00") && InstallationPlanner.IsNvidiaDriverSupported("580.10") && !InstallationPlanner.IsNvidiaDriverSupported("579.99") && !InstallationPlanner.IsNvidiaDriverSupported("not-a-driver"), "CUDA driver preflight accepts the minimum and rejects older or invalid versions");
 
 var remainingTarget = Path.Combine(work, "remaining-download.bin");
 Check(Downloads.RemainingBytes(remainingTarget, data.Length, hash) == data.Length, "missing download reserves its full size");

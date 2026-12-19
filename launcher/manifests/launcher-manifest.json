@@ -44,10 +44,10 @@
     ]
   },
   "pythonVersion": "3.11.9",
-  "torchVersion": "2.11.0",
-  "torchVisionVersion": "0.26.0",
+  "torchVersion": "2.13.0",
+  "torchVisionVersion": "0.28.0",
   "torchAudioVersion": "2.11.0",
-  "torchIndex": "https://download.pytorch.org/whl/cu128",
+  "torchIndex": "https://download.pytorch.org/whl/cu130",
   "tools": [
     {
       "id": "uv",
@@ -233,24 +233,24 @@
   "torchWheels": [
     {
       "id": "torch",
-      "url": "https://download.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp311-cp311-win_amd64.whl",
-      "size": 2753148611,
-      "sha256": "90ef0c2454e5296a9fb021ddd42252e4ce1abe2c0a4988a173ef90a6cded0bf5",
-      "executable": "torch-2.11.0+cu128-cp311-cp311-win_amd64.whl"
+      "url": "https://download.pytorch.org/whl/cu130/torch-2.13.0%2Bcu130-cp311-cp311-win_amd64.whl",
+      "size": 1915488103,
+      "sha256": "45e97bd9bc0416f4f4190b5098c55119a389fa5a7c8bbf2639f08f1d04e0a0dc",
+      "executable": "torch-2.13.0+cu130-cp311-cp311-win_amd64.whl"
     },
     {
       "id": "torchvision",
-      "url": "https://download.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp311-cp311-win_amd64.whl",
-      "size": 9313819,
-      "sha256": "d26091b15cd6e3c74c148d9b68c9a901ad6fb9b0f66fa3ea3ab09f04132a07d3",
-      "executable": "torchvision-0.26.0+cu128-cp311-cp311-win_amd64.whl"
+      "url": "https://download.pytorch.org/whl/cu130/torchvision-0.28.0%2Bcu130-cp311-cp311-win_amd64.whl",
+      "size": 8819700,
+      "sha256": "0c6921bb5e3e58d926f80ff894739c8b9b0e72fed59a062e19c934f13dfd53ea",
+      "executable": "torchvision-0.28.0+cu130-cp311-cp311-win_amd64.whl"
     },
     {
       "id": "torchaudio",
-      "url": "https://download.pytorch.org/whl/cu128/torchaudio-2.11.0%2Bcu128-cp311-cp311-win_amd64.whl",
-      "size": 1671592,
-      "sha256": "0f2995101f526a2220dc348d35b153f327ed59b247fa249adddc4c478cece566",
-      "executable": "torchaudio-2.11.0+cu128-cp311-cp311-win_amd64.whl"
+      "url": "https://download.pytorch.org/whl/cu130/torchaudio-2.11.0%2Bcu130-cp311-cp311-win_amd64.whl",
+      "size": 1722737,
+      "sha256": "04aadf807c27df785c6e3463e70bb1a657ed2d1a16b5578114c9fdf7e8c1ac10",
+      "executable": "torchaudio-2.11.0+cu130-cp311-cp311-win_amd64.whl"
     }
   ],
   "pythonConstraints": [
@@ -266,7 +266,7 @@
     "antlr4-python3-runtime==4.9.3",
     "anyio==4.15.1",
     "attrs==26.1.0",
-    "av==18.1.0",
+    "av==18.1.1",
     "beautifulsoup4==4.15.0",
     "blake3==1.0.9",
     "brotli==1.2.1",
@@ -281,10 +281,11 @@
     "comfy-angle==0.1.1",
     "comfy-kitchen==0.2.41",
     "comfyui-embedded-docs==0.5.16",
-    "comfyui-workflow-templates-core==0.3.275",
-    "comfyui-workflow-templates-json==0.1.9",
+    "comfyui-workflow-templates-core==0.3.396",
+    "comfyui-workflow-templates-json==0.1.131",
     "comfyui-workflow-templates-media-api==0.3.84",
-    "comfyui-workflow-templates-media-assets-01==0.1.5",
+    "comfyui-workflow-templates-media-assets-01==0.1.48",
+    "comfyui-workflow-templates-media-assets-02==0.1.30",
     "comfyui-workflow-templates-media-image==0.3.160",
     "comfyui-workflow-templates-media-other==0.3.229",
     "comfyui-workflow-templates-media-video==0.3.101",
@@ -297,7 +298,7 @@
     "dill==0.4.1",
     "docutils==0.23",
     "einops==0.8.2",
-    "filelock==4.2.1",
+    "filelock==4.3.0",
     "flatbuffers==25.12.19",
     "fonttools==4.65.0",
     "frozenlist==1.8.0",
@@ -396,9 +397,9 @@
     "wcwidth==0.8.4",
     "yarl==1.25.1",
     "zipp==4.1.0",
-    "torch==2.11.0+cu128",
-    "torchvision==0.26.0+cu128",
-    "torchaudio==2.11.0+cu128",
+    "torch==2.13.0+cu130",
+    "torchvision==0.28.0+cu130",
+    "torchaudio==2.11.0+cu130",
     "setuptools==84.1.0",
     "wheel==0.48.0"
   ],

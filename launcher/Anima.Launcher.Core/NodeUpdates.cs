@@ -252,7 +252,7 @@ public sealed class NodeUpdateCoordinator(string stateDir, string git, Action<st
         IReadOnlyList<string> files, IReadOnlyDictionary<string, string> map, CancellationToken ct) => resolveDependencies is not null
         ? resolveDependencies(config, snapshot, files, map, ct)
         : ComfyDependencyResolver.ResolveAsync(config, snapshot, Path.Combine(InstallationPlanner.ResolveRuntimeRoot(config, stateDir), "cache"), ct, Log,
-            files, new Dictionary<string, string> { ["PATH"] = Path.GetDirectoryName(git) + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH") }, plan.Sam2Commit, map, dependencyProgress);
+            files, new Dictionary<string, string> { ["PATH"] = Path.GetDirectoryName(git) + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH") }, plan.Sam2Commit, map, dependencyProgress, requireInstalledTorch: true);
 
     public async Task<NodeUpdatePlan> PrepareAsync(LauncherConfig config, NodeUpdatePlan plan, RuntimeManifest runtime, CancellationToken ct)
     {

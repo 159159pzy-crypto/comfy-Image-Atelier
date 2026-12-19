@@ -82,17 +82,25 @@ print(json.dumps({"executable": real(sys.executable), "prefix": real(sys.prefix)
             if (index < 0 || index + 1 >= info.ArgumentList.Count) return;
             executable = info.ArgumentList[index + 1];
         }
-        if (AkiPackageForExecutable(executable) is not { } package || AkiPackageLayout.SourceDirectory(package) is null) return;
-        var directory = Path.GetDirectoryName(executable)!;
+        var aki = AkiPackageForExecutable(executable) is { } package && AkiPackageLayout.SourceDirectory(package) is not null;
+        var args = info.ArgumentList;
+        var installing = args.Contains("pip") && (args.Contains("install") || args.Contains("wheel"))
+            || args.Contains("ensurepip") || args.Count > 0 && Path.GetFileName(args[0]) == "install.py";
+        if (!aki && !installing) return;
+        // A caller's pip or uv target can redirect even an absolute venv
+        // interpreter. Isolate package writes, preserving normal service launches.
         foreach (var key in new[] { "PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE", "PYTHONPYCACHEPREFIX", "PYTHONPLATLIBDIR",
-            "VIRTUAL_ENV", "CONDA_PREFIX", "PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_PYTHON", "PIP_REQUIRE_VIRTUALENV", "UV_TARGET", "UV_PREFIX",
+            "VIRTUAL_ENV", "CONDA_PREFIX", "PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_PYTHON", "UV_TARGET", "UV_PREFIX",
             "UV_PROJECT_ENVIRONMENT", "UV_SYSTEM_PYTHON" })
             info.Environment.Remove(key);
         info.Environment["PYTHONNOUSERSITE"] = "1";
         info.Environment["PIP_USER"] = "0";
-        info.Environment["PIP_CONFIG_FILE"] = "NUL";
+        info.Environment["PIP_CONFIG_FILE"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
         info.Environment["UV_NO_CONFIG"] = "1";
         info.Environment["UV_PYTHON"] = executable;
+        if (!aki) return;
+        info.Environment.Remove("PIP_REQUIRE_VIRTUALENV");
+        var directory = Path.GetDirectoryName(executable)!;
         info.Environment.TryGetValue("PATH", out var existingPath);
         info.Environment["PATH"] = directory + Path.PathSeparator + Path.Combine(directory, "Scripts") + Path.PathSeparator + existingPath;
     }

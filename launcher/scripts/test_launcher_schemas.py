@@ -50,6 +50,37 @@ class LauncherSchemaTests(unittest.TestCase):
                     (tree / "model-profiles.json").write_text(json.dumps(data), encoding="utf-8")
                     validate_manifests(tree)
 
+    def test_new_install_wheels_agree_with_the_runtime_and_constraints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = shutil.copytree(ROOT / "manifests", Path(tmp) / "inputs")
+            source = (ROOT / "manifests/launcher-manifest.json").read_text(encoding="utf-8")
+            for field in ("index", "torch", "vision", "audio", "pin", "extra_pin", "url", "abi", "count", "sha256", "size"):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    runtime = json.loads(source)
+                    wheel = runtime["torchWheels"][0]
+                    if field == "index":
+                        runtime["torchIndex"] = "https://download.pytorch.org/whl/cu128"
+                    elif field in ("torch", "vision", "audio"):
+                        name = {"torch": "torch", "vision": "torchVision", "audio": "torchAudio"}[field]
+                        runtime[name + "Version"] = "1.0.0"
+                    elif field == "pin":
+                        runtime["pythonConstraints"] = [
+                            pin for pin in runtime["pythonConstraints"] if not pin.startswith("torchvision==")
+                        ]
+                    elif field == "extra_pin":
+                        runtime["pythonConstraints"].append("Torch==2.11.0+cu128")
+                    elif field == "url":
+                        wheel["url"] = runtime["torchWheels"][1]["url"]
+                    elif field == "abi":
+                        for name in ("url", "executable"):
+                            wheel[name] = wheel[name].replace("cp311", "cp313")
+                    elif field == "count":
+                        runtime["torchWheels"].pop()
+                    else:
+                        wheel[field] = "invalid" if field == "sha256" else 0
+                    (tree / "launcher-manifest.json").write_text(json.dumps(runtime), encoding="utf-8")
+                    validate_manifests(tree)
+
     def test_contracts_and_pins(self):
         validate_manifests(ROOT / "manifests")
         with tempfile.TemporaryDirectory() as tmp:

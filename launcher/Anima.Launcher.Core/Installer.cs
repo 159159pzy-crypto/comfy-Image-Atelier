@@ -440,7 +440,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         using var temporary = InstallationTemporaryDirectory.Enter(runtime);
         log("安装临时目录：" + temporary.Path);
         git = await ResolveGit(config, ct);
-        var gpuPins = await Commands.Run(config.Python, ["-B", "-c", "import importlib.metadata as m; print(chr(10).join(n+'=='+m.version(n) for n in ['torch','torchvision','torchaudio'] if m.packages_distributions().get(n)))"], config.ComfyRoot, null, ct);
+        var gpuPins = await ManagedGpu.InstalledPinsAsync(config, requireTorch: true, ct);
         activeDependencies = dependencies;
         await InstallCombinedDependencies(config, gpuPins, requiredManager: true, ct);
         await CompleteNodeInstallers(config, nodeUpdates ?? PlanNodes(config.ComfyRoot, manifest).Where(node => Directory.Exists(node.Directory)).ToArray(), ct);
@@ -575,6 +575,8 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 DependencyPlans.ValidateEnvironment(activeDependencies, await DependencyPlans.InventoryAsync(config, ct));
             }
         }
+        if (activeDependencies is { Resolved: true })
+            ManagedGpu.CheckTargets(activeDependencies, ConstraintsFor(false, manifest, gpuPins));
         // Resolve the complete graph with only the GPU ABI frozen. An old full core-only
         // lock must not prevent a compatible node from selecting a different numpy, etc.
         File.WriteAllLines(Path.Combine(config.ComfyRoot, ".anima-constraints.txt"), ConstraintsFor(false, manifest, gpuPins));
@@ -586,7 +588,8 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             {
                 activeDependencies = await ComfyDependencyResolver.ResolveAsync(config, activeDependencies,
                     Path.Combine(InstallationPlanner.ResolveRuntimeRoot(config, stateDir), "cache"), ct, log, nodes, Env(config), manifest.Sam2Commit,
-                    dependencyProgress: intermediateProgress, includeWorkbench: includeWorkbenchDependencies);
+                    dependencyProgress: intermediateProgress, includeWorkbench: includeWorkbenchDependencies,
+                    requireInstalledTorch: gpuPins.Split('\n').Any(line => line.StartsWith("torch==", StringComparison.OrdinalIgnoreCase)));
                 if (importedPipBaseline is { Length: > 0 })
                 {
                     var inputs = new[] { requirements, manager }.Where(File.Exists).Concat(nodes);
@@ -788,6 +791,11 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
         RuntimeArtifactPlanning.ValidateIdentity(plan);
         plan = await InstallationPlanner.ResolveStableAsync(plan, manifest, stateDir, ct);
         manifest = plan.ResolvedRuntime ?? manifest;
+        if (plan.Fresh)
+        {
+            ManagedGpu.CheckPreset(manifest, plan.Dependencies);
+            ManagedGpu.CheckDestination(plan.ComfyRoot, manifest);
+        }
         plan = await RuntimeArtifactPlanning.PrepareAsync(plan, manifest, ct);
         await RuntimeArtifactPlanning.ValidateHostAsync(plan, manifest, ct);
         activeDependencies = plan.Dependencies;
@@ -884,6 +892,7 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
             }
             await Stage(config, "python", "安装 Python 并创建独立虚拟环境", () => InstallPython(config, ct));
             config.ManagedComfy = true;
+            ManagedGpu.CheckDestination(config.ComfyRoot, manifest);
             EnsureConstraints(config, importedPins); // PIP_CONSTRAINT is injected into every pip call; the file must exist first.
             await Stage(config, "torch", "安装锁定 CUDA / PyTorch", async () =>
             {
@@ -896,13 +905,17 @@ public sealed class Installer(string stateDir, RuntimeManifest manifest, Downloa
                 }
                 await Pip(config, wheels, ct);
             });
-            importedPins = await Commands.Run(config.Python, ["-B", "-c", "import importlib.metadata as m; print(chr(10).join(n+'=='+m.version(n) for n in ['torch','torchvision','torchaudio'] if m.packages_distributions().get(n)))"], config.ComfyRoot, null, ct);
+            importedPins = await ManagedGpu.InstalledPinsAsync(config, requireTorch: true, ct);
+            ManagedGpu.RequireSamePins(manifest.PythonConstraints, ConstraintsFor(false, manifest, importedPins));
             if (!config.LaunchArgumentsConfigured && !ComfyLaunchArguments.ManagerEnabled(config.ComfyArguments)) config.ComfyArguments.Add("--enable-manager");
         }
         else
         {
             // Adding a missing node must not silently replace an imported GPU runtime.
-            importedPins = await Commands.Run(config.Python, ["-c", "import importlib.metadata as m; print(chr(10).join(n+'=='+m.version(n) for n in ['torch','torchvision','torchaudio'] if m.packages_distributions().get(n)))"], config.ComfyRoot, null, ct);
+            importedPins = await ManagedGpu.InstalledPinsAsync(config,
+                requireTorch: featureDependencyCheckpoint || config.ExternalEnvironmentMode != "repair", ct);
+            if (activeDependencies is { Resolved: true })
+                ManagedGpu.CheckTargets(activeDependencies, ConstraintsFor(false, manifest, importedPins));
             File.WriteAllLines(Path.Combine(config.ComfyRoot, ".anima-constraints.txt"), ConstraintsFor(false, manifest, importedPins));
         }
         var custom = Path.Combine(config.ComfyRoot, "custom_nodes");

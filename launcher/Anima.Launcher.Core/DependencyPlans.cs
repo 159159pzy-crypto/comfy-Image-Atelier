@@ -78,8 +78,13 @@ public static class DependencyPlans
                 if (!actual.TryGetValue(pair.Key, out var version) || version != pair.Value)
                     throw new InvalidDataException("依赖安装结果与固定版本不同：" + pair.Key + "==" + pair.Value);
         foreach (var gpu in new[] { "torch", "torchvision", "torchaudio" })
-            if (baseline.TryGetValue(gpu, out var version) && (!actual.TryGetValue(gpu, out var found) || found != version))
+        {
+            if (!baseline.TryGetValue(gpu, out var version)) continue;
+            if (targets.TryGetValue(gpu, out var target) && target != version)
+                throw new InvalidDataException("固定依赖计划试图替换已安装的 GPU 组件：" + gpu);
+            if (!actual.TryGetValue(gpu, out var found) || found != version)
                 throw new InvalidOperationException("GPU 运行时发生变化，已中止：" + gpu);
+        }
     }
 
     public static async Task<DependencyPackage[]> ReadReportAsync(JsonElement report, CancellationToken ct,
