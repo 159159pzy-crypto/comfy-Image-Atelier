@@ -10,15 +10,24 @@
 #ifndef InstallerAppId
   #define InstallerAppId "AnimaRandomStudio"
 #endif
-#ifndef InstallerMutex
-  #define InstallerMutex "Local\AnimaRandomStudioLauncher"
-#endif
 #if InstallerAppId == "AnimaRandomStudio"
+  #ifndef InstallerMutex
+    #define InstallerMutex "Local\AnimaRandomStudioLauncher"
+  #endif
   #define ShortcutName "Comfy Image Atelier"
   #define LegacyShortcutName "Anima Random Studio"
+  #define InstallDirectory "{localappdata}\Programs\AnimaRandomStudio"
+  #define ProgramsDirectory "{autoprograms}"
+  #define DesktopDirectory "{autodesktop}"
 #else
+  #ifndef InstallerMutex
+    #error Isolated installer builds require their own InstallerMutex
+  #endif
   #define ShortcutName InstallerAppId
   #define LegacyShortcutName InstallerAppId + ".Legacy"
+  #define InstallDirectory "{%TEMP}\" + InstallerAppId
+  #define ProgramsDirectory "{app}\qa-programs"
+  #define DesktopDirectory "{app}\qa-desktop"
 #endif
 
 [Setup]
@@ -27,9 +36,9 @@ AppName={#ShortcutName}
 AppVersion={#AppVersion}
 AppPublisher=Comfy Image Atelier
 AppPublisherURL=https://github.com/159159pzy-crypto/comfy-Image-Atelier
-DefaultDirName={localappdata}\Programs\AnimaRandomStudio
+DefaultDirName={#InstallDirectory}
 DisableDirPage=no
-DefaultGroupName=Comfy Image Atelier
+DefaultGroupName={#ShortcutName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -54,37 +63,54 @@ Name: desktopicon; Description: "Create a desktop shortcut"; GroupDescription: "
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "AnimaRandomStudio.exe"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#ShortcutName}"; Filename: "{app}\AnimaRandomStudio.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#ShortcutName}"; Filename: "{app}\AnimaRandomStudio.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{#ProgramsDirectory}\{#ShortcutName}"; Filename: "{app}\AnimaRandomStudio.exe"; WorkingDir: "{app}"; Check: CanCreateShortcut('{#ProgramsDirectory}')
+Name: "{#DesktopDirectory}\{#ShortcutName}"; Filename: "{app}\AnimaRandomStudio.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: CanCreateShortcut('{#DesktopDirectory}')
 
 [Run]
 Filename: "{app}\AnimaRandomStudio.exe"; Parameters: "--show"; Description: "Open Comfy Image Atelier"; Flags: nowait postinstall skipifsilent unchecked
 
 [Code]
-procedure MigrateOwnedShortcut(const Directory: String);
+function CanCreateShortcut(const Directory: String): Boolean;
 var
-  OldPath, NewPath, Target: String;
+  Path: String;
+begin
+  // Never replace or claim an existing link, including a user's customized copy.
+  Path := ExpandConstant(Directory) + '\{#ShortcutName}.lnk';
+  Result := not FileExists(Path) and not DirExists(Path);
+  if not Result then Log('Preserving existing shortcut: ' + Path);
+end;
+
+function OwnsShortcut(const Path: String): Boolean;
+var
+  Target: String;
   Shell, Link: Variant;
 begin
-  OldPath := Directory + '\{#LegacyShortcutName}.lnk';
-  NewPath := Directory + '\{#ShortcutName}.lnk';
-  if not FileExists(OldPath) or not FileExists(NewPath) then exit;
+  Result := False;
+  if not FileExists(Path) then exit;
   Target := ExpandConstant('{app}\AnimaRandomStudio.exe');
   try
     Shell := CreateOleObject('WScript.Shell');
-    Link := Shell.CreateShortcut(OldPath);
-    if (CompareText(ExpandFileName(String(Link.TargetPath)), Target) = 0) and (String(Link.Arguments) = '') then
-      DeleteFile(OldPath);
+    Link := Shell.CreateShortcut(Path);
+    Result := (CompareText(ExpandFileName(String(Link.TargetPath)), Target) = 0) and (String(Link.Arguments) = '');
   except
     Log('Existing shortcut was preserved because its target could not be confirmed.');
   end;
 end;
 
+procedure MigrateOwnedShortcut(const Directory: String);
+var
+  OldPath, NewPath: String;
+begin
+  OldPath := Directory + '\{#LegacyShortcutName}.lnk';
+  NewPath := Directory + '\{#ShortcutName}.lnk';
+  if OwnsShortcut(OldPath) and OwnsShortcut(NewPath) then DeleteFile(OldPath);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then begin
-    MigrateOwnedShortcut(ExpandConstant('{autoprograms}'));
-    MigrateOwnedShortcut(ExpandConstant('{autodesktop}'));
+    MigrateOwnedShortcut(ExpandConstant('{#ProgramsDirectory}'));
+    MigrateOwnedShortcut(ExpandConstant('{#DesktopDirectory}'));
   end;
 end;
 

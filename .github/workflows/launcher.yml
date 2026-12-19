@@ -76,6 +76,9 @@ jobs:
       - name: Verify branding and owned shortcut migration
         shell: pwsh
         run: ./launcher/scripts/Test-LauncherBranding.ps1
+      - name: Verify the isolated installation and upgrade checks
+        shell: pwsh
+        run: ./launcher/scripts/Test-LauncherInstallerGuards.ps1 -EvidenceDirectory '${{ runner.temp }}/installer-checks'
       - name: Verify package integrity checks
         shell: pwsh
         run: ./launcher/scripts/Test-LauncherPackage.ps1
