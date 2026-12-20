@@ -453,6 +453,17 @@ test('a failed original decode keeps the detail visible and closes without a vei
   assert.equal(h.state.phase, 'closed');
 });
 
+test('keyboard zoom on a missing legacy image uses the same quiet placeholder', async () => {
+  const h = setup();
+  h.ctx.selectedRecord.original = { status: 'unverified', code: 'legacy' };
+  h.image.decode = async () => { throw new Error('decode failed'); };
+  h.state.phase = 'closed'; h.state.context = null;
+  await h.ctx.openImagePreview(null, { kind: 'random', sourceElement: h.ui.detailImage });
+  assert.equal(h.state.phase, 'error');
+  assert.equal(h.ui.imagePreviewStatus.textContent, '暂无预览');
+  h.ctx.closeImagePreview();
+});
+
 test('a decode whose source view became invalid releases its loading overlay', async () => {
   const h = setup();
   h.state.phase = 'closed'; h.state.context = null;

@@ -406,14 +406,18 @@ test('a scan started in another profile cannot cancel the selected profile read'
 
 test('offline to online transition refreshes inventories once; normal polling reuses them', async () => {
   const { ctx, pending } = context();
+  let resumes = 0;
+  ctx.retryLegacyPreviews = () => { resumes++; };
   let poll = ctx.refreshConnection();
   const duplicate = ctx.refreshConnection();
   assert.equal(pending.length, 1);
   pending[0].resolve({ online: true });
   await Promise.all([poll, duplicate]);
+  assert.equal(resumes, 1);
   poll = ctx.refreshConnection();
   pending[1].resolve({ online: false });
   await poll;
+  assert.equal(resumes, 1);
   poll = ctx.refreshConnection();
   pending[2].resolve({ online: true });
   await new Promise(setImmediate);
@@ -426,6 +430,7 @@ test('offline to online transition refreshes inventories once; normal polling re
   poll = ctx.refreshConnection();
   pending[5].resolve({ online: true });
   await poll;
+  assert.equal(resumes, 2);
   await Promise.all([ctx.loadResources(), ctx.loadLoraInventory()]);
   assert.equal(pending.length, 6);
 });

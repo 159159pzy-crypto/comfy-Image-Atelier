@@ -2,7 +2,7 @@
  * Use the identity delivered with this history row. Looking up today's row by
  * numeric id here could select a different library after a restore.
  * @typedef {{status: string, prefer_local?: boolean, retryable?: boolean, reason?: string, source_width?: number, source_height?: number}} Preview
- * @typedef {{id: number, artwork_ref?: string, original?: {status?: string, reason?: string}, preview?: Preview}} Artwork
+ * @typedef {{id: number, artwork_ref?: string, original?: {status?: string, code?: string, reason?: string}, preview?: Preview}} Artwork
  */
 
 const version = /^[0-9a-f]{32}\.[0-9a-f]{32}\.[0-9a-f]{64}$/;
@@ -24,6 +24,7 @@ function required(record) {
 /** @param {Artwork} record */
 export function unavailable(record) {
   if (!reference(record)) return "缺少作品版本，请刷新作品列表。";
+  if (record.original?.status === "unverified" && record.original.code === "legacy") return "无法确认原图";
   return record.original?.status === "verified" ? "" : record.original?.reason || "无法核实原图归属";
 }
 
@@ -39,6 +40,12 @@ export function isLocalPreview(record) {
     && (record.preview.prefer_local || unavailable(record)));
 }
 
+/** Disposable thumbnails are display-only. They never change original access. @param {Artwork} record */
+export function isLegacyPreview(record) {
+  return Boolean(reference(record) && record.original?.status === "unverified"
+    && record.original.code === "legacy" && record.preview?.status !== "ready");
+}
+
 /** Change only the displayed source, never original identity or permissions. @param {Artwork} record */
 export function useLocalPreview(record) {
   if (!reference(record) || record.preview?.status !== "ready" || isLocalPreview(record)) return false;
@@ -49,12 +56,14 @@ export function useLocalPreview(record) {
 /** @param {Artwork & {filename?: string}} record @param {string} [label] @param {boolean} [alt] */
 export function imageLabel(record, label = "", alt = false) {
   const name = label || record?.filename;
+  if (isLegacyPreview(record)) return name || "图片预览";
   if (isLocalPreview(record)) return "本地预览 · " + (name || "当前图片");
   return alt ? "生成结果全尺寸预览 · " + (name || "当前图片") : name || "全尺寸图片预览";
 }
 
 /** @param {Artwork} record @param {"image" | "thumbnail"} [size] */
 export function image(record, size = "image") {
+  if (isLegacyPreview(record)) return "/api/images/" + record.id + "/legacy-preview?artwork=" + required(record);
   if (isLocalPreview(record)) {
     if (size === "image") return previewUrl(record);
   } else if (unavailable(record)) return "";

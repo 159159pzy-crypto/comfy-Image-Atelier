@@ -1,4 +1,4 @@
-import { isLocalPreview, previewUrl, unavailable, useLocalPreview } from "./artwork-links.mjs";
+import { isLegacyPreview, isLocalPreview, previewUrl, unavailable, useLocalPreview } from "./artwork-links.mjs";
 
 /**
  * One lifetime per visible detail record. A delayed retry must never refresh
@@ -10,9 +10,9 @@ import { isLocalPreview, previewUrl, unavailable, useLocalPreview } from "./artw
 export function attachPreviewView(record, { root, request, current, redraw, writable }) {
   const message = root.querySelector("span"), action = root.querySelector("button");
   root.hidden = true;
-  if (!record.preview || !action || !message) return;
+  if (!record.preview || !action || !message || isLegacyPreview(record)) return;
   const ref = record.artwork_ref;
-  let disposed = false, failed = false, refreshing = false, attempts = 0, error = "";
+  let disposed = false, failed = false, requested = false, refreshing = false, attempts = 0, error = "";
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   const valid = () => !disposed && record.artwork_ref === ref && current();
@@ -23,7 +23,8 @@ export function attachPreviewView(record, { root, request, current, redraw, writ
     const info = record.preview, local = isLocalPreview(record);
     if (!info) return;
     const active = !error && info.status === "pending" && attempts < 8;
-    root.hidden = !error && !local && info.status === "ready";
+    const background = active && !failed && !requested;
+    root.hidden = background || (!error && !local && info.status === "ready");
     message.textContent = error || (local
       ? "正在显示本地预览。导出、定位和用作参考仍需核对原图。"
       : info.reason || "正在核对本地预览");
@@ -63,6 +64,7 @@ export function attachPreviewView(record, { root, request, current, redraw, writ
 
   function click() {
     if (!valid() || refreshing) return;
+    requested = true;
     attempts = 0;
     if (!error && isLocalPreview(record) && record.preview && !unavailable(record)) {
       failed = false;

@@ -906,6 +906,43 @@ class HistoryStore(StorageProtection):
         """Read the /view locator without loading generation settings or prompt snapshots."""
         return await self._call(self._get_image_file, image_id, read_only=read_only)
 
+    async def get_legacy_preview_record(self, image_id: int) -> dict[str, Any]:
+        """Only the empty receipt on an old output is eligible, never a failed capture."""
+        return await self._call(self._get_legacy_preview_record, image_id)
+
+    def _get_legacy_preview_record(self, image_id: int) -> dict[str, Any]:
+        self.check_identity(read_only=True)
+        row = self.connection.execute("""
+            SELECT i.id, i.batch_id, i.prompt_id, i.filename, i.subfolder, i.file_type,
+                   i.created_at, i.work_id, i.original_json, i.sample_seed, i.prompt_seed,
+                   i.sequence, i.execution_context_json, i.positive_prompt, i.single_runtime_json,
+                   CASE WHEN json_valid(i.settings_json) THEN
+                       CASE json_extract(i.settings_json, '$.base_mode')
+                           WHEN 'dual_sampler' THEN json_extract(i.settings_json, '$.single.dual.second_pipeline')
+                           WHEN 'normal' THEN json_extract(i.settings_json, '$.single.normal_pipeline')
+                       END
+                   END AS active_pipeline,
+                   CASE WHEN NOT json_valid(i.settings_json) THEN NULL
+                        WHEN json_type(i.settings_json)!='object' THEN NULL
+                        WHEN json_type(i.settings_json, '$.pipeline_version') IS NULL THEN 2
+                        WHEN json_type(i.settings_json, '$.pipeline_version')='integer'
+                        THEN json_extract(i.settings_json, '$.pipeline_version') END AS pipeline_version
+            FROM images i JOIN batches b ON i.batch_id=b.id
+            JOIN artwork_previews p ON p.image_id=i.id
+            WHERE i.id=? AND i.file_type='output' AND i.original_json='{}'
+              AND b.request_key IS NULL AND p.status!='ready'
+        """, (image_id,)).fetchone()
+        if row is None:
+            raise ImageLocationError("暂无预览", code="preview_unavailable", status=404)
+        record = attach_artwork_identity(dict(row), self.library_id)
+        for field in ("execution_context", "single_runtime"):
+            raw = record.pop(field + "_json")
+            try:
+                record[field] = json.loads(raw)
+            except (ValueError, TypeError, RecursionError):
+                record[field] = None
+        return record
+
     def _get_image_file(self, image_id: int, *, read_only: bool = False) -> dict[str, Any]:
         # The record may still be readable on an open SQLite handle after the
         # operator has moved or restored the library. Re-check its live owner.

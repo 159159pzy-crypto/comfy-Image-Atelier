@@ -54,6 +54,19 @@ test('details use historical resource and prompt snapshots, keeping zero seeds a
   assert.equal(data.stages.length, 1);
   assert.equal(data.repairs[0].rows.find(row => row[0] === '缩放方法')[1], undefined);
 });
+test('both workbenches show source and profile first without exposing original checks anywhere in details', () => {
+  const ctx = context();
+  for (const workbench of ['single', 'random']) {
+    for (const original of [{ status: 'verified' }, { status: 'unverified', code: 'legacy', reason: '旧记录' }]) {
+      const saved = record();
+      saved.settings.workbench = workbench;
+      const data = ctx.singleDetailData({ ...saved, original });
+      const summary = ctx.singleDetailSummary(data);
+      assert.deepEqual(Array.from(summary.slice(0, 3), row => row[0]), ['来源', '模型档案', '主模型']);
+      assert.doesNotMatch(ctx.singleDetailGroups(data), /原图归属|旧记录|文件摘要/);
+    }
+  }
+});
 test('dual snapshots show independent second parameters, LoRA stages and different effective prompts', () => {
   const saved = record(); saved.settings.base_mode = 'dual_sampler';
   saved.settings.single.dual = { first_pipeline: 'primary', second_pipeline: 'secondary', switch_step: 12, scale: 1.25, upscale_method: 'bicubic', second_cfg: 2, second_sampler_name: 'heun', second_scheduler: 'beta' };

@@ -2956,6 +2956,16 @@ function adoptWorkbenchSession(payload) {
   if (!("online" in payload)) void refreshConnection();
   return true;
 }
+function retryLegacyPreviews() {
+  ArtworkThumbnails.environmentReady();
+  if (typeof singleGalleryEnvironmentReady === "function") singleGalleryEnvironmentReady();
+  const record = selectedRecord, decode = detailContext?.imageDecode;
+  if (!decode || !artworkLinks.isLegacyPreview(record)) return;
+  // Reuse the current decode for both an earlier failure and one still in flight.
+  decode.catch(() => {
+    if (ui.detailDialog.open && record === selectedRecord && decode === detailContext?.imageDecode) prepareDetailImage(record);
+  });
+}
 async function refreshConnection() {
   if (document.hidden) return;
   if (refreshConnection.pending) return refreshConnection.pending;
@@ -2979,6 +2989,7 @@ async function refreshConnection() {
       ui.connection.querySelector("span").textContent = "ComfyUI 离线";
     }
     refreshConnection.online = online;
+    if (online && !previous && typeof retryLegacyPreviews === "function") retryLegacyPreviews();
     const changed = typeof ownershipScans !== "undefined" && ownershipScans.connect(status);
     if (changed && previous !== undefined) {
       ++ownershipRequest;
@@ -3252,26 +3263,25 @@ function clearDetailImage() {
 function prepareDetailImage(record, sourceImage) {
   clearDetailImage();
   const status = ui.detailImageStatus, owner = detailContext;
-  const local = artworkLinks.isLocalPreview(record);
-  const reason = local ? "" : artworkLinks.unavailable(record);
+  const local = artworkLinks.isLocalPreview(record), legacy = artworkLinks.isLegacyPreview(record);
   const url = artworkLinks.image(record);
-  if (!reason && sourceImage && sourceImage.getAttribute("src") === url &&
+  if (url && sourceImage && sourceImage.getAttribute("src") === url &&
       sourceImage.currentSrc === sourceImage.src && sourceImage.complete && sourceImage.naturalWidth) {
     useDecodedDetailImage(sourceImage);
   }
   const image = ui.detailImage;
-  image.title = local ? "点击放大本地预览" : "点击查看全尺寸图片";
-  image.setAttribute("aria-label", local ? "放大本地预览" : "展开全尺寸图片预览");
-  if (reason) {
+  image.title = legacy ? "放大查看" : local ? "点击放大本地预览" : "点击查看全尺寸图片";
+  image.setAttribute("aria-label", legacy ? "放大查看" : local ? "放大本地预览" : "展开全尺寸图片预览");
+  if (!url) {
     image.setAttribute("data-pending", "error");
     status.hidden = false;
-    status.textContent = reason;
+    status.textContent = artworkLinks.unavailable(record);
     return;
   }
   if (image === sourceImage) return;
   image.src = url;
   image.setAttribute("data-pending", "loading");
-  status.textContent = local ? "正在加载本地预览…" : "正在加载原图…";
+  status.textContent = "正在加载图片…";
   status.hidden = false;
   const decode = image.decode();
   owner.imageDecode = decode;
@@ -3282,7 +3292,7 @@ function prepareDetailImage(record, sourceImage) {
   }, () => {
     if (detailContext?.imageDecode !== decode) return;
     image.setAttribute("data-pending", "error");
-    status.textContent = local ? "本地预览读取失败" : "原图加载失败";
+    status.textContent = legacy ? "暂无预览" : local ? "本地预览读取失败" : "原图加载失败";
     owner.previewView?.displayFailed();
   });
 }
@@ -3292,7 +3302,7 @@ function updateHistoryEditActions(record) {
   for (const action of [ui.restoreSettings, document.getElementById("sendToSingle"), input]) {
     if (!action) continue;
     action.disabled = !initialized || (action === input && Boolean(artworkLinks.unavailable(record)));
-    action.title = initialized ? "" : "草稿尚未就绪，仍可查阅作品。";
+    action.title = !initialized ? "草稿尚未就绪，仍可查阅作品。" : action === input ? artworkLinks.unavailable(record) : "";
   }
 }
 function renderDetail(record, sourceImage = null) {
@@ -3301,6 +3311,7 @@ function renderDetail(record, sourceImage = null) {
   resetRevealImageFile();
   const unavailable = artworkLinks.unavailable(record);
   ui.revealImageFile.disabled = Boolean(unavailable);
+  ui.revealImageFile.title = unavailable || "在资源管理器中选中原图";
   updateHistoryEditActions(record);
   prepareDetailImage(record, sourceImage);
   ui.detailImage.alt = record.filename ? `生成结果：${record.filename}` : "生成结果";
@@ -4129,7 +4140,7 @@ async function openImagePreview(event, context = null) {
   ui.imagePreviewVeil.style.opacity = "0";
   ui.imagePreviewStatus.hidden = false;
   const setSource = () => {
-    ui.imagePreviewStatus.textContent = artworkLinks.isLocalPreview(record) ? "正在加载本地预览…" : "正在加载原图…";
+    ui.imagePreviewStatus.textContent = "正在加载图片…";
     ui.imagePreviewImage.src = source;
     ui.imagePreviewImage.alt = artworkLinks.imageLabel(record, "", true);
     ui.imagePreviewTitle.textContent = artworkLinks.imageLabel(record);
@@ -4194,7 +4205,7 @@ async function openImagePreview(event, context = null) {
     ui.imagePreviewImage.hidden = true;
     ui.imagePreviewStatus.hidden = false;
     completeImagePreviewSourcePresence(true);
-    ui.imagePreviewStatus.textContent = "图片加载失败，请关闭后重试。";
+    ui.imagePreviewStatus.textContent = artworkLinks.isLegacyPreview(record) ? "暂无预览" : "图片加载失败，请关闭后重试。";
     imagePreview.context?.onError?.(record);
   }
 }

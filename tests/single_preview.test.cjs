@@ -17,12 +17,13 @@ function response({ status = 200, batchId = 'batch-1', promptId = 'prompt-1', no
   return { status, ok: status >= 200 && status < 300, headers: { get: key => headers[key] ?? null }, blob: async () => ({ type }) };
 }
 function element() {
-  const attrs = new Map();
+  const attrs = new Map(), events = new Map();
   return {
     hidden: false, disabled: false, textContent: '', writes: [],
     set src(value) { attrs.set('src', value); this.writes.push(value); }, get src() { return attrs.get('src'); },
     getAttribute: key => attrs.get(key) ?? null, setAttribute: (key, value) => attrs.set(key, String(value)),
-    removeAttribute(key) { attrs.delete(key); this.writes.push(null); }, addEventListener() {},
+    removeAttribute(key) { attrs.delete(key); this.writes.push(null); },
+    addEventListener(event, callback) { events.set(event, callback); }, emit(event) { events.get(event)?.(); },
   };
 }
 function setup(extra = {}) {
@@ -46,6 +47,49 @@ function setup(extra = {}) {
   function live(value = 'blob:previous') { state.live = { batchId: 'batch-1', promptId: 'prompt-1', epoch: 1, previewId: 0, src: value }; ctx.singleGalleryCanvas(); }
   return { ctx, state, elements, image, decodes, revoked, requests, running, live };
 }
+
+test('single canvas shows ordinary metadata for an old preview and keeps details accessible if absent', () => {
+  const h = setup();
+  const item = { ...record(9), original: { status: 'unverified', code: 'legacy', reason: '旧记录' },
+    preview: { status: 'missing', reason: '缺少原图归属证据' } };
+  h.state.lastCompleted = item;
+  h.ctx.singleGalleryCanvas();
+  const status = h.elements.get('singlePreviewStatus');
+  assert.equal(h.image.src, artworkLinks.image(item));
+  assert.equal(status.textContent, '9.png · Seed 3');
+  assert.equal(h.image.hidden, false);
+  h.state.canvasError = h.image.src;
+  h.ctx.singleGalleryCanvas();
+  assert.equal(status.textContent, '暂无预览');
+  assert.equal(h.image.hidden, true);
+  assert.equal(h.elements.get('singlePreviewOpen').disabled, false);
+  assert.equal(h.elements.get('singlePreviewRetry').hidden, false);
+});
+
+test('connection recovery retries a failed legacy canvas once, including late errors, never successful or new works', () => {
+  const h = setup({ singleWorkbenchActive: () => true });
+  h.state.ready = false;
+  h.ctx.initializeSingleGallery();
+  const legacy = { ...record(9), original: { status: 'unverified', code: 'legacy' } };
+  const count = () => h.image.writes.filter(url => url === artworkLinks.image(legacy)).length;
+  h.image.emit('error');
+  h.ctx.singleGalleryEnvironmentReady();
+  assert.equal(h.image.writes.filter(url => url === artworkLinks.image(record())).length, 1);
+  h.state.lastCompleted = legacy;
+  h.ctx.singleGalleryCanvas();
+  h.ctx.singleGalleryEnvironmentReady();
+  assert.equal(count(), 1);
+  h.image.emit('error');
+  assert.equal(count(), 2);
+  h.image.emit('error');
+  assert.equal(count(), 2);
+  h.ctx.singleGalleryEnvironmentReady();
+  assert.equal(count(), 3);
+  h.image.naturalWidth = 128;
+  h.image.emit('load');
+  h.ctx.singleGalleryEnvironmentReady();
+  assert.equal(count(), 3);
+});
 
 test('opening single detail reuses only the loaded canvas original for the current record', () => {
   const reopened = [];

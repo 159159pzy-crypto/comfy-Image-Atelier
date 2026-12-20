@@ -6,7 +6,7 @@ const singleGalleryState = {
   epoch: 0, request: 0, pending: null,
   lastCompleted: null, live: null, busy: false, waitingBatch: null, terminalKey: "",
   viewerRecord: null, viewerOpen: false, selectionRequest: 0, navigationIntent: 0, navigationCursor: null,
-  imageError: null, canvasError: "", canvasSource: "", failedImages: new Set(), retryDirection: null,
+  imageError: null, canvasError: "", canvasSource: "", retryOnError: false, failedImages: new Set(), retryDirection: null,
   generationKey: "", frameEpoch: 0, frameRequest: 0, framePending: false, requestedFrame: "", batchSnapshot: null,
   finishingBatch: null, finishingOptional: false, finishRequest: 0, finishingPromise: null,
 };
@@ -115,20 +115,21 @@ function singleGalleryCanvas() {
   const record = state.lastCompleted, source = state.active ? state.live?.src || (!state.busy && !state.finishingBatch && record ? artworkLinks.image(record) : "") : "";
   const image = singleGalleryElement("singlePreviewImage"), open = singleGalleryElement("singlePreviewOpen");
   if (!image) return; // The detail dialog will refresh the canvas on return.
-  if (source !== state.canvasSource) { state.canvasSource = source; state.canvasError = ""; }
+  if (source !== state.canvasSource) { state.canvasSource = source; state.canvasError = ""; state.retryOnError = false; }
   if (source && image.getAttribute("src") !== source) image.src = source;
   if (!source) image.removeAttribute("src");
-  image.hidden = !source;
+  const legacy = artworkLinks.isLegacyPreview(record);
+  image.hidden = !source || (legacy && Boolean(state.canvasError));
   singleGalleryElement("singlePreviewEmpty").hidden = Boolean(source);
   open.disabled = state.busy || Boolean(state.finishingBatch) || !record;
   open.setAttribute("aria-label", state.busy || state.finishingBatch ? "正在生成，完成后可查看详情" : "查看单图生成详情");
   singleGalleryElement("singlePreviewStatus").textContent = state.busy
     ? `${singleGalleryProgressLabel(state.batchSnapshot)} · ${state.live ? "实时降噪预览" : "等待采样预览"}`
     : state.finishingBatch ? (state.error ? `最终图片加载失败：${state.error}` : "生成完成 · 正在载入最终图片…")
-    : state.canvasError ? record?.preview?.reason || "图片加载失败，可重试或查看详情。"
+    : state.canvasError ? legacy ? "暂无预览" : record?.preview?.reason || "图片加载失败，可重试或查看详情。"
     : state.error ? `历史加载失败：${state.error}`
     : artworkLinks.isLocalPreview(record) ? "本地预览 · " + record.filename
-    : record ? artworkLinks.unavailable(record) || `${record.filename} · Seed ${record.sample_seed}`
+    : record ? (!source && artworkLinks.unavailable(record)) || `${record.filename} · Seed ${record.sample_seed}`
     : state.loading ? "正在加载最近作品…" : "下一张作品，从这里开始";
   const retry = singleGalleryElement("singlePreviewRetry");
   retry.hidden = state.busy || (!state.error && !state.canvasError);
@@ -482,6 +483,20 @@ async function singleGalleryRetryViewer() {
   await singleGalleryLoad({ more: state.failedMore, refresh: !state.failedMore });
   if (!state.error && direction && epoch === state.epoch && selection === state.selectionRequest && state.viewerOpen) return singleGalleryNavigate(direction);
 }
+function retrySingleGalleryCanvas() {
+  singleGalleryState.canvasError = "";
+  singleGalleryState.retryOnError = false;
+  singleGalleryElement("singlePreviewImage").removeAttribute("src");
+  singleGalleryCanvas();
+}
+function singleGalleryEnvironmentReady() {
+  const state = singleGalleryState, image = singleGalleryElement("singlePreviewImage");
+  if (!state.active || !state.canvasSource || !image || !artworkLinks.isLegacyPreview(state.lastCompleted)
+      || state.canvasSource !== artworkLinks.image(state.lastCompleted)) return;
+  if (state.canvasError) retrySingleGalleryCanvas();
+  // A failed response may still be in flight when /api/status confirms the environment.
+  else state.retryOnError = !image.naturalWidth;
+}
 function initializeSingleGallery() {
   const state = singleGalleryState;
   if (state.ready) return;
@@ -490,18 +505,21 @@ function initializeSingleGallery() {
   singleGalleryElement("singlePreviewRetry").addEventListener("click", () => {
     if (state.busy) return;
     if (state.finishingBatch) { state.error = ""; void singleGalleryFinishBatch(state.finishingBatch); return; }
-    if (state.canvasError) { state.canvasError = ""; singleGalleryElement("singlePreviewImage").removeAttribute("src"); singleGalleryCanvas(); }
+    if (state.canvasError) retrySingleGalleryCanvas();
     if (state.error) void singleGalleryRefresh();
   });
   singleGalleryElement("singleViewerRetry").addEventListener("click", singleGalleryRetryViewer);
   singleGalleryElement("singlePreviewImage").addEventListener("error", () => {
+    if (state.retryOnError) { retrySingleGalleryCanvas(); return; }
     const record = state.lastCompleted;
     if (!record || state.live || state.canvasSource !== artworkLinks.image(record) || !artworkLinks.useLocalPreview(record)) {
       state.canvasError = state.canvasSource;
     }
     singleGalleryCanvas();
   });
-  singleGalleryElement("singlePreviewImage").addEventListener("load", () => { state.canvasError = ""; singleGalleryCanvas(); });
+  singleGalleryElement("singlePreviewImage").addEventListener("load", () => {
+    state.retryOnError = false; state.canvasError = ""; singleGalleryCanvas();
+  });
   singleGalleryMode(singleWorkbenchActive());
   if (typeof currentBatch !== "undefined" && currentBatch) singleGalleryBatch(currentBatch);
 }

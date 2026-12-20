@@ -43,6 +43,29 @@ test('an unverified original is never fetched, but the saved record can be remov
   assert.equal(links.history(unknown, 'record'), '/api/history/7?mode=record&artwork=' + unknown.artwork_ref);
 });
 
+test('legacy works use one versioned preview for browsing without granting access to the original', () => {
+  const record = work(7, {
+    original: { status: 'unverified', code: 'legacy', reason: '旧记录缺少生成时的原件证明' },
+    preview: { status: 'missing', retryable: false },
+    filename: 'lake.png',
+  });
+  const expected = '/api/images/7/legacy-preview?artwork=' + record.artwork_ref;
+  assert.equal(links.image(record, 'thumbnail'), expected);
+  assert.equal(links.image(record), expected);
+  assert.equal(links.imageLabel(record), record.filename);
+  assert.doesNotMatch(links.imageLabel(record, '', true), /原图|全尺寸|本地|旧版/);
+  assert.ok(links.unavailable(record));
+  assert.throws(() => links.asInput(record));
+  assert.throws(() => links.history(record, 'file'));
+  assert.throws(() => links.history(record, 'reveal'));
+  assert.equal(links.image({ ...record, artwork_ref: 'invalid' }), '');
+  assert.equal(links.image({ ...record, preview: { status: 'ready' } }),
+    '/api/images/7/preview?artwork=' + record.artwork_ref);
+  for (const code of ['environment', 'mismatch', 'read_failed', 'unknown']) {
+    assert.equal(links.image({ ...record, original: { status: 'unverified', code } }), '');
+  }
+});
+
 test('a trusted local preview may be displayed while all original-only actions still require their own proof', () => {
   const local = work(7, { original: { status: 'unverified', reason: '旧记录' }, preview: { status: 'ready' } });
   const preview = '/api/images/7/preview?artwork=' + local.artwork_ref;

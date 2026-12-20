@@ -2166,6 +2166,13 @@ def _configure_workbench(
     async def artwork_preview(request: web.Request) -> web.Response:
         return web.Response(body=await previews.read(*preview_target(request)), content_type="image/webp")
 
+    async def legacy_preview(request: web.Request) -> web.Response:
+        image_id, reference = preview_target(request)
+        record = await history.get_legacy_preview_record(image_id)
+        require_reference(record, reference)
+        result = await thumbnails.get(record, legacy=True)
+        return web.Response(body=result.body, content_type="image/webp")
+
     async def artwork_preview_status(request: web.Request) -> web.Response:
         return web.json_response(await previews.status(*preview_target(request)))
 
@@ -2402,6 +2409,7 @@ def _configure_workbench(
     app.router.add_post(r"/api/history/{image_id:\d+}/reveal", reveal_history_image)
     app.router.add_get(r"/api/images/{image_id:\d+}", image)
     app.router.add_get(r"/api/images/{image_id:\d+}/thumbnail", thumbnail)
+    app.router.add_get(r"/api/images/{image_id:\d+}/legacy-preview", legacy_preview)
     app.router.add_get(r"/api/images/{image_id:\d+}/preview", artwork_preview)
     app.router.add_get(r"/api/images/{image_id:\d+}/preview/status", artwork_preview_status)
     app.router.add_post(r"/api/images/{image_id:\d+}/preview/retry", retry_artwork_preview)

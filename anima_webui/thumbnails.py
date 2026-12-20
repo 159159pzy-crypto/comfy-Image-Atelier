@@ -14,12 +14,14 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 
 from .artwork_originals import read_original
 from .comfy import ComfyError
+from .image_location import ImageLocationError
+from .legacy_preview_source import legacy_preview_source
 
 
 THUMBNAIL_EDGE = 512
@@ -177,7 +179,7 @@ class ThumbnailStore:
             except TimeoutError:
                 await asyncio.to_thread(self._maintain)
 
-    def _key(self, record: dict[str, Any]) -> str:
+    def _key(self, record: dict[str, Any], *, kind: Literal["current", "legacy", "1.9"] = "current") -> str:
         identity = {
             "recipe": _RECIPE,
             "backend": str(getattr(self.client, "base_url", "local")).rstrip("/"),
@@ -185,19 +187,28 @@ class ThumbnailStore:
                 "id", "artwork_ref", "batch_id", "prompt_id", "created_at", "filename", "subfolder", "file_type"
             )},
         }
+        if kind == "1.9":
+            # Version 1.9 keyed the same WebP recipe before work identities existed.
+            del identity["artwork_ref"]
+        elif kind == "legacy":
+            # A reconstructed preview must never populate an original's cache slot.
+            identity["legacy"] = [record[name] for name in (
+                "execution_context", "sample_seed", "prompt_seed", "sequence", "pipeline_version",
+                "positive_prompt", "active_pipeline", "single_runtime",
+            )]
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
         return f"{int(record['id'])}-{digest}.webp"
 
-    async def get(self, record: dict[str, Any]) -> Thumbnail:
+    async def get(self, record: dict[str, Any], *, legacy: bool = False) -> Thumbnail:
         await self.start()
         if self._closed:
             raise ComfyError("缩略图服务正在关闭")
-        key = self._key(record)
+        key = self._key(record, kind="legacy" if legacy else "current")
         pending = self._pending.get(key)
         if pending is None:
             pending = _Pending(int(record["id"]))
             self._pending[key] = pending
-            pending.task = asyncio.create_task(self._load(key, record, pending))
+            pending.task = asyncio.create_task(self._load(key, record, pending, legacy=legacy))
             pending.task.add_done_callback(lambda task: self._completed(key, pending, task))
         return await asyncio.shield(pending.task)
 
@@ -208,28 +219,36 @@ class ThumbnailStore:
         if not task.cancelled():
             task.exception()
 
-    async def _load(self, key: str, record: dict[str, Any], pending: _Pending) -> Thumbnail:
+    async def _load(self, key: str, record: dict[str, Any], pending: _Pending, *, legacy: bool) -> Thumbnail:
         async with self._read_slots:
             if pending.invalidated.is_set():
                 raise KeyError(pending.image_id)
             cached = await asyncio.to_thread(self._read, key)
+            if cached is None and legacy:
+                cached = await asyncio.to_thread(self._read, self._key(record, kind="1.9"))
         if cached is None:
             async with self._slots:
                 if pending.invalidated.is_set():
                     raise KeyError(pending.image_id)
-                body = await self.previews.thumbnail_source(record) if self.previews else None
-                if body is None:
-                    body, _content_type = await read_original(self.client, record, max_bytes=MAX_SOURCE_BYTES)
+                if legacy:
+                    body = await legacy_preview_source(self.client, record, max_bytes=MAX_SOURCE_BYTES)
+                    if body is None:
+                        raise ImageLocationError("暂无预览", code="preview_unavailable", status=404)
+                else:
+                    body = await self.previews.thumbnail_source(record) if self.previews else None
+                    if body is None:
+                        body, _content_type = await read_original(self.client, record, max_bytes=MAX_SOURCE_BYTES)
                 # Keep the slot until conversion AND disk publication finish.
                 cached = await asyncio.to_thread(self._convert_and_store, key, body, pending)
         if pending.invalidated.is_set():
             raise KeyError(pending.image_id)
         if self.history is not None:
             try:
-                current = await self.history.get_image_file(pending.image_id, read_only=True)
-                if self._key(current) != key:
+                current = (await self.history.get_legacy_preview_record(pending.image_id) if legacy
+                           else await self.history.get_image_file(pending.image_id, read_only=True))
+                if self._key(current, kind="legacy" if legacy else "current") != key:
                     raise KeyError(pending.image_id)
-            except KeyError:
+            except (KeyError, ImageLocationError):
                 # Also runs when all HTTP callers have disconnected.
                 pending.invalidated.set()
                 await asyncio.to_thread(self._discard_keys, {key})

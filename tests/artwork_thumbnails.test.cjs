@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { artworkLinks, work } = require('./artwork-record.cjs');
 const source = fs.readFileSync(path.join(__dirname, '../static/artwork-thumbnails.js'), 'utf8');
 
 function deferred() {
@@ -40,7 +41,7 @@ function harness({ observer = true, random = 0 } = {}) {
       focus() { document.activeElement = this; },
     };
   }
-  const ctx = vm.createContext({ document, navigator, Date: FakeDate, Math: fakeMath, AbortController,
+  const ctx = vm.createContext({ artworkLinks, document, navigator, Date: FakeDate, Math: fakeMath, AbortController,
     performance: { now: () => now - initialTime },
     window: { innerHeight: 800, innerWidth: 1200, addEventListener: (name, callback) => windowEvents.set(name, callback) },
     requestAnimationFrame: callback => { const id = ++nextId; frames.set(id, callback); return id; },
@@ -57,7 +58,7 @@ function harness({ observer = true, random = 0 } = {}) {
   });
   vm.runInContext(source, ctx);
   const loader = vm.runInContext('ArtworkThumbnails', ctx);
-  function add(id, top = 100) {
+  function add(id, top = 100, record = null) {
     const article = node(), image = node(), retry = node(), failure = node(), main = node();
     article.order = ++order;
     article.isConnected = true;
@@ -67,7 +68,8 @@ function harness({ observer = true, random = 0 } = {}) {
     article.getBoundingClientRect = () => article.rect;
     article.compareDocumentPosition = other => article.order < other.order ? 4 : 2;
     article.querySelector = selector => selector === '.image-failure' ? failure : selector === '.image-card-open' ? main : null;
-    image.dataset.thumbnailUrl = `/api/images/${id}/thumbnail`;
+    article.record = record;
+    image.dataset.thumbnailUrl = record ? artworkLinks.image(record, 'thumbnail') : `/api/images/${id}/thumbnail`;
     image.complete = false; image.naturalWidth = 0; image.naturalHeight = 0;
     image.decode = () => Promise.resolve();
     image.getAttribute = name => name === 'src' ? image.currentSource || null : null;
@@ -221,6 +223,52 @@ test('retry jitter adds up to twenty percent instead of making all failures fire
   const h = harness({ random: 0.5 }); h.visible(1); h.frame(); await h.fail();
   await h.advance(329); assert.equal(h.fetches.length, 1);
   await h.advance(1); assert.equal(h.fetches.length, 2);
+});
+
+test('a missing legacy preview does not imply the record is missing or trigger repeated requests', async () => {
+  const h = harness(), item = h.add(1, 100, work(1, { original: { status: 'unverified', code: 'legacy' } }));
+  h.see(item);
+  h.frame();
+  await h.fail(404);
+  await h.advance(5000);
+  assert.equal(item.failure.textContent, '暂无预览');
+  assert.equal(item.retry.hidden, true);
+  assert.equal(h.fetches.length, 1);
+});
+
+test('environment confirmation wakes only legacy cards that exhausted retries while waiting for the generator', async () => {
+  const h = harness();
+  const old = id => h.add(id, 100, work(id, { original: { status: 'unverified', code: 'legacy' } }));
+  const cards = [old(1), old(2), old(3), h.add(4), old(5)];
+  for (const card of cards) h.see(card);
+  h.frame();
+  await h.loaded(cards[0]);
+  await h.fail(404, h.fetches[1]);
+  for (const delay of [300, 800, 1500]) {
+    for (const request of h.fetches.slice(-3)) await h.fail(503, request);
+    assert.equal(cards[2].failure.hidden, true);
+    assert.equal(cards[3].failure.hidden, false);
+    await h.advance(delay);
+  }
+  const late = h.fetches.at(-1);
+  for (const request of h.fetches.slice(-3, -1)) await h.fail(503, request);
+  assert.equal(cards[2].failure.textContent, '暂无预览');
+  assert.equal(cards[2].retry.hidden, false);
+  assert.match(cards[3].failure.textContent, /503/);
+  const before = h.fetches.length;
+  h.loader.environmentReady();
+  h.frame();
+  await h.fail(503, late);
+  await h.advance(2000);
+  assert.deepEqual(h.fetches.slice(before).map(r => r.id), [3, 5]);
+  for (const request of h.fetches.slice(before)) await h.fail(503, request);
+  await h.advance(5000);
+  assert.equal(h.fetches.length, before + 2);
+  cards[2].retry.emit('click');
+  h.frame();
+  assert.equal(h.fetches.at(-1).id, 3);
+  await h.loaded(cards[2]);
+  assert.equal(cards[2].article.dataset.thumbnailState, 'loaded');
 });
 
 test('permanent HTTP failures stop immediately, while transient statuses remain automatically retryable', async t => {

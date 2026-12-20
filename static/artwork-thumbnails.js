@@ -31,7 +31,8 @@ const ArtworkThumbnails = (() => {
   }
   function paint(entry) {
     const loading = ["queued", "loading", "retry-wait"].includes(entry.state);
-    const retrying = entry.state === "retry-wait" || (entry.state === "loading" && entry.retries > 0);
+    const retrying = (entry.state === "retry-wait" || (entry.state === "loading" && entry.retries > 0))
+      && !artworkLinks.isLegacyPreview(entry.article.record);
     entry.article.dataset.thumbnailState = entry.state;
     entry.article.dataset.thumbnailRetry = String(entry.retries);
     entry.article.classList.toggle("is-loading", loading);
@@ -39,14 +40,15 @@ const ArtworkThumbnails = (() => {
     entry.image.classList.toggle("image-loaded", entry.state === "loaded");
     entry.image.classList.toggle("image-failed", entry.state === "error");
     entry.failure.classList.toggle("is-retrying", retrying);
+    entry.failure.classList.toggle("is-empty", entry.missingPreview || entry.awaitingEnvironment);
     entry.failure.hidden = entry.state !== "error" && !retrying;
     if (retrying) {
       const attempt = entry.state === "retry-wait" ? entry.retries + 1 : entry.retries;
       entry.failure.textContent = entry.state === "retry-wait" ? `即将重试 ${attempt}/3…` : `正在重试 ${attempt}/3…`;
     } else if (entry.state === "error") {
-      entry.failure.textContent = entry.error || "图片加载失败";
+      entry.failure.textContent = entry.missingPreview || entry.awaitingEnvironment ? "暂无预览" : entry.error || "图片加载失败";
     }
-    entry.retry.hidden = !entry.url || entry.state !== "error";
+    entry.retry.hidden = !entry.url || entry.missingPreview || entry.state !== "error";
     entry.retry.disabled = loading;
   }
   function revoke(entry) {
@@ -113,6 +115,7 @@ const ArtworkThumbnails = (() => {
     active++;
     entry.task = task;
     entry.state = "loading";
+    entry.awaitingEnvironment = false;
     entry.retryAt = 0;
     revoke(entry);
     image.removeAttribute("src");
@@ -139,7 +142,10 @@ const ArtworkThumbnails = (() => {
       }
       if (!entry.disposed) {
         entry.error = error?.message || "";
-        if (error?.retryable && entry.retries < delays.length) {
+        if (entry.awaitingEnvironment && task.environmentReady) {
+          entry.state = "queued";
+          entry.reload = true;
+        } else if (error?.retryable && entry.retries < delays.length) {
           entry.state = "retry-wait";
           entry.reload = true;
           entry.retryAt = Date.now() + Math.max(error.retryAfter, delays[entry.retries] * (1 + Math.random() * .2));
@@ -177,7 +183,13 @@ const ArtworkThumbnails = (() => {
           priority: visible ? "high" : "low",
         });
         if (!current()) return;
-        if (!response.ok) { finish(httpFailure(response)); return; }
+        if (!response.ok) {
+          const legacy = artworkLinks.isLegacyPreview(entry.article.record);
+          entry.missingPreview = response.status === 404 && legacy;
+          entry.awaitingEnvironment = response.status === 503 && legacy;
+          finish(httpFailure(response));
+          return;
+        }
         const body = await response.blob();
         if (!current()) return;
         if (entry.disposed) { finish(null); return; }
@@ -194,13 +206,13 @@ const ArtworkThumbnails = (() => {
     if (entries.has(article)) return;
     const entry = { article, image, retry, failure: article.querySelector(".image-failure"),
       url: image.dataset.thumbnailUrl, state: "queued", disposed: false, reload: false,
-      objectUrl: "", task: null, retries: 0, retryAt: 0, error: "" };
+      objectUrl: "", task: null, retries: 0, retryAt: 0, error: "", missingPreview: false, awaitingEnvironment: false };
     entries.set(article, entry);
     entry.failure.setAttribute("role", "status");
     entry.failure.setAttribute("aria-live", "polite");
     if (!entry.url) {
       entry.state = "error";
-      entry.error = article.record?.original?.reason || "无法核实原图归属";
+      entry.error = artworkLinks.unavailable(article.record);
       paint(entry);
       return;
     }
@@ -236,5 +248,15 @@ const ArtworkThumbnails = (() => {
     }
     schedule();
   }
-  return { attach, remove, refresh: schedule, setActive(value) { enabled = Boolean(value); schedule(); } };
+  function environmentReady() {
+    for (const entry of entries.values()) {
+      if (entry.task) entry.task.environmentReady = true;
+      if (entry.awaitingEnvironment && entry.state === "error") {
+        entry.reload = true;
+        entry.state = "queued";
+        schedule();
+      }
+    }
+  }
+  return { attach, remove, environmentReady, refresh: schedule, setActive(value) { enabled = Boolean(value); schedule(); } };
 })();

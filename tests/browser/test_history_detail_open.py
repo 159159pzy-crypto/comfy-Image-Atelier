@@ -1,7 +1,7 @@
 """Chromium acceptance for historical facts, original artwork and action ownership."""
 import asyncio
 import hashlib
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import importlib
 import io
 import os
@@ -18,6 +18,7 @@ from history_peer import archived_image, verified_peer  # noqa: E402
 from anima_webui.comfy import ComfyError  # noqa: E402
 from anima_webui.artwork_originals import original_receipt  # noqa: E402
 from anima_webui.thumbnails import make_thumbnail  # noqa: E402
+from tests.legacy_preview_fixtures import cache_legacy_thumbnail  # noqa: E402
 
 
 def solid_png(size, color):
@@ -84,21 +85,134 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
     async def show_gallery(self):
         await self.page.evaluate("() => loadHistory(1)")
 
-    async def test_legacy_record_has_readable_facts_but_never_fetches_the_current_file(self):
-        history = self.app[HISTORY_KEY]
-        row = await history.add_image(
-            batch_id="detail-open", sequence=3, prompt_id="legacy", image={"filename": "single.png"},
+    async def add_legacy(self, workbench, *, cached=True, filename=None):
+        row = await self.app[HISTORY_KEY].add_image(
+            batch_id="detail-open", sequence=3, prompt_id="legacy",
+            image={"filename": filename or f"旧作-{workbench}.png"},
             sample_seed=9, prompt_seed=7, positive_prompt="saved text", negative_prompt="",
-            settings={"workbench": "random", "model_profile": "anima"},
+            settings={"workbench": workbench, "model_profile": "anima", "model_name": "fixture.safetensors",
+                      "width": 1024, "height": 640, "base_mode": "normal", "generation_mode": "txt2img"},
         )
-        image_path = f"/api/images/{row['id']}"
+        if cached:
+            body = make_thumbnail(solid_png((320, 200), self.colors[workbench]))
+            cache_legacy_thumbnail(self.root / "data", row, body)
+        self.comfy.image_bytes = AsyncMock(wraps=self.comfy.image_bytes)
+        self.legacy_path = f"/api/images/{row['id']}"
+        self.legacy_url = self.legacy_path + "/legacy-preview?artwork=" + row["artwork_ref"]
+        return row
+
+    async def assert_cached_detail(self, row):
+        await self.expect(self.image).to_have_attribute("src", self.legacy_url)
+        await self.image.evaluate("img => img.decode()")
+        await self.expect(self.status).to_be_hidden()
+        await self.expect(self.dialog.locator("#detailPreviewState")).to_be_hidden()
+        await self.expect(self.dialog.locator("#detailStats")).not_to_contain_text("原图归属")
+        await self.expect(self.dialog.locator('[data-detail-value="output-size"] dd')).to_have_text("—")
+        await self.expect(self.image).to_have_accessible_name("放大查看")
+        await self.assert_pixels(row["settings"]["workbench"])
+        for selector in ("#detailDownload", "#useAsInputImage", "#revealImageFile"):
+            await self.expect(self.dialog.locator(selector)).to_be_disabled()
+        await self.image.click()
+        zoom = self.page.locator("#imagePreviewDialog")
+        await self.expect(zoom).to_be_visible()
+        await self.expect(zoom.locator("#imagePreviewTitle")).to_have_text(row["filename"])
+        await self.expect(zoom.locator(".image-preview-local")).to_be_hidden()
+        enlarged = zoom.locator("#imagePreviewImage")
+        await self.expect(enlarged).to_have_attribute("src", self.legacy_url)
+        await self.expect(enlarged).to_be_visible()
+        self.assertEqual(await enlarged.evaluate("img => [img.naturalWidth, img.naturalHeight]"), [320, 200])
+        await self.page.keyboard.press("Escape")
+        await self.expect(zoom).to_be_hidden()
+        await self.expect(self.image).to_be_visible()
+        await self.assert_pixels(row["settings"]["workbench"])
+        self.assertIn(("GET", self.legacy_path + "/legacy-preview"), self.requests)
+        for path in (self.legacy_path, self.legacy_path + "/thumbnail"):
+            self.assertNotIn(("GET", path), self.requests)
+        reads = [call.args[0]["filename"] for call in self.comfy.image_bytes.await_args_list]
+        self.assertNotIn(row["filename"], reads)
+
+    async def test_legacy_cache_opens_from_gallery_without_original_access_or_compatibility_messages(self):
+        row = await self.add_legacy("random")
         await self.show_gallery()
         card = self.page.locator(f'#gallery .image-card[data-record-id="{row["id"]}"]')
-        await self.expect(card.locator(".image-failure")).to_contain_text("旧记录")
+        await self.expect(card).to_have_attribute("data-thumbnail-state", "loaded")
+        await self.expect(card.locator(".image-failure")).to_be_hidden()
+        self.assertEqual(await card.locator("img").evaluate("img => img.naturalWidth"), 320)
+        await card.locator(".image-card-open").click()
+        await self.assert_cached_detail(row)
+
+    async def test_legacy_cache_opens_from_single_canvas_without_original_access_or_compatibility_messages(self):
+        row = await self.add_legacy("single")
+        await self.page.locator('[data-workbench="single"]').click()
+        canvas = self.page.locator("#singlePreviewImage")
+        await self.expect(canvas).to_have_attribute("src", self.legacy_url)
+        await canvas.evaluate("img => img.decode()")
+        await self.expect(self.page.locator("#singlePreviewStatus")).to_have_text(f"{row['filename']} · Seed 9")
+        await self.page.locator("#singlePreviewOpen").click()
+        await self.assert_cached_detail(row)
+
+    async def test_single_legacy_preview_retries_once_if_pending_response_arrives_after_reconnect(self):
+        row = await self.add_legacy("single")
+        pending, release = asyncio.Event(), asyncio.Event()
+
+        async def delay_pending(route):
+            if release.is_set():
+                await route.continue_()
+                return
+            pending.set()
+            await release.wait()
+            await route.fulfill(status=503, json={"code": "preview_pending"})
+
+        await self.page.route(self.origin + self.legacy_url, delay_pending)
+        try:
+            with patch.object(self.comfy, "status", side_effect=ComfyError("offline")):
+                await self.page.wait_for_function("!refreshConnection.pending")
+                await self.page.evaluate("refreshConnection()")
+                await self.expect(self.page.locator("#connection.offline")).to_be_visible()
+                await self.page.locator('[data-workbench="single"]').click()
+                await asyncio.wait_for(pending.wait(), timeout=10)
+            await self.page.wait_for_function("!refreshConnection.pending")
+            await self.page.evaluate("refreshConnection()")
+            await self.expect(self.page.locator("#connection.online")).to_be_visible()
+        finally:
+            release.set()
+        canvas = self.page.locator("#singlePreviewImage")
+        await self.expect(canvas).to_have_js_property("naturalWidth", 320)
+        await self.expect(canvas).to_be_visible()
+        await self.expect(self.page.locator("#singlePreviewRetry")).to_be_hidden()
+        await self.expect(self.page.locator("#singlePreviewStatus")).to_have_text(f"{row['filename']} · Seed 9")
+        # The held request was fulfilled in the browser. Only the retry reaches the server.
+        self.assertEqual(self.requests.count(("GET", self.legacy_path + "/legacy-preview")), 1)
+
+    async def test_missing_legacy_preview_on_single_canvas_still_opens_details_and_can_retry(self):
+        row = await self.add_legacy("single", cached=False)
+        await self.page.locator('[data-workbench="single"]').click()
+        await self.expect(self.page.locator("#singlePreviewStatus")).to_have_text("暂无预览")
+        await self.expect(self.page.locator("#singlePreviewImage")).to_be_hidden()
+        await self.page.locator("#singlePreviewOpen").click()
+        await self.expect(self.status).to_have_text("暂无预览")
+        await self.expect(self.dialog.locator("#detailPositive")).to_have_value("saved text")
+        await self.page.keyboard.press("Escape")
+        cache_legacy_thumbnail(self.root / "data", row, make_thumbnail(solid_png((320, 200), self.colors["single"])))
+        await self.page.locator("#singlePreviewRetry").click()
+        canvas = self.page.locator("#singlePreviewImage")
+        await canvas.evaluate("img => img.decode()")
+        await self.expect(canvas).to_be_visible()
+        await self.expect(self.page.locator("#singlePreviewRetry")).to_be_hidden()
+        await self.expect(self.page.locator("#singlePreviewStatus")).to_have_text(f"{row['filename']} · Seed 9")
+
+    async def test_missing_legacy_preview_keeps_facts_and_never_opens_the_same_named_original(self):
+        history = self.app[HISTORY_KEY]
+        row = await self.add_legacy("random", cached=False, filename="single.png")
+        await self.show_gallery()
+        card = self.page.locator(f'#gallery .image-card[data-record-id="{row["id"]}"]')
+        await self.expect(card.locator(".image-failure")).to_have_text("暂无预览")
+        await self.expect(card.get_by_role("button", name="重新加载缩略图")).to_be_hidden()
         await card.locator(".image-card-open").click()
         await self.expect(self.dialog).to_be_visible()
-        await self.expect(self.status).to_contain_text("旧记录")
-        await self.expect(self.dialog.locator("#detailStats")).to_contain_text("原图归属")
+        await self.expect(self.status).to_have_text("暂无预览")
+        await self.expect(self.dialog.locator("#detailPreviewState")).to_be_hidden()
+        await self.expect(self.dialog.locator("#detailStats")).not_to_contain_text("原图归属")
         await self.expect(self.dialog.locator("#detailPositive")).to_have_value("saved text")
         for selector in ("#detailDownload", "#useAsInputImage", "#revealImageFile"):
             await self.expect(self.dialog.locator(selector)).to_be_disabled()
@@ -107,8 +221,9 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.page.locator("#historyDeleteFile")).to_be_disabled()
         await self.page.locator("#historyDeleteRecord").click()
         await self.expect(card).to_have_count(0)
-        self.assertNotIn(("GET", image_path), self.requests)
-        self.assertNotIn(("GET", image_path + "/thumbnail"), self.requests)
+        self.assertIn(("GET", self.legacy_path + "/legacy-preview"), self.requests)
+        self.assertNotIn(("GET", self.legacy_path), self.requests)
+        self.assertNotIn(("GET", self.legacy_path + "/thumbnail"), self.requests)
         self.assertEqual((await history.list_images())["total"], 2)
 
     async def open_card(self, workbench):
@@ -143,8 +258,8 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
             rows = await self.dialog.locator("#detailStats > div").evaluate_all(
                 "rows => rows.map(row => [row.querySelector('dt').textContent, row.querySelector('dd').textContent])")
             facts = dict(rows)
-            self.assertEqual(facts["来源"], label)
-            self.assertEqual(facts["模型档案"], "Anima")
+            self.assertEqual(rows[:2], [["来源", label], ["模型档案", "Anima"]])
+            await self.expect(self.dialog.locator("#detailMain")).not_to_contain_text("原图归属")
             self.assertEqual(facts["主模型"], "real/cloud.safetensors")
             self.assertEqual(facts["图像种子"], "0")
             self.assertEqual(facts["提示词种子"], "0")

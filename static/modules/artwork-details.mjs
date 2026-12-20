@@ -171,9 +171,6 @@ export function artworkFacts(value, profiles) {
   /** @param {string} name @param {unknown} value */
   const add = (name, value) => { if (present(value)) basic.push([name, value]); };
   add("来源", isSingle ? "单图工作台" : source === "random" ? "随机工作台" : text(source));
-  const original = fields(record.original);
-  if (original.status === "verified") add("原图归属", "已记录生成环境和文件摘要，使用时重新核对");
-  if (original.status === "unverified") add("原图归属", text(original.reason) || "未知");
   add("模型档案", label);
   add("主模型", text(bound.unet) || text(settings.model_name));
   const proof = fields(record.model_load);

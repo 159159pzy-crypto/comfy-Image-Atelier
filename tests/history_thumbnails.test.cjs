@@ -131,6 +131,69 @@ test('unchanged refresh preserves image nodes and focus targets; metadata and cl
   assert.equal(gallery.children[1], nodes[0]);
 });
 
+test('legacy details display the cached preview and never report the thumbnail as the original size', async () => {
+  const detailImage = element('img'), detailImageStatus = element('span'), outputSize = {};
+  const saved = work(4, { original: { status: 'unverified', code: 'legacy' }, preview: { status: 'missing' } });
+  const ctx = vm.createContext({
+    artworkLinks, ui: { detailImage, detailImageStatus, detailStats: { querySelector: () => outputSize } },
+    detailContext: {}, selectedRecord: saved,
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/single-details.js'), 'utf8'), ctx);
+  load(ctx, 'clearDetailImage', 'prepareDetailImage');
+  detailImage.decode = async () => {};
+  ctx.prepareDetailImage(saved);
+  await ctx.detailContext.imageDecode;
+  assert.equal(detailImage.src, artworkLinks.image(saved));
+  assert.equal(detailImage.getAttribute('aria-label'), '放大查看');
+  assert.equal(detailImageStatus.hidden, true);
+  Object.assign(detailImage, { complete: true, currentSrc: detailImage.src, naturalWidth: 512, naturalHeight: 256 });
+  detailImage.setAttribute('src', detailImage.src);
+  ctx.bindDetailImageSize(saved);
+  assert.equal(outputSize.textContent, '—');
+  detailImage.decode = () => Promise.reject(new Error('not found'));
+  ctx.prepareDetailImage(saved);
+  await ctx.detailContext.imageDecode.catch(() => {});
+  assert.equal(detailImageStatus.textContent, '暂无预览');
+});
+
+test('recovering a connection retries only the same failed legacy detail, even if the error arrives later', async () => {
+  const detailImage = element('img'), detailImageStatus = element('span'), attempts = [];
+  const saved = work(7, { original: { status: 'unverified', code: 'legacy' } });
+  const ctx = vm.createContext({
+    artworkLinks, ui: { detailImage, detailImageStatus, detailDialog: { open: true } },
+    detailContext: {}, selectedRecord: saved, ArtworkThumbnails: { environmentReady() {} },
+    singleGalleryEnvironmentReady() {},
+  });
+  load(ctx, 'clearDetailImage', 'prepareDetailImage', 'retryLegacyPreviews');
+  detailImage.decode = () => new Promise((resolve, reject) => attempts.push({ resolve, reject }));
+  ctx.prepareDetailImage(saved);
+  ctx.retryLegacyPreviews();
+  assert.equal(attempts.length, 1);
+  attempts[0].reject();
+  await new Promise(setImmediate);
+  assert.equal(attempts.length, 2);
+  attempts[1].reject();
+  await new Promise(setImmediate);
+  assert.equal(attempts.length, 2);
+  ctx.retryLegacyPreviews();
+  await new Promise(setImmediate);
+  assert.equal(attempts.length, 3);
+  attempts[2].resolve();
+  ctx.retryLegacyPreviews();
+  await new Promise(setImmediate);
+  assert.equal(attempts.length, 3);
+  ctx.prepareDetailImage(saved);
+  ctx.retryLegacyPreviews();
+  ctx.selectedRecord = work(9);
+  ctx.prepareDetailImage(ctx.selectedRecord);
+  attempts[3].reject();
+  attempts[4].reject();
+  ctx.retryLegacyPreviews();
+  await new Promise(setImmediate);
+  assert.equal(attempts.length, 5);
+  assert.equal(detailImage.src, artworkLinks.image(work(9)));
+});
+
 test('details load the original for both workbenches and release it only after the dialog closes', async () => {
   const { artworkFacts } = await import('../static/modules/artwork-details.mjs');
   const image = element('img');

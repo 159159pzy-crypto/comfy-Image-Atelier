@@ -18,12 +18,30 @@ function fixture(t, fields = {}) {
     writable: () => state.writable,
     request: (url, options) => new Promise((resolve, reject) => state.requests.push({ url, options, resolve, reject })),
   });
-  t.after(() => controller.dispose());
+  t.after(() => controller?.dispose());
   return { record, span, root, action, state, controller, click: () => action.dispatchEvent(new Event('click')) };
 }
 
+test('viewing an old thumbnail never exposes the unrelated permanent-preview failure or triggers a repair', t => {
+  const { root, state, click, controller } = fixture(t, {
+    original: { status: 'unverified', code: 'legacy' },
+    preview: { status: 'missing', retryable: false, reason: '缺少原图归属证据' },
+  });
+  assert.equal(root.hidden, true);
+  controller?.displayFailed();
+  click();
+  assert.equal(root.hidden, true);
+  assert.deepEqual(state.requests, []);
+});
+
+test('ordinary browsing stays quiet while a permanent preview is prepared in the background', t => {
+  const { root, action } = fixture(t, { preview: { status: 'pending', reason: '正在后台准备本地预览' } });
+  assert.equal(root.hidden, true);
+  assert.equal(action.hidden, true);
+});
+
 test('one versioned repair is sent and the visible record stays pending until a status response', async t => {
-  const { record, span, action, state, controller, click } = fixture(t);
+  const { record, span, root, action, state, controller, click } = fixture(t);
   assert.equal(action.textContent, '补齐预览');
   click();
   click();
@@ -35,6 +53,7 @@ test('one versioned repair is sent and the visible record stays pending until a 
   sent.resolve({ status: 'pending', reason: '准备中' });
   await tick();
   assert.equal(span.textContent, '准备中');
+  assert.equal(root.hidden, false);
   assert.equal(action.hidden, true);
   controller.displayFailed();
   assert.equal(state.requests[1].url, '/api/images/7/preview/status?artwork=' + record.artwork_ref);

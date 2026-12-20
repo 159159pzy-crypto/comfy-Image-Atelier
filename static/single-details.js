@@ -163,7 +163,6 @@ function singleDetailSummary(data) {
   const mode = [basic.get("生成方式"), basic.get("底图模式")].filter(Boolean).join(" · ");
   return [
     ["来源", basic.get("来源"), "source"],
-    ["原图归属", basic.get("原图归属"), "original"],
     ["模型档案", basic.get("模型档案"), "profile"],
     ["主模型", basic.get("主模型"), "model"],
     ["生成／采样", mode || undefined, "generation-sampling"],
@@ -217,7 +216,7 @@ function drawMarkup(data) {
 }
 function singleDetailGroups(data) {
   const basic = new Map(data.basic);
-  const extra = data.basic.filter(([label]) => !["来源", "原图归属", "生成方式", "底图模式", "图像种子", "提示词种子", "底图尺寸", "最终图片尺寸", "参考图", "尺寸适配", "人物", "负向条件"].includes(label));
+  const extra = data.basic.filter(([label]) => !["来源", "生成方式", "底图模式", "图像种子", "提示词种子", "底图尺寸", "最终图片尺寸", "参考图", "尺寸适配", "人物", "负向条件"].includes(label));
   const modelExtras = data.stages[0]?.otherGroups?.filter(item => ["模型与文本编码", "Krea 变化控制"].includes(item.title)) || [];
   const models = singleDetailRows(extra);
   const textArea = ([label, value]) => `<label>${escapeHtml(label)}<textarea rows="3" readonly>${escapeHtml(value)}</textarea></label>`;
@@ -302,6 +301,10 @@ function renderArtworkDetails(record) {
 function bindDetailImageSize(record) {
   const image = ui.detailImage, expected = artworkLinks.image(record);
   const outputSize = ui.detailStats.querySelector('[data-detail-value="output-size"] dd');
+  if (artworkLinks.isLegacyPreview(record)) {
+    outputSize.textContent = "—";
+    return;
+  }
   if (artworkLinks.isLocalPreview(record)) {
     const { source_width: width, source_height: height } = record.preview;
     outputSize.textContent = width && height ? width + " × " + height : "原图尺寸未知";
