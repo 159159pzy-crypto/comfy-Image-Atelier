@@ -16,7 +16,7 @@
     })();
   </script>
   <link rel="icon" href="/static/atelier.svg?v=pixel-1" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=20261220-legacy-preview">
+  <link rel="stylesheet" href="/static/styles.css?v=20261225-model-metadata">
   <link rel="stylesheet" href="/static/single-layout.css?v=20261204-motif-pool">
   <link rel="stylesheet" href="/static/moss-layout.css?v=20261219-workbench-edits">
   <link rel="stylesheet" href="/static/prompt-editor.css?v=20261204-dialog">
@@ -629,7 +629,11 @@
     <form method="dialog" class="resource-ownership-form">
       <div class="dialog-heading"><div><span class="kicker">MODEL RESOURCES</span><h2>模型用途 / LoRA 分类</h2></div><button id="closeResourceOwnership" class="icon-button dark" type="button" title="关闭" aria-label="关闭">×</button></div>
       <p class="field-hint">可指定用途或排除此文件。结构冲突需单独确认，保存后仍可能无法加载。恢复自动识别只撤销当前环境中此文件的手动设置。</p>
-      <div class="ownership-actions"><a id="openLoraManager" class="button ghost compact" target="_blank" rel="noopener noreferrer" hidden>打开 LoRA Manager</a><button id="refreshResourceClassification" class="button ghost compact" type="button" disabled>扫描本地主模型和 LoRA</button></div>
+      <div class="ownership-actions">
+        <a id="openLoraManager" class="button ghost compact" target="_blank" rel="noopener noreferrer" hidden>打开 LoRA Manager</a>
+        <button id="refreshResourceClassification" class="button ghost compact" type="button" disabled>扫描本地主模型和 LoRA</button>
+        <button id="fetchResourceMetadata" class="button primary compact" type="button" aria-haspopup="dialog" aria-controls="metadataDialog" disabled>扫描并获取资料</button>
+      </div>
       <p class="field-hint">扫描会请求 LoRA Manager 更新本地索引，插件也可能写入伴随元数据。清单仅说明加载器列出了文件，实际加载身份需在生成时另行核实。</p>
       <div class="ownership-summary" aria-live="polite"><div id="ownershipModelsScan"></div><div id="ownershipLorasScan"></div></div>
       <div class="ownership-toolbar">
@@ -641,6 +645,39 @@
       <p id="ownershipError" class="resource-warning" hidden></p>
       <div class="dialog-actions"><button id="closeResourceOwnershipFooter" class="button primary" type="button">完成</button></div>
     </form>
+  </dialog>
+
+  <dialog id="metadataDialog" class="metadata-dialog" aria-labelledby="metadataTitle">
+    <header class="dialog-heading"><div><span class="kicker">MODEL RESOURCES</span><h2 id="metadataTitle" tabindex="-1" autofocus>正在获取模型资料</h2></div></header>
+    <div class="metadata-body">
+      <div id="metadataRunning">
+        <ol class="metadata-steps">
+          <li data-stage="scan">扫描本地模型</li>
+          <li data-stage="loras">获取 LoRA 资料</li>
+          <li data-stage="models">获取 Checkpoint 资料</li>
+          <li data-stage="refresh">更新工作台资源</li>
+        </ol>
+        <div class="metadata-status" role="status"><span id="metadataHandled"></span><strong id="metadataPercent"></strong></div>
+        <div id="metadataProgress" class="progress-track is-active" role="progressbar" aria-label="当前阶段进度"><div></div></div>
+        <p id="metadataCurrent"></p>
+        <p id="metadataCounts"></p>
+      </div>
+      <div id="metadataResults" hidden></div>
+      <p id="metadataNote" role="status" hidden></p>
+    </div>
+    <footer>
+      <div id="metadataWarning" hidden>
+        <p id="metadataWarningText" role="alert">取消可能同时停止 LoRA Manager 其他窗口中的同类任务。已获取的资料会保留。</p>
+        <div class="dialog-actions">
+          <button id="metadataContinue" type="button" class="button secondary">继续获取</button>
+          <button id="metadataConfirmCancel" type="button" class="button danger" aria-describedby="metadataWarningText">确认取消</button>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button id="metadataCancel" type="button" class="button ghost">停止后续获取</button>
+        <button id="metadataDone" type="button" class="button primary" hidden>完成</button>
+      </div>
+    </footer>
   </dialog>
 
   <dialog id="customDialog" class="compact-dialog" aria-labelledby="customDialogTitle">
@@ -1090,7 +1127,7 @@
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20261225-legacy-originals" defer></script>
+  <script src="/static/app.js?v=20261225-model-metadata" defer></script>
   <script src="/static/prompt-editor.js?v=20261218-moss-description" defer></script>
 </body>
 </html>

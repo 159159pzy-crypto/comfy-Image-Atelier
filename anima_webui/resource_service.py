@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import dataclass, field
 from typing import Any
 
 from .comfy import ComfyError, ResourceScanError, checked_index_digest
@@ -51,11 +52,34 @@ async def compare_frozen_resources(client: Any, expected: dict, actual: dict) ->
     return changed_frozen_resources(expected, {"resources": rows})
 
 
+@dataclass
+class _MetadataRequest:
+    """Only the live HTTP request owns these counters. Never queue or resume a fetch."""
+    kind: str
+    environment_id: str
+    request_id: str
+    progress: dict = field(default_factory=lambda: {"status": "waiting"})
+    cancel_done: asyncio.Event | None = None
+    cancelling: bool = False
+    submitting: bool = False
+
+    def report(self, update: dict) -> None:
+        if update["status"] == "submitting":
+            if self.cancelling:
+                raise ResourceScanError("fetch_cancelled", "已停止获取")
+            self.submitting = True
+        else:
+            if update["status"] in ("started", "processing"):
+                self.submitting = True
+            self.progress = update
+
+
 class ResourceService:
     def __init__(self, client: Any, usage_store: Any):
         self.client = client
         self.usage_store = usage_store
         self._scanning: set[str] = set()
+        self._fetch: _MetadataRequest | None = None
 
     async def _check_scan_environment(self, expected: str) -> None:
         error = ResourceScanError("scan_environment_changed", "无法确认原生成环境，请重读资源清单")
@@ -72,6 +96,8 @@ class ResourceService:
 
     async def scan(self, kind: str, environment_id: str, lora_library: Any) -> dict[str, Any]:
         """Report success only after the plugin finishes and its index is readable."""
+        if self._fetch:
+            raise ResourceScanError("scan_busy", "正在获取模型资料，请稍后再扫描")
         if kind in self._scanning:
             raise ResourceScanError("scan_busy", "此分类已在扫描中，请稍后重试")
         scan = getattr(self.client, "scan_resources", None)
@@ -101,6 +127,54 @@ class ResourceService:
             raise ResourceScanError("scan_timeout", "等待扫描结果超时，插件可能仍在运行") from exc
         finally:
             self._scanning.discard(kind)
+
+    async def metadata(self, action: str, kind: str, environment_id: str, request_id: str) -> dict:
+        """The plugin broadcasts progress without task IDs, so serialize both kinds."""
+        if action == "fetch":
+            if self._scanning or self._fetch:
+                raise ResourceScanError("scan_busy", "正在扫描或获取模型资料，请稍后重试")
+            fetch = getattr(self.client, "fetch_manager_metadata", None)
+            if not fetch:
+                raise ResourceScanError("fetch_unavailable", "当前环境不支持 LoRA Manager 获取资料")
+            current = self._fetch = _MetadataRequest(kind, environment_id, request_id)
+            try:
+                await self._check_scan_environment(environment_id)
+                if current.cancelling:
+                    raise ResourceScanError("fetch_cancelled", "已停止获取")
+                result = await fetch(kind, current.report)
+                current.submitting = False
+                await self._check_scan_environment(environment_id)
+                return result
+            finally:
+                # The plugin cancels by kind. Keep the slot until any cancel
+                # already on the wire has returned, even if the fetch won.
+                try:
+                    if current.cancel_done:
+                        await current.cancel_done.wait()
+                finally:
+                    self._fetch = None
+
+        current = self._fetch
+        if not current or (current.kind, current.environment_id, current.request_id) != (
+                kind, environment_id, request_id):
+            raise ResourceScanError("fetch_inactive", "本次获取尚未开始或已结束")
+        if resource_environment(self.client) != environment_id:
+            raise ResourceScanError("scan_environment_changed", "生成环境已变化，已停止获取")
+        if action == "progress":
+            return current.progress
+        await self._check_scan_environment(environment_id)
+        # A late cancel must never reach the next request using the same scanner.
+        if self._fetch is not current:
+            raise ResourceScanError("fetch_inactive", "本次获取已结束")
+        if not current.cancelling:
+            current.cancelling = True
+            if current.submitting:
+                current.cancel_done = asyncio.Event()
+                try:
+                    await self.client.cancel_manager_metadata(kind)
+                finally:
+                    current.cancel_done.set()
+        return {"status": "cancelling"}
 
     async def verify_indexed_models(self, resolution: dict, inventory: dict) -> None:
         """An index label may disambiguate a file but never identify its bytes.

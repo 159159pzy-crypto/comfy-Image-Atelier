@@ -13,7 +13,7 @@ from urllib.parse import quote, urlencode, urlparse
 import aiohttp
 from PIL import Image, UnidentifiedImageError
 
-from . import image_location
+from . import image_location, manager_metadata
 from .comfy_extension.atelier_resources.model_protocol import (
     CHECK, LOADER, VERSION as LOAD_VERSION, ModelReceipt, ModelTarget, validate_selection,
 )
@@ -261,7 +261,16 @@ class ComfyClient:
                             raise ComfyError(str(error)) from error
                     return await super().send(conn)
 
-            self.session = aiohttp.ClientSession(timeout=timeout, request_class=BoundRequest)
+            # aiohttp's WebSocket handshake has no allow_redirects parameter.
+            trace = aiohttp.TraceConfig()
+
+            async def check_redirect(session, context, params):
+                if params.url.path.endswith("/ws/fetch-progress"):
+                    params.response.close()
+                    raise aiohttp.ClientError("LoRA Manager 进度接口已重定向")
+
+            trace.on_request_redirect.append(check_redirect)
+            self.session = aiohttp.ClientSession(timeout=timeout, request_class=BoundRequest, trace_configs=[trace])
         return self.session
 
     async def close(self) -> None:
@@ -455,11 +464,15 @@ class ComfyClient:
                 return items
             page += 1
 
-    async def scan_resources(self, kind: str) -> None:
-        """Only the explicit workbench action can request a local index rebuild."""
+    @staticmethod
+    def _manager_prefix(kind: str) -> str:
         if kind not in {"models", "loras"}:
             raise ValueError("资源类型必须是 models 或 loras")
-        prefix = "checkpoints" if kind == "models" else "loras"
+        return "checkpoints" if kind == "models" else "loras"
+
+    async def scan_resources(self, kind: str) -> None:
+        """Only the explicit workbench action can request a local index rebuild."""
+        prefix = self._manager_prefix(kind)
         try:
             receipt = await self._json("GET", f"/api/lm/{prefix}/scan?full_rebuild=true",
                                        require_status=200, timeout=RESOURCE_INSPECTION_TIMEOUT)
@@ -475,11 +488,53 @@ class ComfyClient:
             raise ResourceScanError("scan_cancelled", "插件已取消扫描")
         if receipt.get("status") != "success" or receipt.get("error") or receipt.get("success") is False:
             raise ResourceScanError("scan_failed", "插件未确认扫描完成")
+        await self._drain_classification_refresh(kind)
+
+    async def _drain_classification_refresh(self, kind: str) -> None:
         # A refresh that started before the scan may still be reading old
         # pages. Drain it so that our readback cannot join that same task.
         pending = self._classification_pending.get((kind, True))
         if pending:
             await asyncio.gather(asyncio.shield(pending), return_exceptions=True)
+
+    async def fetch_manager_metadata(self, kind: str, on_progress: Callable[[dict], None]) -> dict:
+        prefix = self._manager_prefix(kind)
+        session = await self._get_session()
+        try:
+            async with manager_metadata.progress(session, self.base_url, on_progress):
+                # A cancel during the socket handshake must suppress the POST.
+                on_progress({"status": "submitting"})
+                result = await self._json(
+                    "POST", f"/api/lm/{prefix}/fetch-all-civitai", json={}, require_status=200,
+                    # The plugin sends no HTTP body until it finishes the whole library.
+                    timeout=aiohttp.ClientTimeout(total=3600, sock_connect=5),
+                )
+            receipt = manager_metadata.receipt(result)
+        except ResourceScanError:
+            raise
+        except ComfyHTTPError as error:
+            if error.status in {404, 405}:
+                raise ResourceScanError("fetch_unavailable", "未安装 LoRA Manager 或插件不支持获取资料") from error
+            if error.status == 429:
+                raise ResourceScanError("fetch_rate_limited", "资料来源限流，已停止获取") from error
+            raise ResourceScanError("fetch_failed", f"插件获取资料失败（HTTP {error.status}）") from error
+        except ComfyTransportError as error:
+            if isinstance(error.__cause__, TimeoutError):
+                raise ResourceScanError("fetch_timeout", "等待获取资料超时，插件可能仍在运行") from error
+            raise ResourceScanError("fetch_failed", "与插件连接中断，无法确认获取结果") from error
+        except (ComfyError, ValueError) as error:
+            raise ResourceScanError("fetch_failed", "未收到插件的有效获取结果") from error
+        await self._drain_classification_refresh(kind)
+        return receipt
+
+    async def cancel_manager_metadata(self, kind: str) -> None:
+        prefix = self._manager_prefix(kind)
+        try:
+            result = await self._json("POST", f"/api/lm/{prefix}/cancel-task", require_status=200)
+        except ComfyError as error:
+            raise ResourceScanError("fetch_cancel_failed", "无法请求插件取消获取，插件可能仍在运行") from error
+        if result.get("status") != "success" or result.get("error") or result.get("success") is False:
+            raise ResourceScanError("fetch_cancel_failed", "插件未接受取消请求")
 
     async def resource_classifications(self, kind: str, *, refresh: bool = False) -> dict[str, Any]:
         if kind not in {"models", "loras"}:

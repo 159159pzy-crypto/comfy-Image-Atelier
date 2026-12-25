@@ -1231,6 +1231,31 @@ def _configure_workbench(
         inventory["model_profiles"] = profile_details
         return inventory
 
+    async def metadata_request(request: web.Request) -> web.Response:
+        action = request.match_info["action"]
+        body = await _json_body(request)
+        kind, expected = body.get("kind"), body.get("environment_id")
+        epoch, operation = body.get("switch_epoch"), body.get("request_id")
+        if (set(body) != {"kind", "environment_id", "instance_id", "switch_epoch", "request_id"}
+                or kind not in RESOURCE_KINDS or not isinstance(expected, str) or not expected.strip()
+                or len(expected) > 512 or not isinstance(operation, str) or not re.fullmatch("[a-f0-9]{32}", operation)):
+            raise WorkflowError("模型资料请求无效，请重新读取当前环境的资源清单")
+        if body.get("instance_id") != instance_id or type(epoch) is not int or epoch != request[SWITCH_EPOCH]:
+            return web.json_response({"error": "工作台已变化，请重新读取资源清单",
+                                      "code": "scan_environment_changed"}, status=409)
+        try:
+            result = await manager.switch.read(epoch, lambda: resource_service.metadata(
+                action, kind, expected, operation))
+        except BatchConflict as error:
+            return web.json_response({"error": str(error), "code": "scan_environment_changed"}, status=409)
+        except ComfyError as error:
+            code = error.code if isinstance(error, ResourceScanError) else "fetch_failed"
+            status = {"fetch_timeout": 504, "scan_environment_changed": 409, "scan_busy": 409,
+                      "fetch_inactive": 409, "fetch_cancelled": 409, "fetch_unavailable": 503,
+                      "fetch_rate_limited": 429}.get(code, 502)
+            return web.json_response({"error": str(error), "code": code}, status=status)
+        return web.json_response({**body, "result": result})
+
     async def scan_resources(request: web.Request) -> web.Response:
         body = await _json_body(request)
         kind, expected = body.get("kind"), body.get("environment_id")
@@ -2327,6 +2352,7 @@ def _configure_workbench(
     app.router.add_delete("/api/resource-usages", resource_usage)
     app.router.add_get("/api/resource-ownership", resource_ownership)
     app.router.add_post("/api/resources/scan", scan_resources)
+    app.router.add_post("/api/resources/metadata/{action:fetch|progress|cancel}", metadata_request)
     app.router.add_put("/api/resource-ownership", update_resource_ownership)
     app.router.add_get("/api/style-presets", list_style_presets)
     app.router.add_post("/api/style-presets", create_style_preset)

@@ -332,6 +332,7 @@ const ui = Object.fromEntries(
     "ownershipError",
     "openLoraManager",
     "refreshResourceClassification",
+    "fetchResourceMetadata",
     "base_mode",
     "sampler_name",
     "base_denoise",
@@ -7319,6 +7320,7 @@ function initializeResourceScans(startup) {
 }
 function renderResourceScans() {
   ui.refreshResourceClassification.disabled = ownershipScans.busy || !ownershipScans.connected;
+  ui.fetchResourceMetadata.disabled = ui.refreshResourceClassification.disabled;
   for (const [kind, label, target] of [["models", "主模型", ui.ownershipModelsScan], ["loras", "LoRA", ui.ownershipLorasScan]]) {
     const result = ownershipScans.result(kind);
     const time = value => new Date(value).toLocaleString();
@@ -8514,6 +8516,19 @@ ui.ownershipSearch.addEventListener("input", renderResourceOwnership);
 ui.refreshResourceClassification.addEventListener("click", async () => {
   await ownershipScans.scan(currentProfile());
   if (selectedRecord && (!ui.replayDrawer.hidden || !ui.variantDrawer.hidden)) await loadRegenerationOptions();
+});
+let fetchResourceMetadata;
+ui.fetchResourceMetadata.addEventListener("click", async () => {
+  if (!ownershipScans.connected || ownershipScans.busy) return;
+  try {
+    const { createMetadataFetch } = await import("./modules/metadata-fetch.mjs");
+    fetchResourceMetadata ||= createMetadataFetch({ scans: ownershipScans, request });
+    await fetchResourceMetadata(currentProfile());
+    if (selectedRecord && (!ui.replayDrawer.hidden || !ui.variantDrawer.hidden)) await loadRegenerationOptions();
+  } catch (error) {
+    ui.ownershipError.hidden = false;
+    ui.ownershipError.textContent = error.message;
+  }
 });
 if (typeof initializeKreaCast === "function") initializeKreaCast();
 for (const control of [

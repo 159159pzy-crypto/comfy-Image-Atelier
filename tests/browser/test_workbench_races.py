@@ -1635,6 +1635,188 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(calls, ["models", "loras"] * 2)
         self.assertEqual(self.requests.count(("POST", "/api/resources/scan")), 4)
 
+    async def test_metadata_foreground_progress_results_and_fresh_selectors(self):
+        peer = self.use_inspected_resources()
+        self.comfy.scan_resources = peer.scan_resources
+        self.comfy.preview_items = [{"filename": "ocean.safetensors", "base_model": "Unknown"}]
+        release = asyncio.Event()
+        calls = []
+
+        async def fetch(kind, report):
+            calls.append(kind)
+            self.assertCountEqual(peer.scan_calls, ["models", "loras"])
+            if kind == "loras":
+                report({"status": "processing", "total": 4, "handled": 2, "updated": 1, "skipped_count": 1,
+                        "failure_count": 0, "current_name": "Ocean <test>"})
+                await release.wait()
+                self.comfy.preview_items[0].update(base_model="Anima", trigger_words=["waves"], display_name="Ocean")
+                return {"status": "completed", "total": 4, "updated": 2, "skipped_count": 1,
+                        "failure_count": 1, "unprocessed": 0,
+                        "failures": [{"name": "missing.safetensors", "error": "资料来源未找到此模型"}]}
+            peer.inventory["models"].append("fresh-model.safetensors")
+            peer.probes.append(peer.item("models", "fresh-model.safetensors", ["anima.model"]))
+            return {"status": "completed", "total": 1, "updated": 1, "skipped_count": 0,
+                    "failure_count": 0, "unprocessed": 0}
+
+        self.comfy.fetch_manager_metadata = fetch
+        await self.page.locator("#manageResourceOwnership").click()
+        await self.page.locator("#ownershipKind").select_option("loras")
+        await self.page.locator("#ownershipSearch").fill("ocean")
+        await self.expect(self.page.locator("#ownershipList")).to_contain_text("ocean.safetensors")
+        self.assertFalse(calls or peer.scan_calls)
+        dialog = self.page.locator("#metadataDialog")
+        start = self.page.locator("#fetchResourceMetadata")
+        await start.click()
+        try:
+            await self.expect(dialog).to_contain_text("Ocean <test>")
+            await self.expect(dialog.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "50")
+            await self.expect(start).to_be_disabled()
+            await self.expect(self.page.locator("#refreshResourceClassification")).to_be_disabled()
+            await self.page.keyboard.press("Escape")
+            await self.page.mouse.click(4, 4)
+            await self.expect(dialog).to_be_visible()
+            self.assertEqual(calls, ["loras"])
+            await self.page.set_viewport_size({"width": 375, "height": 740})
+            self.assertTrue(await dialog.evaluate("el => el.scrollWidth <= el.clientWidth"))
+            await self.page.screenshot(path=str(APP_DIR / "output" / "playwright" / "metadata-running.png"))
+        finally:
+            release.set()
+        await self.expect(self.page.locator("#metadataDone")).to_be_visible()
+        self.assertEqual(calls, ["loras", "models"])
+        await self.expect(dialog).to_contain_text("部分失败")
+        await self.expect(dialog).to_contain_text("已更新 2 项")
+        await dialog.locator("summary").click()
+        await self.expect(dialog).to_contain_text("资料来源未找到此模型")
+        await self.expect(dialog.locator("li").filter(has_text="missing.safetensors")).to_be_visible()
+        self.assertTrue(await dialog.evaluate("el => el.scrollWidth <= el.clientWidth"))
+        await self.page.screenshot(path=str(APP_DIR / "output" / "playwright" / "metadata-result.png"))
+        await self.page.locator("#metadataDone").click()
+        await self.expect(dialog).to_be_hidden()
+        await self.expect(self.page.locator("#ownershipSearch")).to_have_value("ocean")
+        await self.expect(self.page.locator("#ownershipList")).to_contain_text("Anima")
+        await self.expect(self.page.locator("#loraCatalog")).to_contain_text("waves")
+        await self.expect(self.page.locator("#model_name option[value='fresh-model.safetensors']")).to_have_count(1)
+        self.assertEqual(self.requests.count(("POST", "/api/resources/scan")), 2)
+
+    async def test_metadata_cancel_waits_for_plugin_and_does_not_continue(self):
+        self.comfy.scan_resources = self.use_inspected_resources().scan_resources
+        cancelled, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def fetch(kind, report):
+            calls.append(kind)
+            report({"status": "started", "total": 3, "handled": 0, "updated": 0,
+                    "failure_count": 0, "skipped_count": 0})
+            await release.wait()
+            return {"status": "cancelled", "updated": 1, "skipped_count": 0,
+                    "failure_count": 0, "unprocessed": 2, "total": 3}
+
+        async def cancel(kind):
+            calls.append("cancel-" + kind)
+            cancelled.set()
+
+        self.comfy.fetch_manager_metadata = fetch
+        self.comfy.cancel_manager_metadata = cancel
+        await self.page.locator("#manageResourceOwnership").click()
+        await self.page.locator("#fetchResourceMetadata").click()
+        try:
+            await self.expect(self.page.locator("#metadataHandled")).to_contain_text("0 / 3")
+            await self.page.locator("#metadataCancel").click()
+            await self.expect(self.page.locator("#metadataWarning")).to_contain_text("其他窗口")
+            await self.page.locator("#metadataContinue").click()
+            self.assertFalse(cancelled.is_set())
+            await self.page.locator("#metadataCancel").click()
+            await self.page.locator("#metadataConfirmCancel").click()
+            await asyncio.wait_for(cancelled.wait(), 5)
+            await self.expect(self.page.locator("#metadataDone")).to_be_hidden()
+        finally:
+            release.set()
+        await self.expect(self.page.locator("#metadataResults")).to_contain_text("已取消")
+        await self.expect(self.page.locator("#metadataResults")).to_contain_text("未执行 2 项")
+        self.assertEqual(calls, ["loras", "cancel-loras"])
+
+    async def test_metadata_refresh_preserves_saved_settings_draft_and_cached_library(self):
+        from anima_webui.server import LORA_LIBRARY_KEY, LORA_TRIGGER_OVERRIDES_KEY
+
+        peer = self.use_inspected_resources()
+        self.comfy.scan_resources = peer.scan_resources
+        name = "tide.safetensors"
+        self.comfy.preview_items = [{"filename": name, "display_name": "Old tide", "trigger_words": ["old"],
+                                     "file_path": str(self.root / name), "base_model": "Anima"}]
+        library = self.app[LORA_LIBRARY_KEY]
+        item, = await library.inventory(refresh=True)
+        await library.update_item(item["id"], {"default_strength": 0.65})
+        await self.app[LORA_TRIGGER_OVERRIDES_KEY].set(name, ["my-override"])
+
+        async def fetch(kind, report):
+            if kind == "loras":
+                self.comfy.preview_items[0].update(display_name="New tide", trigger_words=["new"])
+            return {"status": "completed", "total": 1, "updated": int(kind == "loras"),
+                    "skipped_count": int(kind == "models"), "failure_count": 0, "unprocessed": 0}
+
+        self.comfy.fetch_manager_metadata = fetch
+        page = self.page
+        await page.reload()
+        await page.wait_for_function("initialized && resourcesLoaded && loraInventoryLoaded")
+        model = page.locator("#model_name")
+        await model.select_option("custom-anima.safetensors")
+        await page.locator(".lora-section > summary").click()
+        await page.locator("#addLora").click()
+        await page.locator("#lmExpandCompact").click()
+        await self.expect(page.locator("#lmCatalog")).to_contain_text("Old tide")
+        await page.keyboard.press("Escape")
+        await page.locator("#loraDialog").get_by_role("button", name="完成", exact=True).click()
+        await self.expect(page.locator("#loraDialog")).to_be_hidden()
+        self.assertNotIn(("POST", "/api/resources/metadata/fetch"), self.requests)
+        await page.locator("#manageResourceOwnership").click()
+        await page.locator("#ownershipKind").select_option("clips")
+        row = page.locator(".ownership-row").filter(has_text=peer.probes[2]["name"])
+        await row.locator("select").select_option("anima.clip")
+        await row.get_by_role("button", name="保存用途").click()
+        await self.expect(row).to_contain_text("手动用途")
+        await row.locator("select").select_option("")
+        await page.locator("#fetchResourceMetadata").click()
+        await self.expect(page.locator("#metadataResults")).to_contain_text("已跳过 1 项")
+        await page.locator("#metadataDone").click()
+        await self.expect(row).to_contain_text("手动用途")
+        await self.expect(row.locator("select")).to_have_value("")
+        await page.locator("#closeResourceOwnership").click()
+        await self.expect(model).to_have_value("custom-anima.safetensors")
+        await page.locator("#addLora").click()
+        await self.expect(page.locator("#loraCatalog")).to_contain_text("my-override")
+        refreshed = await page.evaluate("loraInventory[0]")
+        self.assertEqual(refreshed["source_trigger_words"], ["new"])
+        self.assertEqual(refreshed["default_strength"], 0.65)
+        await page.locator("#lmExpandCompact").click()
+        await self.expect(page.locator("#lmCatalog")).to_contain_text("New tide")
+        self.assertEqual(self.requests.count(("POST", "/api/resources/metadata/fetch")), 2)
+
+    async def test_metadata_reload_does_not_resume_or_send_the_next_request(self):
+        peer = self.use_inspected_resources()
+        self.comfy.scan_resources = peer.scan_resources
+        calls = []
+
+        async def fetch(kind, report):
+            calls.append(kind)
+            return {"status": "completed", "total": 1, "updated": 1,
+                    "skipped_count": 0, "failure_count": 0, "unprocessed": 0}
+
+        self.comfy.fetch_manager_metadata = fetch
+        gate = self.hold("POST", "/api/resources/metadata/fetch")
+        await self.page.locator("#manageResourceOwnership").click()
+        await self.page.locator("#fetchResourceMetadata").click()
+        await self.entered(gate)
+        await self.expect(self.page.locator("#metadataDialog")).to_be_visible()
+        await self.page.reload()
+        await self.page.wait_for_function("initialized && resourcesLoaded && loraInventoryLoaded")
+        await self.release(gate)
+        await self.page.locator("#manageResourceOwnership").click()
+        await self.expect(self.page.locator("#metadataDialog")).to_be_hidden()
+        await self.expect(self.page.locator("#fetchResourceMetadata")).to_be_enabled()
+        self.assertEqual(calls, ["loras"])
+        self.assertCountEqual(peer.scan_calls, ["models", "loras"])
+        self.assertNotIn(("POST", "/api/resources/metadata/cancel"), self.requests)
+
     async def test_resource_explicit_unknown_has_separate_reassign_and_switch_actions(self):
         await self.page.wait_for_function("resourcesLoaded && resourceResolutionState.result !== null")
         selected = await self.page.locator("#model_name").input_value()
