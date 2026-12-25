@@ -16,6 +16,7 @@ from .artwork_originals import read_original, require_original, require_referenc
 from .async_utils import finish_mutation
 from .comfy import ComfyError
 from .image_location import ImageLocationError
+from .legacy_originals import LegacyOriginals
 from .persistence import StorageReadOnlyError
 from .preview_files import PreviewError, PreviewFile
 from .preview_retirement import PreviewRetirement
@@ -69,7 +70,7 @@ def _description(record: dict, status: str, receipt: PreviewFile | None) -> dict
             return {"status": "ready", "retryable": False,
                     "source_width": receipt.source_width, "source_height": receipt.source_height}
         status = "changed"
-    if record["original"]["status"] != "verified":
+    if record["original"]["status"] != "verified" and not record.get("legacy_access"):
         status = "unverified"
     queued = status in ("pending", "publishing")
     return {"status": "pending" if queued else "missing", "code": status,
@@ -169,6 +170,17 @@ class PreviewSources:
         self.slots.add(source)
         return source
 
+    def offer_legacy(self, body: bytes, proof: dict) -> None:
+        """Reuse immutable bytes already checked for this historical preview."""
+        if len(body) > self.MAX_IMAGE or sum(s.size for s in self.slots) + len(body) > self.MAX_TOTAL:
+            return
+        source = self.reserve()
+        if source is not None:
+            source._buffer.close()
+            source.body = body
+            source.proof = proof
+            source.reference = proof["artwork_ref"]
+
     def take(self, reference: str, proof: dict) -> _Source | None:
         source = next((s for s in self.slots if s.reference == reference), None)
         if source is not None:
@@ -200,6 +212,7 @@ class ArtworkPreviews:
         self.directory = directory.parent.resolve(strict=True) / directory.name
         self.history = history
         self.client = client
+        self.legacy = LegacyOriginals(history, client)
         self._session = uuid.uuid4().hex
         self._retirement = PreviewRetirement(self.directory, history, creative, pair) if creative else None
         self._reading: Counter[str] = Counter()
@@ -309,16 +322,16 @@ class ArtworkPreviews:
 
     async def _make(self, job: _Job) -> tuple[PreviewFile, bytes]:
         try:
-            proof = require_original(job.record)
+            proof = job.record.get("legacy_match") or require_original(job.record)
             if proof["size"] > preview_files.MAX_SOURCE_BYTES:
                 raise PreviewError("oversize")
             source = self._sources.take(job.record["artwork_ref"], proof) if job.file is None else None
             if source is not None:
                 body = source.body
             else:
-                self._fetch = asyncio.create_task(read_original(
-                    self.client, job.record, max_bytes=preview_files.MAX_SOURCE_BYTES
-                ))
+                fetch = (self.legacy.read(job.record) if job.record.get("legacy_match") else
+                         read_original(self.client, job.record, max_bytes=preview_files.MAX_SOURCE_BYTES))
+                self._fetch = asyncio.create_task(fetch)
                 body, _ = await asyncio.wait_for(self._fetch, timeout=30)
         except ImageLocationError as error:
             code = {"original_changed": "changed", "original_environment": "environment",
@@ -400,7 +413,8 @@ class ArtworkPreviews:
         # This is only a display preference. Every original-only action still
         # independently verifies the environment and exact file.
         if info["status"] == "ready" and (self.history.read_only_reason or getattr(self.client, "local_only_reason", None)
-                or record["original"].get("environment_id") != getattr(self.client, "environment_id", None)):
+                or (not record.get("legacy_access") and
+                    record["original"].get("environment_id") != getattr(self.client, "environment_id", None))):
             return {**info, "prefer_local": True}
         return info
 
@@ -427,7 +441,8 @@ class ArtworkPreviews:
 
     async def retry(self, image_id: int, reference: str) -> dict:
         job = await self.history._call(self._lookup, image_id, reference)
-        require_original(job.record)
+        if not job.record.get("legacy_match"):
+            require_original(job.record)
         if job.description["retryable"]:
             job = await self.history._call(self._transition, job, "pending")
         if job.description["status"] == "pending":

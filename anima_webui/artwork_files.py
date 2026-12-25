@@ -6,10 +6,13 @@ import hashlib
 import os
 from pathlib import Path
 import stat
-from typing import Any, BinaryIO, Iterator
+from typing import TYPE_CHECKING, Any, BinaryIO, Iterator
+
+if TYPE_CHECKING:
+    from .legacy_preview_source import LocalOriginal
 
 from . import image_location
-from .artwork_originals import check_content, check_local_owner, require_original
+from .artwork_originals import check_local_owner, require_original
 from .image_location import ImageLocationError
 
 
@@ -49,8 +52,11 @@ def _open(path: Path, deleting: bool) -> BinaryIO:
 
 
 @contextmanager
-def verified_file(path: Path, record: dict, *, deleting: bool = False) -> Iterator[BinaryIO]:
-    proof = require_original(record)
+def verified_file(path: Path, record: dict, *, deleting: bool = False,
+                  legacy: LocalOriginal | None = None) -> Iterator[BinaryIO]:
+    if legacy is not None and path != legacy.path:
+        raise ImageLocationError("原图位置已变化", code="image_location_changed")
+    proof = {"size": len(legacy.body), "sha256": legacy.sha256} if legacy else require_original(record)
     with _open(path, deleting) as stream:
         before = os.fstat(stream.fileno())
         if (not stat.S_ISREG(before.st_mode) or path.is_symlink()
@@ -60,7 +66,8 @@ def verified_file(path: Path, record: dict, *, deleting: bool = False) -> Iterat
             raise ImageLocationError("原图还有其他文件链接，未删除原图或记录", code="file_shared")
         if before.st_size != proof["size"]:
             raise ImageLocationError("原图大小与作品记录不符", code="original_changed")
-        check_content(record, before.st_size, hashlib.file_digest(stream, "sha256").hexdigest())
+        if hashlib.file_digest(stream, "sha256").hexdigest() != proof["sha256"]:
+            raise ImageLocationError("同路径文件与原作品内容不符，已停止原图操作", code="original_changed")
         try:
             current = path.stat()
             if (not os.path.samestat(before, current) or current.st_size != before.st_size
@@ -86,11 +93,15 @@ def delete_open_file(path: Path, stream: BinaryIO) -> None:
         path.unlink()
 
 
-def reveal_image(record: dict, stats: dict, comfy_url: str, client: Any) -> None:
+def reveal_image(record: dict, stats: dict, comfy_url: str, client: Any,
+                 legacy: LocalOriginal | None = None) -> None:
     path = image_location.reveal_path(record, stats, comfy_url)
     try:
-        with verified_file(path, record):
-            check_local_owner(client, record)
+        with verified_file(path, record, legacy=legacy):
+            if legacy:
+                legacy.check(client, record)
+            else:
+                check_local_owner(client, record)
             image_location._select_file(path)
     except OSError as error:
         raise ImageLocationError("无法核对原图，请检查文件是否被移动、占用或删除",

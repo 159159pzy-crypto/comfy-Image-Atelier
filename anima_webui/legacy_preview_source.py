@@ -1,8 +1,10 @@
-"""Read a matching local legacy PNG only as input to the display cache."""
+"""Resolve exactly one local PNG in the recorded date and batch directory."""
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import date
+import hashlib
 import io
 import json
 import os
@@ -16,49 +18,21 @@ from PIL import Image
 from . import artwork_files, image_location
 from .asset_files import file_stamp
 from .comfy import ComfyError
-from .generation_environment import EnvironmentUnavailable, GenerationEnvironment
+from .generation_environment import EnvironmentUnavailable, GenerationEnvironment, _fingerprint
 from .prompt_images import MAX_IMAGE_PIXELS, _unsafe_png_metadata
-from .workflow import MAX_SAMPLE_SEED, encoder_prompt_inputs
+from .workflow import encoder_prompt_inputs
 
 
-def _v2(version: Any) -> bool:
-    return type(version) is int and version == 2
-
-
-def _v2_metadata(data: dict) -> bool:
-    return (_v2(data.get("pipeline_version", 2)) and data.get("execution_context", {}) == {}
-            and not {"execution_id", "execution_nonce", "attempt_id"}.intersection(data))
-
-
-def _output_prefix(record: dict) -> str | None:
-    """Only the two historical SaveImage layouts containing the full batch ID."""
-    original = record.get("original")
-    context = record.get("execution_context")
-    if (not image_location.is_history_output(record) or not isinstance(original, dict)
-            or original.get("status") != "unverified" or original.get("code") != "legacy"
-            or not isinstance(context, dict)
-            or type(record.get("sequence")) is not int or record["sequence"] <= 0
-            or type(record.get("sample_seed")) is not int or not 0 <= record["sample_seed"] <= MAX_SAMPLE_SEED
-            or type(record.get("prompt_seed")) is not int or not 0 <= record["prompt_seed"] < 2**31):
-        return None
-    if context:
-        run = context.get("execution_id")
-        if not isinstance(run, str) or not re.fullmatch(r"[a-f0-9]{32}", run):
-            return None
-    else:
-        positive = record.get("positive_prompt")
-        if (not _v2(record.get("pipeline_version")) or not record["sample_seed"] or not record["prompt_seed"]
-                or not isinstance(positive, str) or not positive.strip()):
-            return None
-    folder, day, batch, filename = image_location._record_parts(record)
-    if (folder not in ("AnimaRandom", "AnimaSingle") or day != date.fromisoformat(day).isoformat()
-            or batch != record.get("batch_id") or not re.fullmatch(r"[a-f0-9]{12}", batch)):
-        return None
-    # The ComfyUI counter is independent of the sequence, particularly before 1.9.
-    name = re.fullmatch(r"(image|(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]-s([0-9]+))_[0-9]{5,}_[.]png", filename)
-    if not name or name[2] is not None and name[2] != str(record["sample_seed"]):
-        return None
-    return "/".join((folder, day, batch, name[1]))
+def eligible(record: dict) -> bool:
+    """Only call on empty-receipt outputs of batches without a modern request."""
+    try:
+        folder, day, batch, filename = image_location._record_parts(record)
+        return (image_location.is_history_output(record)
+                and folder in ("AnimaRandom", "AnimaSingle")
+                and day == date.fromisoformat(day).isoformat()
+                and batch == record["batch_id"] and filename.lower().endswith(".png"))
+    except (image_location.ImageLocationError, ValueError):
+        return False
 
 
 def _unique_fields(pairs):
@@ -76,7 +50,7 @@ def _unique_png_keys(body: bytes) -> bool:
     while offset + 12 <= len(body):
         size, kind = struct.unpack_from(">I4s", body, offset)
         if kind == b"IEND":
-            return {b"prompt", b"anima_random_webui"} <= keys and offset + 12 == len(body)
+            return offset + 12 == len(body)
         if kind in (b"tEXt", b"iTXt", b"zTXt"):
             key = body[offset + 8:offset + 8 + min(size, 80)].partition(b"\0")[0]
             if key in (b"prompt", b"anima_random_webui", b"workflow"):
@@ -87,73 +61,144 @@ def _unique_png_keys(body: bytes) -> bool:
     return False
 
 
-def _v2_workflow(raw: str) -> bool:
-    # Pipeline v3+ also stores a run nonce in the editable workflow.
-    workflow = json.loads(raw, object_pairs_hook=_unique_fields)
-    extra = workflow.get("extra", {}) if isinstance(workflow, dict) else None
-    if not isinstance(extra, dict):
+def _same_run(record: dict, native: dict, settings: dict, pipeline: dict, graph: dict) -> bool:
+    context = record["execution_context"]
+    version = record.get("pipeline_version")
+    if not isinstance(context, dict) or (version is not None and type(version) is not int):
         return False
-    pipeline = extra.get("pipeline", {})
-    return isinstance(pipeline, dict) and _v2(pipeline.get("version", 2)) and _v2_metadata(pipeline)
-
-
-def _v2_positive(record: dict, native: dict, graph: dict, workbench: str) -> bool:
-    raw, final = native.get("resolved_prompt_full"), record["positive_prompt"]
-    saved, embedded = record.get("single_runtime", {}), native.get("single_runtime", {})
-    if workbench != "single" or saved == embedded == {}:
-        return raw == final
-    # 1.x stored the editor text in resolved_prompt_full, but the actual
-    # active encoder text (including managed triggers) in history.
-    active = record.get("active_pipeline")
-    settings = native["settings"]
-    if (active not in ("primary", "secondary") or not isinstance(raw, str) or not raw.strip()
-            or settings.get("workbench") != "single" or settings.get("base_mode") not in ("normal", "dual_sampler")):
+    execution = context.get("execution_id")
+    if execution and not re.fullmatch(r"[a-f0-9]{32}", execution):
         return False
-    single = settings["single"]
-    selected = single["dual"]["second_pipeline"] if settings["base_mode"] == "dual_sampler" else single["normal_pipeline"]
-    if selected != active or any(item["positive"] != raw or item["effective_positive"][active] != final
-                                 for item in (saved, embedded)):
+    if not context and version is None:
         return False
-    encoded = [(item["node"], item["text"]) for item in encoder_prompt_inputs(graph)
-               if item["pipeline"] == active and item["slot"] == "positive"]
-    return encoded == [(f"single:{active}:positive", final)]
+    if "version" in pipeline and pipeline["version"] != version:
+        return False
+    early = version == 2 and not context
+    if early and any(key.startswith("v3:run:") for key in graph):
+        return False
+    for data in (settings, native, pipeline):
+        if data.get("pipeline_version", version) != version:
+            return False
+        embedded = data.get("execution_context", {})
+        if not isinstance(embedded, dict) or (early and embedded):
+            return False
+        for key, value in embedded.items():
+            if key in context and value != context[key]:
+                return False
+        for key in ("execution_id", "execution_nonce", "attempt_id"):
+            if key in data and (early or (key in context and data[key] != context[key])):
+                return False
+    for key, expected in (("nonce", context.get("execution_nonce")), ("seed", record["sample_seed"])):
+        node = graph.get("v3:run:" + key)
+        if node and expected is not None and node["inputs"].get("value", expected) != expected:
+            return False
+    # These are the base samplers wired to sample_seed by 1.x. Other
+    # stages can legitimately have their own seeds. Links are not literals.
+    for key in ("37", "691:1240", "701:1245", "701:1246"):
+        node = graph.get(key, {})
+        if node.get("class_type") in ("KSampler", "KSamplerAdvanced"):
+            for name in ("seed", "noise_seed"):
+                value = node["inputs"].get(name)
+                if type(value) is int and value != record["sample_seed"]:
+                    return False
+    return True
 
 
-def _matches(body: bytes, record: dict, prefix: str) -> bool:
+def _consistent(record: dict, native: dict, graph: dict, prefix: str, pipeline: dict) -> bool:
+    """Missing old fields are common. Reject actual contradictions, including a different run."""
+    if (not isinstance(native, dict) or not isinstance(graph, dict)
+            or not all(isinstance(node, dict) and isinstance(node.get("inputs"), dict) for node in graph.values())):
+        return False
+    outputs = [node["inputs"].get("filename_prefix") for node in graph.values()
+               if node.get("class_type") == "SaveImage"]
+    if outputs and (len(outputs) != 1 or not isinstance(outputs[0], str)
+                    or outputs[0].replace("\\", "/") != prefix):
+        return False
+    for key in ("batch_id", "prompt_id", "positive_prompt", "negative_prompt"):
+        if record.get(key) and native.get(key, record[key]) != record[key]:
+            return False
+    for key in ("sequence", "sample_seed", "prompt_seed"):
+        if key in native and (type(native[key]) is not int or native[key] != record[key]):
+            return False
+    settings = native.get("settings", {})
+    workbench = "single" if prefix.startswith("AnimaSingle/") else "random"
+    if not isinstance(settings, dict) or settings.get("workbench", workbench) != workbench:
+        return False
+    if (type(record["sequence"]) is not int or record["sequence"] <= 0
+            or type(record["sample_seed"]) is not int or type(record["prompt_seed"]) is not int
+            or not _same_run(record, native, settings, pipeline, graph)):
+        return False
+    # 1.x single stored editor text in the PNG, and the actual encoder
+    # text (with managed triggers) in history. Compare like with like.
+    final = record.get("positive_prompt")
+    saved = record.get("single_runtime", {})
+    raw = saved.get("positive", final) if workbench == "single" else final
+    if isinstance(raw, str) and raw.strip() and native.get("resolved_prompt_full", raw) != raw:
+        return False
+    if workbench == "random":
+        for entry in encoder_prompt_inputs(graph):
+            expected = record.get(entry["slot"] + "_prompt")
+            if entry["pipeline"] == "primary" and expected and entry["text"] != expected:
+                return False
+    elif saved or native.get("single_runtime"):
+        active = record.get("active_pipeline")
+        if active is None and not graph and not native.get("single_runtime") and "single" not in settings:
+            return True
+        if active not in ("primary", "secondary"):
+            return False
+        if "single" in settings:
+            single = settings["single"]
+            selected = (single["dual"]["second_pipeline"] if settings.get("base_mode") == "dual_sampler"
+                        else single["normal_pipeline"])
+            if selected != active:
+                return False
+        for item in (saved, native.get("single_runtime", {})):
+            if not isinstance(item, dict) or item.get("positive", raw) != raw:
+                return False
+            if item.get("effective_positive", {}).get(active, final) != final:
+                return False
+        encoded = [item["text"] for item in encoder_prompt_inputs(graph)
+                   if item["pipeline"] == active and item["slot"] == "positive"]
+        if encoded and encoded != [final]:
+            return False
+    return True
+
+
+def _matches(body: bytes, record: dict) -> bool:
     if not _unique_png_keys(body) or _unsafe_png_metadata(body):
+        return False
+    folder, day, batch, filename = image_location._record_parts(record)
+    stem = re.sub(r"_[0-9]+_$", "", filename[:-4])
+    seed = re.fullmatch(r"\d{6}-s(\d+)", stem)
+    if seed and record.get("sample_seed") and int(seed[1]) != record["sample_seed"]:
         return False
     with Image.open(io.BytesIO(body), formats=("PNG",)) as image:
         if image.width * image.height > MAX_IMAGE_PIXELS or image.n_frames != 1:
             return False
-        native = json.loads(image.info["anima_random_webui"], object_pairs_hook=_unique_fields)
-        graph = json.loads(image.info["prompt"], object_pairs_hook=_unique_fields)
-        if not record["execution_context"] and not _v2_workflow(image.info.get("workflow", "{}")):
-            return False
         image.verify()
-    if (not isinstance(native, dict) or not isinstance(graph, dict)
-            or not all(isinstance(node, dict) and isinstance(node.get("inputs"), dict) for node in graph.values())):
+    # PNG text may be written after IDAT. Load the image before checking
+    # metadata so a conflicting trailing chunk cannot look like absent text.
+    with Image.open(io.BytesIO(body), formats=("PNG",)) as image:
+        image.load()
+        native = json.loads(image.info.get("anima_random_webui", "{}"), object_pairs_hook=_unique_fields)
+        graph = json.loads(image.info.get("prompt", "{}"), object_pairs_hook=_unique_fields)
+        workflow = json.loads(image.info.get("workflow", "{}"), object_pairs_hook=_unique_fields)
+        pipeline = workflow.get("extra", {}).get("pipeline", {})
+        if not isinstance(pipeline, dict):
+            return False
+    prefix = "/".join((folder, day, batch, stem))
+    if not _consistent(record, native, graph, prefix, pipeline):
         return False
-    outputs = [node["inputs"]["filename_prefix"] for node in graph.values()
-               if node.get("class_type") == "SaveImage"]
-    if (outputs != [prefix] or native.get("batch_id", record["batch_id"]) != record["batch_id"]
-            or not all(type(native.get(k)) is int and native[k] == record[k]
-                       for k in ("sample_seed", "prompt_seed", "sequence"))):
+    if "api_prompt" in pipeline and not _consistent(record, native, pipeline["api_prompt"], prefix, pipeline):
         return False
-    if record["execution_context"]:
-        return native.get("execution_context") == record["execution_context"]
-    # The old v2 renderer wrote the final positive but never assigned an
-    # execution ID. Never downgrade a PNG that claims a different execution.
-    settings = native.get("settings")
-    workbench = "single" if prefix.startswith("AnimaSingle/") else "random"
-    return (isinstance(settings, dict) and _v2_metadata(settings) and _v2_metadata(native)
-            and settings.get("workbench", workbench) == workbench
-            and not any(key.startswith("v3:run:") for key in graph)
-            and _v2_positive(record, native, graph, workbench))
+    return True
 
 
 def _candidate(output: Path, record: dict, stats: dict | None) -> Path | None:
     # Only ExternalLaunch's checked sandbox permits its installation's old
     # output tree. A custom --output-directory never grants the same fallback.
+    if output.resolve(strict=True) != output:
+        return None
     previous = image_location.verified_legacy_output(record, stats) if stats else None
     try:
         current = image_location.recorded_image_path(output, record)
@@ -164,12 +209,44 @@ def _candidate(output: Path, record: dict, stats: dict | None) -> Path | None:
     return None if previous else current
 
 
-def _read(binding: GenerationEnvironment, record: dict, prefix: str, stats: dict | None,
-          max_bytes: int) -> bytes | None:
+@dataclass(frozen=True)
+class LocalOriginal:
+    path: Path
+    directory_id: str
+    binding: GenerationEnvironment
+    stats: dict | None
+    sha256: str
+    body: bytes
+
+    @property
+    def output(self) -> Path:
+        # eligible() requires exactly four components beneath the output root.
+        return self.path.parents[3]
+
+    @property
+    def external(self) -> bool:
+        return self.output != self.binding.roots[-1]
+
+    def check(self, client: Any, record: dict) -> None:
+        try:
+            self.binding.check_request(probe=False)
+            if (client.environment is self.binding and client.environment_id == self.binding.identity
+                    and not getattr(client, "local_only_reason", None)
+                    and self.path == _candidate(self.binding.roots[-1], record, self.stats)
+                    and self.directory_id == _fingerprint((self.output,))):
+                return
+        except (EnvironmentUnavailable, OSError, image_location.ImageLocationError):
+            pass
+        raise image_location.ImageLocationError("原图或生成环境已变化", code="original_environment")
+
+
+def _read(client: Any, binding: GenerationEnvironment, record: dict, stats: dict | None,
+          max_bytes: int) -> LocalOriginal | None:
     binding.check_request(probe=False)
     path = _candidate(binding.roots[-1], record, stats)
     if not path:
         return None
+    directory_id = _fingerprint((path.parents[3],))
     stamp = file_stamp(path)
     if not 0 < stamp[2] <= max_bytes:
         return None
@@ -177,26 +254,22 @@ def _read(binding: GenerationEnvironment, record: dict, prefix: str, stats: dict
         if not os.path.samestat(os.fstat(stream.fileno()), path.stat()) or file_stamp(path) != stamp:
             return None
         body = stream.read(stamp[2] + 1)
-    if (len(body) != stamp[2] or not _matches(body, record, prefix) or file_stamp(path) != stamp
-            or path != _candidate(binding.roots[-1], record, stats)):
+    digest = hashlib.sha256(body).hexdigest()
+    # An exact digest has already passed the PNG and generation metadata checks.
+    # The transaction compares every later digest and source, including changes.
+    if (len(body) != stamp[2] or (not record.get("matched_sha256") and not _matches(body, record))
+            or file_stamp(path) != stamp):
         return None
-    binding.check_request(probe=False)
-    return body
+    result = LocalOriginal(path, directory_id, binding, stats, digest, body)
+    result.check(client, record)
+    return result
 
 
-async def legacy_preview_source(client: Any, record: dict, *, max_bytes: int) -> bytes | None:
-    """Use a confirmed local environment, letting the gallery retry a pending startup probe."""
+async def legacy_preview_source(client: Any, record: dict, *, max_bytes: int) -> LocalOriginal | None:
     binding = getattr(client, "environment", None)
-    if not isinstance(binding, GenerationEnvironment) or getattr(client, "local_only_reason", None):
+    if (not isinstance(binding, GenerationEnvironment) or getattr(client, "local_only_reason", None)
+            or not eligible(record) or record["original"].get("code") != "legacy"):
         return None
-    try:
-        prefix = _output_prefix(record)
-    except (image_location.ImageLocationError, ValueError):
-        return None
-    if not prefix:
-        return None
-    # The gallery and /api/status start together. Do not turn a pending probe into
-    # a permanent miss or send one extra probe per visible card.
     identity = getattr(client, "environment_id", None)
     if not identity:
         raise image_location.ImageLocationError("生成环境尚未就绪", code="preview_pending", status=503)
@@ -207,9 +280,8 @@ async def legacy_preview_source(client: Any, record: dict, *, max_bytes: int) ->
         stats = None
         if image_location.IS_WINDOWS and output.parent.parent.name == "launch-only":
             stats = await client.status()
-        body = await asyncio.to_thread(_read, binding, record, prefix, stats, max_bytes)
-        return body if client.environment is binding and client.environment_id == identity else None
+        return await asyncio.to_thread(_read, client, binding, record, stats, max_bytes)
     except (EnvironmentUnavailable, image_location.ImageLocationError, ComfyError, OSError, LookupError,
             TypeError, ValueError, SyntaxError, RuntimeError, EOFError, OverflowError, struct.error,
-            Image.DecompressionBombError):
+            AttributeError, Image.DecompressionBombError):
         return None

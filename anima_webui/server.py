@@ -29,7 +29,7 @@ from aiohttp.web_protocol import RequestPayloadError
 from .comfy import ComfyClient, ComfyError, ResourceScanError
 from .artwork_deletion import ArtworkDeletionService
 from .artwork_files import reveal_image
-from .artwork_originals import artwork_references, read_original, require_original, require_reference, verify_environment
+from .artwork_originals import artwork_references, require_original, require_reference, verify_environment
 from .artwork_previews import ArtworkPreviews
 from .artwork_exports import ArtworkExportService, register_export_routes
 from .imported_images import ImportedImageService
@@ -473,6 +473,7 @@ def _configure_workbench(
     resource_read_sequence = count(1)
     local_only_reason = getattr(client, "local_only_reason", None)
     previews = ArtworkPreviews(storage / "artwork-previews", history, client, creative=creative, pair=pair)
+    legacy = previews.legacy
     thumbnails = ThumbnailStore(storage / "history-thumbnails", client, history=history, previews=previews)
     catalog = PromptCatalog(root, anima_tools_dir, builtin_pools=builtin_pools)
     documents = PoolDocuments(creative, catalog)
@@ -524,7 +525,7 @@ def _configure_workbench(
     manager.lora_library = lora_library
     imported_images = ImportedImageService(history, input_images, prompt_images, client, creative=creative)
     manager.imported_images = imported_images
-    exports = ArtworkExportService(storage, history, client, manager)
+    exports = ArtworkExportService(storage, history, client, manager, legacy=legacy)
     artwork_deletion = ArtworkDeletionService(history, thumbnails, client=client, previews=previews,
                                              exporting=exports.using_original)
 
@@ -1808,7 +1809,7 @@ def _configure_workbench(
         image_id = _image_id(image_id)
         record = await history.get_image_file(image_id)
         require_reference(record, body.get("artwork"))
-        content, _ = await read_original(client, record)
+        content, _ = await legacy.read(record)
         require_reference(await history.get_image_file(image_id), record["artwork_ref"])
         result = await imported_images.add("input", content, filename=record["filename"], source_image_id=image_id)
         return web.json_response(result, status=201)
@@ -2153,7 +2154,7 @@ def _configure_workbench(
         image_id = _image_id(request.match_info["image_id"])
         record = await history.get_image_file(image_id)
         require_reference(record, request.query.get("artwork"))
-        body, content_type = await read_original(client, record)
+        body, content_type = await legacy.read(record)
         require_reference(await history.get_image_file(image_id), record["artwork_ref"])
         return web.Response(body=body, content_type=content_type.split(";", 1)[0])
 
@@ -2186,10 +2187,15 @@ def _configure_workbench(
         image_id = _image_id(request.match_info["image_id"])
         record = await history.get_image_file(image_id, read_only=True)
         require_reference(record, request.query.get("artwork"))
-        if record["original"]["status"] != "verified":
-            if (await previews.status(image_id, record["artwork_ref"]))["status"] != "ready":
+        if record.get("legacy_access"):
+            record = await history.get_legacy_preview_record(image_id)
+            require_reference(record, request.query.get("artwork"))
+            result = await thumbnails.get(record, legacy=True)
+        else:
+            if (record["original"]["status"] != "verified"
+                    and (await previews.status(image_id, record["artwork_ref"]))["status"] != "ready"):
                 require_original(record)
-        result = await thumbnails.get(record)
+            result = await thumbnails.get(record)
         require_reference(await history.get_image_file(image_id, read_only=True), record["artwork_ref"])
         headers = {
             "Cache-Control": "private, max-age=3600",
@@ -2213,10 +2219,16 @@ def _configure_workbench(
         image_id = _image_id(request.match_info["image_id"])
         record = await history.get_image_file(image_id)
         require_reference(record, request.query.get("artwork"))
-        await verify_environment(client, require_original(record)["environment_id"])
+        source = await legacy.resolve(record) if record.get("legacy_access") else None
+        if not source:
+            await verify_environment(client, require_original(record)["environment_id"])
         stats = await client.status()
         require_reference(await history.get_image_file(image_id), record["artwork_ref"])
-        await asyncio.to_thread(reveal_image, record, stats, getattr(client, "base_url", ""), client)
+        args = (record, stats, getattr(client, "base_url", ""), client)
+        if source:
+            await asyncio.to_thread(reveal_image, *args, source)
+        else:
+            await asyncio.to_thread(reveal_image, *args)
         return web.json_response({"opened": True})
 
     async def index(_: web.Request) -> web.FileResponse:
@@ -2446,7 +2458,7 @@ def _configure_workbench(
         # Drain services before their HTTP client and history database, even if
         # one cleanup fails. AsyncExitStack runs callbacks in reverse order.
         async with AsyncExitStack() as stack:
-            for close in (history.close, creative.close, close_client, thumbnails.close, previews.close, imported_images.close,
+            for close in (history.close, creative.close, close_client, legacy.close, thumbnails.close, previews.close, imported_images.close,
                           manager.shutdown, imported_images.prompt_cache.stop, lora_library.close,
                           style_preset_covers.close, exports.close):
                 stack.push_async_callback(close)

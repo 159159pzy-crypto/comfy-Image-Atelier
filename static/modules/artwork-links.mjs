@@ -2,7 +2,7 @@
  * Use the identity delivered with this history row. Looking up today's row by
  * numeric id here could select a different library after a restore.
  * @typedef {{status: string, prefer_local?: boolean, retryable?: boolean, reason?: string, source_width?: number, source_height?: number}} Preview
- * @typedef {{id: number, artwork_ref?: string, original?: {status?: string, code?: string, reason?: string}, preview?: Preview}} Artwork
+ * @typedef {{id: number, legacy_access?: boolean, artwork_ref?: string, original?: {status?: string, code?: string, reason?: string}, preview?: Preview}} Artwork
  */
 
 const version = /^[0-9a-f]{32}\.[0-9a-f]{32}\.[0-9a-f]{64}$/;
@@ -22,7 +22,14 @@ function required(record) {
 }
 
 /** @param {Artwork} record */
+export function canResolveLegacy(record) {
+  return Boolean(reference(record) && record.legacy_access === true
+    && record.original?.status === "unverified" && record.original.code === "legacy");
+}
+
+/** @param {Artwork} record */
 export function unavailable(record) {
+  if (canResolveLegacy(record)) return "";
   if (!reference(record)) return "缺少作品版本，请刷新作品列表。";
   if (record.original?.status === "unverified" && record.original.code === "legacy") return "无法确认原图";
   return record.original?.status === "verified" ? "" : record.original?.reason || "无法核实原图归属";
@@ -41,13 +48,30 @@ export function isLocalPreview(record) {
 }
 
 /** Disposable thumbnails are display-only. They never change original access. @param {Artwork} record */
-export function isLegacyPreview(record) {
+export function hasLegacyThumbnail(record) {
   return Boolean(reference(record) && record.original?.status === "unverified"
     && record.original.code === "legacy" && record.preview?.status !== "ready");
 }
 
+/** @param {Artwork} record */
+export function isLegacyPreview(record) {
+  return hasLegacyThumbnail(record) && (!canResolveLegacy(record) || Boolean(record.preview?.prefer_local));
+}
+
+/** @param {Artwork} record */
+export function retryLegacyOriginal(record) {
+  if (!canResolveLegacy(record) || !record.preview?.prefer_local) return false;
+  record.preview = { ...record.preview, prefer_local: false };
+  return true;
+}
+
 /** Change only the displayed source, never original identity or permissions. @param {Artwork} record */
 export function useLocalPreview(record) {
+  if (canResolveLegacy(record) && hasLegacyThumbnail(record)) {
+    if (record.preview?.prefer_local) return false;
+    record.preview = { status: "missing", ...record.preview, prefer_local: true };
+    return true;
+  }
   if (!reference(record) || record.preview?.status !== "ready" || isLocalPreview(record)) return false;
   record.preview = { ...record.preview, prefer_local: true };
   return true;
@@ -63,7 +87,7 @@ export function imageLabel(record, label = "", alt = false) {
 
 /** @param {Artwork} record @param {"image" | "thumbnail"} [size] */
 export function image(record, size = "image") {
-  if (isLegacyPreview(record)) return "/api/images/" + record.id + "/legacy-preview?artwork=" + required(record);
+  if (size === "thumbnail" ? hasLegacyThumbnail(record) : isLegacyPreview(record)) return "/api/images/" + record.id + "/legacy-preview?artwork=" + required(record);
   if (isLocalPreview(record)) {
     if (size === "image") return previewUrl(record);
   } else if (unavailable(record)) return "";

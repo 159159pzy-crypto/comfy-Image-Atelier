@@ -66,6 +66,26 @@ test('legacy works use one versioned preview for browsing without granting acces
   }
 });
 
+test('eligible older works keep cached thumbnails and use the normal versioned original actions', () => {
+  const row = work(7, { original: { status: 'unverified', code: 'legacy' },
+    legacy_access: true, preview: { status: 'unverified' } });
+  const ref = row.artwork_ref, thumb = '/api/images/7/legacy-preview?artwork=' + ref;
+  assert.equal(links.image(row, 'thumbnail'), thumb);
+  assert.equal(links.image(row), '/api/images/7?artwork=' + ref);
+  assert.equal(links.isLegacyPreview(row), false);
+  assert.equal(links.history(row, 'file'), '/api/history/7?mode=file&artwork=' + ref);
+  assert.equal(links.history(row, 'reveal'), '/api/history/7/reveal?artwork=' + ref);
+  assert.deepEqual(links.asInput(row), { image_id: 7, artwork: ref });
+  assert.equal(links.useLocalPreview(row), true);
+  assert.equal(links.useLocalPreview(row), false);
+  assert.equal(links.image(row), thumb);
+  assert.equal(links.isLegacyPreview(row), true);
+  assert.equal(links.unavailable(row), '');
+  assert.equal(links.retryLegacyOriginal(row), true);
+  assert.equal(links.image(row), '/api/images/7?artwork=' + ref);
+  assert.equal(links.image({ ...row, original: { status: 'unverified', code: 'mismatch' } }), '');
+});
+
 test('a trusted local preview may be displayed while all original-only actions still require their own proof', () => {
   const local = work(7, { original: { status: 'unverified', reason: '旧记录' }, preview: { status: 'ready' } });
   const preview = '/api/images/7/preview?artwork=' + local.artwork_ref;

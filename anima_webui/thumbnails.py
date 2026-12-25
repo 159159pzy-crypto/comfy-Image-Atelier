@@ -21,7 +21,6 @@ from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 from .artwork_originals import read_original
 from .comfy import ComfyError
 from .image_location import ImageLocationError
-from .legacy_preview_source import legacy_preview_source
 
 
 THUMBNAIL_EDGE = 512
@@ -231,9 +230,16 @@ class ThumbnailStore:
                 if pending.invalidated.is_set():
                     raise KeyError(pending.image_id)
                 if legacy:
-                    body = await legacy_preview_source(self.client, record, max_bytes=MAX_SOURCE_BYTES)
-                    if body is None:
+                    if not record.get("legacy_access") or not self.previews:
                         raise ImageLocationError("暂无预览", code="preview_unavailable", status=404)
+                    try:
+                        body = await self.previews.thumbnail_source(record)
+                        if body is None:
+                            body = (await self.previews.legacy.resolve(record)).body
+                    except ImageLocationError as error:
+                        if error.code == "preview_pending":
+                            raise
+                        raise ImageLocationError("暂无预览", code="preview_unavailable", status=404) from error
                 else:
                     body = await self.previews.thumbnail_source(record) if self.previews else None
                     if body is None:

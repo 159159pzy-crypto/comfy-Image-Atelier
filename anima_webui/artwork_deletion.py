@@ -14,6 +14,7 @@ import stat
 from typing import Any, BinaryIO
 
 from .history import HistoryStore
+from .legacy_preview_source import LocalOriginal
 from .artwork_files import delete_open_file, verified_file
 from .artwork_originals import check_local_owner, require_original, require_reference, verify_environment
 from . import image_location
@@ -31,6 +32,7 @@ class _PinnedOriginal:
     references: tuple[sqlite3.Row, ...]
     stream: BinaryIO | None
     shared_ids: tuple[int, ...] = ()
+    legacy: LocalOriginal | None = None
 
 
 def deletion_image_path(directory: Path, record: dict[str, Any]) -> Path:
@@ -167,21 +169,25 @@ class ArtworkDeletionService:
             if mode == "record":
                 return await self.history._call(self._delete, image_id, mode, stats, reference)
             image_location._record_parts(record)
-            await verify_environment(self.client, require_original(record)["environment_id"])
+            legacy = None
+            if record.get("legacy_access") and self.previews:
+                legacy = await self.previews.legacy.resolve(record)
+            else:
+                await verify_environment(self.client, require_original(record)["environment_id"])
             if self.exporting and self.exporting(image_id, record["artwork_ref"]):
                 raise ImageLocationError("作品正在导出，完成或取消后再删除原图", code="original_in_use")
             others = await self.history._call(self._references, image_id)
             # Hashing and directory walks may take seconds. Keep the history
             # worker free and the verified handle pinned until the commit.
             with ExitStack() as handles:
-                original = await asyncio.to_thread(self._pin, handles, record, stats, others)
+                original = await asyncio.to_thread(self._pin, handles, record, stats, others, legacy)
                 if original.shared_ids:
                     return _result(image_id, code="file_shared", shared_ids=list(original.shared_ids),
                                    error="原文件仍被其他历史记录引用，未删除原文件或记录")
                 if self.exporting and self.exporting(image_id, record["artwork_ref"]):
                     raise ImageLocationError("作品正在导出，完成或取消后再删除原图", code="original_in_use")
                 result = await self.history._call(self._delete, image_id, mode, stats, reference, original)
-            if result["file_deleted"] and result["record_deleted"]:
+            if result["file_deleted"] and result["record_deleted"] and not (legacy and legacy.external):
                 warning = await asyncio.to_thread(_remove_empty_image_folder, original.path.parent, stats,
                                                   record.get("file_type") or "output")
                 if warning:
@@ -264,12 +270,16 @@ class ArtworkDeletionService:
         if path != expected:
             raise ImageLocationError("原图路径包含重定向，未删除文件或记录", code="image_location_changed")
 
-    def _pin(self, handles: ExitStack, record: dict, stats: dict, others: tuple[sqlite3.Row, ...]) -> _PinnedOriginal:
-        path = self._path(record, stats)
+    def _pin(self, handles: ExitStack, record: dict, stats: dict, others: tuple[sqlite3.Row, ...],
+             legacy: LocalOriginal | None = None) -> _PinnedOriginal:
+        path = legacy.path if legacy else self._path(record, stats)
         shared = []
         for row in others:
             try:
-                candidate = self._path(dict(row), stats)
+                if legacy and legacy.external and row["file_type"] == "output":
+                    candidate = deletion_image_path(legacy.output, dict(row))
+                else:
+                    candidate = self._path(dict(row), stats)
             except ImageLocationError as error:
                 # Legacy spellings such as "./file.png" can alias a valid
                 # output even though they themselves cannot be opened.
@@ -279,6 +289,10 @@ class ArtworkDeletionService:
                 shared.append(row["id"])
         if shared:
             return _PinnedOriginal(path, others, None, tuple(shared))
+        if legacy:
+            legacy.check(self.client, record)
+            source = handles.enter_context(verified_file(path, record, deleting=True, legacy=legacy))
+            return _PinnedOriginal(path, others, source, legacy=legacy)
         self._reject_redirect(path, record, stats)
         try:
             source = handles.enter_context(verified_file(path, record, deleting=True))
@@ -324,17 +338,27 @@ class ArtworkDeletionService:
             except KeyError:
                 self._rollback()
                 return _result(image_id, code="already_missing")
-            if record["artwork_ref"] != reference or self._path(record, stats) != original.path:
+            legacy = original.legacy
+            if legacy:
+                match = record.get("legacy_match")
+                if (not match or match["directory_id"] != legacy.directory_id or match["sha256"] != legacy.sha256
+                        or match["size"] != len(legacy.body) or match["environment_id"] != legacy.binding.identity):
+                    raise ImageLocationError("原图匹配信息已变化", code="record_changed")
+            if record["artwork_ref"] != reference or (not legacy and self._path(record, stats) != original.path):
                 raise ImageLocationError("作品记录已变化，请刷新后重试", code="record_changed")
             if self._references(image_id) != original.references:
                 raise ImageLocationError("原图引用已变化，请刷新后重试", code="file_references_changed")
             connection.execute("DELETE FROM images WHERE id = ?", (image_id,))
             # Reject a junction changed after either earlier resolution.
-            confirmed = self._path(record, stats)
-            if confirmed != original.path:
-                raise ImageLocationError("原图路径已变化，请刷新后重试", code="image_location_changed")
-            self._reject_redirect(confirmed, record, stats)
-            check_local_owner(self.client, record)
+            if legacy:
+                legacy.check(self.client, record)
+                confirmed = legacy.path
+            else:
+                confirmed = self._path(record, stats)
+                if confirmed != original.path:
+                    raise ImageLocationError("原图路径已变化，请刷新后重试", code="image_location_changed")
+                self._reject_redirect(confirmed, record, stats)
+                check_local_owner(self.client, record)
             self.history.check_identity()
             if original.stream is not None:
                 delete_open_file(confirmed, original.stream)

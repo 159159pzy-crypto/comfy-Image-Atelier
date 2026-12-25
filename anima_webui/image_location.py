@@ -119,7 +119,7 @@ def is_history_output(record: dict[str, Any]) -> bool:
 
 
 def verified_legacy_output(record: dict[str, Any], stats: dict[str, Any]) -> Path | None:
-    """Read-only lookup after verify_local_comfy. Never use this path for writes."""
+    """Locate a candidate only. Deletion requires separate proof and a locked file handle."""
     if not is_history_output(record):
         return None
     current = comfy_image_directory(stats, "output")

@@ -20,6 +20,7 @@ from typing import Any
 from . import artwork_previews, batch_outputs, batch_requests, history_search, submission_models
 from .artwork_originals import artwork_references, attach_artwork_identity, recorded_original
 from .image_location import ImageLocationError
+from .legacy_preview_source import eligible as legacy_eligible
 from .persistence import StorageProtection, atomic_write_bytes
 from .model_profiles import get_model_profile
 from .workflow import WorkflowError, migrate_settings, normalize_lora_path, validate_settings
@@ -209,6 +210,10 @@ class HistoryStore(StorageProtection):
             if not identity:
                 HistoryStore._backup_before_single_workbench(
                     connection, suffix="artwork-originals-v1", label="作品归属",
+                )
+            elif "legacy_originals" not in tables:
+                HistoryStore._backup_before_single_workbench(
+                    connection, suffix="legacy-originals-v1", label="旧作品原图",
                 )
         if "images" in tables and history_search.needs_upgrade(connection):
             HistoryStore._backup_before_single_workbench(
@@ -433,6 +438,11 @@ class HistoryStore(StorageProtection):
         with connection:
             connection.execute("BEGIN IMMEDIATE")
             artwork_previews.initialize(connection)
+            connection.execute("""CREATE TABLE IF NOT EXISTS legacy_originals (
+                image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+                artwork_ref TEXT NOT NULL, environment_id TEXT NOT NULL, directory_id TEXT NOT NULL,
+                size INTEGER NOT NULL, sha256 TEXT NOT NULL
+            )""")
         batch_requests.initialize(connection)
         if batch_requests.supported(connection):
             submission_models.initialize(connection)
@@ -864,7 +874,8 @@ class HistoryStore(StorageProtection):
         history_search.write_document(
             self.connection, cursor.lastrowid, positive_prompt, str(resolved_prompt or ""), resolved_selection,
         )
-        self.connection.execute("INSERT INTO artwork_previews(image_id) VALUES (?)", (cursor.lastrowid,))
+        self.connection.execute("INSERT INTO artwork_previews(image_id,status) VALUES (?,?)",
+                                (cursor.lastrowid, "pending" if original else "unverified"))
         if self.notify_previews is not None:
             # Only a wake-up hint. The worker cannot read this connection
             # until the entire output transaction has committed or rolled back.
@@ -915,7 +926,8 @@ class HistoryStore(StorageProtection):
         row = self.connection.execute("""
             SELECT i.id, i.batch_id, i.prompt_id, i.filename, i.subfolder, i.file_type,
                    i.created_at, i.work_id, i.original_json, i.sample_seed, i.prompt_seed,
-                   i.sequence, i.execution_context_json, i.positive_prompt, i.single_runtime_json,
+                   i.sequence, i.execution_context_json, i.positive_prompt, i.negative_prompt, i.single_runtime_json,
+                   m.sha256 AS matched_sha256,
                    CASE WHEN json_valid(i.settings_json) THEN
                        CASE json_extract(i.settings_json, '$.base_mode')
                            WHEN 'dual_sampler' THEN json_extract(i.settings_json, '$.single.dual.second_pipeline')
@@ -929,12 +941,15 @@ class HistoryStore(StorageProtection):
                         THEN json_extract(i.settings_json, '$.pipeline_version') END AS pipeline_version
             FROM images i JOIN batches b ON i.batch_id=b.id
             JOIN artwork_previews p ON p.image_id=i.id
+            LEFT JOIN legacy_originals m ON m.image_id=i.id
             WHERE i.id=? AND i.file_type='output' AND i.original_json='{}'
-              AND b.request_key IS NULL AND p.status!='ready'
+              AND b.request_key IS NULL
         """, (image_id,)).fetchone()
         if row is None:
             raise ImageLocationError("暂无预览", code="preview_unavailable", status=404)
         record = attach_artwork_identity(dict(row), self.library_id)
+        if legacy_eligible(record):
+            record["legacy_access"] = True
         for field in ("execution_context", "single_runtime"):
             raw = record.pop(field + "_json")
             try:
@@ -953,7 +968,25 @@ class HistoryStore(StorageProtection):
         ).fetchone()
         if row is None:
             raise KeyError(image_id)
-        return attach_artwork_identity(dict(row), self.library_id)
+        record = attach_artwork_identity(dict(row), self.library_id)
+        self._attach_legacy([record], include_match=True)
+        return record
+
+    def _attach_legacy(self, records: list[dict], *, include_match: bool = False) -> None:
+        candidates = {r["id"]: r for r in records if r["original"].get("code") == "legacy" and legacy_eligible(r)}
+        if not candidates:
+            return
+        ids = ",".join("?" for _ in candidates)
+        for row in self.connection.execute(f"""
+            SELECT i.id, m.artwork_ref, m.environment_id, m.directory_id, m.size, m.sha256
+            FROM images i JOIN batches b ON b.id=i.batch_id
+            LEFT JOIN legacy_originals m ON m.image_id=i.id
+            WHERE i.id IN ({ids}) AND i.original_json='{{}}' AND b.request_key IS NULL
+        """, tuple(candidates)):
+            record = candidates[row["id"]]
+            record["legacy_access"] = True
+            if include_match and row["artwork_ref"] == record["artwork_ref"]:
+                record["legacy_match"] = dict(row)
 
     def _get_image(self, image_id: int) -> dict[str, Any]:
         row = self.connection.execute(
@@ -967,6 +1000,7 @@ class HistoryStore(StorageProtection):
         return record
 
     def _attach_outputs(self, records: list[dict]) -> None:
+        self._attach_legacy(records)
         artwork_previews.attach(self.connection, records)
         for record in records:
             record["model_load"] = {"status": "unverified"}

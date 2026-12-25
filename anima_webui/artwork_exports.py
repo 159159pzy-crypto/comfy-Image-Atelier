@@ -227,7 +227,8 @@ class ExportTask:
 
 
 class ArtworkExportService:
-    def __init__(self, storage: Path, history, client, manager):
+    def __init__(self, storage: Path, history, client, manager, *, legacy=None):
+        self.legacy = legacy
         self.root = Path(storage) / "artwork-exports"
         self.directory = self.root / f"run-{uuid.uuid4().hex}"
         self.history, self.client, self.manager = history, client, manager
@@ -502,6 +503,21 @@ class ArtworkExportService:
                 await _disk(zf.close)
 
     async def _fetch(self, record, path: Path, filename: str) -> str:
+        if self.legacy and record.get("legacy_access"):
+            try:
+                source = await asyncio.wait_for(self.legacy.resolve(record), self.timeout)
+            except TimeoutError as error:
+                raise ItemFailure("读取历史原图超时", True) from error
+            except ImageLocationError as error:
+                if error.code in {"original_unverified", "original_changed", "preview_pending"}:
+                    raise ItemFailure(str(error), retryable=True) from error
+                raise
+            size = len(source.body)
+            if size > self.max_image_bytes:
+                raise ItemFailure(f"原图超过单图 {self._size_label(self.max_image_bytes)} 限制")
+            self._reserve(path, size)
+            await _disk(path.write_bytes, source.body)
+            return await _disk(_original_check, path, size, bytes.fromhex(source.sha256), filename)
         expected = require_original(record)["environment_id"]
         await verify_environment(self.client, expected)
         digest = hashlib.sha256()

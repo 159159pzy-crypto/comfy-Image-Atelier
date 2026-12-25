@@ -1,4 +1,4 @@
-"""Old ComfyUI PNGs may supply pixels to the thumbnail encoder, never original access."""
+"""A unique PNG may omit old metadata, but must never contradict it."""
 
 import asyncio
 import copy
@@ -86,7 +86,8 @@ def _save(client, record, body):
 
 
 def _read(client, record, limit=65536):
-    return asyncio.run(legacy_preview_source(client, record, max_bytes=limit))
+    source = asyncio.run(legacy_preview_source(client, record, max_bytes=limit))
+    return source.body if source else None
 
 
 def test_local_legacy_output_matches_its_run_without_original_access(client, record):
@@ -141,6 +142,16 @@ def single_triggers(before_execution_ids):
     return record, dict(settings=settings, resolved_prompt_full="scene", single_runtime=runtime, graph=graph)
 
 
+def test_early_single_with_no_pipeline_selection_or_png_metadata(client, single_triggers):
+    record, _ = single_triggers
+    record["active_pipeline"] = None
+    stream = io.BytesIO()
+    with Image.new("RGB", (3, 5), "teal") as image:
+        image.save(stream, "PNG")
+    _save(client, record, stream.getvalue())
+    assert _read(client, record) == stream.getvalue()
+
+
 def test_single_v2_trigger_words_are_checked_against_the_active_encoder(client, single_triggers):
     record, metadata = single_triggers
     body = _png(record, **metadata)
@@ -183,16 +194,17 @@ def test_single_v2_does_not_infer_a_match_from_trigger_words(client, single_trig
     elif location == "same_raw_conflict":
         record["positive_prompt"] = metadata["resolved_prompt_full"]
     _save(client, record, _png(record, **metadata))
-    assert _read(client, record) is None
+    if location in ("encoder_missing", "missing_runtime"):
+        assert _read(client, record) is not None
+    else:
+        assert _read(client, record) is None
 
 
 @pytest.mark.parametrize("changes", [
-    {"pipeline_version": 3}, {"pipeline_version": None}, {"pipeline_version": "2"},
-    {"positive_prompt": " "}, {"positive_prompt": ""}, {"positive_prompt": None},
-    {"prompt_seed": 0}, {"sample_seed": 0}, {"execution_context": None},
-    {"execution_context": {"execution_id": ""}}, {"execution_context": {"execution_nonce": 1}},
+    {"pipeline_version": None}, {"pipeline_version": "2"},
+    {"execution_context": None},
 ])
-def test_record_without_strong_v2_evidence_is_skipped(client, before_execution_ids, changes):
+def test_malformed_pipeline_or_context_is_skipped(client, before_execution_ids, changes):
     record = dict(before_execution_ids, **changes)
     _save(client, record, _png(record, settings={}, resolved_prompt_full=record["positive_prompt"]))
     assert _read(client, record) is None
@@ -225,10 +237,67 @@ def test_nonce_graph_without_native_execution_metadata_is_not_a_v2_output(client
     assert _read(client, record) is None
 
 
-def test_history_execution_id_can_never_fall_back_to_matching_text(client, before_execution_ids):
+@pytest.mark.parametrize("changes", [
+    {"positive_prompt": " "}, {"positive_prompt": ""}, {"positive_prompt": None},
+    {"prompt_seed": 0}, {"sample_seed": 0},
+])
+def test_incomplete_early_record_can_match_unique_path(client, before_execution_ids, changes):
+    record = dict(before_execution_ids, **changes)
+    body = _png(record, settings={}, resolved_prompt_full=record["positive_prompt"])
+    _save(client, record, body)
+    assert _read(client, record) == body
+
+
+def test_absent_png_execution_id_is_not_a_conflicting_execution(client, before_execution_ids):
     record = before_execution_ids
     _save(client, record, _png(record, settings={}, resolved_prompt_full=record["positive_prompt"]))
     record["execution_context"] = {"execution_id": "a" * 32, "execution_nonce": 5}
+    assert _read(client, record) is not None
+
+
+@pytest.mark.parametrize("context", [{}, {"execution_nonce": 5}, {"execution_id": ""}])
+def test_early_record_can_lack_the_execution_number_even_for_a_later_pipeline(client, record, context):
+    record.update(execution_context=context, pipeline_version=4)
+    body = _png(record, settings={"pipeline_version": 4})
+    _save(client, record, body)
+    assert _read(client, record) == body
+
+
+@pytest.mark.parametrize("fields", [
+    {"workflow": {"extra": {"pipeline": {"version": 5, "execution_nonce": 1}}}},
+    {"graph": {"v3:run:nonce": {"class_type": "PrimitiveInt", "inputs": {"value": 1}}}},
+    {"graph": {"v3:run:seed": {"class_type": "PrimitiveInt", "inputs": {"value": 1}}}},
+    {"settings": {"pipeline_version": 3}},
+    {"graph": {"42": {"class_type": "CLIPTextEncode", "inputs": {"text": "not lake"}}}},
+    {"graph": {"1010:1004": {"class_type": "CLIPTextEncode", "inputs": {"text": "not haze"}}}},
+    {"graph": {"37": {"class_type": "KSampler", "inputs": {"seed": 11}}}},
+    {"graph": {"701:1245": {"class_type": "KSamplerAdvanced", "inputs": {"noise_seed": 11}}}},
+    {"prompt_id": "another"},
+    {"positive_prompt": "different"},
+    {"negative_prompt": "different"},
+])
+def test_later_pipeline_disallows_specific_png_conflicts(client, record, fields):
+    record.update(pipeline_version=5, prompt_id="expected", positive_prompt="lake", negative_prompt="haze")
+    _save(client, record, _png(record, **fields))
+    assert _read(client, record) is None
+
+
+def test_old_counter_length_does_not_change_an_exact_batch_match(client, before_execution_ids):
+    record = dict(before_execution_ids, filename="image_7_.png")
+    body = _png(record)
+    _save(client, record, body)
+    assert _read(client, record) == body
+
+
+def test_conflicting_png_text_after_the_image_data_is_not_ignored(client, record):
+    # PNG text chunks may legally follow the pixel data.
+    other = _png(record, sample_seed=45)
+    with Image.new("RGB", (3, 5), "teal") as image:
+        stream = io.BytesIO()
+        image.save(stream, "PNG")
+    body = stream.getvalue()
+    chunks = other[other.index(b"tEXt") - 4:other.index(b"IDAT") - 4]
+    _save(client, record, body[:-12] + chunks + body[-12:])
     assert _read(client, record) is None
 
 
@@ -361,8 +430,8 @@ def test_gallery_before_startup_status_is_retryable_without_extra_connections(cl
         assert caught.value.status == 503
         finish_status.set()
         await pending
-        assert await legacy_preview_source(client, record, max_bytes=len(body)) == body
+        assert (await legacy_preview_source(client, record, max_bytes=len(body))).body == body
 
-    assert _read(client, dict(record, filename="unknown.png")) is None
+    assert _read(client, dict(record, filename="unknown.jpg")) is None
     asyncio.run(run())
     client.status.assert_not_awaited()

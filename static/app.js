@@ -2958,8 +2958,23 @@ function adoptWorkbenchSession(payload) {
 }
 function retryLegacyPreviews() {
   ArtworkThumbnails.environmentReady();
-  if (typeof singleGalleryEnvironmentReady === "function") singleGalleryEnvironmentReady();
+  const canvasRetry = typeof singleGalleryEnvironmentReady === "function" && singleGalleryEnvironmentReady();
   const record = selectedRecord, decode = detailContext?.imageDecode;
+  if (ui.detailDialog.open && artworkLinks.canResolveLegacy(record)) {
+    // The canvas and its open detail share the same history row and fallback state.
+    if (canvasRetry === record || artworkLinks.retryLegacyOriginal(record)) {
+      prepareDetailImage(record);
+      bindDetailImageSize(record);
+    } else if (decode) {
+      decode.catch(() => {
+        if (ui.detailDialog.open && record === selectedRecord && artworkLinks.retryLegacyOriginal(record)) {
+          prepareDetailImage(record);
+          bindDetailImageSize(record);
+        }
+      });
+    }
+    return;
+  }
   if (!decode || !artworkLinks.isLegacyPreview(record)) return;
   // Reuse the current decode for both an earlier failure and one still in flight.
   decode.catch(() => {
@@ -3230,6 +3245,10 @@ function useDecodedDetailImage(source) {
   for (const { name, value } of template.attributes) source.setAttribute(name, value);
   template.replaceWith(source);
   ui.detailImage = source;
+  if (imagePreview.context?.sourceElement === template) {
+    imagePreview.context.sourceElement = source;
+    imagePreview.context.returnFocus = source;
+  }
   ui.releaseDetailImage = () => {
     ui.releaseDetailImage = null;
     source.replaceWith(template);
@@ -3279,6 +3298,39 @@ function prepareDetailImage(record, sourceImage) {
     return;
   }
   if (image === sourceImage) return;
+  if (artworkLinks.canResolveLegacy(record) && !local && !legacy) {
+    // Keep the cached image on screen until the matching original has decoded.
+    // A navigation, close or reconnect invalidates both callbacks.
+    const full = new Image();
+    full.decoding = "async";
+    full.src = url;
+    const decode = owner.imageDecode = full.decode();
+    image.src = record.preview?.status === "ready" ? artworkLinks.previewUrl(record) : artworkLinks.image(record, "thumbnail");
+    image.setAttribute("data-pending", "loading");
+    status.textContent = "正在加载图片…";
+    status.hidden = false;
+    image.decode().then(() => {
+      if (detailContext?.imageDecode !== decode || ui.detailImage !== image) return;
+      image.removeAttribute("data-pending");
+      status.hidden = true;
+    }, () => {});
+    decode.then(() => {
+      if (detailContext?.imageDecode !== decode || selectedRecord !== record) return;
+      image.onload = image.onerror = null;
+      image.removeAttribute("src");
+      image.removeAttribute("data-pending");
+      status.hidden = true;
+      useDecodedDetailImage(full);
+      bindDetailImageSize(record);
+    }, () => {
+      if (detailContext?.imageDecode !== decode || selectedRecord !== record) return;
+      if (artworkLinks.useLocalPreview(record)) {
+        prepareDetailImage(record);
+        bindDetailImageSize(record);
+      }
+    });
+    return;
+  }
   image.src = url;
   image.setAttribute("data-pending", "loading");
   status.textContent = "正在加载图片…";
@@ -3306,6 +3358,7 @@ function updateHistoryEditActions(record) {
   }
 }
 function renderDetail(record, sourceImage = null) {
+  artworkLinks.retryLegacyOriginal(record);
   if (typeof renderArtworkDetail === "function") renderArtworkDetail(record);
   if (typeof ArtworkExports !== "undefined") ArtworkExports.showRecord(record);
   resetRevealImageFile();
@@ -4146,8 +4199,8 @@ async function openImagePreview(event, context = null) {
     ui.imagePreviewTitle.textContent = artworkLinks.imageLabel(record);
   };
   setSource();
-  const pending = record.preview?.status === "ready" && !artworkLinks.isLocalPreview(record)
-    && !imagePreview.context?.src ? detailContext?.imageDecode : null;
+  const pending = (record.preview?.status === "ready" || artworkLinks.canResolveLegacy(record))
+    && !artworkLinks.isLocalPreview(record) && !artworkLinks.isLegacyPreview(record) ? detailContext?.imageDecode : null;
   const artwork = record.artwork_ref;
   ui.imagePreviewDialog.dataset.context = imagePreview.context.kind;
   document.documentElement.classList.add("image-preview-open");
@@ -4164,7 +4217,7 @@ async function openImagePreview(event, context = null) {
       if (!pending) throw error;
       await pending.catch(() => null);
       if (token !== imagePreview.token || imagePreview.phase !== "loading") return;
-      if (record !== currentPreviewRecord() || artwork !== record.artwork_ref || !artworkLinks.isLocalPreview(record)) throw error;
+      if (record !== currentPreviewRecord() || artwork !== record.artwork_ref || !(artworkLinks.isLocalPreview(record) || artworkLinks.isLegacyPreview(record))) throw error;
       source = artworkLinks.image(record);
       setSource();
       await ui.imagePreviewImage.decode();

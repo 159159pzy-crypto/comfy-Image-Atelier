@@ -1,4 +1,4 @@
-import { isLegacyPreview, isLocalPreview, previewUrl, unavailable, useLocalPreview } from "./artwork-links.mjs";
+import { canResolveLegacy, isLegacyPreview, isLocalPreview, previewUrl, unavailable, useLocalPreview } from "./artwork-links.mjs";
 
 /**
  * One lifetime per visible detail record. A delayed retry must never refresh
@@ -10,7 +10,7 @@ import { isLegacyPreview, isLocalPreview, previewUrl, unavailable, useLocalPrevi
 export function attachPreviewView(record, { root, request, current, redraw, writable }) {
   const message = root.querySelector("span"), action = root.querySelector("button");
   root.hidden = true;
-  if (!record.preview || !action || !message || isLegacyPreview(record)) return;
+  if (!record.preview || !action || !message || isLegacyPreview(record) || canResolveLegacy(record)) return;
   const ref = record.artwork_ref;
   let disposed = false, failed = false, requested = false, refreshing = false, attempts = 0, error = "";
   /** @type {ReturnType<typeof setTimeout> | undefined} */

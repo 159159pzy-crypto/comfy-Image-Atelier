@@ -442,6 +442,7 @@ function singleGalleryDetailClosed() {
   const state = singleGalleryState;
   state.viewerOpen = false; state.viewerRecord = null; state.imageError = null;
   state.selectionRequest++; state.navigationIntent++; state.navigationCursor = null; state.retryDirection = null;
+  if (artworkLinks.canResolveLegacy(state.lastCompleted)) singleGalleryCanvas();
   singleGalleryRender();
 }
 async function singleGalleryDeleted(id) {
@@ -491,7 +492,11 @@ function retrySingleGalleryCanvas() {
 }
 function singleGalleryEnvironmentReady() {
   const state = singleGalleryState, image = singleGalleryElement("singlePreviewImage");
-  if (!state.active || !state.canvasSource || !image || !artworkLinks.isLegacyPreview(state.lastCompleted)
+  if (state.active && !state.live && image && artworkLinks.retryLegacyOriginal(state.lastCompleted)) {
+    singleGalleryCanvas();
+    return state.lastCompleted;
+  }
+  if (!state.active || !state.canvasSource || !image || !artworkLinks.hasLegacyThumbnail(state.lastCompleted)
       || state.canvasSource !== artworkLinks.image(state.lastCompleted)) return;
   if (state.canvasError) retrySingleGalleryCanvas();
   // A failed response may still be in flight when /api/status confirms the environment.

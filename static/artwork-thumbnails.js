@@ -32,7 +32,7 @@ const ArtworkThumbnails = (() => {
   function paint(entry) {
     const loading = ["queued", "loading", "retry-wait"].includes(entry.state);
     const retrying = (entry.state === "retry-wait" || (entry.state === "loading" && entry.retries > 0))
-      && !artworkLinks.isLegacyPreview(entry.article.record);
+      && !artworkLinks.hasLegacyThumbnail(entry.article.record);
     entry.article.dataset.thumbnailState = entry.state;
     entry.article.dataset.thumbnailRetry = String(entry.retries);
     entry.article.classList.toggle("is-loading", loading);
@@ -184,9 +184,10 @@ const ArtworkThumbnails = (() => {
         });
         if (!current()) return;
         if (!response.ok) {
-          const legacy = artworkLinks.isLegacyPreview(entry.article.record);
+          const legacy = artworkLinks.hasLegacyThumbnail(entry.article.record);
           entry.missingPreview = response.status === 404 && legacy;
-          entry.awaitingEnvironment = response.status === 503 && legacy;
+          entry.awaitingEnvironment = legacy && (response.status === 503
+            || (response.status === 404 && artworkLinks.canResolveLegacy(entry.article.record)));
           finish(httpFailure(response));
           return;
         }

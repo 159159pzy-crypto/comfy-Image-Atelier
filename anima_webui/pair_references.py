@@ -13,6 +13,7 @@ from .creative import DATABASE
 from .entry_covers import DOCUMENT, _verify_registry
 from .entry_identity import digest
 from .preview_files import PreviewFile
+from .legacy_preview_source import eligible as legacy_eligible
 
 
 _SHA = re.compile(r"[a-f0-9]{64}")
@@ -162,16 +163,29 @@ def _artworks(db, library_id, files, report):
     if db.execute("""SELECT 1 FROM images i LEFT JOIN artwork_previews p ON p.image_id=i.id
                      WHERE p.status IS NULL LIMIT 1""").fetchone():
         raise ValueError("作品预览记录不完整")
+    matched = set()
+    # A 2.0.x pair can be verified before its first schema upgrade.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_originals'").fetchone():
+        for row in db.execute("""SELECT i.id,i.work_id,i.batch_id,i.prompt_id,i.filename,i.subfolder,
+                i.file_type,i.original_json,b.request_key,m.artwork_ref,m.sha256,m.size,m.environment_id,m.directory_id
+                FROM legacy_originals m LEFT JOIN images i ON i.id=m.image_id LEFT JOIN batches b ON b.id=i.batch_id"""):
+            if (row["original_json"] != "{}" or row["request_key"] is not None or not legacy_eligible(dict(row))
+                    or row["artwork_ref"] != attach_artwork_identity(dict(row), library_id)["artwork_ref"]
+                    or not _SHA.fullmatch(row["sha256"]) or row["size"] <= 0
+                    or not all(re.fullmatch("comfy-v1:[0-9a-f]{64}", row[k]) for k in ("environment_id", "directory_id"))):
+                raise ValueError("旧作品原图匹配信息与作品身份不符")
+            matched.add(row["id"])
     for row in db.execute("""SELECT i.id,i.work_id,i.batch_id,i.prompt_id,i.filename,i.subfolder,
         i.file_type,i.original_json,p.status,f.token,f.artwork_ref,f.sha256,f.size,f.source_width,f.source_height
         FROM images i JOIN artwork_previews p ON i.id=p.image_id
         LEFT JOIN artwork_preview_files f ON f.image_id=i.id"""):
         work = attach_artwork_identity(dict(row), library_id)
-        if work["original"]["status"] != "verified":
+        verified = work["original"]["status"] == "verified" or row["id"] in matched
+        if not verified:
             report["unverified_originals"] += 1
         if row["status"] != "ready":
             continue
-        if work["original"]["status"] != "verified" or not row["token"] or row["artwork_ref"] != work["artwork_ref"]:
+        if not verified or not row["token"] or row["artwork_ref"] != work["artwork_ref"]:
             raise ValueError("离线预览与作品身份不符")
         preview = PreviewFile(row["token"], row["id"], row["artwork_ref"], row["sha256"], row["size"],
                               row["source_width"], row["source_height"])

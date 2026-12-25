@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
 from anima_webui.server import ARTWORK_PREVIEWS_KEY, HISTORY_KEY, MANAGER_KEY  # noqa: E402
 from history_peer import archived_image, verified_peer  # noqa: E402
+from anima_webui.generation_environment import GenerationEnvironment, Listener  # noqa: E402
 from anima_webui.comfy import ComfyError  # noqa: E402
 from anima_webui.artwork_originals import original_receipt  # noqa: E402
 from anima_webui.thumbnails import make_thumbnail  # noqa: E402
@@ -100,6 +101,116 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         self.legacy_path = f"/api/images/{row['id']}"
         self.legacy_url = self.legacy_path + "/legacy-preview?artwork=" + row["artwork_ref"]
         return row
+
+    async def eligible_artwork(self, workbench):
+        install = self.root.resolve() / "install"
+        folder = "AnimaSingle" if workbench == "single" else "AnimaRandom"
+        row = await self.app[HISTORY_KEY].add_image(
+            batch_id="detail-open", sequence=3, prompt_id="old",
+            image={"filename": "旧图.png", "subfolder": f"{folder}/2024-02-29/detail-open"},
+            sample_seed=9, prompt_seed=7, positive_prompt="saved text", negative_prompt="",
+            settings={"workbench": workbench, "model_profile": "anima"},
+        )
+        path = install / "output" / row["subfolder"] / row["filename"]
+        path.parent.mkdir(parents=True)
+        path.write_bytes(solid_png(self.sizes[workbench], self.colors[workbench]))
+        for name in ("main.py", "folder_paths.py"):
+            (install / name).touch()
+        argv = [str(install / "main.py"), "--port", "8188"]
+        self.enterContext(patch("anima_webui.generation_environment._listener",
+                                return_value=Listener(7, 8, "python", ("python", *argv))))
+        self.comfy.environment = GenerationEnvironment(self.comfy.base_url)
+        self.comfy.environment_id = self.comfy.environment.confirm({"system": {"os": sys.platform, "argv": argv}})
+        cache_legacy_thumbnail(self.root / "data", row, make_thumbnail(solid_png((320, 200), self.thumb_color)))
+        self.legacy_path = f"/api/images/{row['id']}"
+        return row
+
+    async def assert_original_actions(self, workbench):
+        width, height = self.sizes[workbench]
+        await self.expect(self.image).to_have_js_property("naturalWidth", width)
+        await self.expect(self.dialog.locator('[data-detail-value="output-size"] dd')).to_have_text(f"{width} × {height}")
+        await self.expect(self.dialog.locator("#detailPreviewState")).to_be_hidden()
+        for selector in ("#detailDownload", "#useAsInputImage", "#revealImageFile"):
+            await self.expect(self.dialog.locator(selector)).to_be_enabled()
+        await self.assert_pixels(workbench)
+        await self.image.click()
+        enlarged = self.page.locator("#imagePreviewImage")
+        await self.expect(enlarged).to_be_visible()
+        await self.expect(enlarged).to_have_js_property("naturalWidth", width)
+        await self.expect(enlarged).to_have_js_property("naturalHeight", height)
+        await self.page.keyboard.press("Escape")
+        await self.expect(self.image).to_be_visible()
+
+    async def test_eligible_gallery_shows_old_cache_before_full_image_and_zoom(self):
+        row = await self.eligible_artwork("random")
+        gate = self.hold("GET", self.legacy_path)
+        await self.show_gallery()
+        card = self.page.locator(f'#gallery .image-card[data-record-id="{row["id"]}"]')
+        await self.expect(card).to_have_attribute("data-thumbnail-state", "loaded")
+        await self.expect(card.locator("img")).to_have_js_property("naturalWidth", 320)
+        await card.locator(".image-card-open").focus()
+        await self.page.keyboard.press("Enter")
+        await self.entered(gate)
+        await self.expect(self.image).to_have_js_property("naturalWidth", 320)
+        await self.expect(self.status).to_be_hidden()
+        await self.expect(self.dialog.locator("#detailStats")).not_to_contain_text("320 × 200")
+        await self.release(gate)
+        await self.assert_original_actions("random")
+
+    async def test_eligible_cached_gallery_keeps_first_screen_and_scroll_offline(self):
+        await self.page.set_viewport_size({"width": 1440, "height": 720})
+        first = await self.eligible_artwork("random")
+        body = make_thumbnail(solid_png((320, 200), self.thumb_color))
+        with patch.object(self.comfy, "local_only_reason", "offline", create=True):
+            for index in range(23):
+                row = await self.app[HISTORY_KEY].add_image(
+                    batch_id=first["batch_id"], sequence=4 + index, prompt_id=f"early-{index}",
+                    image={"filename": f"image_{index:05}_.png", "subfolder": first["subfolder"]},
+                    sample_seed=0, prompt_seed=0, positive_prompt="", negative_prompt="", settings={},
+                )
+                cache_legacy_thumbnail(self.root / "data", row, body)
+            await self.show_gallery()
+            cards = self.page.locator("#gallery .image-card")
+            await self.expect(cards).to_have_count(24)
+            await self.expect(cards.first).to_have_attribute("data-thumbnail-state", "loaded")
+            self.assertNotIn(("GET", self.legacy_path + "/legacy-preview"), self.requests)
+            for card in (cards.nth(11), cards.last, cards.first, cards.last):
+                await card.scroll_into_view_if_needed()
+                await self.expect(card).to_have_attribute("data-thumbnail-state", "loaded")
+                await self.expect(card.locator("img")).to_have_js_property("naturalWidth", 320)
+            self.assertEqual(self.requests.count(("GET", self.legacy_path + "/legacy-preview")), 1)
+            self.assertNotIn(("GET", self.legacy_path), self.requests)
+            await self.expect(self.page.locator("dialog[open]")).to_have_count(0)
+
+    async def test_eligible_single_retries_when_original_returns_without_disconnect(self):
+        row = await self.eligible_artwork("single")
+        path = self.root / "install" / "output" / row["subfolder"] / row["filename"]
+        original = path.read_bytes()
+        path.unlink()
+        await self.page.locator('[data-workbench="single"]').click()
+        await self.expect(self.page.locator("#singlePreviewImage")).to_have_js_property("naturalWidth", 320)
+        path.write_bytes(original)
+        await self.page.locator("#singlePreviewOpen").click()
+        await self.assert_original_actions("single")
+        await self.page.keyboard.press("Escape")
+        await self.expect(self.page.locator("#singlePreviewImage")).to_have_js_property("naturalWidth", 960)
+
+    async def test_eligible_single_retries_cached_canvas_and_open_detail_on_reconnect(self):
+        await self.eligible_artwork("single")
+        with patch.object(self.comfy, "status", side_effect=ComfyError("offline")), patch.object(
+                self.comfy, "local_only_reason", "offline", create=True):
+            await self.page.wait_for_function("!refreshConnection.pending")
+            await self.page.evaluate("refreshConnection()")
+            await self.page.locator('[data-workbench="single"]').click()
+            await self.expect(self.page.locator("#singlePreviewImage")).to_have_js_property("naturalWidth", 320)
+            await self.page.locator("#singlePreviewOpen").click()
+            await self.expect(self.image).to_have_js_property("naturalWidth", 320)
+            await self.expect(self.dialog.locator('[data-detail-value="output-size"] dd')).to_have_text("—")
+        await self.page.wait_for_function("!refreshConnection.pending")
+        await self.page.evaluate("refreshConnection()")
+        await self.assert_original_actions("single")
+        await self.page.keyboard.press("Escape")
+        await self.expect(self.page.locator("#singlePreviewImage")).to_have_js_property("naturalWidth", 960)
 
     async def assert_cached_detail(self, row):
         await self.expect(self.image).to_have_attribute("src", self.legacy_url)
