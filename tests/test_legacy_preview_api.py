@@ -423,10 +423,13 @@ class LegacyPreviewApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_earlier_pipeline_with_no_execution_id_can_match_saved_text_and_seeds(self):
         await self.check_local_output("image", {})
 
+    async def test_old_random_encoder_supplies_final_text_for_preview_and_full_image(self):
+        await self.check_local_output("image", {}, prompt_plus=True)
+
     async def test_legacy_single_uses_saved_active_pipeline_and_final_trigger_text(self):
         await self.check_local_output("image", {}, single=True)
 
-    async def check_local_output(self, name, context, *, single=False):
+    async def check_local_output(self, name, context, *, single=False, prompt_plus=False):
         batch = "9f8123456789"
         folder = "AnimaSingle" if single else "AnimaRandom"
         prefix = f"{folder}/2026-12-19/{batch}/{name}"
@@ -435,6 +438,10 @@ class LegacyPreviewApiTests(unittest.IsolatedAsyncioTestCase):
         settings = {"workbench": "random"}
         metadata = dict(**seeds, settings=settings, resolved_prompt_full="navy blue")
         positive = metadata["resolved_prompt_full"]
+        if prompt_plus:
+            settings.clear()  # The early random workbench predates workbench and pipeline IDs.
+            positive = "navy blue, "
+            graph["42"] = {"class_type": "AnimaPromptPlusClipEncode", "inputs": {"text": positive}}
         if single:
             settings.update(workbench="single", base_mode="dual_sampler",
                             single={"normal_pipeline": "primary", "dual": {"second_pipeline": "secondary"}})
@@ -460,6 +467,8 @@ class LegacyPreviewApiTests(unittest.IsolatedAsyncioTestCase):
         png = PngImagePlugin.PngInfo()
         png.add_text("anima_random_webui", json.dumps(metadata))
         png.add_text("prompt", json.dumps(graph))
+        if prompt_plus:
+            png.add_text("anima_prompt", json.dumps({"42": {"positive": positive}}))
         with Image.new("RGB", (1024, 768), "navy") as picture:
             picture.save(path, "PNG", pnginfo=png)
         original = path.read_bytes()
@@ -470,7 +479,10 @@ class LegacyPreviewApiTests(unittest.IsolatedAsyncioTestCase):
         with patch("anima_webui.generation_environment._listener", return_value=listener):
             self.comfy.environment_id = self.comfy.environment.confirm({"system": {"os": sys.platform, "argv": argv}})
             first, second = await asyncio.gather(self.client.get(url), self.client.get(url))
+            full = await self.client.get(url.replace("/legacy-preview", ""))
         self.assertEqual((first.status, second.status), (200, 200))
+        self.assertEqual(full.status, 200)
+        self.assertEqual(await full.read(), original)
         body = await first.read()
         self.assertEqual(await second.read(), body)
         with Image.open(io.BytesIO(body)) as image:

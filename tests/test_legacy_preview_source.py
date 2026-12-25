@@ -17,7 +17,7 @@ from anima_webui.image_location import ImageLocationError
 from anima_webui.legacy_preview_source import legacy_preview_source
 
 
-def _png(record, *, graph=None, workflow=None, duplicate=False, additional_text=False, **changes):
+def _png(record, *, graph=None, workflow=None, duplicate=False, additional_text=False, prompt_chunks=(), **changes):
     info = PngImagePlugin.PngInfo()
     metadata = {key: record[key] for key in ("execution_context", "sequence", "sample_seed", "prompt_seed")}
     if metadata["execution_context"] == {}:
@@ -27,6 +27,8 @@ def _png(record, *, graph=None, workflow=None, duplicate=False, additional_text=
         info.add_text("anima_random_webui", "{}")
     if additional_text:
         info.add_text("negative_prompt", "sample")
+    for chunk in prompt_chunks:
+        info.add_text("anima_prompt", chunk)
     if workflow is not None:
         info.add_text("workflow", json.dumps(workflow))
     info.add_text("anima_random_webui", json.dumps(metadata))
@@ -117,6 +119,76 @@ def test_pre_16_output_links_by_batch_sequence_seeds_and_exact_positive(client, 
     body = _png(record, settings={"workbench": "random"}, resolved_prompt_full="Morning light, 星光")
     _save(client, record, body)
     assert _read(client, record) == body
+
+
+@pytest.fixture
+def prompt_plus(before_execution_ids):
+    final = "Morning light, 星光, 星光, "
+    record = dict(before_execution_ids, positive_prompt=final)
+    graph = {"42": {"class_type": "AnimaPromptPlusClipEncode", "inputs": {"text": final}}}
+    chunks = [json.dumps({"42": {"positive": final}})]
+    return record, dict(graph=graph, prompt_chunks=chunks, resolved_prompt_full="Morning light, 星光")
+
+
+def test_prompt_plus_matches_actual_encoder_output_after_tags_were_combined(client, prompt_plus):
+    record, fields = prompt_plus
+    body = _png(record, **fields)
+    _save(client, record, body)
+    assert _read(client, record) == body
+
+
+@pytest.mark.parametrize("version_info", [
+    {"pipeline_version": 2},
+    {"settings": {"pipeline_version": 2}},
+    {"workflow": {"extra": {"pipeline": {"version": 2}}}},
+    {"workflow": {"extra": {"pipeline": {"pipeline_version": 2}}}},
+])
+def test_versioned_png_does_not_treat_resolved_text_as_a_draft(client, prompt_plus, version_info):
+    record, fields = prompt_plus
+    _save(client, record, _png(record, **fields, **version_info))
+    assert _read(client, record) is None
+
+
+@pytest.mark.parametrize("conflict", [
+    "encoder", "emitted", "duplicate-chunk", "duplicate-json", "missing-encoder", "missing-emitted",
+    "wrong-type", "other-node", "later-pipeline", "execution", "single", "seed", "sequence", "frozen",
+])
+def test_prompt_plus_only_overrides_a_draft_with_matching_final_text(client, prompt_plus, conflict):
+    record, fields = prompt_plus
+    node = fields["graph"]["42"]
+    chunks = fields["prompt_chunks"]
+    if conflict == "encoder":
+        node["inputs"]["text"] = "other"
+        fields["resolved_prompt_full"] = record["positive_prompt"]
+    elif conflict == "emitted":
+        chunks[0] = json.dumps({"42": {"positive": "other"}})
+        fields["resolved_prompt_full"] = record["positive_prompt"]
+    elif conflict == "duplicate-chunk":
+        chunks.insert(0, '{"42":{"positive":"other"}}')
+    elif conflict == "duplicate-json":
+        chunks[0] = '{"42":{"positive":"other"},' + chunks[0][1:]
+    elif conflict == "missing-encoder":
+        del node["inputs"]["text"]
+    elif conflict == "missing-emitted":
+        chunks.clear()
+    elif conflict == "wrong-type":
+        fields["resolved_prompt_full"] = None
+    elif conflict == "other-node":
+        node["class_type"] = "CLIPTextEncode"
+    elif conflict == "later-pipeline":
+        record["pipeline_version"] = 3
+    elif conflict == "execution":
+        record["execution_context"] = {"execution_id": "c" * 32}
+    elif conflict == "single":
+        record["subfolder"] = record["subfolder"].replace("AnimaRandom", "AnimaSingle")
+    elif conflict == "seed":
+        fields["sample_seed"] = 12
+    elif conflict == "sequence":
+        fields["sequence"] = 42
+    elif conflict == "frozen":
+        fields["frozen_positive_prompt"] = "other"
+    _save(client, record, _png(record, **fields))
+    assert _read(client, record) is None
 
 
 def test_19_v2_still_uses_timestamp_and_seed_without_an_execution_id(client, before_execution_ids):

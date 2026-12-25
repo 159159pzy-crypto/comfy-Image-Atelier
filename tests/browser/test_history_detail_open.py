@@ -4,12 +4,13 @@ import hashlib
 from unittest.mock import AsyncMock, patch
 import importlib
 import io
+import json
 import os
 from pathlib import Path
 import sys
 import unittest
 
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 fixture = importlib.import_module("test_workbench_races")
@@ -102,18 +103,19 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         self.legacy_url = self.legacy_path + "/legacy-preview?artwork=" + row["artwork_ref"]
         return row
 
-    async def eligible_artwork(self, workbench):
+    async def eligible_artwork(self, workbench, *, cached=True, positive="saved text", pnginfo=None):
         install = self.root.resolve() / "install"
         folder = "AnimaSingle" if workbench == "single" else "AnimaRandom"
         row = await self.app[HISTORY_KEY].add_image(
             batch_id="detail-open", sequence=3, prompt_id="old",
             image={"filename": "旧图.png", "subfolder": f"{folder}/2024-02-29/detail-open"},
-            sample_seed=9, prompt_seed=7, positive_prompt="saved text", negative_prompt="",
+            sample_seed=9, prompt_seed=7, positive_prompt=positive, negative_prompt="",
             settings={"workbench": workbench, "model_profile": "anima"},
         )
         path = install / "output" / row["subfolder"] / row["filename"]
         path.parent.mkdir(parents=True)
-        path.write_bytes(solid_png(self.sizes[workbench], self.colors[workbench]))
+        with Image.new("RGB", self.sizes[workbench], self.colors[workbench]) as image:
+            image.save(path, pnginfo=pnginfo)
         for name in ("main.py", "folder_paths.py"):
             (install / name).touch()
         argv = [str(install / "main.py"), "--port", "8188"]
@@ -121,7 +123,8 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
                                 return_value=Listener(7, 8, "python", ("python", *argv))))
         self.comfy.environment = GenerationEnvironment(self.comfy.base_url)
         self.comfy.environment_id = self.comfy.environment.confirm({"system": {"os": sys.platform, "argv": argv}})
-        cache_legacy_thumbnail(self.root / "data", row, make_thumbnail(solid_png((320, 200), self.thumb_color)))
+        if cached:
+            cache_legacy_thumbnail(self.root / "data", row, make_thumbnail(solid_png((320, 200), self.thumb_color)))
         self.legacy_path = f"/api/images/{row['id']}"
         return row
 
@@ -155,6 +158,20 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         await self.expect(self.status).to_be_hidden()
         await self.expect(self.dialog.locator("#detailStats")).not_to_contain_text("320 × 200")
         await self.release(gate)
+        await self.assert_original_actions("random")
+
+    async def test_uncached_prompt_plus_gallery_loads_original_and_zoom(self):
+        png = PngImagePlugin.PngInfo()
+        png.add_text("anima_random_webui", json.dumps({"resolved_prompt_full": "blue sky", "sequence": 3,
+                                                     "sample_seed": 9, "prompt_seed": 7}))
+        png.add_text("prompt", json.dumps({"42": {"class_type": "AnimaPromptPlusClipEncode",
+                                                 "inputs": {"text": "blue sky, "}}}))
+        png.add_text("anima_prompt", json.dumps({"42": {"positive": "blue sky, "}}))
+        row = await self.eligible_artwork("random", cached=False, positive="blue sky, ", pnginfo=png)
+        await self.show_gallery()
+        card = self.page.locator(f'#gallery .image-card[data-record-id="{row["id"]}"]')
+        await self.expect(card).to_have_attribute("data-thumbnail-state", "loaded")
+        await card.locator(".image-card-open").click()
         await self.assert_original_actions("random")
 
     async def test_eligible_cached_gallery_keeps_first_screen_and_scroll_offline(self):

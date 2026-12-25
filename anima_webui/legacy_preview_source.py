@@ -53,7 +53,7 @@ def _unique_png_keys(body: bytes) -> bool:
             return offset + 12 == len(body)
         if kind in (b"tEXt", b"iTXt", b"zTXt"):
             key = body[offset + 8:offset + 8 + min(size, 80)].partition(b"\0")[0]
-            if key in (b"prompt", b"anima_random_webui", b"workflow"):
+            if key in (b"prompt", b"anima_random_webui", b"workflow", b"anima_prompt"):
                 if key in keys:
                     return False
                 keys.add(key)
@@ -104,7 +104,30 @@ def _same_run(record: dict, native: dict, settings: dict, pipeline: dict, graph:
     return True
 
 
-def _consistent(record: dict, native: dict, graph: dict, prefix: str, pipeline: dict) -> bool:
+def _random_positive_matches(record: dict, native: dict, graph: dict, pipeline: dict, prompts: dict) -> bool:
+    final = record.get("positive_prompt")
+    if not isinstance(final, str) or not final.strip() or "resolved_prompt_full" not in native:
+        return True
+    resolved = native["resolved_prompt_full"]
+    node = graph.get("42", {})
+    # Before pipeline IDs, the random workbench saved a draft in resolved_prompt_full.
+    # Its history writer used the final text emitted by AnimaPromptPlusClipEncode.
+    if (node.get("class_type") != "AnimaPromptPlusClipEncode"
+            or record.get("pipeline_version") != 2 or record["execution_context"]
+            or "version" in pipeline
+            or any("pipeline_version" in data for data in (native, native.get("settings", {}), pipeline))):
+        return resolved == final
+    inputs = node["inputs"]
+    emitted = prompts.get("42", {})
+    if (native.get("frozen_positive_prompt", "") not in ("", final)
+            or not isinstance(emitted, dict) or emitted.get("positive", final) != final
+            or inputs.get("text", final) != final):
+        return False
+    # Only supersede the draft when both final text fields agree with history.
+    return resolved == final or (isinstance(resolved, str) and "positive" in emitted and "text" in inputs)
+
+
+def _consistent(record: dict, native: dict, graph: dict, prefix: str, pipeline: dict, prompts: dict) -> bool:
     """Missing old fields are common. Reject actual contradictions, including a different run."""
     if (not isinstance(native, dict) or not isinstance(graph, dict)
             or not all(isinstance(node, dict) and isinstance(node.get("inputs"), dict) for node in graph.values())):
@@ -128,19 +151,23 @@ def _consistent(record: dict, native: dict, graph: dict, prefix: str, pipeline: 
             or type(record["sample_seed"]) is not int or type(record["prompt_seed"]) is not int
             or not _same_run(record, native, settings, pipeline, graph)):
         return False
-    # 1.x single stored editor text in the PNG, and the actual encoder
-    # text (with managed triggers) in history. Compare like with like.
-    final = record.get("positive_prompt")
-    saved = record.get("single_runtime", {})
-    raw = saved.get("positive", final) if workbench == "single" else final
-    if isinstance(raw, str) and raw.strip() and native.get("resolved_prompt_full", raw) != raw:
-        return False
     if workbench == "random":
+        if not _random_positive_matches(record, native, graph, pipeline, prompts):
+            return False
         for entry in encoder_prompt_inputs(graph):
             expected = record.get(entry["slot"] + "_prompt")
             if entry["pipeline"] == "primary" and expected and entry["text"] != expected:
                 return False
-    elif saved or native.get("single_runtime"):
+        return True
+
+    # 1.x single stored editor text in the PNG, and the actual encoder
+    # text (with managed triggers) in history. Compare like with like.
+    final = record.get("positive_prompt")
+    saved = record.get("single_runtime", {})
+    raw = saved.get("positive", final)
+    if isinstance(raw, str) and raw.strip() and native.get("resolved_prompt_full", raw) != raw:
+        return False
+    if saved or native.get("single_runtime"):
         active = record.get("active_pipeline")
         if active is None and not graph and not native.get("single_runtime") and "single" not in settings:
             return True
@@ -182,14 +209,15 @@ def _matches(body: bytes, record: dict) -> bool:
         image.load()
         native = json.loads(image.info.get("anima_random_webui", "{}"), object_pairs_hook=_unique_fields)
         graph = json.loads(image.info.get("prompt", "{}"), object_pairs_hook=_unique_fields)
+        prompts = json.loads(image.info.get("anima_prompt", "{}"), object_pairs_hook=_unique_fields)
         workflow = json.loads(image.info.get("workflow", "{}"), object_pairs_hook=_unique_fields)
         pipeline = workflow.get("extra", {}).get("pipeline", {})
-        if not isinstance(pipeline, dict):
+        if not isinstance(pipeline, dict) or not isinstance(prompts, dict):
             return False
     prefix = "/".join((folder, day, batch, stem))
-    if not _consistent(record, native, graph, prefix, pipeline):
+    if not _consistent(record, native, graph, prefix, pipeline, prompts):
         return False
-    if "api_prompt" in pipeline and not _consistent(record, native, pipeline["api_prompt"], prefix, pipeline):
+    if "api_prompt" in pipeline and not _consistent(record, native, pipeline["api_prompt"], prefix, pipeline, prompts):
         return False
     return True
 
