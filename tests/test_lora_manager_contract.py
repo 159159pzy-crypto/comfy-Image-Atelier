@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from anima_webui.entry_identity import digest
+from anima_webui.model_load import executable_graph
 from anima_webui.workflow import WorkflowTemplates
 
 
@@ -60,3 +62,43 @@ def test_secondary_stack_keeps_its_own_native_entries_in_api_and_png(templates):
     workflow = payload["extra_data"]["extra_pnginfo"]["workflow"]
     visual = next(node for node in workflow["nodes"] if str(node["id"]) == "243")
     assert collected_entries({"loras": {"__value__": visual["widgets_values"][2]}}) == [("other.safetensors", 0.25, 0.25)]
+
+
+@pytest.mark.parametrize("workbench", ["single", "random"])
+@pytest.mark.parametrize("base_mode", ["normal", "dual_sampler"])
+@pytest.mark.parametrize("loras", [[], LORAS], ids=["empty", "multiple"])
+def test_lora_history_preserves_the_wrapped_dispatch_digest(templates, workbench, base_mode, loras):
+    settings = {"workbench": workbench, "base_mode": base_mode, "loras": copy.deepcopy(loras)}
+    graph = templates.submission(settings, 123, 456, "LoraContract/history", "client", 1,
+                                 frozen_positive_prompt="a portrait")["prompt"]
+    expected = digest({key: {"class_type": node["class_type"], "inputs": node["inputs"]}
+                       for key, node in graph.items()})
+    assert digest(executable_graph(graph)) == expected
+    history = copy.deepcopy(graph)
+    stacks = [node["inputs"] for node in history.values() if node["class_type"] == "Lora Loader (LoraManager)"]
+    assert len(stacks) >= (2 if workbench == "random" else 1)
+    for inputs in stacks:
+        # ComfyUI can validate only the branches reached from the output.
+        inputs["loras"] = inputs["loras"]["__value__"]
+        before = copy.deepcopy(history)
+        assert digest(executable_graph(history)) == expected
+        assert history == before
+    if loras:
+        entries = next(stack["loras"] for stack in stacks if stack["loras"])
+        entries.reverse()
+        assert digest(executable_graph(history)) != expected
+        entries.reverse()
+        entries[0]["active"] = 1  # A number is distinct from true on the wire.
+        assert digest(executable_graph(history)) != expected
+
+
+def test_lora_comparison_leaves_links_other_widgets_and_malformed_values_untouched():
+    loader = "Lora Loader (LoraManager)"
+    for value in (["source", 0], [{}, False], None, {"__value__": [], "extra": True}, {"__value__": "bad"}):
+        graph = {
+            "branch": {"class_type": loader, "inputs": {"loras": value, "text": [{}], "model": ["in", 0]}},
+            "other": {"class_type": "Custom", "inputs": {"loras": [{}], "data": {"__value__": []}}},
+        }
+        before = copy.deepcopy(graph)
+        assert executable_graph(graph) == before
+        assert graph == before

@@ -57,8 +57,18 @@ def bind_submission(payload: dict, template: dict, attempt: ModelAttempt) -> Non
 
 
 def executable_graph(graph: dict) -> dict:
-    """Comfy adds is_changed and metadata. Preserve the exact types of wire inputs."""
-    return {key: {"class_type": node["class_type"], "inputs": node["inputs"]} for key, node in graph.items()}
+    """Compare executable inputs in the form used for existing dispatch digests."""
+    result = {}
+    for key, node in graph.items():
+        kind, inputs = node["class_type"], node["inputs"]
+        if kind == "Lora Loader (LoraManager)":
+            # ComfyUI unwraps declared widgets during validation. Restore only
+            # LoRA entry lists in this view, leaving links and history intact.
+            loras = inputs.get("loras")
+            if isinstance(loras, list) and all(isinstance(entry, dict) for entry in loras):
+                inputs = {**inputs, "loras": {"__value__": loras}}
+        result[key] = {"class_type": kind, "inputs": inputs}
+    return result
 
 
 def model_load_receipt(payload: dict, history: dict, prompt_id: str) -> ModelReceipt:

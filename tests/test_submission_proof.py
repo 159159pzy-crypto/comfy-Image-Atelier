@@ -115,6 +115,82 @@ class SubmissionProofTests(unittest.IsolatedAsyncioTestCase):
     def images(self):
         return [dict(row) for row in self.history.connection.execute("SELECT * FROM images ORDER BY id")]
 
+    def use_lora_manager(self):
+        self.comfy.protected = True
+        self.comfy.preview_items = [{"filename": "ink.safetensors", "trigger_words": []}]
+        self.comfy.lora_filenames = AsyncMock(return_value=["ink.safetensors"])
+
+        def unwrap(answer, key, receipt):
+            for node in answer["prompt"][2].values():
+                if node["class_type"] == "Lora Loader (LoraManager)":
+                    inputs = node["inputs"]
+                    inputs["loras"] = inputs["loras"]["__value__"]
+            for output in answer["outputs"].values():
+                if "images" in output:
+                    output["images"] = output["images"][:1]
+
+        self.comfy.tamper = unwrap
+        return [{"filename": "ink.safetensors", "enabled": True, "strength": 0.6}]
+
+    async def test_unwrapped_lora_history_completes_all_draws_with_verified_outputs(self):
+        loras = self.use_lora_manager()
+        await self.submit("lora-manager", 201, count=3, loras=loras)
+        state = await self.manager.wait()
+        self.assertEqual(state["status"], "completed", state.get("error"))
+        self.assertEqual(len(self.comfy.submissions), 3)
+        self.assertEqual([row["sequence"] for row in self.images()], [1, 2, 3])
+        for row in self.images():
+            item = await self.history.get_image(row["id"])
+            self.assertEqual(item["model_load"]["status"], "verified")
+
+    async def test_late_lora_history_matches_original_digest_and_resumes_only_remaining_draws(self):
+        loras = self.use_lora_manager()
+        wait = self.comfy.wait_for_history
+        self.comfy.wait_for_history = AsyncMock(side_effect=ComfyResultUnavailable("prompt-1"))
+        batch = await self.submit("late-lora", 201, count=2, loras=loras)
+        self.assertEqual((await self.manager.wait())["status"], "unknown")
+        self.comfy.wait_for_history = wait
+        answer = await wait("prompt-1")
+        payload, = self.comfy.submissions
+        attempt = payload["extra_data"]["atelier_attempt_id"]
+        original = await self.manager.attempts.read(attempt)
+        # 2.0.1 stored the submitted widgets verbatim, excluding metadata.
+        submitted = {key: {"class_type": node["class_type"], "inputs": node["inputs"]}
+                     for key, node in payload["prompt"].items()}
+        self.assertEqual(original["evidence"]["checked_graph_digest"], digest(submitted))
+        await self.close()
+        self.comfy.history_receipt = AsyncMock(return_value=None)
+        await self.open()
+        path = "/api/batches/" + batch["id"] + "/"
+        missing = await self.client.post(path + "check", json={})
+        self.assertEqual(missing.status, 200)
+        self.assertEqual((await missing.json())["recovery"][0]["unknown_count"], 1)
+        self.assertFalse(self.images())
+
+        changed = copy.deepcopy(answer)
+        stack = next(node["inputs"]["loras"] for node in changed["prompt"][2].values()
+                     if node["class_type"] == "Lora Loader (LoraManager)" and node["inputs"]["loras"])
+        stack[0]["strength"] += 0.1
+        self.comfy.history_receipt.return_value = changed
+        self.assertEqual((await self.client.post(path + "check", json={})).status, 409)
+        self.assertFalse(self.images())
+
+        self.comfy.history_receipt.return_value = answer
+        for _ in range(2):
+            response = await self.client.post(path + "check", json={})
+            self.assertEqual(response.status, 200)
+            pending, = (await response.json())["recovery"]
+            self.assertEqual(pending["next_sequence"], 2)
+            self.assertEqual([row["sequence"] for row in self.images()], [1])
+        self.assertEqual(len(self.comfy.submissions), 1)
+        self.assertEqual((await self.manager.attempts.read(attempt))["evidence"], original["evidence"])
+        self.assertTrue(self.manager.requests.witness.matches(self.history.connection, batch["id"]))
+        response = await self.client.post(path + "resume", json={"revision": pending["revision"]})
+        self.assertEqual(response.status, 201)
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        self.assertEqual([row["sequence"] for row in self.images()], [1, 2])
+        self.assertEqual(len(self.comfy.submissions), 2)
+
     async def test_no_proof_consent_is_scoped_reusable_and_durable_across_both_editors(self):
         token = await self.challenge("one")
         await self.challenge("one", token="wrong")
