@@ -9,7 +9,7 @@ test.before(async () => {
 const owner = {environment_id:"env", instance_id:"studio", switch_epoch:2};
 const success = {status:"completed", total:2, updated:1, skipped_count:1, failure_count:0, unprocessed:0};
 
-function setup({scan, fetch, refresh, progress} = {}) {
+function setup({scan, fetch, refresh, progress, page} = {}) {
   const calls = [], applied = [], views = [];
   let cancel;
   function inventory(kind, read_sequence) {
@@ -39,7 +39,7 @@ function setup({scan, fetch, refresh, progress} = {}) {
     assert.equal(action, "fetch");
     return {...body, result:await fetch?.(kind, options.signal) ?? {...success}};
   }
-  const scans = createResourceScans({request, notify() {},
+  const scans = createResourceScans({request, page, notify() {},
     apply(kind, data) { applied.push([kind, data.read_sequence]); }});
   scans.connect({...owner, online:true});
   const start = createMetadataFetch({scans, request, dialogFactory({onCancel}) {
@@ -90,6 +90,21 @@ test("ordinary failure still fetches the other kind and tries both readbacks", a
   assert.match(models.message, /无法读取索引/);
   assert.equal(client.scans.result("models").sequence, 1);
   assert.equal(client.scans.result("loras").sequence, 2);
+});
+
+test("leaving the page while a metadata request is in flight never starts another category", async () => {
+  for (const event of ["beforeunload", "pagehide"]) {
+    const page = new EventTarget();
+    const client = setup({page, fetch(kind) {
+      if (kind !== "loras") return;
+      page.dispatchEvent(new Event(event));
+      if (event === "beforeunload") throw new TypeError("Failed to fetch");
+      return success;
+    }});
+    await client.start();
+    assert.deepEqual(client.calls.slice(2), ["fetch loras"]);
+    assert.equal(client.final().results.models.status, "skipped");
+  }
 });
 
 test("rate limiting and plugin cancellation stop subsequent fetches but refresh partial results", async () => {

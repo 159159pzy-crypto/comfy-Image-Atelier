@@ -22,7 +22,7 @@ ComfyUI 从官方最新稳定 Release 解析并在安装计划中锁定完整提
 
 自动下载的模型与工具校验大小及 SHA-256。ModelScope 来源按文件保存独立提交，只有与原文件校验信息一致的副本才加入候选；没有映射时回退其他源。`launcher/manifests/runtime-dependencies.json` 单独锁定可选 `triton-windows` wheel，按 Python ABI、Torch 与 GPU 能力选择；安装后验证真实 GPU kernel。该可选项不会修改导入环境的 Torch。节点依赖完成记录绑定源码、依赖文本及解释器身份，不能依靠旧标记跳过新增依赖。自定义下载源需要用户自行信任。
 
-`python scripts/audit_dependencies.py --output output/dependency-audit.json` 审计托管运行时的锁定依赖。CUDA 轮包使用去掉本地构建后缀的上游版本查询。新清单移除了旧 Torch 的例外，任何公告、跳过扫描或覆盖不全都会阻止通过。检查仅覆盖本次解析的依赖。
+`python scripts/audit_dependencies.py --output output/dependency-audit.json` 审计托管运行时的锁定依赖。CUDA 轮包使用去掉本地构建后缀的上游版本查询。未审核的公告、跳过扫描或覆盖不全都会阻止通过。检查仅覆盖本次解析的依赖。
 
 源码运行的依赖范围来自 `pyproject.toml`，与托管运行时的锁定版本分开检查。先在独立虚拟环境安装 `pip-audit`，再运行 `python scripts/audit_dependencies.py --source --output output/source-dependency-audit.json`。该模式解析当前可安装的运行依赖及传递依赖。两种审计均已接入 CI，报告作为构建附件保存；跳过扫描、扫描不完整或网络失败不算通过。源码审计表示新安装的解析结果，不能替代对用户已安装环境的盘点。
 
@@ -39,3 +39,11 @@ Soup Sieve 从 3.0 起默认使用更严格的选择器规则，旧的复杂 `:h
 1.2.0 将源码图片处理下限和托管 Pillow 升级至 **13.0.0**，包含 [Pillow 13.0.0 安全修复](https://pillow.readthedocs.io/en/stable/releasenotes/13.0.0.html)。同时将托管 Brotli、certifi、GitPython 分别升级至 **1.2.1**、**2026.10.19**、**3.2.1**，修复本次发布审计发现的问题。没有扩大审计例外；既有环境仍需按其依赖约束更新，不能仅凭更新启动器认定原环境依赖已升级。
 
 1.5.0 将托管审计基线的 hydra-core 从 **1.3.7** 升级至 **1.3.8**，修复通过 `instantiate()` 调用不安全 PyYAML 加载入口的问题，参见 [安全公告 GHSA-wf6j-7hvr-gr93](https://github.com/advisories/GHSA-wf6j-7hvr-gr93) 和 [Hydra 1.3.8 发布说明](https://github.com/hydra-ecosystem/hydra/releases/tag/v1.3.8)。该补丁版的依赖范围与 1.3.7 相同，继续兼容清单中的 OmegaConf 2.3.1。没有增加审计例外；此清单变更不会自动升级已有 ComfyUI 环境，任意第三方配置仍不应视为可信代码。
+
+## 2.0.2 依赖审计
+
+托管审计基线将 docutils 更新至 0.23.2、transformers 更新至 5.27.1，并同步调整 Hugging Face Hub、diffusers、tokenizers 及其关联依赖。此清单用于审计，已有环境的依赖不会随启动器自动升级。
+
+源码与托管清单均保留 **Pillow 13.0.0** 的一条已审核公告 [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)。截至 2026-12-26，PyPI 未列出修复版本。该问题涉及 ImageMath 对有符号整数像素做除法或取余，可能使调用进程退出。工作台没有使用这项运算。外部 ComfyUI 和第三方节点有各自的代码路径，处理不可信图片前应单独核对。
+
+例外仅适用于 2.0.2 的上述版本和公告。两份原始报告保留该记录，日志单独列出。若公告已提供修复版、版本或公告标识变化，或在工作台 Python 源码中检出 ImageMath 或 _imagingmath 引用，检查将重新拦截。其他公告仍会阻止发布。

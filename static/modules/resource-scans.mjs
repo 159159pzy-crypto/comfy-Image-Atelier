@@ -24,9 +24,9 @@ export function environmentChanged(error) {
  * The two local requests finish independently. Ordinary reads never start a
  * scan, and results belong to one live workbench connection.
  * @param {{request:(path:string, options?:RequestInit)=>Promise<Reply>,
- *   apply:(kind:Kind, inventory:Inventory)=>unknown, notify:()=>void}} host
+ *   apply:(kind:Kind, inventory:Inventory)=>unknown, notify:()=>void, page?:EventTarget}} host
  */
-export function createResourceScans({ request, apply, notify }) {
+export function createResourceScans({ request, apply, notify, page = globalThis.window }) {
   const kinds = /** @type {const} */ (["models", "loras"]);
   /** @type {Map<string, Draft>} */
   const drafts = new Map();
@@ -146,14 +146,21 @@ export function createResourceScans({ request, apply, notify }) {
   async function scan(profile, afterScan) {
     if (active || !connection) return;
     const attempt = active = {owner: connection, controller: new AbortController()};
+    // A reload can reject fetch before pagehide. Stop the session before that
+    // rejection can be mistaken for a recoverable failure of one category.
+    const invalidate = () => attempt.controller.abort();
+    page?.addEventListener("beforeunload", invalidate);
+    page?.addEventListener("pagehide", invalidate);
     try {
       await Promise.all(kinds.map(kind => run(kind, profile, attempt)));
       if (afterScan) await afterScan({
         owner: attempt.owner, signal: attempt.controller.signal,
-        invalidate: () => attempt.controller.abort(),
+        invalidate,
         refresh: kind => run(kind, profile, attempt, true),
       });
     } finally {
+      page?.removeEventListener("beforeunload", invalidate);
+      page?.removeEventListener("pagehide", invalidate);
       if (active === attempt) { active = null; notify(); }
     }
   }

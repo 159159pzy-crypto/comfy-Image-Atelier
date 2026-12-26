@@ -13,6 +13,17 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def reviewed_pillow_advisory(dependency: dict, advisory: dict, version: str) -> bool:
+    # 2.0.2 does not use Pillow ImageMath. Recheck if upstream publishes a
+    # fix, the workbench starts using it, or the release or package changes.
+    if not (version == "2.0.2" and dependency["name"].lower() == "pillow"
+            and dependency.get("version") == "13.0.0" and advisory.get("fix_versions") == []
+            and {advisory["id"], *advisory.get("aliases", [])} == {"CVE-2026-137940", "GHSA-rr9w-vmjp-9cg9"}):
+        return False
+    sources = [ROOT / "run.py", *(ROOT / "anima_webui").rglob("*.py")]
+    return not any(re.search(r"imagemath|_imagingmath", path.read_text(encoding="utf-8"), re.I) for path in sources)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -44,20 +55,27 @@ def main() -> None:
     complete = expected.issubset(actual) if args.source else actual == expected
     if not complete:
         raise SystemExit("Dependency audit is incomplete")
-    blockers = []
+    version = (ROOT / "launcher/version.txt").read_text(encoding="utf-8").strip()
+    blockers, reviewed = [], []
     for dependency in report.get("dependencies", []):
         if dependency.get("skip_reason"):
             blockers.append(dependency["skip_reason"])
         for advisory in dependency.get("vulns", []):
-            blockers.append(f"{dependency['name']} {dependency.get('version')} {advisory['id']}")
-    if result.returncode and not blockers:
+            finding = f"{dependency['name']} {dependency.get('version')} {advisory['id']}"
+            if reviewed_pillow_advisory(dependency, advisory, version):
+                reviewed.append(finding)
+            else:
+                blockers.append(finding)
+    for item in reviewed:
+        print(f"REVIEWED UPSTREAM LIMITATION: {item} (2.0.2 only, no workbench ImageMath use, see docs/dependencies.md)")
+    if result.returncode and not (blockers or reviewed):
         raise SystemExit("Dependency audit did not report success")
     for item in blockers:
         print("BLOCKING: " + item)
     if blockers:
         raise SystemExit(1)
     scope = "resolved runtime packages" if args.source else "pinned packages"
-    print(f"Audit complete: {len(report['dependencies'])} {scope}, no findings.")
+    print(f"Audit complete: {len(report['dependencies'])} {scope}, {len(reviewed)} reviewed, no unreviewed findings.")
 
 
 if __name__ == "__main__":
