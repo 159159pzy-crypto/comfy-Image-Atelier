@@ -777,6 +777,10 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_checked_replay_posts_the_displayed_artwork_and_saves_another_work(self):
         verified_peer(self.comfy)
+        # Replay owns the archived settings, independently of an unfinished form.
+        await self.page.locator("#count").fill("1.5")
+        await self.expect(self.page.locator("#numericIssues")).to_contain_text("1.5")
+        await self.expect(self.page.locator("#startButton")).to_be_disabled()
         item = await archived_image(self.app, capture=True, settings={"workbench": "random", "model_profile": "anima"},
                                     prompt_id="checked", image={"filename": "random.png"}, sample_seed=0, prompt_seed=0,
                                     positive_prompt="Blue teapot", negative_prompt="blur")
@@ -802,6 +806,7 @@ class HistoryDetailOpenTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(latest["model_load"]["status"], "verified")
         self.assertEqual((latest["positive_prompt"], latest["negative_prompt"]), ("Blue teapot", "blur"))
         self.assertEqual((latest["sample_seed"], latest["prompt_seed"]), (0, 0))
+        await self.expect(self.page.locator("#count")).to_have_value("1.5")
 
     async def test_retired_krea_history_shows_reroll_reason_and_keeps_frozen_actions_available(self):
         inventory = await self.comfy.resource_inventory()

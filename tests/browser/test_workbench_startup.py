@@ -121,7 +121,7 @@ class WorkbenchStartupTests(unittest.IsolatedAsyncioTestCase):
         await self.page.add_init_script("""(() => {
           const key = 'anima-studio:workbenches:v1';
           const saved = JSON.parse(localStorage.getItem(key));
-          saved.drafts.random.anima.settings.count = 0;
+          saved.drafts.random.anima.settings.upscalers = [];
           window.invalidSource = JSON.stringify(saved);
           localStorage.setItem(key, window.invalidSource);
         })()""")

@@ -29,7 +29,7 @@ function setup() {
   ui.seedvr2_model_name.value = 'missing'; ui.seedvr2_vae_name.value = 'old-vae';
   elements.set('randomDualSection', node());
   for (const stage of stages) parents.set(`.sampling-stage-${stage === 'face_refine' ? 'face' : stage}`, node());
-  const ctx = vm.createContext({ ui, settings, JSON, Map, Set, Object, Array, String, clone: plain,
+  const ctx = vm.createContext({ ui, settings, JSON, Map, Set, Object, Array, String, AbortController, clone: plain,
     escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
     resourcesLoaded: true, resourceInventoryProfile: 'anima', resourceError: '', resources: { model_profiles: { anima: { missing: ['old-default-seed'] } } },
     currentProfile: () => settings.model_profile,
@@ -42,7 +42,7 @@ function setup() {
     readSettings: () => ({ ...plain(settings), ...plain(ctx.pipelineContractState.source),
       model_name: ui.model_name.value, clip_name: ui.clip_name.value, vae_name: ui.vae_name.value,
       upscalers: { ...plain(settings.upscalers), seedvr2: { ...plain(settings.upscalers.seedvr2), model_name: ui.seedvr2_model_name.value, vae_name: ui.seedvr2_vae_name.value } } }),
-    request: (url, options) => new Promise((resolve, reject) => pending.push({ url, body: JSON.parse(options.body), resolve, reject })),
+    request: (url, options) => new Promise((resolve, reject) => pending.push({ url, body: JSON.parse(options.body), signal:options.signal, resolve, reject })),
     saveCurrentProfileDraft() {}, schedulePersist: () => saved.push(plain(ctx.readSettings())),
     updateGenerationAvailability() {}, toast: value => toasts.push(value),
     setTimeout: callback => { const id = ++timerId; timers.set(id, callback); return id; }, clearTimeout: id => timers.delete(id),
@@ -61,6 +61,21 @@ function setup() {
     run: code => vm.runInContext(code, ctx), flush: () => { const tasks = [...timers.values()]; timers.clear(); tasks.forEach(fn => fn()); } };
 }
 const seedReplacement = { module: 'seedvr2', field: 'upscalers.seedvr2.model_name', from: 'missing', to: 'installed/seed-7b.safetensors' };
+
+test('unfinished numeric input retires even a resolver response with the same resource key', async () => {
+  const h = setup();
+  h.start();
+  h.ctx.draftNumbers = {message:'blank seed', invalid:() => true};
+  h.start();
+  assert.equal(h.pending[0].signal.aborted, true);
+  assert.equal(h.pending.length, 1);
+  await h.resolve(0, {replacements:[seedReplacement]});
+  assert.equal(h.ui.seedvr2_model_name.value, 'missing');
+  assert.equal(h.run('resourceResolutionState.result'), null);
+  h.ctx.draftNumbers = null;
+  h.start();
+  assert.equal(h.pending.length, 2);
+});
 
 test('review binds an assignment, explicit carry and undo to the shown file and revision', () => {
   const h = setup(), prompts = [];

@@ -145,9 +145,10 @@ export function restoreEditorProfiles(group, profileId, issues, label = "旧版�
  * profile or an invalid inactive draft invalidate all the other settings.
  * @param {Fields} source
  * @param {{profileId: (name: string) => string, migrate: (value: Fields) => Fields,
+ *   recoverNumbers?: (entry:Fields, profile:string) => void,
  *   normalize: (settings: Fields) => Promise<Fields>}} operations
  */
-export async function restoreDrafts(source, { profileId, migrate, normalize }) {
+export async function restoreDrafts(source, { profileId, migrate, normalize, recoverNumbers }) {
   /** @type {Drafts} */
   const drafts = { random: {}, single: {} };
   // Normalization fills in empty pools. Only an explicitly authored empty
@@ -175,7 +176,11 @@ export async function restoreDrafts(source, { profileId, migrate, normalize }) {
           const entry = { ...migrate(value) };
           if (!fields(entry.settings)) throw new Error("草稿迁移失败");
           if (fields(entry.profileDrafts)) {
-            const editors = restoreEditorProfiles(entry.profileDrafts, profileId, issues, `${label} ${name} 编辑档案`);
+            entry.profileDrafts = restoreEditorProfiles(entry.profileDrafts, profileId, issues, `${label} ${name} 编辑档案`);
+          }
+          recoverNumbers?.(entry, profile);
+          if (fields(entry.profileDrafts)) {
+            const editors = entry.profileDrafts;
             for (const peer of Object.keys(editors)) {
               if (peer === profile) continue;
               try {

@@ -83,13 +83,13 @@ test('startup bootstraps its random draft from applied settings and cannot save 
 });
 
 test('invalid inactive workbench drafts stay intact and block pagehide autosave', async () => {
-  const saved = { version: 1, mode: 'single', profile: 'anima', drafts: { random: { anima: { settings: { count: 0 } } }, single: { anima: { settings: { pipeline_version: 4, count: 1 } } } } };
+  const saved = { version: 1, mode: 'single', profile: 'anima', drafts: { random: { anima: { settings: { upscalers: [] } } }, single: { anima: { settings: { pipeline_version: 4, count: 1 } } } } };
   const h = startup(saved), before = h.storage.get('anima-studio:workbenches:v1');
-  h.ctx.canonicalizeWorkflowSettings = async settings => { if (settings.count === 0) throw new Error('生成数量无效'); return settings; };
+  h.ctx.canonicalizeWorkflowSettings = async settings => { if (Array.isArray(settings.upscalers)) throw new Error('放大参数无效'); return settings; };
   const opened = [];
   h.ctx.singleWorkbenchSwitch = (mode, profile) => opened.push([mode, profile]);
   await h.initialize();
-  assert.match(h.ctx.ui.draftStatus.textContent, /原内容已保留.*生成数量无效/);
+  assert.match(h.ctx.ui.draftStatus.textContent, /原内容已保留.*放大参数无效/);
   assert.deepEqual(opened, [['single', 'anima']]);
   assert.equal(h.state.drafts.random.anima, undefined);
   assert.equal(h.state.drafts.single.anima.settings.count, 1);
@@ -128,11 +128,11 @@ test('opening a legacy draft preserves its raw source and any earlier backup', a
 });
 
 test('a rejected legacy draft is neither deleted nor replaced', async () => {
-  for (const value of ['{invalid-json', JSON.stringify({ version: 4, settings: { pipeline_version: 2, count: 0 } })]) {
+  for (const value of ['{invalid-json', JSON.stringify({ version: 4, settings: { pipeline_version: 2, upscalers: [] } })]) {
     const storage = new Map([['draft', value]]), writes = [];
     const ctx = vm.createContext({ DRAFT_KEY: 'draft', LEGACY_DRAFT_KEYS: ['old'], clone,
       pipelineContractState: { persistenceBlocked: false }, localStorage: { getItem: key => storage.get(key), removeItem: key => { writes.push(key); storage.delete(key); } },
-      canonicalizeWorkflowSettings: async () => { throw new Error('invalid count'); },
+      canonicalizeWorkflowSettings: async () => { throw new Error('invalid upscalers'); },
     });
     install(ctx, 'loadStoredDraft');
     await assert.rejects(ctx.loadStoredDraft(), /原内容已保留/);

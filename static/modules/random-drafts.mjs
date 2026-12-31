@@ -6,7 +6,7 @@ import { createDraftSession } from "./single-drafts.mjs";
  * @typedef {Record<string, unknown>} Fields
  * @typedef {import("./single-drafts.mjs").Entry} Entry
  * @typedef {import("./single-drafts.mjs").Origin} Origin
- * @typedef {{mode: string, fixed: string, count: number, pool: Fields}} Choice
+ * @typedef {{mode: string, fixed: string, count: number, pool: Fields, numericEdits?:Fields}} Choice
  * @typedef {Record<string,Choice>} Five
  * @typedef {Entry & {settings: {workbench:"random",version:1, profiles?:Record<string,Entry>, five?:Five, cards?:Fields}}} Document
  * @typedef {Record<string,Entry>} Slots
@@ -80,6 +80,15 @@ function project(entry, profile) {
   }
   /** @type {Entry} */
   const model = {settings: {...own, model_profile:profile, workbench:"random"}};
+  const edits = {...object(editor.numericEdits), ...object(entry.numericEdits)};
+  for (const axis of axes) {
+    const key = "random_" + axis + "_count";
+    if (five?.[axis] && key in edits) five[axis].numericEdits = {count:edits[key]};
+    delete edits[key];
+  }
+  if (cards && "krea_cast.people_count" in edits) cards.numericEdits = {people_count:edits["krea_cast.people_count"]};
+  delete edits["krea_cast.people_count"];
+  if (Object.keys(edits).length) model.numericEdits = edits;
   for (const key of ["seedMode", "seed", "promptSeed", "samplingModes"]) {
     if (Object.hasOwn(entry, key)) model[key] = structuredClone(entry[key]);
   }
@@ -142,6 +151,7 @@ export function randomEntry(doc, profile, fallback, activeSource) {
   const settings = entry.settings;
   if (profile === "moss_image" && activeSource) settings.prompt_source = activeSource;
   const editor = structuredClone(object(object(entry.profileDrafts)[profile]));
+  const edits = {...object(entry.numericEdits)};
   const five = profile !== "krea2" && doc.settings.five;
   if (five) {
     const modes = object(editor.modes), counts = object(editor.counts), fixed = object(editor.fixed);
@@ -149,6 +159,9 @@ export function randomEntry(doc, profile, fallback, activeSource) {
     for (const [axis, choice] of Object.entries(five)) {
       modes[axis] = choice.mode;
       counts[axis] = choice.count;
+      const keyCount = "random_" + axis + "_count";
+      if (choice.numericEdits) edits[keyCount] = choice.numericEdits.count;
+      else delete edits[keyCount];
       fixed[axis] = choice.fixed;
       pools[axis] = structuredClone(choice.pool);
       const key = "fixed_" + axis;
@@ -160,8 +173,11 @@ export function randomEntry(doc, profile, fallback, activeSource) {
     Object.assign(editor, {modes, counts, fixed, pools:structuredClone(pools)});
   }
   if (profile !== "anima" && doc.settings.cards) {
-    editor.krea_cast = structuredClone(doc.settings.cards);
-    if (profile === "krea2" || settings.prompt_source === "krea_cards") settings.krea_cast = structuredClone(doc.settings.cards);
+    const {numericEdits, ...cards} = doc.settings.cards;
+    if (fields(numericEdits)) edits["krea_cast.people_count"] = numericEdits.people_count;
+    else delete edits["krea_cast.people_count"];
+    editor.krea_cast = structuredClone(cards);
+    if (profile === "krea2" || settings.prompt_source === "krea_cards") settings.krea_cast = structuredClone(cards);
     else delete settings.krea_cast;
   }
   // Rule previews are render state, not revisions. Reuse this browser's
@@ -173,6 +189,8 @@ export function randomEntry(doc, profile, fallback, activeSource) {
   });
   delete editor.promptPreviews;
   if (previews.length) editor.promptPreviews = structuredClone(Object.fromEntries(previews));
+  if (Object.keys(edits).length) entry.numericEdits = edits;
+  else delete entry.numericEdits;
   entry.profileDrafts = {[profile]:editor};
   return entry;
 }

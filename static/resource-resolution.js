@@ -18,6 +18,7 @@ function resourceResolutionKey(settings) {
 }
 function invalidateResourceResolution() {
   clearTimeout(resourceResolutionState.timer);
+  resourceResolutionState.controller?.abort();
   resourceResolutionState.serial++;
   resourceResolutionState.inventory++;
   resourceResolutionState.key = "";
@@ -188,10 +189,10 @@ function resourceResolutionRequestSettings(settings) {
   delete result.resource_replacements;
   return result;
 }
-function requestResourceResolution(settings) {
+function requestResourceResolution(settings, signal) {
   const body = { settings: resourceResolutionRequestSettings(settings) };
   if (resourceResolutionState.defaults.size) body.default_fields = [...resourceResolutionState.defaults];
-  return request("/api/resources/resolve", { method: "POST", body: JSON.stringify(body) });
+  return request("/api/resources/resolve", { method: "POST", body: JSON.stringify(body), signal });
 }
 function applyResourceReplacements(result, settings) {
   for (const item of result.resources || []) resourceResolutionState.defaults.delete(item.field);
@@ -214,17 +215,29 @@ function applyResourceReplacements(result, settings) {
   }
 }
 function scheduleResourceResolution({ immediate = false } = {}) {
+  const state = resourceResolutionState;
+  const settings = readSettings();
+  if (typeof draftNumbers !== "undefined" && draftNumbers?.invalid(settings)) {
+    clearTimeout(state.timer);
+    state.controller?.abort();
+    state.serial++;
+    state.key = ""; state.result = null; state.pending = null;
+    renderResourceResolution(settings);
+    return;
+  }
   if (!resourcesLoaded || resourceInventoryProfile !== currentProfile()) { renderResourceResolution(); return; }
-  const settings = readSettings(), key = resourceResolutionKey(settings), state = resourceResolutionState;
+  const key = resourceResolutionKey(settings);
   if (key === state.key && (state.result || state.pending)) { renderResourceResolution(settings); return; }
   clearTimeout(state.timer);
+  state.controller?.abort();
   state.serial++;
   state.key = key; state.result = null; state.pending = null;
   renderResourceResolution(settings);
   const serial = state.serial;
   const run = async () => {
     if (serial !== state.serial) return;
-    const pending = requestResourceResolution(settings);
+    state.controller = new AbortController();
+    const pending = requestResourceResolution(settings, state.controller.signal);
     state.pending = pending;
     try {
       const result = await pending;
@@ -249,7 +262,7 @@ async function resolveSubmissionResources(settings) {
   const key = resourceResolutionKey(settings), generation = resourceResolutionState.inventory;
   const result = await requestResourceResolution(settings);
   if (generation !== resourceResolutionState.inventory) throw new Error("生成资源已变化，请重新核对后提交");
-  if (key === resourceResolutionKey(readSettings())) {
+  if (!(typeof draftNumbers !== "undefined" && draftNumbers?.message) && key === resourceResolutionKey(readSettings())) {
     applyResourceReplacements(result, settings);
     resourceResolutionState.key = resourceResolutionKey(readSettings());
     resourceResolutionState.result = result;
@@ -263,7 +276,7 @@ function acceptSubmittedResourceResolution(state, submittedSettings, submittedKe
   const resolution = state.resource_resolution;
   if (!resolution?.replacements?.length) return false;
   const current = readSettings();
-  if (submittedKey !== resourceResolutionKey(current)) {
+  if (typeof draftNumbers !== "undefined" && draftNumbers?.message || submittedKey !== resourceResolutionKey(current)) {
     notifyResourceReplacements(resolution.replacements, submittedSettings);
     return false;
   }

@@ -14,7 +14,8 @@
  * @typedef {{action:Action, database_id:string, window:string, sequence:number, operation:string, base:number,
  *   before?:Entry, draft?:Entry, edited_at?:number, origin?:Origin, target?:string}} Command
  * @typedef {(url:string, options:RequestInit) => Promise<Head>} Request
- * @typedef {{profile:string, databaseId?:string|null, request:Request, change:()=>void, storage:()=>Storage}} Dependencies
+ * @typedef {{profile:string, databaseId?:string|null, request:Request, change:()=>void, storage:()=>Storage,
+ *   recoverPending?:(entry:Entry, profile:string)=>void}} Dependencies
  */
 
 /** @param {unknown} error */
@@ -76,7 +77,7 @@ export {createDraftSession as createSingleDraft};
 /** The same receipts, retries and pending-command journal protect both workbenches.
  * @param {Dependencies} dependencies
  */
-export function createDraftSession({profile, databaseId, request, change, storage}) {
+export function createDraftSession({profile, databaseId, request, change, storage, recoverPending}) {
   const random = profile === "@random";
   const url = random ? "/api/drafts/random" : "/api/drafts/single/" + encodeURIComponent(profile);
   const source = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
@@ -205,7 +206,13 @@ export function createDraftSession({profile, databaseId, request, change, storag
       const actual = await read(key.slice(prefix().length));
       remember(actual);
       for (const item of queue) {
-        if ((actual.receipt?.sequence ?? 0) < item.sequence) remember(await send(item));
+        if (!Number.isSafeInteger(item.sequence) || item.sequence < 1 || !Number.isSafeInteger(item.base)
+            || item.base < 0 || item.base > (head?.revision ?? actual.revision) || item.operation !== item.window + ":" + item.sequence)
+          throw new Error("未确认的草稿修订无效，已保留浏览器原内容。");
+        if ((actual.receipt?.sequence ?? 0) >= item.sequence) continue;
+        if (item.before) recoverPending?.(item.before, profile);
+        if (item.draft) recoverPending?.(item.draft, profile);
+        remember(await send(item));
       }
       if (db.getItem(key) === raw) db.removeItem(key);
     }

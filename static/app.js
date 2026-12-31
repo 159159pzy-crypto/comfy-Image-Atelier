@@ -483,6 +483,7 @@ let lastTerminalBatch = "";
 let toastTimer = null;
 let persistTimer = null;
 let initialized = false;
+let draftNumbers = null;
 let draft = { modes: {}, counts: {}, fixed: {}, pools: {}, loras: [], managedTriggers: [] };
 // 模型档案分别保存随机池、LoRA 与触发词草稿；仅写入浏览器草稿，不发送给后端。
 let profileDrafts = {};
@@ -1460,6 +1461,7 @@ function invalidateResourceInventories() {
 }
 
 function applySettings(raw, { useProfileDraft = false, preservePromptProcessing = false, preservePoolDraft = false, promptPreviews = null, freshResources = false } = {}) {
+  if (typeof draftNumbers !== "undefined") draftNumbers?.reset(preservePoolDraft);
   const keptPreviews = preservePoolDraft ? draft.promptPreviews : null;
   const keptPools = preservePoolDraft ? clone({
     krea_cast: draft.krea_cast, modes: draft.modes, counts: draft.counts, fixed: draft.fixed, pools: draft.pools,
@@ -1649,6 +1651,13 @@ async function loadStoredDraft(signal, restoreEditorProfiles, issues, origin = {
     // settings below belong to an unsupported profile.
     if (payload.profileDrafts !== undefined) {
       profileDrafts = copyPoolSettings(restoreEditorProfiles(payload.profileDrafts, normalizeProfileId, issues));
+    }
+    if (typeof draftNumbers !== "undefined" && draftNumbers) {
+      const entry = {settings, profileDrafts};
+      const krea = !Object.hasOwn(settings, "model_profile") && typeof settings.model_name === "string"
+        && settings.model_name.toLowerCase() === profileConfig("krea2").model_name?.toLowerCase();
+      draftNumbers.recover(entry, normalizeProfileId(krea ? "krea2" : settings.model_profile ?? "anima"));
+      evidence.numericEdits = entry.numericEdits;
     }
     // Capture authored choices before applySettings creates editor defaults.
     evidence.settings = copyPoolSettings(settings);
@@ -1907,7 +1916,8 @@ function createDimensionCard(section) {
   article.querySelector("[data-count]").max = section === "expression" ? 1 : 5;
   article.querySelectorAll("[data-mode]").forEach(button => button.addEventListener("click", () => setDimensionMode(section, button.dataset.mode)));
   article.querySelector("[data-count]").addEventListener("input", event => {
-    draft.counts[section] = Math.max(1, Math.min(5, Number(event.target.value || 1)));
+    const count = event.target.valueAsNumber;
+    if (Number.isInteger(count) && count >= 1 && count <= Number(event.target.max)) draft.counts[section] = count;
     schedulePersist(); updatePoseConflict();
   });
   const input = article.querySelector("[data-fixed]");
@@ -1933,7 +1943,8 @@ function renderDimensions({ immediate = false } = {}) {
     const created = !article;
     if (!article) { article = createDimensionCard(section); ui.dimensionList.append(article); }
     const mode = draft.modes[section] || "off", changed = displayDimensionMode(article, mode);
-    const count = section === "expression" ? 1 : draft.counts[section] || 1;
+    const count = (typeof draftNumbers !== "undefined" && draftNumbers ? draftNumbers.edit("random_" + section + "_count") : undefined)
+      ?? (section === "expression" ? 1 : draft.counts[section] || 1);
     const selected = selectedCount(section), fixed = draft.fixed[section] || "";
     const summary = article.querySelector(".dimension-heading small"), summaryText = `${selected} 项已选`;
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
@@ -2197,6 +2208,7 @@ function updateGenerationAvailability() {
   }
   if (typeof scheduleResourceResolution === "function") scheduleResourceResolution();
   const issues = generationClassificationIssues();
+  if (typeof draftNumbers !== "undefined" && draftNumbers?.message) issues.unshift(draftNumbers.message);
   if (ui.peopleTotal) {
     const issue = updatePeopleTotal();
     if (issue) issues.push(issue);
@@ -2240,17 +2252,15 @@ function renderLoras() {
         renderLoras();
         schedulePersist();
       });
-      row.querySelector(".lora-strength").addEventListener("change", (event) => {
-        const value = Number(event.target.value);
-        if (!Number.isFinite(value) || value < -100 || value > 100) {
-          toast("LoRA strength 必须在 -100 到 100 之间");
-          renderLoras();
-          return;
-        }
-        item.strength = Math.round(value * 100) / 100;
-        renderLoras();
+      const strength = row.querySelector(".lora-strength");
+      if (typeof draftNumbers !== "undefined" && draftNumbers) strength.value = draftNumbers.lora(item) ?? item.strength;
+      strength.addEventListener("input", (event) => {
+        const value = event.target.valueAsNumber;
+        if (Number.isFinite(value) && value >= -100 && value <= 100) item.strength = value;
+        if (typeof draftNumbers !== "undefined") draftNumbers?.rememberLora(item, event.target.value);
         schedulePersist();
       });
+      strength.addEventListener("change", renderLoras);
       row.querySelector("[data-lora-up]").disabled = index === 0;
       row.querySelector("[data-lora-down]").disabled = index === loras.length - 1;
       row.querySelector("[data-lora-up]").addEventListener("click", () => moveLora(index, -1));
@@ -8041,6 +8051,7 @@ ui.settingsForm.addEventListener("submit", async (event) => {
     // Capture the workbench, profile and seeds before the first await. The
     // The backend owns normalization; the submit lock covers the whole request.
     const settings = readSettings();
+    if (typeof draftNumbers !== "undefined" && draftNumbers?.invalid(settings)) throw new Error(draftNumbers.message);
     const seeds = typeof singleWorkbenchSeeds === "function" ? singleWorkbenchSeeds() : null;
     persistNow();
     await submitBatch(settings, seeds);
@@ -8610,6 +8621,7 @@ ui.male_count.addEventListener("input", updatePeopleTotal);
 ui.resetSettings.addEventListener("click", () => {
   if (pipelineContractState.persistenceBlocked) { toast("原草稿加载失败且仍已保留；请使用“清除本地草稿”后重新加载。"); return; }
   if (!confirm("恢复全部模板默认设置？")) return;
+  if (typeof draftNumbers !== "undefined" && draftNumbers?.edit("seed") !== undefined) document.getElementById("singleSampleSeed").value = "0";
   const profile = currentProfile();
   pipelineContractState.persistenceBlocked = false;
   if (typeof singleWorkbenchActive === "function" && singleWorkbenchActive()) applySettings(singleWorkbenchDefaultSettings(profile), { freshResources: true });
@@ -8726,6 +8738,10 @@ async function initialize(startupModule = import("./modules/startup-core.mjs"), 
           throw new Error("编辑器资源不完整，请刷新页面或检查本机安装。");
         }
         artworkEdits = editor.artworkEdits;
+        if (config.numeric_rules && editor.createNumericDrafts) {
+          draftNumbers = createNumericEditor(editor.createNumericDrafts(config.numeric_rules));
+          ui.settingsForm.noValidate = true;
+        }
         loadStoredView();
         const source = editor.openDraftSource({
           read: () => localStorage.getItem(WORKBENCH_DRAFT_KEY),

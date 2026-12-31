@@ -14,6 +14,7 @@ from . import random_drafts
 from .creative import CreativeStore, replace_asset_references
 from .model_profiles import normalize_model_profile
 from .moss_layout import validate_layout
+from .numeric_drafts import validate_numeric_edits
 from .persistence import StorageReadOnlyError
 from .workflow import WorkflowError
 
@@ -110,6 +111,12 @@ def _validate(profile: str, value: Any) -> Draft:
 
 
 def _validate_seed(value: Draft) -> None:
+    validate_numeric_edits(value)
+    for mode in value.get("samplingModes", {}).values():
+        if not isinstance(mode, dict):
+            raise WorkflowError("采样草稿格式无效")
+        validate_numeric_edits(mode, {"steps", "cfg", "base_denoise", "seed",
+                                      "dual.switch_step", "dual.scale", "dual.second_cfg"})
     if (value.get("seedMode", "fixed") not in ("fixed", "random")
             or type(value.get("seed", "")) not in (str, int)
             or type(value.get("promptSeed", 0)) not in (str, int)
@@ -182,7 +189,12 @@ def _parts(draft: Draft) -> Parts:
     def visit(value: Draft, path: tuple[str, ...]) -> None:
         for key, item in value.items():
             new_path = (*path, key)
-            if new_path in _CONTAINERS:
+            if new_path == ("numericEdits",):
+                for field, raw in item.items():
+                    owner = field.removeprefix("single.").split(".")[0]
+                    prefix = "settings.single." if field.startswith("single.") else "settings."
+                    parts[_FIELD_GROUP.get(owner, prefix + owner)][(*new_path, field)] = raw
+            elif new_path in _CONTAINERS:
                 visit(item, new_path)
             else:
                 parts[_FIELD_GROUP.get(key, ".".join(new_path))][new_path] = item

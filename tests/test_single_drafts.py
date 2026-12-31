@@ -51,6 +51,36 @@ class SingleDraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, status, payload)
         return payload
 
+    async def test_numeric_edits_keep_their_field_clocks_and_reject_malformed_metadata(self):
+        for invalid in [{"steps": 0}, {"unknown": "1"}, {"width": "bad"}, []]:
+            await self.apply("one", 1, 0, before=draft(), draft={**draft(), "numericEdits": invalid}, status=400)
+        left = {**draft(), "numericEdits": {"width": ""}}
+        right = {**draft(), "numericEdits": {"seed": "-1"}}
+        await self.apply("one", 1, 0, before=draft(), draft=left, edited_at=10)
+        merged = await self.apply("two", 1, 0, before=draft(), draft=right, edited_at=20)
+        self.assertEqual(merged["draft"]["numericEdits"], {"width": "", "seed": "-1"})
+        repaired = await self.apply("two", 2, 2, before=merged["draft"], draft=left, edited_at=30)
+        self.assertEqual(repaired["draft"], left)
+
+    async def test_numeric_rules_are_for_drafts_and_do_not_relax_generation(self):
+        rules = (await self.read("/api/config"))["numeric_rules"]
+        self.assertEqual(rules["fields"]["upscalers.pixel_hires.percent"], {"min": 1, "max": 100, "integer": True})
+        self.assertFalse(rules["fields"]["cfg"]["integer"])
+        self.assertEqual(rules["alignment"], {"anima": 8, "krea2": 8, "moss_image": 16})
+        for profile in ("anima", "krea2"):
+            result = await self.client.post("/api/settings/normalize", json={
+                "settings": {"model_profile": profile, "pipeline_version": 4},
+            })
+            self.assertEqual(result.status, 200)
+            normalized = (await result.json())["settings"]
+            legacy = rules["defaults"][profile + ":legacy"]
+            self.assertEqual(legacy["upscalers.post_sampler.cfg"], normalized["upscalers"]["post_sampler"]["cfg"])
+        for invalid in ({"count": 0}, {"upscalers": {"pixel_hires": {"percent": 37.5}}},
+                        {"model_profile": "moss_image", "width": 840}, {"numericEdits": {"steps": ""}}):
+            response = await self.client.post("/api/batches", json=invalid)
+            self.assertEqual(response.status, 400, await response.text())
+        self.assertEqual((await self.read("/api/batches/current"))["queue"], [])
+
     async def test_config_pins_the_database_even_before_the_first_draft_read(self):
         config = await self.read("/api/config")
         self.assertEqual(config["storage_status"]["creative"]["database_id"], self.library)

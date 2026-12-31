@@ -80,6 +80,7 @@ from .style_presets import StylePresetStore
 from .style_preset_covers import StylePresetCoverStore
 from .thumbnails import ThumbnailStore
 from .workflow import WorkflowError, WorkflowTemplates, normalize_lora_path, validate_settings
+from .numeric_drafts import numeric_rules
 from .model_profiles import (
     DEFAULT_MODEL_PROFILE,
     MODEL_PROFILE_IDS,
@@ -635,6 +636,7 @@ def _configure_workbench(
         return web.json_response(
             {
                 "defaults": startup_defaults,
+                "numeric_rules": numeric_rules(),
                 "library_id": history.library_id,
                 "instance_id": instance_id,
                 **manager.switch.describe(export_busy=exports.busy()),

@@ -331,7 +331,7 @@ function singleWorkbenchApply(raw, { preservePromptProcessing = false } = {}) {
 }
 function singleWorkbenchCapture() {
   const settings = readSettings();
-  return { settings: singleWorkbenchClone(settings), profileDrafts: singleWorkbenchClone(profileDrafts), seedMode: document.getElementById("singleSeedMode").value, seed: document.getElementById("singleSampleSeed").value, promptSeed: singleWorkbenchState.promptSeed, samplingModes: typeof sharedSamplingDrafts === "function" ? sharedSamplingDrafts() : {},
+  const entry = { settings: singleWorkbenchClone(settings), profileDrafts: singleWorkbenchClone(profileDrafts), seedMode: document.getElementById("singleSeedMode").value, seed: document.getElementById("singleSampleSeed").value, promptSeed: singleWorkbenchState.promptSeed, samplingModes: typeof sharedSamplingDrafts === "function" ? sharedSamplingDrafts() : {},
     ...(settings.workbench === "single" && typeof SinglePoolText !== "undefined" ? { poolText: SinglePoolText.snapshot() } : {}),
     ...(settings.workbench === "single" && Object.keys(singleWorkbenchState.manualPromptPreviews).length
       ? { manualPromptPreviews: singleWorkbenchClone(singleWorkbenchState.manualPromptPreviews), manualUndoField: singleWorkbenchState.manualUndoField } : {}),
@@ -339,6 +339,8 @@ function singleWorkbenchCapture() {
       favoriteSource: document.getElementById("mossFavoriteSource")?.value || "motif",
       ...(typeof mossDraftFields === "function" ? mossDraftFields() : {}),
     } : {}) };
+  if (typeof draftNumbers !== "undefined") draftNumbers?.capture(entry);
+  return entry;
 }
 function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
   // Legacy profile keys and source identities were checked before applying
@@ -356,6 +358,7 @@ function singleWorkbenchLegacyDrafts(settings, legacyProfiles) {
     restored.lora_managed_triggers = singleWorkbenchClone(stored.managedTriggers || []);
     for (const section of SECTIONS) { restored[`random_${section}`] = stored.modes?.[section] === "pool"; restored[`fixed_${section}`] = stored.modes?.[section] === "fixed" ? stored.fixed?.[section] || "" : ""; restored[`random_${section}_count`] = Number(stored.counts?.[section] || 1); }
     drafts[profile] = { settings: restored, profileDrafts: singleWorkbenchClone(legacyProfiles), seedMode: "random", seed: "0", promptSeed: "0" };
+    if (stored.numericEdits) drafts[profile].numericEdits = singleWorkbenchClone(stored.numericEdits);
   }
   return copyPoolSettings(drafts);
 }
@@ -502,6 +505,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   if (profile === "moss_image" && mode === "single" && document.getElementById("mossFavoriteSource")) document.getElementById("mossFavoriteSource").value = target?.favoriteSource === "anima" ? "anima" : "motif";
   state.mode = mode;
   state.restoring = true;
+  if (!settings && target && typeof draftNumbers !== "undefined") draftNumbers?.recover(target, profile);
   profileDrafts = singleWorkbenchClone(target?.profileDrafts || {});
   const next = settings || target?.settings || (mode === "single" ? singleWorkbenchDefaultSettings(profile) : randomWorkbenchDefaultSettings(profile));
   applySettings({ ...next, workbench: mode, model_profile: profile, ...(source ? {prompt_source:source} : {}) }, {
@@ -531,6 +535,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   document.getElementById("singleSampleSeed").value = target?.seed || "0";
   state.promptSeed = Number(target?.promptSeed || 0);
   if (typeof sharedSamplingRestoreDrafts === "function") sharedSamplingRestoreDrafts(settings ? null : target?.samplingModes);
+  if (!settings && target && typeof draftNumbers !== "undefined") draftNumbers?.restore(target, profile);
   state.restoring = false;
   singleWorkbenchRenderMode({ animate: animateMode });
   const session = mode === "single" && state.sessions?.[profile];
@@ -1058,12 +1063,14 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
   } else if (!saved) {
     const legacy = bootstrap || singleWorkbenchCapture();
     if (legacyRestored && legacyEvidence?.editors) legacy.profileDrafts = legacyEvidence.editors;
+    if (legacyRestored && legacyEvidence?.numericEdits) legacy.numericEdits = legacyEvidence.numericEdits;
     state.drafts.random = singleWorkbenchLegacyDrafts(legacy.settings, legacy.profileDrafts);
     state.drafts.random[currentProfile()] = legacy;
   }
   const restored = await restoreDrafts(saved?.drafts || state.drafts, {
     profileId: normalizeProfileId,
     migrate: copyPoolSettings,
+    recoverNumbers: typeof draftNumbers !== "undefined" ? draftNumbers?.recover : undefined,
     normalize: settings => canonicalizeWorkflowSettings(settings, AbortSignal.timeout(10000)),
   });
   state.drafts = restored.drafts;
@@ -1071,6 +1078,7 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
   const openRandom = async () => {
     if (!createRandomDraft) return;
     const editor = state.randomDraft = createRandomDraft({request, databaseId, storage:() => localStorage,
+      recoverPending: typeof draftNumbers !== "undefined" ? draftNumbers?.recoverPending : undefined,
       change:() => { if (!singleWorkbenchActive()) singleDraftStatus(); }});
     const origin = saved ? {key:WORKBENCH_DRAFT_KEY, version:1, savedAt:saved.savedAt} : legacyOrigin;
     const migrating = saved ? !saved.randomDatabase : legacyRestored || independentProfiles;
@@ -1098,6 +1106,7 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
     state.sessions = Object.create(null);
     await Promise.all(modelProfileDirectory.choices.map(async ({id}) => {
       const slot = state.sessions[id] = createSingleDraft({profile: id, request, databaseId, storage: () => localStorage,
+        recoverPending: typeof draftNumbers !== "undefined" ? draftNumbers?.recoverPending : undefined,
         change: () => { if (singleWorkbenchActive() && id === currentProfile()) singleDraftStatus(); }});
       const local = state.drafts.single[id];
       try {

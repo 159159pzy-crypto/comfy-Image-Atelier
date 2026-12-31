@@ -30,6 +30,16 @@ class RandomDraftTests(unittest.IsolatedAsyncioTestCase):
         await single.SingleDraftTests.start(self)
         self.location = "/api/drafts/random"
 
+    async def test_unfinished_shared_count_is_replaced_with_the_count(self):
+        initial, left, right = random_draft(), random_draft(), random_draft()
+        left["settings"]["five"]["character"]["numericEdits"] = {"count": "1.5"}
+        left["settings"]["cards"]["numericEdits"] = {"people_count": ""}
+        right["settings"]["five"]["character"]["count"] = 3
+        await self.apply("one", 1, 0, before=initial, draft=left, edited_at=10)
+        merged = await self.apply("two", 1, 0, before=initial, draft=right, edited_at=20)
+        self.assertEqual(merged["draft"]["settings"]["five"], right["settings"]["five"])
+        self.assertEqual(merged["draft"]["settings"]["cards"], left["settings"]["cards"])
+
     async def test_atomic_draft_keeps_missing_ids_empty_ranges_verbatim_inactive_text_and_profile_settings(self):
         initial = random_draft()
         current = random_draft(ids=[], extra="  Exact   text\n")

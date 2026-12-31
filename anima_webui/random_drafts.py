@@ -5,6 +5,7 @@ from collections import defaultdict
 from typing import Any
 
 from .model_profiles import MODEL_PROFILE_IDS
+from .numeric_drafts import validate_numeric_edits
 from .workflow import WorkflowError, wardrobe_mode
 
 # An internal storage key. It cannot be confused with a single-model slot.
@@ -54,11 +55,16 @@ def validate(value: dict) -> None:
                 or not isinstance(settings.get("upscalers", {}), dict)
                 or not isinstance(settings.get("extra_prompt", ""), str)):
             raise WorkflowError("随机稿的私有设置与模型档案不符")
+        edits = entry.get("numericEdits")
+        if isinstance(edits, dict) and edits.keys() & (SHARED | {"krea_cast.people_count"}):
+            raise WorkflowError("共享搭配的数值编辑不能保存在模型档案中")
     for name, section in five.items():
         if (name not in FIVE or not isinstance(section, dict) or section.get("mode") not in _MODES
                 or not isinstance(section.get("fixed"), str) or type(section.get("count")) is not int):
             raise WorkflowError("五池设置无效")
         _selection(section.get("pool"))
+        validate_numeric_edits(section, {"count"})
+    validate_numeric_edits(cards, {"people_count"})
     if "clothing_count" in cards or "clothing_pool_count" in cards or "random_clothing_count" in cards:
         raise WorkflowError("三卡服装沿用实际人物数量")
     for section in CARDS:
@@ -81,20 +87,23 @@ def parts(document: dict, field_groups: dict[str, str]) -> Parts:
     for profile, entry in data.get("profiles", {}).items():
         root = ("settings", "profiles", profile)
         for field, item in entry.items():
-            values = item.items() if field == "settings" else [(field, item)]
+            nested = field in ("settings", "numericEdits")
+            values = item.items() if nested else [(field, item)]
             for key, value in values:
-                group = "额外词与 LoRA" if key in {"extra_prompt", "loras", "lora_managed_triggers"} else (
-                    field_groups.get(key, key))
-                path = (*root, field, key) if field == "settings" else (*root, field)
+                owner = key.split(".")[0] if field == "numericEdits" else key
+                group = "额外词与 LoRA" if owner in {"extra_prompt", "loras", "lora_managed_triggers"} else (
+                    field_groups.get(owner, owner))
+                path = (*root, field, key) if nested else (*root, field)
                 result[f"{profile} · {group}"][path] = value
     for section, choices in data.get("five", {}).items():
         for field, value in choices.items():
-            label = {"pool": "范围", "fixed": "固定词", "preview": "固定词", "mode": "档位", "count": "抽取数"}.get(field, field)
+            label = {"pool": "范围", "fixed": "固定词", "preview": "固定词", "mode": "档位",
+                     "count": "抽取数", "numericEdits": "抽取数"}.get(field, field)
             result[f"五池 · {FIVE[section]} · {label}"][("settings", "five", section, field)] = value
     for field, value in data.get("cards", {}).items():
         label = {"motif_composition_fixed": "母题组合正文", "motif_composition_version": "母题组合正文",
                  "motif_fixed": "母题原文", "people_count": "人数", "strip_character_clothing": "换装",
-                 "wardrobe_mode": "换装"}.get(field)
+                 "wardrobe_mode": "换装", "numericEdits": "人数"}.get(field)
         if not label:
             axis, _, kind = field.partition("_")
             label = CARDS.get(axis, axis) + {"mode": "档位", "pool": "范围", "fixed": "固定词"}.get(kind, kind)

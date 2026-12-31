@@ -256,7 +256,9 @@ function renderKreaCast() {
     row.querySelector(".dimension-heading small").textContent = selected === null ? "整个词库" : `${selected} 项已选`;
     const count = row.querySelector("[data-count]");
     count.disabled = section !== "character" || mode !== "pool";
-    if (count.disabled || document.activeElement !== count && kreaCastView.invalidCountFor !== settings) {
+    const unfinished = section === "character" && typeof draftNumbers !== "undefined" ? draftNumbers?.edit("krea_cast.people_count") : undefined;
+    if (unfinished !== undefined && document.activeElement !== count) count.value = unfinished;
+    else if (count.disabled || document.activeElement !== count && kreaCastView.invalidCountFor !== settings) {
       count.value = section === "character" && mode !== "fixed" ? settings.people_count : section === "motif" ? 1 : people;
     }
     const note = row.querySelector(".mode-note");

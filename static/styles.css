@@ -407,6 +407,11 @@ body[data-workbench="single"] [data-random-only], body[data-workbench="single"] 
 .panel-title h1, .history-header h1 { margin: 6px 0 0; font-size: 27px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
 .draft-status { display: block; max-width: 190px; margin-top: 7px; overflow: hidden; color: var(--text-tertiary); text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
 .draft-status[title]:not([title=""]) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; color: var(--warning); }
+#numericIssues { display:grid; gap:5px; margin:8px 0; padding:10px; border:1px solid var(--warning); border-radius:var(--r-sm); }
+#numericIssues button { text-align:left; color:var(--warning); font-size:12px; background:none; border:0; cursor:pointer; overflow-wrap:anywhere; }
+#numericIssues button:hover { text-decoration:underline; }
+input[aria-describedby="numericIssues"] { outline:1px solid var(--warning); }
+#settingsForm .repair-parameters.numeric-repair { display:grid !important; opacity:1; }
 .draft-actions { display: flex; gap: 4px; }
 .draft-actions .icon-button { width: 31px; height: 31px; font-size: 14px; }
 .quantity-field { width: 82px; display: grid; gap: 6px; color: var(--text-secondary); font-size: 10.5px; }
