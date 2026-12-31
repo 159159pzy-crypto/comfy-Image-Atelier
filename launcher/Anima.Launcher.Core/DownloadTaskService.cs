@@ -118,6 +118,15 @@ public sealed partial class DownloadTaskService : IDownloadDispatcher, IAsyncDis
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
     }
 
+    public DownloadOwnerRecord RegisterSoftwareUpdate(LauncherRelease release, LauncherConfig configuration)
+    {
+        LauncherUpdates.ValidateRelease(release);
+        // Markdown belongs to the release cache, not the validated, fingerprinted download intent.
+        var frozen = release with { Notes = "" };
+        return RegisterOwner("software", "启动器更新 " + release.Version, configuration,
+            payload: JsonSerializer.SerializeToElement(frozen, JsonFile.Options));
+    }
+
     public DownloadOwnerRecord RegisterOwner(string kind, string title, LauncherConfig configuration,
         IEnumerable<ModelDownloadIntent>? models = null, JsonElement? payload = null, string? id = null,
         bool resumeEnvironmentReview = false)

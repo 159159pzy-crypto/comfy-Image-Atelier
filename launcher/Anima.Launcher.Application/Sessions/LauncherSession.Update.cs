@@ -7,6 +7,7 @@ internal partial class LauncherSession
     private LauncherUpdates? softwareUpdates;
     private readonly CancellationTokenSource softwareLifetime = new();
     private LauncherRelease? softwareRelease;
+    private LauncherRelease? checkedSoftwareRelease;
     private InstalledLauncher? downloadedSoftware;
     private bool softwareExitPending;
     private bool softwareInitialized;
@@ -24,7 +25,18 @@ internal partial class LauncherSession
     public string SoftwareUpdateStatus { get; private set; } = "可检查启动器和工作台的新版本。便携版与安装版共用更新。";
     public bool HasSoftwareRelease => softwareRelease is not null;
     public bool SoftwareUpdateReady => downloadedSoftware is not null && !DownloadingSoftwareUpdate;
-    public string SoftwareReleaseNotes => downloadedSoftware is null || softwareRelease?.Version == downloadedSoftware.Version ? softwareRelease?.Notes ?? "" : "";
+    public string SoftwareReleaseNotes
+    {
+        get
+        {
+            if (softwareRelease is not { } release) return "";
+            if (downloadedSoftware is { } ready && !MatchesSoftware(release, ready.Version, ready.Sha256)) return "";
+            // A resumed owner supplies the frozen download. Only the matching check can supply newer notes.
+            var source = checkedSoftwareRelease is { } cached && MatchesSoftware(release, cached.Version, cached.Sha256)
+                ? cached : release;
+            return source.Notes ?? "";
+        }
+    }
     public string SoftwareVersionText => $"当前版本 {hostRuntime.Version}" + (downloadedSoftware is { } downloaded ? $"  ·  已下载 {downloaded.Version}（{downloaded.Size / 1048576d:N1} MiB）"
         : softwareRelease is { } release ? $"  ·  新版本 {release.Version}（{release.Size / 1048576d:N1} MiB）" : "");
     public string SoftwareUpdateNotice => SoftwareUpdateReady ? "新版已准备好，可在设置中重启更新。"
@@ -40,10 +52,7 @@ internal partial class LauncherSession
             DownloadsChanged += RefreshSoftwareDownloadView;
             try
             {
-                softwareRelease = SoftwareUpdates.GetCachedRelease();
-                downloadedSoftware = SoftwareUpdates.GetDownloaded();
-                if (softwareRelease is not null && !IsNewerSoftwareVersion(softwareRelease.Version)) softwareRelease = null;
-                MatchDownloadedSoftware();
+                SetCheckedSoftwareRelease(SoftwareUpdates.GetCachedRelease());
                 if (SoftwareUpdateReady) SoftwareUpdateStatus = "新版已下载并校验，可在空闲时重启更新。";
                 RefreshSoftwareDownloadPresentation();
             }
@@ -54,11 +63,21 @@ internal partial class LauncherSession
 
     private bool IsNewerSoftwareVersion(string candidate) => DownloadIntegrationPolicy.IsNewerSoftwareVersion(candidate, hostRuntime.Version);
 
-    private void MatchDownloadedSoftware()
+    private static bool MatchesSoftware(LauncherRelease release, string version, string sha256) =>
+        release.Version == version && release.Sha256.Equals(sha256, StringComparison.OrdinalIgnoreCase);
+
+    private void SetCheckedSoftwareRelease(LauncherRelease? release)
     {
-        if (downloadedSoftware is not null && (!IsNewerSoftwareVersion(downloadedSoftware.Version)
-            || softwareRelease is not null && (downloadedSoftware.Version != softwareRelease.Version
-                || !downloadedSoftware.Sha256.Equals(softwareRelease.Sha256, StringComparison.OrdinalIgnoreCase))))
+        checkedSoftwareRelease = release is not null && IsNewerSoftwareVersion(release.Version) ? release : null;
+        softwareRelease = checkedSoftwareRelease;
+        RefreshDownloadedSoftware();
+    }
+
+    private void RefreshDownloadedSoftware()
+    {
+        downloadedSoftware = SoftwareUpdates.GetDownloaded();
+        if (downloadedSoftware is { } ready && (!IsNewerSoftwareVersion(ready.Version)
+            || softwareRelease is not null && !MatchesSoftware(softwareRelease, ready.Version, ready.Sha256)))
             downloadedSoftware = null;
     }
 
@@ -84,10 +103,7 @@ internal partial class LauncherSession
         NotifySoftwareUpdate();
         try
         {
-            var release = await SoftwareUpdates.CheckAsync(manual, softwareLifetime.Token);
-            softwareRelease = release is not null && IsNewerSoftwareVersion(release.Version) ? release : null;
-            downloadedSoftware = SoftwareUpdates.GetDownloaded();
-            MatchDownloadedSoftware();
+            SetCheckedSoftwareRelease(await SoftwareUpdates.CheckAsync(manual, softwareLifetime.Token));
             SoftwareUpdateStatus = SoftwareUpdateReady ? "新版已下载并校验，可在空闲时重启更新。"
                 : softwareRelease is not null ? $"发现 {softwareRelease.Version}。下载不会中断生图，安装需要工作台空闲。"
                 : "当前已是最新稳定版本。";
@@ -112,8 +128,15 @@ internal partial class LauncherSession
             return;
         }
         if (softwareRelease is null) return;
-        var owner = DownloadTasks.RegisterOwner("software", "启动器更新 " + softwareRelease.Version, WithSavedDownloadSettings(Config),
-            payload: System.Text.Json.JsonSerializer.SerializeToElement(softwareRelease, JsonFile.Options));
+        DownloadOwnerRecord owner;
+        try { owner = DownloadTasks.RegisterSoftwareUpdate(softwareRelease, WithSavedDownloadSettings(Config)); }
+        catch (Exception ex)
+        {
+            SoftwareUpdateStatus = "无法创建更新下载任务：" + DiagnosticRedaction.Text(ex.Message);
+            AppendLog(SoftwareUpdateStatus);
+            NotifySoftwareUpdate();
+            return;
+        }
         await ResumeDownloadOwnerAsync(owner.Id);
         RefreshSoftwareDownloadPresentation();
     }
@@ -211,8 +234,7 @@ internal partial class LauncherSession
         if (handedOff) SoftwareUpdateExitRequested?.Invoke();
         else
         {
-            downloadedSoftware = SoftwareUpdates.GetDownloaded();
-            MatchDownloadedSoftware();
+            RefreshDownloadedSoftware();
             if (downloadedSoftware is null) SoftwareUpdateStatus = "下载文件校验未通过，请重新下载更新。";
             NotifySoftwareUpdate();
         }

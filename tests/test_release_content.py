@@ -36,6 +36,23 @@ def test_machine_path_scan_allows_web_links():
     assert MACHINE_PATH.search("Install into /home/example/studio")
 
 
+@pytest.mark.parametrize("link", [
+    "[旧作品](https://github.com/example/docs/guide.md#浏览旧版作品)。",
+    "<HTTPS://example.org/guide#upgrade>",
+    "https://example.org/guide#section",
+])
+def test_release_notes_must_work_with_legacy_launchers(tmp_path, monkeypatch, link):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setattr(release_content, "ROOT", tmp_path)
+    (tmp_path / "README.md").write_text(link, encoding="utf-8")
+    notes = tmp_path / "RELEASE_NOTES.md"
+    notes.write_text("## 升级\n详见[指南](<https://example.org/guide>)。\n修复 #12", encoding="utf-8")
+    release_content.check_release_content()
+    notes.write_text(link, encoding="utf-8")
+    with pytest.raises(ValueError, match="RELEASE_NOTES.md.*legacy launchers"):
+        release_content.check_release_content()
+
+
 def test_source_release_respects_export_ignore_without_allowing_internal_notes(tmp_path, monkeypatch):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "docs").mkdir()

@@ -6,6 +6,9 @@
   </PropertyGroup>
   <ItemGroup><Using Include="Xunit" /></ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Fixtures/launcher-release-2.0.2.json" LogicalName="launcher-release-2.0.2.json" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../Anima.Launcher.Application/Anima.Launcher.Application.csproj" />
     <ProjectReference Include="../Anima.Launcher.ComfyUI/Anima.Launcher.ComfyUI.csproj" />
     <ProjectReference Include="../Anima.Launcher.Infrastructure/Anima.Launcher.Infrastructure.csproj" />

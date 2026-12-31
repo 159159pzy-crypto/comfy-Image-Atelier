@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Anima.Launcher.UnitTests;
 
-public sealed class UnconfiguredUpgradeTests : IDisposable
+public sealed partial class UnconfiguredUpgradeTests : IDisposable
 {
     private readonly DirectoryInfo sandbox = Directory.CreateTempSubdirectory("atelier-unconfigured-");
     private readonly Socket web = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);

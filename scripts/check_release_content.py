@@ -24,6 +24,8 @@ VENDORED_ARCHIVES = {
     "launcher/vendor/packaging-26.0.zip": "e5b1dfcdf8311b0c161ddda81ed7c1db9216ed42d4740a5460b42a03075cf56c",
 }
 MACHINE_PATH = re.compile(r"(?i)(?:(?<![a-z0-9])[a-z]:[\\/]|/Users/|/home/)")
+# Launchers through 2.0.2 scan the raw release body as a download payload, including Markdown punctuation.
+LEGACY_HTTPS_URL = re.compile(r'https://[^\s"<>]+', re.IGNORECASE)
 
 
 def check_path(name: str) -> None:
@@ -65,6 +67,11 @@ def check_release_content() -> None:
             content = path.read_text(encoding="utf-8")
             if MACHINE_PATH.search(content):
                 raise ValueError(f"Machine-specific path in public documentation: {name}")
+            if name == "RELEASE_NOTES.md" and any("#" in url for url in LEGACY_HTTPS_URL.findall(content)):
+                raise ValueError(
+                    "RELEASE_NOTES.md contains an HTTPS fragment that blocks updates in legacy launchers. "
+                    "Remove the fragment and use [guide](<https://example.org/guide>)."
+                )
             for target in re.findall(r"\]\(([^)]+)\)", content):
                 if "://" not in target and not target.startswith("#"):
                     linked = (path.parent / target.split("#", 1)[0]).resolve()
