@@ -157,8 +157,11 @@ class PoolDocuments:
             self.creative.initialize(persist)
             publish()
 
-    async def save(self, values: dict[str, str], *, removed=(), keep=(), extra=None) -> None:
+    async def save(self, values: dict[str, str], *, removed=(), keep=(), extra=None, catalog_path=None) -> None:
         """The caller serializes each domain mutation through memory publication."""
         persist, publish = self._change(values, removed, keep, extra)
-        await self.creative.write(persist)
+        if catalog_path is None:
+            await self.creative.write(persist)
+        else:
+            await self.creative.write_with_catalog(catalog_path, persist)
         publish()

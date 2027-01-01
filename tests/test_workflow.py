@@ -442,6 +442,21 @@ class WorkflowTests(unittest.TestCase):
     def test_artist_tags_are_canonical_and_independent(self):
         self.assertEqual(normalize_artist_tags("@anmi @rella, by Foo, anmi"), "@anmi, @rella, @Foo")
 
+    def test_artist_expressions_survive_validation_and_adjacent_tags(self):
+        raw = "(@artist.name:1.2), @a@b, @@@@, @a/b, @A, @tomatto (@ma!)"
+        expected = "(@artist.name:1.2), @a, @b, @@@@, @a/b, @tomatto (@ma!)"
+        self.assertEqual(normalize_artist_tags(raw), expected)
+        self.assertEqual(validate_settings({**DEFAULT_SETTINGS, "manual_artist": raw})["manual_artist"], expected)
+
+    def test_artist_directory_protects_special_triggers_through_render(self):
+        from anima_webui import prompt_lex
+        from unittest.mock import patch
+        with patch.object(prompt_lex, "_artist_triggers", frozenset()):
+            prompt_lex.register_artist_triggers(["d@i", "ryou@ryou", "@est@"])
+            raw = "@d@i@anmi, @ryou@ryou, @@est@, @D@I"
+            self.assertEqual(normalize_artist_tags(raw), "@d@i, @anmi, @ryou@ryou, @@est@")
+            self.assertEqual(prompt_lex.artist_tags("@a@b, @d@i"), ["@a", "@b", "@d@i"])
+
     def test_frozen_prompt_is_injected_once_and_preserves_generation_settings(self):
         api, ui = render_workflows(
             self.api,

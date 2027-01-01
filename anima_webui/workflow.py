@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .comfy_extension.atelier_resources.model_protocol import ModelAttempt
+from .prompt_lex import artist_tags, prefixed_artist
 from .single_workbench import SINGLE_DEFAULTS, validate_single_settings
 from .sampling import (
     latent_upscale_node, validate_random_dual, validate_resize_options, validate_resize_scale,
@@ -440,22 +441,18 @@ def normalize_lora_path(value: Any) -> str:
 
 
 def normalize_artist_tags(value: Any) -> str:
-    raw = _text("manual_artist", value).replace("\r", ",").replace("\n", ",")
+    raw = _text("manual_artist", value)
     names: list[str] = []
     seen: set[str] = set()
-    for part in re.split(r",|(?=@)", raw):
-        name = part.strip()
-        if name.startswith("@"):
-            name = name[1:].strip()
-        elif name.lower().startswith("by "):
-            name = name[3:].strip()
+    for part in artist_tags(raw):
+        name = prefixed_artist(part)
         if not name:
             continue
         identity = name.casefold()
         if identity not in seen:
             names.append(name)
             seen.add(identity)
-    return ", ".join(f"@{name}" for name in names)
+    return ", ".join(names)
 
 
 def _normalize_loras(value: Any) -> list[dict[str, Any]]:

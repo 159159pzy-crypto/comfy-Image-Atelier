@@ -3,6 +3,8 @@
 #poolDrawer { background: var(--chrome-solid); }
 /* Card heights are fixed at each breakpoint, including before thumbnails decode. */
 #poolGrid .pool-item { content-visibility: auto; }
+/* Keep queued previews measurable without painting the browser's empty image frame. */
+.pool-grid img[data-preview]:not([src]) { visibility: hidden; }
 
 /* The same pool browser content has two hosts: the generation drawer and this dialog. */
 .pool-character-picker {
@@ -57,6 +59,27 @@ body[data-single-pool] :is(#poolDrawer, #kreaMotifsDialog) .drawer-footer {
   .pool-character-picker .pool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 620px) {
+  /* Keep the character list and its search results reachable on short touch screens. */
+  #poolDrawer[data-section="character"] .drawer-header { padding-block: 12px; }
+  #poolDrawer[data-section="character"] .drawer-header .kicker { display: none; }
+  #poolDrawer[data-section="character"] .drawer-header h2 { margin: 0; font-size: 20px; }
+  #poolDrawer[data-section="character"] .pool-toolbar { gap: 6px; padding-block: 9px; }
+  body:not([data-single-pool]) #poolDrawer[data-section="character"] .pool-actions {
+    grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding-bottom: 9px;
+  }
+  body:not([data-single-pool]) #poolDrawer[data-section="character"] :is(.pool-selection-actions, .pool-content-actions) {
+    display: contents;
+  }
+  #poolDrawer[data-section="character"] .pool-selection-actions > .button:last-child { grid-column: auto; }
+  #poolDrawer[data-section="character"] .pool-actions .button { min-height: 38px; font-size: 11px; padding-inline: 2px; }
+  #poolDrawer[data-section="character"] #selectFilteredPool { font-size: 0; }
+  #poolDrawer[data-section="character"] #selectFilteredPool::before { content: "全选匹配"; font-size: 11px; }
+  body:not([data-single-pool]) #poolDrawer[data-section="character"] .drawer-footer {
+    grid-template-columns: minmax(0, 1fr) auto auto; padding-block: 9px; gap: 6px;
+  }
+  body:not([data-single-pool]) #poolDrawer[data-section="character"] .drawer-footer :is(.button, .pager) {
+    grid-row: auto; grid-column: auto;
+  }
   .pool-character-picker { width: 100vw; height: 100dvh; margin: 0; border-radius: 0; }
   .pool-character-picker .pool-toolbar { grid-template-columns: minmax(0, 1fr) 112px; padding-inline: 14px; }
   .pool-character-picker .pool-sidebar-toggle { display: block; }

@@ -1229,6 +1229,34 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         bad = await self.client.post("/api/pools/pose/query", json={"page": "abc"})
         self.assertEqual(bad.status, 400)
 
+    async def test_character_page_facets_follow_directory_and_cast_eligibility(self):
+        catalog = self.client.server.app[CATALOG_KEY]
+        path = "/api/pools/character/query"
+        async def page(**params):
+            response = await self.client.post(path, json=params)
+            self.assertEqual(response.status, 200)
+            return await response.json()
+
+        first = await page()
+        token = first["facets_version"]
+        filtered = await page(facets_version=token, eye="red")
+        self.assertNotIn("facets", filtered)
+        self.assertEqual(filtered["items"], first["items"])
+        selected = {"ids": [first["items"][0]["id"]]}
+        with mock.patch("anima_webui.server.krea_cast.eligible_item", return_value=False) as allowed:
+            cast = await page(facets_version=token, krea_cast=True, selection_state=selected)
+            self.assertEqual((cast["pool_total"], cast["selected_total"], cast["facets"]["gender"]), (0, 0, []))
+            repeat = await page(facets_version=cast["facets_version"], krea_cast=True)
+            self.assertNotIn("facets", repeat)
+            self.assertEqual(allowed.call_count, 1)
+            self.assertEqual(await page(facets_version=cast["facets_version"]), first)
+            allowed.return_value = True
+            catalog.apply_natural_overrides({selected["ids"][0]: "revised"})
+            changed = await page(facets_version=cast["facets_version"], krea_cast=True, selection_state=selected)
+            self.assertEqual((changed["pool_total"], changed["selected_total"]), (1, 1))
+            self.assertEqual(changed["facets"], first["facets"])
+            self.assertEqual(allowed.call_count, 2)
+
     async def test_pool_ids_cover_large_results_without_pagination_or_full_items(self):
         catalog = self.client.server.app[CATALOG_KEY]
         entries = [catalog._to_entry("character", {

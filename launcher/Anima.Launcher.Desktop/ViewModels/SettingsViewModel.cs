@@ -14,7 +14,7 @@ internal sealed partial class SettingsViewModel : ObservableObject
     public bool Arguments => Matches("ComfyUI 启动参数 显存 模式 自动 预留 智能 低显存 CPU GPU VRAM 全局精度 FP16 FP32 注意力 Sage Flash 插件 Manager 高级 命令预览");
     public bool Ports => Matches("ComfyUI 工作台 服务端口 地址 8188 8190");
     public bool Theme => Matches("主题 外观 浅色 深色 跟随系统");
-    public bool Credentials => Matches("官方来源凭据 令牌 下载 Token civitai huggingface");
+    public bool Credentials => Matches("官方来源凭据 令牌 下载 Token civitai.com huggingface.co animadex.net 画师库 角色池");
     public bool Logs => Matches("日志 文件夹 目录");
     public bool Shortcut => Matches("桌面快捷方式 创建 图标");
     public bool Versions => Matches("工作台版本 更新 回退 应用内置新版");

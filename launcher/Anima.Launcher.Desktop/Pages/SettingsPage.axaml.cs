@@ -25,6 +25,7 @@ public sealed partial class SettingsPage : LauncherPage
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        CredTokenBox.Text = "";
         SyncConfig(updatePreview: false);
         active = false;
         previewRequest?.Cancel();
@@ -216,15 +217,41 @@ public sealed partial class SettingsPage : LauncherPage
         });
     }
 
+    internal Action<string, string> WriteCredential { get; set; } = WindowsCredentials.Save;
+    private string? CredentialHost => (CredHostBox.SelectedItem as ComboBoxItem)?.Content as string;
+
+    private void CredHost_Changed(object? sender, SelectionChangedEventArgs e)
+    {
+        CredTokenBox.Text = "";
+        CredTokenCard.Description = CredentialHost == "animadex.net" ? "AnimaDex 凭据在下次启动工作台时生效。" : "";
+    }
+
+    private void CredToken_Changed(object? sender, TextChangedEventArgs e) =>
+        CredSave.IsEnabled = !string.IsNullOrWhiteSpace(CredTokenBox.Text);
+
     private void CredSave_Click(object? sender, RoutedEventArgs e)
     {
-        if (State.Busy) return;
-        var host = ((CredHostBox.SelectedItem as ComboBoxItem)?.Content as string) ?? "civitai.com";
+        if (State.Busy || CredentialHost is not { } host || string.IsNullOrWhiteSpace(CredTokenBox.Text)) return;
+        UpdateCredential(host, CredTokenBox.Text.Trim());
+    }
+
+    private async void CredDelete_Click(object? sender, RoutedEventArgs e)
+    {
+        if (State.Busy || CredentialHost is not { } host) return;
+        if (await Dialogs.Confirm(Shell, "删除凭据", $"从 Windows 凭据管理器中删除 {host} 的令牌？", "删除", kind: DialogKind.Destructive)
+            && active && !State.Busy && CredentialHost == host)
+            UpdateCredential(host, "");
+    }
+
+    private void UpdateCredential(string host, string token)
+    {
         try
         {
-            Credentials.Save(host, CredTokenBox.Text?.Trim() ?? "");
+            WriteCredential(host, token);
             CredTokenBox.Text = "";
-            State.SetStatus("凭据已保存到 Windows 凭据管理器。", MessageTone.Success);
+            var action = token.Length == 0 ? "已删除" : "已保存";
+            var hint = host == "animadex.net" ? "下次启动工作台时生效。" : "";
+            State.SetStatus($"{host} 凭据{action}。{hint}", MessageTone.Success);
         }
         catch (Exception ex) { State.AppendLog(ex.Message); State.SetStatus(ex.Message, MessageTone.Error); }
     }

@@ -20,13 +20,16 @@ from importlib.metadata import PackageNotFoundError, distribution
 from itertools import count
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from aiohttp import BodyPartReader, MultipartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
 from aiohttp.web_protocol import RequestPayloadError
 
 from .comfy import ComfyClient, ComfyError, ResourceScanError
+from .animadex_directory import AnimaDexDirectory
+from .artist_library import ArtistLibrary, register_artist_routes
+from .common_dimensions import CommonDimensions
 from .artwork_deletion import ArtworkDeletionService
 from .artwork_files import reveal_image
 from .artwork_originals import artwork_references, require_original, require_reference, verify_environment
@@ -173,6 +176,8 @@ RESOURCE_USAGE_KEY: web.AppKey[Any] = web.AppKey("resource_usage", object)
 ALLOWED_HOSTNAMES_KEY: web.AppKey[frozenset[str]] = web.AppKey(
     "allowed_hostnames", frozenset
 )
+ANIMADEX_KEY: web.AppKey[Any] = web.AppKey("animadex", object)
+COMMON_DIMENSIONS_KEY: web.AppKey[Any] = web.AppKey("common_dimensions", object)
 
 LOCAL_HOSTNAMES = {"127.0.0.1", "localhost", "::1"}
 RESOURCE_KINDS = ("models", "loras")
@@ -405,6 +410,8 @@ def create_app(
     witness_root: Path | None = None,
     resource_paths: dict[str, str] | None = None,
     shutdown_token: str | None = None,
+    animadex_token: str | None = None,
+    common_dimensions_path: str | Path | None = None,
 ) -> web.Application:
     root = Path(app_dir)
     storage = Path(data_dir) if data_dir is not None else _default_data_dir(root)
@@ -426,6 +433,7 @@ def create_app(
             prompt_replacements_path=prompt_replacements_path, anima_tools_dir=anima_tools_dir,
             builtin_pools=builtin_pools, trusted_hostnames=trusted_hostnames, resource_paths=resource_paths,
             shutdown_token=shutdown_token, witness_root=witness_root,
+            animadex_token=animadex_token, common_dimensions_path=common_dimensions_path,
         )
     except BaseException:
         writer.close()
@@ -462,6 +470,8 @@ def _configure_workbench(
     builtin_pools: bool = True, trusted_hostnames: set[str] | frozenset[str] | None = None,
     resource_paths: dict[str, str] | None = None, shutdown_token: str | None = None,
     templates: WorkflowTemplates | None = None,
+    animadex_token: str | None = None,
+    common_dimensions_path: str | Path | None = None,
 ) -> web.Application:
     if templates is None:
         templates = WorkflowTemplates.load(root / "templates")
@@ -485,6 +495,10 @@ def _configure_workbench(
     )
     favorite_extensions = LocalFavorites(storage / "favorite_extensions.json", documents)
     favorites = FavoritesService(client, catalog, expression_store=favorite_extensions)
+    animadex_directory = AnimaDexDirectory(storage / "animadex" / "directory.sqlite3")
+    artist_library = ArtistLibrary(animadex_directory, catalog, favorites, client, storage)
+    artist_library.apply_character_snapshot()
+    common_dimensions = CommonDimensions(common_dimensions_path)
     profile_favorites = {"anima": favorites}
     input_images = InputImageStore(storage / "input-images")
     prompt_images = PromptImageStore(storage / "prompt-images")
@@ -606,7 +620,10 @@ def _configure_workbench(
     app[ARTWORK_DELETION_KEY] = artwork_deletion
     app[ARTWORK_EXPORTS_KEY] = exports
     app[RESOURCE_USAGE_KEY] = resource_usages
+    app[ANIMADEX_KEY] = artist_library
+    app[COMMON_DIMENSIONS_KEY] = common_dimensions
     cleanup_task: asyncio.Task[None] | None = None
+    animadex_sync_task: asyncio.Task[None] | None = None
     shutdown_exit_handle: asyncio.TimerHandle | None = None
 
     async def favorite_keys(section: str, collection: str = "") -> set[str] | None:
@@ -652,6 +669,9 @@ def _configure_workbench(
                     "discovery": catalog.discovery,
                     "ambiguous_ids": sorted(catalog.ambiguous_ids),
                 },
+                "animadex": {"snapshot_ready": animadex_directory.has_snapshot(),
+                             "version": animadex_directory.snapshot_version(),
+                             "sync": artist_library.sync.public_status()},
                 "storage_status": {
                     store.store_name: {**store.storage_status(), "path": str(store.path)}
                     for store in (history, creative, custom_prompts, natural_texts, style_presets, lora_trigger_overrides,
@@ -660,6 +680,11 @@ def _configure_workbench(
                 "warnings": startup_warnings,
             }
         )
+
+    cast_characters_lock = asyncio.Lock()
+
+    def cast_character(item):
+        return krea_cast.eligible_item("character", item)
 
     async def _pool_response(
         section: str, params: dict[str, Any], selection: dict[str, Any] | None,
@@ -690,17 +715,24 @@ def _configure_workbench(
         collection = str(params.get("collection") or "")
         sort = str(params.get("sort") or "")
         custom_group = str(params.get("custom_group") or "")
-        keys = await favorite_keys(section, collection or ("__all__" if sort == "favorite-first" else ""))
         cast_pool = params.get("krea_cast") is True
         if cast_pool and section not in {"character", "clothing"}:
             raise WorkflowError("Krea 人物搭配仅使用人物和服装目录")
-        result = catalog.search(
+        query_catalog = catalog
+        if cast_pool and section == "character":
+            # On a new snapshot this applies the cast rules to every prompt.
+            # Keep the event loop free and coalesce simultaneous first pages.
+            async with cast_characters_lock:
+                query_catalog = await asyncio.to_thread(catalog.character_view, cast_character)
+        keys = await favorite_keys(section, collection or ("__all__" if sort == "favorite-first" else ""))
+        result = query_catalog.search(
             section,
             query=str(params.get("q") or ""),
             categories=[str(value) for value in params.get("categories") or []],
             traits=[str(value) for value in params.get("traits") or []],
             gender=str(params.get("gender") or ""),
             hair=str(params.get("hair") or ""),
+            hair_length=str(params.get("hair_length") or ""),
             eye=str(params.get("eye") or ""),
             series=str(params.get("series") or ""),
             tier=str(params.get("tier") or ""),
@@ -715,17 +747,26 @@ def _configure_workbench(
             selection=selection,
             selection_state=selection_state,
             ids_only=ids_only,
-            **({"predicate": lambda item: krea_cast.eligible_item(section, item)} if cast_pool else {}),
+            facets_version=params.get("facets_version"),
+            **({"predicate": lambda item: krea_cast.eligible_item(section, item)}
+               if cast_pool and section == "clothing" else {}),
         )
         for item in result.get("items", ()):
             if url := covers.url(section, item["id"]):
                 item["cover_url"] = url
+            # The catalog already resolved the prefix and version for this snapshot.
+            if (section == "character" and item.get("origin") == "animadex"
+                    and item.get("raw_id") and item.get("preview")):
+                preview = (f"/api/animadex/thumb/character/{quote(str(item['raw_id']), safe='')}"
+                           f"?v={int(item.get('image_version') or 0)}")
+                item["preview"] = preview
+                item["preview_url"] = preview
         return web.json_response(result)
 
     async def pool(request: web.Request) -> web.Response:
         params: dict[str, Any] = {
             key: request.query.get(key, "")
-            for key in ("q", "gender", "hair", "eye", "series", "tier", "custom_group", "collection", "sort")
+            for key in ("q", "gender", "hair", "hair_length", "eye", "series", "tier", "custom_group", "collection", "sort")
         }
         params["page"] = request.query.get("page", "1")
         params["limit"] = request.query.get("limit", "48")
@@ -774,18 +815,32 @@ def _configure_workbench(
 
     async def get_favorites(request: web.Request) -> web.Response:
         service = request_favorites(request)
+        if request.match_info["section"] == "artist" and request.query.get("migrate") == "1":
+            await artist_library.ensure_favorites_migrated()
         await pool_lifecycle.ensure_ready(service.model_profile)
         return web.json_response(await service.get(request.match_info["section"]))
 
     async def reconcile_favorites(request: web.Request) -> web.Response:
         service = request_favorites(request)
+        if request.match_info["section"] == "artist":
+            await artist_library.ensure_favorites_migrated()
+            return web.json_response({"model_profile": service.model_profile, "section": "artist",
+                                      "updatedItemIds": [], "deletedItemIds": [],
+                                      "favoritesSync": {"state": "complete", "updatedCount": 0, "deletedCount": 0}})
         return web.json_response(await pool_lifecycle.reconcile(service.model_profile, request.match_info["section"]))
 
     async def update_favorite(request: web.Request) -> web.Response:
-        return web.json_response(
-            await pool_lifecycle.favorite(request_favorites(request).model_profile,
-                                          request.match_info["section"], "update_item", await _json_body(request))
-        )
+        service = request_favorites(request)
+        section = request.match_info["section"]
+        if section == "artist":
+            await artist_library.ensure_favorites_migrated()
+            body = await _json_body(request)
+            if "artistId" in body:
+                return web.json_response(await artist_library.select_favorites(body, single=True))
+            result = await service.update_item(section, body)
+            await artist_library.refresh_favorite_priority()
+            return web.json_response(result)
+        return web.json_response(await pool_lifecycle.favorite(service.model_profile, section, "update_item", await _json_body(request)))
 
     async def save_favorite_text(request: web.Request) -> web.Response:
         service = request_favorites(request)
@@ -796,6 +851,25 @@ def _configure_workbench(
     async def update_favorite_selection(request: web.Request) -> web.Response:
         service = request_favorites(request)
         body = await _json_body(request)
+        if request.match_info["section"] == "artist":
+            await artist_library.ensure_favorites_migrated()
+            selection = body.get("selection")
+            if not isinstance(selection, dict) or not isinstance(selection.get("ids"), list):
+                raise WorkflowError("画师收藏 selection 无效")
+            saved = await service.get("artist")
+            by_name = {str(item.get("name") or "").casefold(): str(item.get("name") or "") for item in saved["items"]}
+            if selection.get("mode") == "all":
+                excluded = {str(value).casefold() for value in selection.get("excluded_ids") or []}
+                names = [name for key, name in by_name.items() if key not in excluded]
+            elif selection.get("mode", "include") == "include":
+                if any(not isinstance(value, str) for value in selection["ids"]):
+                    raise WorkflowError("画师收藏条目标识无效")
+                names = [by_name[value.casefold()] for value in selection["ids"] if str(value).casefold() in by_name]
+            else:
+                raise WorkflowError("画师收藏 selection.mode 无效")
+            result = await service.update_artist_selection(names, body.get("groupIds"))
+            await artist_library.refresh_favorite_priority()
+            return web.json_response(result)
         return web.json_response(
             await pool_lifecycle.favorite(
                 service.model_profile, request.match_info["section"], "update_selection",
@@ -804,19 +878,20 @@ def _configure_workbench(
         )
 
     async def create_favorite_group(request: web.Request) -> web.Response:
-        return web.json_response(
-            await pool_lifecycle.favorite(request_favorites(request).model_profile,
-                                          request.match_info["section"], "create_group", await _json_body(request)),
-            status=201,
-        )
+        service = request_favorites(request)
+        section = request.match_info["section"]
+        if section == "artist":
+            await artist_library.ensure_favorites_migrated()
+            return web.json_response(await service.create_group(section, await _json_body(request)), status=201)
+        return web.json_response(await pool_lifecycle.favorite(service.model_profile, section, "create_group", await _json_body(request)), status=201)
 
     async def update_favorite_group(request: web.Request) -> web.Response:
-        return web.json_response(
-            await pool_lifecycle.favorite(
-                request_favorites(request).model_profile, request.match_info["section"], "update_group",
-                request.match_info["group_id"], await _json_body(request)
-            )
-        )
+        service = request_favorites(request)
+        section = request.match_info["section"]
+        if section == "artist":
+            await artist_library.ensure_favorites_migrated()
+            return web.json_response(await service.update_group(section, request.match_info["group_id"], await _json_body(request)))
+        return web.json_response(await pool_lifecycle.favorite(service.model_profile, section, "update_group", request.match_info["group_id"], await _json_body(request)))
 
     async def import_favorite_child_group(request: web.Request) -> web.Response:
         service = request_favorites(request)
@@ -847,13 +922,40 @@ def _configure_workbench(
         )
 
     async def delete_favorite_group(request: web.Request) -> web.Response:
-        return web.json_response(
-            await pool_lifecycle.favorite(
-                request_favorites(request).model_profile, request.match_info["section"], "delete_group",
-                request.match_info["group_id"],
-                _query_bool(request, "deleteItems"),
-            )
-        )
+        service = request_favorites(request)
+        section = request.match_info["section"]
+        if section == "artist":
+            await artist_library.ensure_favorites_migrated()
+            result = await service.delete_group(section, request.match_info["group_id"], _query_bool(request, "deleteItems"))
+            await artist_library.refresh_favorite_priority()
+            return web.json_response(result)
+        return web.json_response(await pool_lifecycle.favorite(service.model_profile, section, "delete_group", request.match_info["group_id"], _query_bool(request, "deleteItems")))
+
+    async def list_common_dimensions(_: web.Request) -> web.Response:
+        return web.json_response(common_dimensions.list())
+
+    async def create_common_dimension(request: web.Request) -> web.Response:
+        body = await _json_body(request)
+        try:
+            item = common_dimensions.add(body.get("name"), body.get("width"), body.get("height"))
+        except (ValueError, TypeError) as error:
+            raise WorkflowError(str(error)) from error
+        return web.json_response({"item": item}, status=201)
+
+    async def rename_common_dimension(request: web.Request) -> web.Response:
+        body = await _json_body(request)
+        try:
+            item = common_dimensions.rename(request.match_info["item_id"], body.get("name"))
+        except (ValueError, TypeError, KeyError) as error:
+            raise WorkflowError(str(error)) from error
+        return web.json_response({"item": item})
+
+    async def delete_common_dimension(request: web.Request) -> web.Response:
+        try:
+            deleted = common_dimensions.delete(request.match_info["item_id"])
+        except (ValueError, TypeError) as error:
+            raise WorkflowError(str(error)) from error
+        return web.json_response({"deleted": deleted})
 
     async def list_custom_prompts(request: web.Request) -> web.Response:
         await pool_lifecycle.ensure_ready("anima")
@@ -2340,6 +2442,10 @@ def _configure_workbench(
     app.router.add_post("/api/launcher-switch", launcher_switch)
     app.router.add_post("/api/launcher-shutdown", launcher_shutdown)
     app.router.add_get("/api/config", config)
+    app.router.add_get("/api/common-dimensions", list_common_dimensions)
+    app.router.add_post("/api/common-dimensions", create_common_dimension)
+    app.router.add_put("/api/common-dimensions/{item_id}", rename_common_dimension)
+    app.router.add_delete("/api/common-dimensions/{item_id}", delete_common_dimension)
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/loras", loras)
     app.router.add_get("/api/loras/preview", lora_preview)
@@ -2385,6 +2491,7 @@ def _configure_workbench(
         import_favorite_child_group,
     )
     app.router.add_delete("/api/favorites/{section}/groups/{group_id}", delete_favorite_group)
+    register_artist_routes(app, artist_library, _json_body, read_uploaded_image)
     app.router.add_get("/api/pools/{section}", pool)
     app.router.add_post("/api/pools/{section}/query", pool_query)
     app.router.add_post("/api/krea-cast/compatibility", cast_compatibility)
@@ -2458,6 +2565,7 @@ def _configure_workbench(
     app.router.add_static("/static/", root / "static", show_index=False)
 
     async def start_resources() -> None:
+        nonlocal animadex_sync_task
         await thumbnails.start()
         recovery_failures = await pool_lifecycle.recover_pending()
         for profile, failure in recovery_failures.items():
@@ -2474,6 +2582,8 @@ def _configure_workbench(
                 startup_warnings.append(str(error))
                 logger.warning("批次状态无法核对，已保留可读历史: %s", error)
             await previews.start()
+        animadex_sync_task = asyncio.create_task(artist_library.startup_sync(animadex_token),
+                                                 name="animadex-startup-sync")
 
     async def close_client() -> None:
         close = getattr(client, "close", None)
@@ -2483,12 +2593,18 @@ def _configure_workbench(
                 await result
 
     async def cleanup_resources() -> None:
+        if animadex_sync_task is not None and not animadex_sync_task.done():
+            artist_library.sync.cancel()
+            try:
+                await animadex_sync_task
+            except asyncio.CancelledError:
+                pass
         # Drain services before their HTTP client and history database, even if
         # one cleanup fails. AsyncExitStack runs callbacks in reverse order.
         async with AsyncExitStack() as stack:
             for close in (history.close, creative.close, close_client, legacy.close, thumbnails.close, previews.close, imported_images.close,
                           manager.shutdown, imported_images.prompt_cache.stop, lora_library.close,
-                          style_preset_covers.close, exports.close):
+                          style_preset_covers.close, exports.close, artist_library.close):
                 stack.push_async_callback(close)
 
     async def cleanup(_: web.Application) -> None:
@@ -2548,6 +2664,9 @@ def _startup_templates(root: Path) -> WorkflowTemplates:
 
 
 def main() -> None:
+    # Credentials are delivered by the Windows launcher only to this child.
+    # Remove the variable before parsing, logging, or creating other processes.
+    animadex_token = os.environ.pop("ANIMADEX_EXPORT_TOKEN", None)
     parser = argparse.ArgumentParser(description="Comfy Image Atelier")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8190)
@@ -2610,6 +2729,7 @@ def main() -> None:
                 anima_tools_dir=args.anima_tools_dir, trusted_hostnames=set(args.trusted_host),
                 resource_paths=mapping, templates=templates,
                 shutdown_token=args.shutdown_token,
+                animadex_token=animadex_token,
             )
         except PairError as exc:
             raise SystemExit(f"无法启动工作台：{exc}") from exc

@@ -75,8 +75,6 @@ const ui = Object.fromEntries(
     "poolOverview",
     "character_detail",
     "manual_artist",
-    "manageArtists",
-    "artistFavorites",
     "quality_prompt",
     "extra_prompt",
     "negative_prompt",
@@ -301,12 +299,6 @@ const ui = Object.fromEntries(
     "importSummary",
     "importRows",
     "commitImport",
-    "artistDialog",
-    "closeArtists",
-    "cancelArtists",
-    "saveCurrentArtists",
-    "artistFavoriteList",
-    "artistFavoriteCount",
     "presetSummary",
     "manageStylePresets",
     "savePreset",
@@ -496,6 +488,9 @@ let poolPage = 1;
 let poolPages = 1;
 let poolItems = [];
 let poolFacets = {};
+let characterFacetCache = null;
+let poolQueryController = null;
+const poolPreviews = PoolBrowser.createPreviewLoader(ui.poolGrid);
 let poolOpening = null;
 let poolRequest = 0;
 let poolContextRevision = 0;
@@ -532,7 +527,6 @@ const promptNormalizationRequests = new Map();
 let favoritesData = { groups: [], items: [], favorite_keys: [] };
 let favoritesAvailable = false;
 let customGroups = [];
-let artistFavoritesData = { groups: [], items: [] };
 let stylePresets = [];
 let stylePresetProfile = "";
 const stylePresetReadGate = StudioRequestState.createReadGate();
@@ -581,7 +575,7 @@ function defaultView() {
     language: "zh",
     selectedOnly: false,
     scrollTop: 0,
-    filters: { gender: "", hair: "", eye: "", series: "", tier: "", categories: [], traits: [], collection: "", customGroup: "" },
+    filters: { gender: "", hair: "", hairLength: "", eye: "", series: "", tier: "", categories: [], traits: [], collection: "", customGroup: "" },
   };
 }
 let poolViews = Object.fromEntries(SECTIONS.map((section) => [section, defaultView()]));
@@ -4780,6 +4774,8 @@ function toggleSelection(section, id, checked) {
 // A selection operation belongs to one view and draft, including same-model
 // history imports and workbench switches. Older requests must never write back.
 function invalidatePoolContext() {
+  poolQueryController?.abort();
+  poolQueryController = null;
   clearTimeout(ui.poolSearch._timer);
   poolContextRevision++;
   poolRequest++;
@@ -5003,7 +4999,8 @@ async function loadFavorites(section = activeSection, { throwOnError = false } =
   const profile = poolBrowserProfile();
   if (profile !== "anima") { favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false; return; }
   try {
-    const payload = await request(`/api/favorites/${section}?model_profile=${profile}`);
+    const migration = section === "artist" ? "&migrate=1" : "";
+    const payload = await request(`/api/favorites/${section}?model_profile=${profile}${migration}`);
     if (requestId !== favoritesRequest || section !== activeSection || profile !== poolBrowserProfile()) return;
     favoritesData = payload;
     favoritesAvailable = true;
@@ -5081,6 +5078,7 @@ function openCharacterPicker(options = {}) {
   const selectedLabelText = selectedLabel?.textContent;
   const hostProfile = currentProfile();
   clearTimeout(ui.poolSearch._timer);
+  poolPreviews.stop();
   invalidatePoolContext(); ++favoritesRequest; ++customGroupsRequest;
   poolOpening = null;
   PoolBrowser.activate(session);
@@ -5106,6 +5104,7 @@ function openCharacterPicker(options = {}) {
   session.finish = async result => {
     if (finishing) return; finishing = true;
     session.closed = true;
+    poolPreviews.stop();
     clearTimeout(ui.poolSearch._timer); invalidatePoolContext(); ++favoritesRequest; ++customGroupsRequest;
     ui.confirmPool.disabled = true;
     characterPickerView = clone(session.view);
@@ -5185,6 +5184,7 @@ async function openPool(section, { immediate = false, focusTarget = ui.poolSearc
   activeSection = section;
   ui.poolDrawer.dataset.section = section;
   // Remove the previous page before focusing the search input forces layout.
+  poolPreviews.stop();
   poolItems = []; poolFacets = {}; customGroups = [];
   favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false;
   ui.poolGrid.replaceChildren(); ui.poolSidebar.replaceChildren();
@@ -5247,6 +5247,7 @@ function closePool({ switchingSection = false } = {}) {
   const picker = characterPickerSession();
   if (picker) { picker.finish(null); return; }
   const single = Boolean(suspendedCatalog);
+  poolPreviews.stop();
   ++favoritesRequest; ++customGroupsRequest;
   poolOpening = null;
   invalidatePoolContext();
@@ -5317,14 +5318,16 @@ function poolQueryBody() {
     traits: view.filters.traits,
     gender: view.filters.gender,
     hair: view.filters.hair,
+    hair_length: view.filters.hairLength,
     eye: view.filters.eye,
     series: view.filters.series,
     tier: view.filters.tier,
   };
 }
-async function loadPool({ throwOnError = false, preserveView = false, overviewCurrent = false } = {}) {
+async function loadPool({ throwOnError = false, preserveView = false, overviewCurrent = false, paging = false } = {}) {
   const requestedProfile = poolBrowserProfile();
   if (requestedProfile !== "anima") return;
+  poolPreviews.stop();
   invalidatePoolContext();
   poolResultContext = "";
   const requestedSection = activeSection;
@@ -5343,17 +5346,43 @@ async function loadPool({ throwOnError = false, preserveView = false, overviewCu
   }
   const context = poolSelectionContext();
   const body = poolSelectionQuery();
+  const cached = requestedSection === "character" ? characterFacetCache : null;
+  if (cached) body.facets_version = cached.version;
+  const controller = poolQueryController = new AbortController();
   const previousCount = overviewCurrent ? selectedCount(requestedSection) : null;
   const current = () => requestId === poolRequest && requestedProfile === poolBrowserProfile() && context === poolSelectionContext();
   try {
     const page = requestedSection === "artist" && globalThis.SinglePoolUI?.current("artist") ? queryArtistFavorites(view) : request(`/api/pools/${requestedSection}/query`, {
-      method: "POST", body: JSON.stringify(body),
+      method: "POST", body: JSON.stringify(body), signal: controller.signal,
     });
     const [data] = await Promise.all([page, opening?.sidebar]);
     if (!current()) return;
     poolItems = data.items || [];
-    const facets = data.facets || {};
-    const refreshSidebar = !preserveView || JSON.stringify(facets) !== JSON.stringify(poolFacets);
+    const facets = data.facets || (cached && data.facets_version === cached.version ? cached.facets : {});
+    if (requestedSection === "character" && data.facets && data.facets_version) {
+      characterFacetCache = { facets, version: data.facets_version };
+    }
+    if (requestedSection === "character" && !body.krea_cast) {
+      // A saved view can still point at old derived tags such as "floating hair".
+      // Only discard absent attributes after receiving a complete facet list.
+      let repaired = false;
+      for (const kind of ["gender", "hair", "hairLength", "eye"]) {
+        const options = facets[kind === "hairLength" ? "hair_length" : kind];
+        if (!view.filters[kind] || !Array.isArray(options)) continue;
+        const value = characterFilterKey(kind, view.filters[kind]);
+        if (value && !options.some(item => characterFilterKey(kind, item.value) === value)) {
+          view.filters[kind] = "";
+          repaired = true;
+        }
+      }
+      if (repaired) {
+        poolPage = 1;
+        persistPoolView();
+        return loadPool({ throwOnError, overviewCurrent });
+      }
+    }
+    const refreshSidebar = (!paging && !preserveView) ||
+      (facets !== poolFacets && JSON.stringify(facets) !== JSON.stringify(poolFacets));
     poolFacets = facets;
     poolPages = data.pages;
     poolPage = data.page;
@@ -5373,7 +5402,7 @@ async function loadPool({ throwOnError = false, preserveView = false, overviewCu
     ui.poolPageLabel.textContent = `${data.page} / ${data.pages}`;
     ui.poolPrev.disabled = data.page <= 1;
     ui.poolNext.disabled = data.page >= data.pages;
-    const scrollTop = ui.poolGrid.scrollTop;
+    const scrollTop = preserveView ? ui.poolGrid.scrollTop : 0;
     if (refreshSidebar) {
       const sidebarScroll = ui.poolSidebar.scrollTop;
       renderPoolSidebar();
@@ -5390,12 +5419,15 @@ async function loadPool({ throwOnError = false, preserveView = false, overviewCu
     });
   } catch (error) {
     if (!current()) return;
+    poolPreviews.start();
     toast(error.message);
     if (throwOnError) throw error;
+  } finally {
+    if (poolQueryController === controller) poolQueryController = null;
   }
 }
 
-function sidebarSection(title, items, kind, activeValues, multi = false) {
+function sidebarSection(title, items, kind, activeValues, multi = false, browser = null) {
   if (!items?.length) return null;
   const section = document.createElement("section");
   section.className = "facet-section";
@@ -5407,15 +5439,16 @@ function sidebarSection(title, items, kind, activeValues, multi = false) {
     button.type = "button";
     button.className = active.has(item.value) ? "active" : "";
     // 英文优先显示规范值;中文优先/双语显示服务端给出的中文标签(无中文时回退英文)
-    const label = currentView().language === "en" ? item.label : item.label_zh || item.label;
+    const label = browser ? browser.label(item) : currentView().language === "en" ? item.label : item.label_zh || item.label;
     button.innerHTML = `<span>${escapeHtml(label)}</span><small>${item.count ?? ""}</small>`;
     button.addEventListener("click", () => {
-      const filters = currentView().filters;
+      const filters = browser ? browser.filters : currentView().filters;
       if (multi) {
         const values = new Set(filters[kind] || []);
         values.has(item.value) ? values.delete(item.value) : values.add(item.value);
         filters[kind] = [...values];
       } else filters[kind] = filters[kind] === item.value ? "" : item.value;
+      if (browser) return browser.change();
       poolPage = 1;
       persistPoolView();
       loadPool();
@@ -5564,13 +5597,14 @@ function animateTreeRowsOut(rows, done = () => {}) {
 }
 // Reconcile only the two tree bodies. Keeping their rows alive preserves focus
 // and lets a new click retarget the same spring, including during an exit.
-function renderPoolSidebarAnimated(enteredIds = new Set(), kind = null) {
-  const view = currentView(), focused = document.activeElement;
+function renderPoolSidebarAnimated(enteredIds = new Set(), kind = null, browser = null) {
+  const view = browser || currentView(), focused = document.activeElement;
   for (const type of kind ? [kind] : ["favorite", "custom"]) {
-    const tree = ui.poolSidebar.querySelector(type === "custom" ? ".custom-group-tree" : ".collections .favorite-tree");
+    const tree = (browser?.sidebar || ui.poolSidebar).querySelector(type === "custom" ? ".custom-group-tree" : ".collections .favorite-tree");
     if (!tree) continue;
     const template = document.createElement("div");
-    (type === "custom" ? renderCustomTree : renderFavoriteTree)(template, view);
+    if (browser) browser.renderTree(template, type);
+    else (type === "custom" ? renderCustomTree : renderFavoriteTree)(template, view);
     const oldRows = [...tree.children], key = row => row.dataset.groupId ?? "__all";
     const existing = new Map(oldRows.map(row => [key(row), row]));
     const desired = [], entering = [];
@@ -5642,19 +5676,20 @@ function toggleCustomTreeGroup(groupId, restoreFocus = false) {
   renderPoolSidebarAnimated(descendants, "custom");
   if (restoreFocus) focusCustomTreeRow(groupId);
 }
-function renderFavoriteTree(container, view) {
-  container.className = "favorite-tree";
+function renderFavoriteTree(container, view, browser = null) {
+  container.className = browser?.custom ? "favorite-tree custom-group-tree" : "favorite-tree";
   container.setAttribute("role", "tree");
-  container.setAttribute("aria-label", "收藏分组树");
+  container.setAttribute("aria-label", browser?.custom ? "自定义分组树" : "收藏分组树");
   const allRow = document.createElement("div");
   allRow.className = `favorite-tree-row favorite-all-row${view.filters.collection ? "" : " active"}`;
   allRow.setAttribute("role", "treeitem");
   allRow.setAttribute("aria-level", "1");
   allRow.tabIndex = view.filters.collection ? -1 : 0;
-  const sectionLabel = activeSection === "artist" ? "画师" : SECTION_META[activeSection].label;
-  const poolCount = activeSection === "artist" ? (favoritesData.items || []).length : config.catalog?.counts?.[activeSection];
-  allRow.innerHTML = `<span class="tree-spacer" aria-hidden="true"></span><button type="button" class="group-select"><span>全部${escapeHtml(sectionLabel)}</span><small>${poolCount || ""}</small></button><span></span>`;
+  const allLabel = browser?.label ?? ("全部" + (activeSection === "artist" ? "画师" : SECTION_META[activeSection].label));
+  const poolCount = browser ? browser.count : activeSection === "artist" ? (favoritesData.items || []).length : config.catalog?.counts?.[activeSection];
+  allRow.innerHTML = `<span class="tree-spacer" aria-hidden="true"></span><button type="button" class="group-select"><span>${escapeHtml(allLabel)}</span><small>${poolCount ?? ""}</small></button><span></span>`;
   allRow.querySelector(".group-select").addEventListener("click", () => {
+    if (browser) return browser.select("");
     view.filters.collection = "";
     poolPage = 1;
     loadPool();
@@ -5663,9 +5698,10 @@ function renderFavoriteTree(container, view) {
   });
   container.append(allRow);
 
-  const collapsed = poolCollapsedGroups("favorite");
+  const collapsed = browser?.collapsed ?? poolCollapsedGroups("favorite");
+  const childrenOf = browser?.children ?? favoriteChildren;
   const appendGroup = (group, depth) => {
-    const children = favoriteChildren(group.id);
+    const children = childrenOf(group.id);
     const isCollapsed = collapsed.has(group.id);
     const active = view.filters.collection === group.id;
     const row = document.createElement("div");
@@ -5673,7 +5709,7 @@ function renderFavoriteTree(container, view) {
     row.dataset.groupId = group.id;
     row.dataset.parentId = group.parentId || "";
     row.style.setProperty("--tree-depth", String(Math.min(depth, 4)));
-    row.title = favoriteGroupPath(group);
+    row.title = browser ? browser.path(group) : favoriteGroupPath(group);
     row.setAttribute("role", "treeitem");
     row.setAttribute("aria-level", String(depth + 1));
     row.setAttribute("aria-selected", String(active));
@@ -5689,14 +5725,16 @@ function renderFavoriteTree(container, view) {
       disclosure.textContent = "›";
       disclosure.addEventListener("click", (event) => {
         event.stopPropagation();
-        toggleFavoriteTreeGroup(group.id, true);
+        if (browser) browser.toggle(group.id);
+        else toggleFavoriteTreeGroup(group.id, true);
       });
     }
     const button = document.createElement("button");
     button.type = "button";
     button.className = "group-select";
-    button.innerHTML = `<span>${escapeHtml(group.id === "default" ? "我的收藏" : group.name)}</span><small>${group.totalCount ?? 0}</small>`;
+    button.innerHTML = `<span>${escapeHtml(group.id === "default" ? "我的收藏" : group.name)}</span><small>${group.totalCount ?? group.count ?? 0}</small>`;
     button.addEventListener("click", () => {
+      if (browser) return browser.select(group.id);
       view.filters.collection = group.id;
       poolPage = 1;
       loadPool();
@@ -5706,18 +5744,19 @@ function renderFavoriteTree(container, view) {
     const edit = document.createElement("button");
     edit.type = "button";
     edit.className = "collection-edit";
-    edit.title = group.isSystem ? "管理子分组" : "管理收藏分组";
+    edit.title = group.isSystem ? "管理子分组" : browser?.custom ? "管理自定义分组" : "管理收藏分组";
     edit.setAttribute("aria-label", `${edit.title} ${group.id === "default" ? "我的收藏" : group.name}`);
     edit.textContent = "···";
     edit.addEventListener("click", (event) => {
       event.stopPropagation();
-      openGroupDialog(group);
+      if (browser) browser.edit(group);
+      else openGroupDialog(group);
     });
     row.append(disclosure, button, edit);
     container.append(row);
     if (!isCollapsed) children.forEach((child) => appendGroup(child, depth + 1));
   };
-  favoriteChildren(null).forEach((group) => appendGroup(group, 0));
+  childrenOf(null).forEach((group) => appendGroup(group, 0));
 }
 function renderCustomTree(container, view) {
   container.className = "favorite-tree custom-group-tree";
@@ -5799,7 +5838,7 @@ function renderCustomTree(container, view) {
   };
   customChildren(null).forEach((group) => appendGroup(group, 0));
 }
-function handleGroupTreeKeydown(event) {
+function handleGroupTreeKeydown(event, browser = null) {
   const row = event.target.closest('[role="treeitem"]');
   const tree = row?.closest(".favorite-tree");
   if (!row || !tree) return;
@@ -5807,8 +5846,8 @@ function handleGroupTreeKeydown(event) {
   const index = rows.indexOf(row);
   const groupId = row.dataset.groupId || "";
   const isCustom = tree.classList.contains("custom-group-tree");
-  const group = groupId ? (isCustom ? customGroup(groupId) : favoriteGroup(groupId)) : null;
-  const toggle = isCustom ? toggleCustomTreeGroup : toggleFavoriteTreeGroup;
+  const group = groupId ? (browser ? browser.group(isCustom, groupId) : isCustom ? customGroup(groupId) : favoriteGroup(groupId)) : null;
+  const toggle = browser ? id => browser.toggle(isCustom, id) : isCustom ? toggleCustomTreeGroup : toggleFavoriteTreeGroup;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     const next = rows[index + (event.key === "ArrowDown" ? 1 : -1)];
@@ -5845,6 +5884,150 @@ function handleGroupTreeKeydown(event) {
   }
 }
 
+function characterLabel(zh, original, language = currentView().language) {
+  const en = String(original || "").replaceAll("_", " ");
+  if (language === "en" || !zh) return en;
+  if (language === "bilingual" && en && zh.toLowerCase() !== en.toLowerCase()) return [zh, en].join(" / ");
+  return zh;
+}
+
+const characterFacetKey = VIEW_KEY + ":character-facets";
+const characterFacetOpen = { gender: true, series: true, hair: false, hairLength: false, eye: false };
+try {
+  const saved = JSON.parse(localStorage.getItem(characterFacetKey) || "{}");
+  for (const key of Object.keys(characterFacetOpen)) {
+    if (typeof saved?.[key] === "boolean") characterFacetOpen[key] = saved[key];
+  }
+} catch { /* The picker also works without browser storage. */ }
+const characterSeriesViews = new WeakMap();
+
+function characterFilterKey(kind, value) {
+  const normalized = String(value || "").toLowerCase().replaceAll("_", " ").trim().replace(/\s+/g, " ");
+  if (kind === "series") return normalized.replaceAll(" ", "_");
+  if (kind === "gender") return ({ female: "1girl", male: "1boy", other: "1other" })[normalized] || normalized;
+  // Older views stored bare colors ("blue"), newer views store the full tag.
+  if (kind === "hair" || kind === "eye") return normalized.replace("gray", "grey").replace(/ (hair|eyes)$/, "");
+  return normalized;
+}
+
+function characterFacet(kind, title, titleEn, values, view) {
+  const items = values || [];
+  const series = kind === "series";
+  const selected = characterFilterKey(kind, view.filters[kind]);
+  const active = items.find(item => selected && characterFilterKey(kind, item.value) === selected);
+  const label = item => characterLabel(item.label_zh, item.label, view.language);
+  const section = document.createElement("section");
+  section.className = "facet-section character-facet";
+  section.dataset.characterFacet = kind;
+  section.innerHTML = '<h3><button type="button"><span></span></button></h3><div></div>';
+  const toggle = section.querySelector("button");
+  const body = section.lastElementChild;
+  toggle.querySelector("span").textContent = characterLabel(title, titleEn, view.language);
+  if (active) toggle.setAttribute("aria-description", label(active));
+  body.id = "character-facet-" + kind;
+  toggle.setAttribute("aria-controls", body.id);
+  const expand = (open, animate = false) => {
+    toggle.setAttribute("aria-expanded", String(open));
+    body.inert = !open;
+    if (!animate || !globalThis.StudioMotion) {
+      body.hidden = !open;
+      return;
+    }
+    const start = body.getBoundingClientRect().height;
+    body.hidden = false;
+    body.style.overflow = "hidden";
+    StudioMotion.spring(body, "facet", { height: open ? body.scrollHeight : 0 }, {
+      initial: { height: start }, response: .22, precision: .5,
+      onUpdate({ height }) { body.style.height = Math.max(0, height) + "px"; },
+      onComplete() {
+        body.style.removeProperty("height");
+        body.style.removeProperty("overflow");
+        body.hidden = !open;
+      },
+    });
+  };
+  expand(characterFacetOpen[kind]);
+  toggle.addEventListener("click", () => {
+    characterFacetOpen[kind] = !characterFacetOpen[kind];
+    expand(characterFacetOpen[kind], true);
+    try { localStorage.setItem(characterFacetKey, JSON.stringify(characterFacetOpen)); } catch { /* In memory only. */ }
+  });
+  const list = document.createElement("div");
+  list.className = "character-facet-list";
+  function option(item) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.value = item.value;
+    button.setAttribute("aria-pressed", String(item === active));
+    button.classList.toggle("active", item === active);
+    button.innerHTML = "<span></span><small></small>";
+    button.firstElementChild.textContent = label(item);
+    button.lastElementChild.textContent = item.count;
+    button.addEventListener("click", () => {
+      view.filters[kind] = characterFilterKey(kind, view.filters[kind]) === characterFilterKey(kind, item.value)
+        ? "" : item.value;
+      poolPage = 1;
+      view.scrollTop = 0;
+      ui.poolGrid.scrollTop = 0;
+      persistPoolView();
+      loadPool();
+    });
+    return button;
+  }
+  if (series) {
+    const state = characterSeriesViews.get(view) || { search: "", limit: 8 };
+    characterSeriesViews.set(view, state);
+    const field = document.createElement("input");
+    field.type = "search";
+    field.placeholder = characterLabel("搜索全部系列", "Search all series", view.language);
+    field.setAttribute("aria-label", field.placeholder);
+    field.value = state.search;
+    const more = document.createElement("button");
+    more.className = "character-facet-more";
+    more.type = "button";
+    const empty = document.createElement("small");
+    empty.textContent = characterLabel("未找到作品系列", "No series found", view.language);
+    empty.setAttribute("role", "status");
+    const renderSeries = () => {
+      const search = characterFilterKey("series", state.search);
+      const matches = search ? items.filter(item =>
+        [item.value, item.label, item.label_zh, ...(item.aliases || [])]
+          .some(text => characterFilterKey("series", text).includes(search))) : items;
+      const visible = matches.slice(0, state.limit);
+      if (active && !visible.includes(active) && (!search || matches.includes(active))) visible.unshift(active);
+      list.replaceChildren(...visible.map(option));
+      empty.hidden = Boolean(matches.length);
+      more.hidden = matches.length <= state.limit;
+      more.textContent = characterLabel("显示更多", "Show more", view.language)
+        + " · " + Math.min(state.limit, matches.length) + " / " + matches.length;
+    };
+    field.addEventListener("input", () => {
+      state.search = field.value;
+      state.limit = state.search.trim() ? 24 : 8;
+      renderSeries();
+      // Keep the matching series in view when the keyboard leaves little space below the field.
+      const sidebar = section.closest(".pool-sidebar");
+      const result = list.firstElementChild || empty;
+      if (sidebar && result.getBoundingClientRect().bottom > sidebar.getBoundingClientRect().bottom) {
+        sidebar.scrollTop += field.getBoundingClientRect().top - sidebar.getBoundingClientRect().top - 8;
+      }
+    });
+    more.addEventListener("click", () => {
+      const start = list.childElementCount;
+      state.limit += 32;
+      renderSeries();
+      list.children[start]?.focus({ preventScroll: true });
+    });
+    body.append(field, list, empty, more);
+    renderSeries();
+  } else {
+    list.append(...items.map(option));
+    body.append(list);
+    if (!items.length) toggle.disabled = true;
+  }
+  return section;
+}
+
 function renderPoolSidebar() {
   const view = currentView();
   const nav = document.createDocumentFragment();
@@ -5865,10 +6048,13 @@ function renderPoolSidebar() {
   renderCustomTree(customBody, view);
   nav.append(customSection);
   if (activeSection === "character") {
-    nav.append(sidebarSection("角色性别", poolFacets.gender, "gender", view.filters.gender));
-    nav.append(sidebarSection("角色发色", poolFacets.hair, "hair", view.filters.hair));
-    nav.append(sidebarSection("角色瞳色", poolFacets.eye, "eye", view.filters.eye));
-    nav.append(sidebarSection("热门作品系列", poolFacets.series, "series", view.filters.series));
+    nav.append(
+      characterFacet("gender", "性别", "Gender", poolFacets.gender, view),
+      characterFacet("series", "作品系列", "Series", poolFacets.series, view),
+      characterFacet("hair", "发色", "Hair color", poolFacets.hair, view),
+      characterFacet("hairLength", "发长", "Hair length", poolFacets.hair_length, view),
+      characterFacet("eye", "瞳色", "Eye color", poolFacets.eye, view),
+    );
   } else {
     const labels = NATIVE_FACET_LABELS[activeSection];
     nav.append(sidebarSection(labels.categories, poolFacets.categories, "categories", view.filters.categories, true));
@@ -5878,19 +6064,29 @@ function renderPoolSidebar() {
     }
     nav.append(sidebarSection(labels.traits, poolFacets.traits, "traits", view.filters.traits, true));
   }
+  const previous = document.activeElement;
+  const facet = previous?.closest(".character-facet")?.dataset.characterFacet;
   ui.poolSidebar.replaceChildren(nav);
+  if (facet && activeSection === "character") {
+    const group = ui.poolSidebar.querySelector('[data-character-facet="' + facet + '"]');
+    const target = previous.dataset.value
+      ? group?.querySelector('[data-value="' + CSS.escape(previous.dataset.value) + '"]')
+      : group?.querySelector(previous.tagName === "INPUT" ? "input" : "h3 button");
+    target?.focus({ preventScroll: true });
+  }
   if (characterPickerSession()) ui.poolSidebar.querySelectorAll(".facet-heading > button, .collection-edit").forEach(button => { button.hidden = true; });
 }
 
 function displayTitle(item) {
   if (item.section === "artist") return item.nickname || item.prompt;
   const lang = currentView().language;
-  // 角色条目:title 是罗马字原名,title_zh 来自内置译名表(未收录时为空)。
   if (item.section === "character") {
-    const zh = item.title_zh || "";
-    if (lang === "en" || !zh) return item.title;
-    if (lang === "bilingual") return `${zh} / ${item.title}`;
-    return zh;
+    const original = (item.title || "").replaceAll("_", " ");
+    const work = (item.copyright || "").replaceAll("_", " ");
+    const suffix = " (" + work + ")";
+    const name = work && original.toLowerCase().endsWith(suffix.toLowerCase())
+      ? original.slice(0, -suffix.length) : original;
+    return characterLabel(item.title_zh, name, lang);
   }
   if (lang === "en") return item.subtitle || item.title;
   if (lang === "bilingual" && item.subtitle && item.subtitle !== item.title) return `${item.title} / ${item.subtitle}`;
@@ -5898,8 +6094,7 @@ function displayTitle(item) {
 }
 function seriesDisplay(item) {
   if (!item.copyright) return "";
-  if (currentView().language === "en") return item.copyright;
-  return item.subtitle_zh || item.copyright;
+  return characterLabel(item.subtitle_zh, item.copyright);
 }
 function categoryDisplay(value) {
   // 双语分类「中文 (English)」按语言偏好取半边;纯中文/纯英文原样。
@@ -5909,22 +6104,26 @@ function categoryDisplay(value) {
 }
 function itemBadges(item) {
   const values = [];
+  if (activeSection === "character") {
+    if (item.retained) values.push(characterLabel("本机保留", "Retained"));
+    if (item.origin === "custom") values.push(characterLabel("自定义", "Custom"));
+    if (item.character_status === "needs_review") values.push(characterLabel("角色标签待确认", "Review tags"));
+    for (const field of ["gender", "hair", "hair_length", "eye"]) {
+      const attr = item.attributes?.[field];
+      if (attr) values.push(characterLabel(attr.label_zh, attr.label));
+    }
+    return values;
+  }
   if (item.retained) values.push("本机保留");
   else if (item.origin === "plugin") values.push("插件");
   else if (item.origin === "custom") values.push("自定义");
   else if (item.origin === "builtin") values.push("内置");
-  if (activeSection === "character") {
-    if (item.character_status === "needs_review") values.push("角色标签待确认");
-    values.push(item.gender === "1girl" ? "女性" : item.gender === "1boy" ? "男性" : "未标注");
-    if (item.hair) values.push(`${item.hair} hair`);
-    if (item.eye) values.push(`${item.eye} eyes`);
-  } else {
-    values.push(...(item.categories || []).slice(0, 1).map(categoryDisplay));
-    values.push(...(item.traits || []).slice(0, 2));
-  }
+  values.push(...(item.categories || []).slice(0, 1).map(categoryDisplay));
+  values.push(...(item.traits || []).slice(0, 2));
   return values.filter(Boolean);
 }
 function renderPoolItems() {
+  poolPreviews.stop();
   const picker = characterPickerSession();
   const single = !picker && globalThis.SinglePoolUI?.current(activeSection);
   const favMap = favoriteMap();
@@ -5941,8 +6140,9 @@ function renderPoolItems() {
       const savedFavorite = favMap.get(favoriteKey(item));
       const favorite = Boolean(savedFavorite?.groupIds?.length);
       article.className = `pool-item ${selected ? "selected" : ""}${favorite ? " favorite" : ""}`;
+      if (activeSection === "character") article.classList.add("character-card");
       const preview = item.cover_url || item.preview;
-      article.innerHTML = `<label><input type="checkbox" ${selected ? "checked" : ""}><span class="pool-thumb" aria-hidden="true">${preview ? `<img loading="lazy" decoding="async" src="${escapeHtml(preview)}" alt="">` :
+      article.innerHTML = `<label><input type="checkbox" ${selected ? "checked" : ""}><span class="pool-thumb" aria-hidden="true">${preview ? `<img decoding="async" data-preview="${escapeHtml(preview)}" alt="">` :
         '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 4-4 3 3 5-6 5 6"/></svg>'}</span><span class="pool-item-copy"><strong title="${escapeHtml(displayTitle(item))}">${escapeHtml(displayTitle(item))}</strong><span class="item-badges">${itemBadges(
         item,
       )
@@ -5999,6 +6199,7 @@ function renderPoolItems() {
   updatePoolSelectionControls();
   restoreCustomEditFocus();
   if (!picker) updateFavoriteSelectionButton();
+  if (picker || ui.poolDrawer.classList.contains("open")) poolPreviews.start();
 }
 
 function updatePoseConflict() {
@@ -7850,12 +8051,7 @@ async function deletePromptRule() {
   }
 }
 
-function artistName(value) {
-  let name = String(value || "").trim();
-  if (name.startsWith("@")) name = name.slice(1).trim();
-  else if (name.toLowerCase().startsWith("by ")) name = name.slice(3).trim();
-  return name;
-}
+
 function queryArtistFavorites(view) {
   const artists = (favoritesData.items || []).filter(item => item.name && item.groupIds?.length);
   const selected = new Set(SinglePoolUI.ids());
@@ -7870,121 +8066,9 @@ function queryArtistFavorites(view) {
     selected_total: artists.filter(item => selected.has(item.name)).length,
     matched_selected_total: matches.filter(item => selected.has(item.name)).length,
     items: visible.slice((page - 1) * 48, page * 48).map(item => ({
-      ...item, id: item.name, section: "artist", favorite_key: item.name, prompt: "@" + item.name, builtin: true,
+      ...item, id: item.name, section: "artist", favorite_key: item.name, prompt: "@" + (item.trigger || item.name), builtin: true,
     })),
   };
-}
-function artistTokensFrom(value) {
-  const values = String(value || "")
-    .replaceAll("\r", ",")
-    .replaceAll("\n", ",")
-    .split(/,|(?=@)/)
-    .map(artistName)
-    .filter(Boolean);
-  const seen = new Set();
-  return values.filter((name) => {
-    const key = name.toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-function artistTokens() {
-  return artistTokensFrom(ui.manual_artist.value);
-}
-function appendArtist(name) {
-  const values = artistTokens();
-  const keys = new Set(values.map((value) => value.toLowerCase()));
-  const clean = artistName(name);
-  if (clean && !keys.has(clean.toLowerCase())) values.push(clean);
-  ui.manual_artist.value = values.map((value) => `@${value}`).join(", ");
-  schedulePersist();
-}
-async function loadArtistFavorites() {
-  const profile = currentProfile("artist");
-  const token = (loadArtistFavorites.sequence || 0) + 1;
-  loadArtistFavorites.sequence = token;
-  if (profile !== "anima") { artistFavoritesData = { groups: [], items: [] }; renderArtistFavorites(); return; }
-  try {
-    const payload = await request("/api/favorites/artist?model_profile=anima");
-    if (token !== loadArtistFavorites.sequence || profile !== currentProfile("artist")) return;
-    artistFavoritesData = payload;
-  } catch {
-    if (token !== loadArtistFavorites.sequence || profile !== currentProfile("artist")) return;
-    artistFavoritesData = { groups: [], items: [] };
-  }
-  renderArtistFavorites();
-}
-function renderArtistFavorites() {
-  const items = (artistFavoritesData.items || []).filter((item) => item.groupIds?.length);
-  ui.artistFavoriteCount.textContent = `${items.length} 位`;
-  ui.artistFavorites.replaceChildren(
-    ...items.slice(0, 12).map((item) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "artist-chip";
-      button.title = item.nickname ? `追加 @${item.name} · ${item.nickname}` : `追加 @${item.name}`;
-      button.innerHTML = `<strong>@${escapeHtml(item.name)}</strong>${item.nickname ? `<small>${escapeHtml(item.nickname)}</small>` : ""}`;
-      button.addEventListener("click", () => appendArtist(item.name));
-      return button;
-    }),
-  );
-  ui.artistFavoriteList.replaceChildren(
-    ...(items.length
-      ? items.map((item) => {
-          const row = document.createElement("div");
-          row.className = "artist-favorite-row";
-          row.innerHTML = `<button class="artist-favorite-name" type="button" title="追加到固定画师"><strong>@${escapeHtml(item.name)}</strong>${item.nickname ? `<small>${escapeHtml(item.nickname)}</small>` : ""}</button><button class="button ghost compact" type="button">追加</button><button class="icon-button dark" type="button" title="取消收藏" aria-label="取消收藏">×</button>`;
-          row.children[0].addEventListener("click", () => appendArtist(item.name));
-          row.children[1].addEventListener("click", () => appendArtist(item.name));
-          row.children[2].addEventListener("click", () => removeArtistFavorite(item.name));
-          return row;
-        })
-      : [
-          Object.assign(document.createElement("div"), {
-            className: "artist-favorite-empty",
-            textContent: "还没有收藏画师",
-          }),
-        ]),
-  );
-}
-async function openArtistDialog() {
-  const profile = currentProfile("artist");
-  const epoch = typeof sharedFavoritesState !== "undefined" ? sharedFavoritesState.epoch : 0;
-  if (profile !== "anima") return;
-  await loadArtistFavorites();
-  if (profile !== currentProfile("artist") || (typeof sharedFavoritesState !== "undefined" && epoch !== sharedFavoritesState.epoch)) return;
-  motionDialog(ui.artistDialog, true);
-}
-async function saveCurrentArtistFavorites() {
-  const values = artistTokens();
-  if (!values.length) {
-    toast("请先输入画师名称");
-    return;
-  }
-  try {
-    for (const name of values)
-      artistFavoritesData = await request("/api/favorites/artist/item", {
-        method: "PUT",
-        body: JSON.stringify({ name, favorite: true }),
-      });
-    renderArtistFavorites();
-    toast(`已收藏 ${values.length} 位画师`);
-  } catch (error) {
-    toast(error.message);
-  }
-}
-async function removeArtistFavorite(name) {
-  try {
-    artistFavoritesData = await request("/api/favorites/artist/item", {
-      method: "PUT",
-      body: JSON.stringify({ name, favorite: false }),
-    });
-    renderArtistFavorites();
-    toast("已取消收藏画师");
-  } catch (error) {
-    toast(error.message);
-  }
 }
 
 async function submitBatch(settings, seeds = null) {
@@ -8268,6 +8352,7 @@ ui.poolSidebar.addEventListener("keydown", handleGroupTreeKeydown);
 ui.poolSearch.addEventListener("input", () => {
   currentView().query = ui.poolSearch.value;
   poolPage = 1;
+  poolPreviews.stop();
   invalidatePoolContext();
   updatePoolSelectionControls();
   ui.poolSearch._timer = setTimeout(loadPool, 220);
@@ -8304,14 +8389,15 @@ ui.clearFilters.addEventListener("click", () => {
   loadPool();
   persistPoolView();
 });
-ui.poolPrev.addEventListener("click", () => {
-  poolPage -= 1;
-  loadPool();
-});
-ui.poolNext.addEventListener("click", () => {
-  poolPage += 1;
-  loadPool();
-});
+function turnPoolPage(delta) {
+  const page = Math.min(poolPages, Math.max(1, poolPage + delta));
+  if (page === poolPage) return;
+  const paging = poolResultContext === poolSelectionContext();
+  poolPage = page;
+  loadPool({ paging, overviewCurrent: paging });
+}
+ui.poolPrev.addEventListener("click", () => turnPoolPage(-1));
+ui.poolNext.addEventListener("click", () => turnPoolPage(1));
 ui.selectPage.addEventListener("click", () => selectCurrentPage(true));
 ui.selectFilteredPool.addEventListener("click", () => selectFilteredPool(true));
 ui.deselectPage.addEventListener("click", () => selectCurrentPage(false));
@@ -8473,10 +8559,6 @@ ui.closeImport.addEventListener("click", () => { invalidateCustomImport(); motio
 ui.cancelImport.addEventListener("click", () => { invalidateCustomImport(); motionDialog(ui.importDialog, false); });
 ui.importDialog.addEventListener("cancel", invalidateCustomImport);
 ui.importDialog.addEventListener("close", invalidateCustomImport);
-ui.manageArtists.addEventListener("click", openArtistDialog);
-ui.saveCurrentArtists.addEventListener("click", saveCurrentArtistFavorites);
-ui.closeArtists.addEventListener("click", () => motionDialog(ui.artistDialog, false));
-ui.cancelArtists.addEventListener("click", () => motionDialog(ui.artistDialog, false));
 ui.savePreset.addEventListener("click", createStylePreset);
 ui.manageStylePresets.addEventListener("click", () => StylePresetManager.open());
 initializePresetScroll();
@@ -8487,7 +8569,8 @@ ui.manual_artist.addEventListener("keydown", (event) => {
   }
 });
 for (const input of [ui.manual_artist, ui.quality_prompt, ui.extra_prompt, ui.negative_prompt, ui.customPrompt])
-  input.addEventListener("blur", () => {
+  input.addEventListener("blur", (event) => {
+    if (input === ui.manual_artist && event.relatedTarget?.id === "openArtistLibrary") return;
     if (input === ui.customPrompt && (activeSection === "character" || editingCustom?.builtin)) return;
     normalizePromptElement(input);
   });
@@ -8499,13 +8582,21 @@ ui.clearPromptRule.addEventListener("click", clearPromptRuleEditor);
 ui.deletePromptRule.addEventListener("click", deletePromptRule);
 ui.closePromptRules.addEventListener("click", () => motionDialog(ui.promptRuleDialog, false));
 ui.cancelPromptRules.addEventListener("click", () => motionDialog(ui.promptRuleDialog, false));
+function warnInvalidMossDraftDimensions(profile) {
+  if (profile !== "moss_image") return;
+  const width = Number(ui.width.value), height = Number(ui.height.value);
+  if (width > 0 && height > 0 && (width % 16 !== 0 || height % 16 !== 0))
+    toast(`当前尺寸 ${width} × ${height} 不适用于 MOSS，宽高须为 16 的倍数。`);
+}
 ui.model_profile.addEventListener("change", () => {
   const next = normalizeProfileId(ui.model_profile.value);
   if (typeof singleWorkbenchState !== "undefined" && singleWorkbenchState.ready) {
     singleWorkbenchSwitch(singleWorkbenchState.mode, next, { fromProfile: currentProfile() });
+    warnInvalidMossDraftDimensions(next);
     return;
   }
   switchProfileDraft(next);
+  warnInvalidMossDraftDimensions(next);
   updateProfileResources();
   updateRepairControls();
   schedulePersist();
@@ -8778,7 +8869,7 @@ async function initialize(startupModule = import("./modules/startup-core.mjs"), 
         catch (error) { initialized = false; throw error; }
         for (const element of [ui.settingsForm, ui.count, document.getElementById("workbenchSwitch")]) element.inert = false;
         if (selectedRecord) updateHistoryEditActions(selectedRecord);
-        await Promise.all([loadResources(), loadLoraInventory(), loadArtistFavorites(), loadStylePresets()]);
+        await Promise.all([loadResources(), loadLoraInventory(), loadStylePresets()]);
       },
     }, (part, error) => {
       if (part === "drafts" && !initialized) {

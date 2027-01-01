@@ -115,6 +115,22 @@ def favorite_key(section: str, item: dict[str, Any]) -> str:
     return str(item.get("id") or item.get("name") or "")
 
 
+def artist_key(value: Any) -> str:
+    # Keep punctuation, underscores and literal @ signs distinct in identities.
+    return " ".join(str(value or "").casefold().split())
+
+
+def normalize_artist_name(value: Any, *, literal: bool = False) -> str:
+    name = str(value or "").strip()
+    if not literal and name.startswith("@"):
+        name = name[1:].strip()
+    elif not literal and name.casefold().startswith("by "):
+        name = name[3:].strip()
+    if not name or len(name) > 200 or "," in name or "\n" in name or "\r" in name:
+        raise ValueError("画师名称需要 1-200 个字符且不能包含逗号或换行")
+    return name
+
+
 def _extension_section(value: Any, section: str) -> dict[str, Any]:
     """Do not silently drop records from a file used for reference reconciliation."""
     if not isinstance(value, dict) or not isinstance(value.get("items"), list) or not isinstance(value.get("groups"), list):
@@ -145,15 +161,25 @@ def _extension_section(value: Any, section: str) -> dict[str, Any]:
                 raise ValueError("收藏分组层级无效")
             visited.add(parent)
             parent = groups.get(parent, {}).get("parentId")
-    seen: set[str] = set()
+    seen: set[tuple[bool, str]] = set()
     for item in value["items"]:
         if not isinstance(item, dict):
             raise ValueError("收藏条目格式无效")
+        if section == "artist":
+            try:
+                item["name"] = normalize_artist_name(item.get("name"), literal=bool(item.get("artistId")))
+                item["nickname"] = str(item.get("nickname") or "")[:300]
+            except ValueError as error:
+                raise ValueError(str(error)) from error
         identity = item.get("id") or item.get("name")
-        key = favorite_key(section, item)
-        if not isinstance(identity, str) or not key or key != key.strip() or key in seen:
+        # A later snapshot can introduce a trigger already used by a local
+        # artist. Keep source IDs distinct from legacy name-only references.
+        by_id = section == "artist" and bool(item.get("artistId"))
+        key = item["artistId"] if by_id else favorite_key(section, item)
+        if (not isinstance(identity, str) or not isinstance(key, str) or not key
+                or key != key.strip() or (by_id, key) in seen):
             raise ValueError("收藏条目标识无效或重复")
-        seen.add(key)
+        seen.add((by_id, key))
         memberships = item.get("groupIds", [])
         if not isinstance(memberships, list) or any(not isinstance(key, str) or key not in valid_groups for key in memberships):
             raise ValueError("收藏条目包含无效分组")
@@ -598,6 +624,91 @@ class FavoritesService:
         }
 
     @_locked
+    async def update_artist_selection(self, names: Any, group_ids: Any) -> dict[str, Any]:
+        """Add selected directory names to one or more artist favorite groups atomically."""
+        self._section("artist")
+        if not isinstance(names, list) or len(names) > MAX_ITEMS:
+            raise CatalogError("画师名称列表格式无效或超过数量上限")
+        if not isinstance(group_ids, list):
+            raise CatalogError("groupIds 必须是数组")
+        data = await self._read_payload("artist")
+        current = normalize_section(data.get("artist"))
+        valid_group_ids = {group["id"] for group in current["groups"]}
+        selected_groups = list(dict.fromkeys(str(value).strip() for value in group_ids if str(value).strip()))
+        if not selected_groups or any(value not in valid_group_ids for value in selected_groups):
+            raise CatalogError("至少选择一个有效的收藏分组")
+        existing = {artist_key(item.get("name")): item for item in current["items"]}
+        selected = list(dict.fromkeys(str(value).strip() if artist_key(value) in existing else self._artist_name(value)
+                                      for value in names if str(value).strip()))
+        if not selected:
+            raise CatalogError("没有可收藏的画师")
+        created = updated = 0
+        for name in selected:
+            key = artist_key(name)
+            item = existing.get(key)
+            if item is None:
+                item = {"name": name, "nickname": "", "groupIds": list(selected_groups), "isCustom": False}
+                current["items"].append(item)
+                existing[key] = item
+                created += 1
+                continue
+            merged = list(dict.fromkeys([*item.get("groupIds", []), *selected_groups]))
+            if merged != item.get("groupIds", []):
+                item["groupIds"] = merged
+                updated += 1
+        await self._save_section("artist", current)
+        return {**(await self.get("artist")), "selectedCount": len(selected),
+                "createdCount": created, "updatedCount": updated, "groupIds": selected_groups}
+
+    @_locked
+    async def update_artist_group_selection(self, names: Any, group_id: Any, favorite: Any) -> dict[str, Any]:
+        """Add or remove selected artists from one Studio-local favorite group atomically."""
+        self._section("artist")
+        if not isinstance(names, list) or len(names) > MAX_ITEMS:
+            raise CatalogError("画师名称列表格式无效或超过数量上限")
+        if not isinstance(group_id, str) or not group_id.strip():
+            raise CatalogError("画师收藏分组标识无效")
+        if not isinstance(favorite, bool):
+            raise CatalogError("favorite 必须是布尔值")
+        data = await self._read_payload("artist")
+        current = normalize_section(data.get("artist"))
+        valid_groups = {group["id"] for group in current["groups"]}
+        if group_id not in valid_groups:
+            raise CatalogError("画师收藏分组不存在")
+        existing = {artist_key(item.get("name")): item for item in current["items"]}
+        selected = list(dict.fromkeys(str(value).strip() if artist_key(value) in existing else self._artist_name(value)
+                                      for value in names if str(value).strip()))
+        if not selected:
+            raise CatalogError("没有可处理的画师")
+        created = updated = removed = 0
+        for name in selected:
+            key = artist_key(name)
+            item = existing.get(key)
+            if favorite:
+                if item is None:
+                    item = {"name": name, "nickname": "", "groupIds": [group_id], "isCustom": False}
+                    current["items"].append(item)
+                    existing[key] = item
+                    created += 1
+                elif group_id not in item.get("groupIds", []):
+                    item["groupIds"] = [*item.get("groupIds", []), group_id]
+                    updated += 1
+                continue
+            if item is None or group_id not in item.get("groupIds", []):
+                continue
+            item["groupIds"] = [value for value in item.get("groupIds", []) if value != group_id]
+            if item["groupIds"]:
+                updated += 1
+            else:
+                current["items"].remove(item)
+                existing.pop(key, None)
+                removed += 1
+        await self._save_section("artist", current)
+        return {**(await self.get("artist")), "selectedCount": len(selected),
+                "createdCount": created, "updatedCount": updated, "removedCount": removed,
+                "groupId": group_id, "favorite": favorite}
+
+    @_locked
     async def create_group(self, section: str, payload: dict[str, Any]) -> dict[str, Any]:
         section = self._section(section)
         name = self._group_name(payload)
@@ -751,14 +862,15 @@ class FavoritesService:
 
     async def _update_artist(self, payload: dict[str, Any]) -> dict[str, Any]:
         raw_name = str(payload.get("name") or "").strip()
-        name = self._artist_name(raw_name)
         data = await self._read_payload("artist")
         current = normalize_section(data.get("artist"))
+        exact = {artist_key(item["name"]): item["name"] for item in current["items"] if item.get("artistId")}
+        name = exact.get(artist_key(raw_name)) or self._artist_name(raw_name)
         position = next(
             (
                 index
                 for index, item in enumerate(current["items"])
-                if normalize_text(self._artist_name(item.get("name"))) == normalize_text(name)
+                if artist_key(item.get("name")) == artist_key(name)
             ),
             None,
         )
@@ -778,7 +890,8 @@ class FavoritesService:
                 current["items"].pop(position)
         else:
             nickname = str(payload.get("nickname") or "").strip()[:300]
-            saved = {"name": name, "nickname": nickname, "groupIds": groups, "isCustom": False}
+            saved = {**(existing or {}), "name": name, "nickname": nickname, "groupIds": groups,
+                     "isCustom": bool(existing and existing.get("isCustom"))}
             if position is None:
                 current["items"].append(saved)
             else:
@@ -852,14 +965,10 @@ class FavoritesService:
 
     @staticmethod
     def _artist_name(value: Any) -> str:
-        name = str(value or "").strip()
-        if name.startswith("@"):
-            name = name[1:].strip()
-        elif name.lower().startswith("by "):
-            name = name[3:].strip()
-        if not name or len(name) > 200 or "," in name:
-            raise CatalogError("画师名称需要 1-200 个字符且不能包含逗号")
-        return name
+        try:
+            return normalize_artist_name(value)
+        except ValueError as error:
+            raise CatalogError(str(error)) from error
 
     @staticmethod
     def _favorite_record(

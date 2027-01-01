@@ -14,6 +14,7 @@ function harness({ items = ['a', 'b', 'c'], profile = 'anima', request } = {}) {
   const original = {character: {mode: 'all', ids: [], excluded_ids: ['c']}, pose: {mode: 'include', ids: ['unrelated'], excluded_ids: []}};
   const ui = new Proxy({}, {get: (object, name) => object[name] ||= {disabled: false, hidden: false, textContent: '', value: ''}});
   const ctx = vm.createContext({ui, profile, currentProfile: () => ctx.profile, clone: plain,
+    AbortController, poolQueryController: null, characterFacetCache: null, poolPreviews: { stop() {}, start() {} },
     currentView: () => ctx.PoolBrowser.active?.view || view,
     draft: {pools: plain(original)}, activeSection: 'character', poolPage: 1, poolPages: 1, poolItems: [], poolFacets: {},
     poolRequest: 0, poolContextRevision: 0, poolSelectionOperation: null, poolResultContext: '', poolQueryStats: null, poolOpening: null,
@@ -25,7 +26,7 @@ function harness({ items = ['a', 'b', 'c'], profile = 'anima', request } = {}) {
     schedulePersist: () => saves++, toast: text => messages.push(text),
     request: async (url, init) => {
       const body = JSON.parse(init.body); calls.push({url, body});
-      if (request) { const value = request(url, body); if (value !== undefined) return value; }
+      if (request) { const value = request(url, body, init.signal); if (value !== undefined) return value; }
       let matches = items.filter(id => !body.q || id.includes(body.q));
       if (body.selection) matches = matches.filter(id => body.selection.ids.includes(id));
       const stats = {total: matches.length, pool_total: items.length, selected_total: items.filter(id => body.selection_state.ids.includes(id)).length};
@@ -45,6 +46,42 @@ function harness({ items = ['a', 'b', 'c'], profile = 'anima', request } = {}) {
   const begin = options => { const session = ctx.PoolBrowser.createSession({...options, view}); ctx.PoolBrowser.activate(session); return session; };
   return {ctx, ui, calls, messages, begin, original, saves: () => saves, summaries: () => summaries};
 }
+
+test('paging cancels stale reads, reuses unchanged facets and accepts a later directory revision', async () => {
+  const slow = deferred();
+  const results = [
+    {facets_version: 'v1', facets: {series: [{value: 'original'}]}},
+    slow.promise,
+    {facets_version: 'v1'},
+    {facets_version: 'v2', facets: {series: [{value: 'updated'}]}},
+  ];
+  const signals = [];
+  const h = harness({request: async (url, body, signal) => {
+    signals.push(signal);
+    return {page: body.page, pages: 4, items: [{id: 'a'}], ...(await results.shift())};
+  }});
+  h.begin();
+  let redraws = 0;
+  h.ctx.renderPoolSidebar = () => { redraws++; };
+  await h.ctx.loadPool();
+  h.ctx.poolPage = 2;
+  const pending = h.ctx.loadPool({paging: true});
+  h.ctx.poolPage = 3;
+  await h.ctx.loadPool({paging: true});
+  assert.equal(signals[1].aborted, true);
+  assert.equal(signals[2].aborted, false);
+  assert.equal(h.calls[2].body.facets_version, 'v1');
+  slow.resolve({facets_version: 'late', facets: {}});
+  await pending;
+  assert.equal(h.ctx.poolPage, 3);
+  assert.equal(h.ctx.poolFacets.series[0].value, 'original');
+  assert.equal(redraws, 1);
+  h.ctx.poolPage = 4;
+  await h.ctx.loadPool({paging: true});
+  assert.equal(h.calls[3].body.facets_version, 'v1');
+  assert.equal(h.ctx.poolFacets.series[0].value, 'updated');
+  assert.equal(redraws, 2);
+});
 
 test('shared query stays Anima in Krea host and all binding choices leave generation selection and counters intact', async () => {
   const h = harness({profile: 'krea2'}), session = h.begin({alreadyBoundIds: ['a']});

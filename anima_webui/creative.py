@@ -219,6 +219,24 @@ class CreativeStore(StorageProtection):
         async with self.exclusive_writer() as write:
             return await write(operation)
 
+    async def write_with_catalog(self, path: Path, operation: Callable[[sqlite3.Connection], T]) -> T:
+        """Commit a catalog edit and its favorite document under one SQLite journal."""
+        def run():
+            db = self._connection
+            if db is None:
+                raise StorageReadOnlyError(self.path, self.store_name, "创作库已关闭")
+            db.execute("ATTACH DATABASE ? AS directory", (path.resolve().as_uri() + "?mode=rw",))
+            try:
+                # SQLite's multi-file commit guarantee requires on-disk rollback journals.
+                for schema in ("main", "directory"):
+                    if db.execute(f"PRAGMA {schema}.journal_mode").fetchone()[0] not in {"delete", "persist", "truncate"}:
+                        raise StorageReadOnlyError(path, self.store_name, "画师目录不支持本次跨库提交")
+                return self._execute(operation, True)
+            finally:
+                db.execute("DETACH DATABASE directory")
+        async with self.write_guard:
+            return await asyncio.get_running_loop().run_in_executor(self._executor, run)
+
     @asynccontextmanager
     async def exclusive_writer(self):
         """Serialize local writers, including cleanup that also reserves external references."""

@@ -142,7 +142,9 @@ public sealed partial class ServiceManager
             var args = LocalWorkbenchArguments(config);
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             args.AddRange(["--shutdown-token", token]);
-            var started = await StartProcess(python, args, config.AppRoot, "WebUI", ct, IsolatedWorkbenchEnvironment(), token,
+            var environment = IsolatedWorkbenchEnvironment();
+            StudioCredentialEnvironment.BindFromCredentialManager(environment);
+            var started = await StartProcess(python, args, config.AppRoot, "WebUI", ct, environment, token,
                 preserveOnFailure: true);
             await Ready(config.WebUrl + "/api/launcher-health", started.Process, ct, "WebUI", started.Log.Path);
         }

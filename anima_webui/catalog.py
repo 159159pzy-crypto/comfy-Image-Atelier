@@ -4,13 +4,18 @@ import copy
 import json
 import logging
 import os
+import uuid
 from collections import Counter
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from . import builtin_pool_loader
 from .builtin_pool_loader import POSE_TIERS
 from .character_clothing_tags import is_character_clothing_tag
+from .character_labels import (
+    CHARACTER_ZH, SERIES_ZH, character_facets, facet_value, legacy_labels, public_attributes, search_text,
+)
 from .draw import DrawSession
 from .entry_identity import revision
 from .prompt_lex import split_tags
@@ -19,16 +24,6 @@ from .character_classification import CHARACTER_FIELDS, CharacterClassifier, Cha
 
 
 logger = logging.getLogger(__name__)
-
-# 内置的热门角色/系列中文译名表(插件数据本身不含中文,详见 zh_names.json)。
-# 未收录的条目回退英文原名;文件缺失或损坏不影响启动。
-_ZH_NAMES_PATH = Path(__file__).with_name("zh_names.json")
-try:
-    _zh_names = json.loads(_ZH_NAMES_PATH.read_text(encoding="utf-8"))
-except (OSError, ValueError):
-    _zh_names = {}
-CHARACTER_ZH = {str(key).casefold(): str(value) for key, value in (_zh_names.get("characters") or {}).items()}
-SERIES_ZH = {str(key).casefold(): str(value) for key, value in (_zh_names.get("series") or {}).items()}
 
 SECTIONS = ("character", "clothing", "pose", "background", "expression")
 DATA_FILES = {
@@ -363,6 +358,48 @@ def _restore_history_item(
     return snapshot
 
 
+class _CharacterPages:
+    """Derived data for one immutable list of visible characters, in source order."""
+
+    def __init__(self, items: list[dict[str, Any]]):
+        self.items = items
+        self.version = uuid.uuid4().hex
+        self._last_match = None
+
+    @cached_property
+    def search_index(self):
+        return {item["id"]: search_text(item) for item in self.items}
+
+    @cached_property
+    def facets(self):
+        return character_facets(self.items)
+
+    @cached_property
+    def categories(self):
+        return sorted({value for item in self.items for value in item.get("categories") or []})
+
+    def matching(self, query, filters, *, popularity):
+        # Keep only the latest filter. Favorites, group membership and selection
+        # are applied separately to avoid reusing another request's live state.
+        key = (query, filters, popularity)
+        last = self._last_match
+        if last is not None and last[0] == key:
+            return last[1]
+        entries = self.items
+        if query:
+            index = self.search_index
+            entries = [item for item in entries if query in index.get(item["id"], "")]
+        for field, selected in filters:
+            if selected:
+                column = "copyright" if field == "series" else field
+                value = facet_value(field, selected)
+                entries = [item for item in entries if facet_value(field, item.get(column)) == value]
+        if popularity:
+            entries = sorted(entries, key=lambda item: (-int(item.get("post_count") or 0), normalize_text(item.get("title"))))
+        self._last_match = key, entries
+        return entries
+
+
 class PromptCatalog:
     def __init__(self, app_dir: str | Path, tools_dir: str | Path | None = None,
                  *, character_tagger_paths: Iterable[str | Path] | None = None,
@@ -435,6 +472,25 @@ class PromptCatalog:
         self._rebuild_index()
         self.apply_natural_overrides(self._natural_overrides)
 
+    def use_animadex_characters(
+        self, items: Iterable[dict[str, Any]], retained_legacy: Iterable[dict[str, Any]] = (),
+    ) -> None:
+        """Replace only the built-in character source, retaining local custom and unmatched legacy entries."""
+        custom = [item for item in self._items["character"] if item.get("origin") == "custom"]
+        remote = [copy.deepcopy(item) for item in items]
+        remote_ids = {item.get("id") for item in remote}
+        legacy = [copy.deepcopy(item) for item in retained_legacy
+                  if item.get("id") not in remote_ids]
+        characters = [*remote, *legacy, *custom]
+        # Build the lookup tables alongside the snapshot, off the UI request path.
+        pages = _CharacterPages(characters)
+        _ = pages.search_index, pages.facets
+        self._items["character"] = characters
+        self._rebuild_index()
+        self._character_pages = pages
+        self._character_classifier = None
+        self.apply_natural_overrides(self._natural_overrides)
+
     def _read_packaged_pools(self) -> dict[str, list[dict[str, Any]]]:
         """Load the packaged pose/expression resources independently of the plugin.
 
@@ -475,6 +531,9 @@ class PromptCatalog:
         return merged
 
     def _rebuild_index(self) -> None:
+        # Search metadata is not part of a prompt, entry revision, or saved selection.
+        self._character_pages = None
+        self._character_view = None
         self._by_id = {
             item["id"]: item
             for section in SECTIONS
@@ -488,6 +547,7 @@ class PromptCatalog:
         epochs = getattr(self, "_natural_epochs", {})
         for key in ("character", "clothing"):
             updated = []
+            changed = False
             for item in self._items[key]:
                 value = values.get(item["id"], "")
                 epoch = epochs.get(item["id"], "")
@@ -495,8 +555,13 @@ class PromptCatalog:
                                              or item.get("_entry_epoch", "") != epoch):
                     item = {**item, "natural_text": value, "_entry_epoch": epoch}
                     self._by_id[item["id"]] = item
+                    changed = True
                 updated.append(item)
-            self._items[key] = updated
+            if changed:
+                self._items[key] = updated
+                if key == "character":
+                    self._character_pages = None
+                    self._character_view = None
         self._natural_overrides = values
 
     def _to_entry(self, section: str, item: dict[str, Any]) -> dict[str, Any] | None:
@@ -653,6 +718,34 @@ class PromptCatalog:
             self._items[item["section"]].append(item)
         self._rebuild_index()
 
+    def _pages_for(self, items):
+        cached = self._character_pages
+        if cached is None or cached.items is not items:
+            cached = _CharacterPages(items)
+            if items is self._items["character"]:
+                self._character_pages = cached
+        return cached
+
+    def character_view(self, predicate: Callable[[dict[str, Any]], bool]) -> "PromptCatalog":
+        """Read-only character view for a fixed model rule. Arbitrary predicates use search()."""
+        while True:
+            source = self._items["character"]
+            cached = self._character_view
+            if cached and cached[0] is source and cached[1] is predicate:
+                return cached[2]
+            view = copy.copy(self)
+            view._items = {**self._items, "character": [item for item in source if predicate(item)]}
+            view._rebuild_index()
+            pages = view._pages_for(view._items["character"])
+            # Only visible records are searched, so their text can share the
+            # source index. Counts and category names must use the subset.
+            pages.search_index = self._pages_for(source).search_index
+            _ = pages.facets, pages.categories
+            # A background directory sync can finish during the eligibility scan.
+            if self._items["character"] is source:
+                self._character_view = source, predicate, view
+                return view
+
     def search(
         self,
         section: str,
@@ -662,6 +755,7 @@ class PromptCatalog:
         traits: Iterable[str] | None = None,
         gender: str = "",
         hair: str = "",
+        hair_length: str = "",
         eye: str = "",
         series: str = "",
         tier: str = "",
@@ -674,15 +768,22 @@ class PromptCatalog:
         selection: dict[str, Any] | None = None,
         selection_state: dict[str, Any] | None = None,
         ids_only: bool = False,
-        *, predicate: Callable[[dict[str, Any]], bool] | None = None,
+        *, predicate: Callable[[dict[str, Any]], bool] | None = None, facets_version: str | None = None,
     ) -> dict[str, Any]:
         self._check_section(section)
         category_values = list(categories or ([] if not category else ([category] if isinstance(category, str) else category)))
         trait_values = [normalize_text(value) for value in (traits or []) if normalize_text(value)]
-        universe = self._items[section]
+        source = self._items[section]
+        universe = source
         if predicate:
             universe = [item for item in universe if predicate(item)]
         entries = universe
+        query_text = normalize_text(query)
+        character_pages = self._pages_for(universe) if section == "character" else None
+        if character_pages:
+            filters = (("gender", gender), ("series", series), ("hair", hair),
+                       ("hair_length", hair_length), ("eye", eye))
+            entries = character_pages.matching(query_text.casefold(), filters, popularity=sort != "favorite-first")
         if custom_group:
             custom_group_ids = (
                 {custom_group}
@@ -695,24 +796,14 @@ class PromptCatalog:
                 if not item.get("builtin")
                 and custom_group_ids.intersection(item.get("group_ids") or [])
             ]
-        query_text = normalize_text(query)
-        if query_text:
+        if query_text and section != "character":
             entries = [item for item in entries if query_text in normalize_text(" ".join([
                 item.get("title", ""), item.get("title_zh", ""),
                 item.get("subtitle", ""), item.get("subtitle_zh", ""),
                 item.get("prompt", ""),
                 " ".join(item.get("traits") or []),
             ]))]
-        if section == "character":
-            if gender:
-                entries = [item for item in entries if item.get("gender") == gender]
-            if hair:
-                entries = [item for item in entries if item.get("hair") == hair]
-            if eye:
-                entries = [item for item in entries if item.get("eye") == eye]
-            if series:
-                entries = [item for item in entries if item.get("copyright") == series]
-        else:
+        if section != "character":
             normalized_categories = {normalize_text(anima_category_value(value)) for value in category_values if normalize_text(anima_category_value(value))}
             if normalized_categories:
                 entries = [item for item in entries if normalized_categories & {normalize_text(anima_category_value(value)) for value in item.get("categories") or []}]
@@ -734,8 +825,6 @@ class PromptCatalog:
         favorite_keys_for_sort = favorite_keys or set()
         if sort == "favorite-first":
             entries = sorted(entries, key=lambda item: (item.get("favorite_key") not in favorite_keys_for_sort, normalize_text(item.get("title"))))
-        elif section == "character":
-            entries = sorted(entries, key=lambda item: (-int(item.get("post_count") or 0), normalize_text(item.get("title"))))
         totals = {"total": len(entries), "pool_total": len(universe)}
         if selection_state is not None:
             selected_ids = {item["id"] for item in self._selection_candidates(section, selection_state)}
@@ -751,15 +840,23 @@ class PromptCatalog:
         pages = max(1, (total + limit - 1) // limit)
         page = min(page, pages)
         offset = (page - 1) * limit
-        return {
+        result = {
             "items": [self.public_item(item) for item in entries[offset : offset + limit]],
             "page": page,
             "pages": pages,
             "limit": limit,
             **totals,
-            "categories": sorted({value for item in universe for value in item.get("categories") or []}),
-            "facets": self.facets(section, values=universe),
         }
+        if character_pages:
+            result["facets_version"] = character_pages.version
+            if character_pages.version == facets_version:
+                return result
+            result["categories"] = character_pages.categories
+            result["facets"] = character_pages.facets
+        else:
+            result["categories"] = sorted({value for item in universe for value in item.get("categories") or []})
+            result["facets"] = self.facets(section, values=universe)
+        return result
 
     def facets(self, section: str, *, values: list[dict[str, Any]] | None = None) -> dict[str, list[dict[str, Any]]]:
         self._check_section(section)
@@ -787,19 +884,7 @@ class PromptCatalog:
             ]
 
         if section == "character":
-            gender = counted("gender")
-            gender_labels = {"1girl": "女性", "1boy": "男性"}
-            for entry in gender:
-                entry["label_zh"] = gender_labels.get(entry["value"], entry["value"])
-            series = counted("copyright", limit=120)
-            for entry in series:
-                entry["label_zh"] = SERIES_ZH.get(str(entry["value"]).casefold(), entry["value"])
-            return {
-                "gender": gender,
-                "hair": counted("hair"),
-                "eye": counted("eye"),
-                "series": series,
-            }
+            return self._pages_for(values).facets
         categories = counted("categories", normalize_category=True)
         order = {value: index for index, value in enumerate(ANIMA_CATEGORY_ORDER.get(section, []))}
         categories.sort(key=lambda item: (order.get(item["value"], len(order)), item["value"].lower()))
@@ -948,6 +1033,12 @@ class PromptCatalog:
             "group_ids", "origin", "source_id", "retained",
         )
         result = {key: item.get(key) for key in keys}
+        if item.get("section") == "character":
+            if item.get("origin") == "legacy":
+                result["title_zh"], result["subtitle_zh"] = legacy_labels(item)
+            result["attributes"] = public_attributes(item)
+            result["hair_length"] = item.get("hair_length", "")
+            result["image_version"] = item.get("image_version", 0)
         result["entry_revision"] = revision(item)
         result["tags"] = item.get("tags") or []
         result["trigger"] = item.get("trigger") or []

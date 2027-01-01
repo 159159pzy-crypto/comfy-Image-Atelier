@@ -96,6 +96,7 @@ class WorkbenchRaceTests(unittest.IsolatedAsyncioTestCase):
                       if getattr(test_method, "empty_motif_library", False) else nullcontext())
         with motif_pack:
             self.app = create_app(app_dir=APP_DIR, comfy=self.comfy, data_dir=self.root / "data",
+                                  common_dimensions_path=self.root / "dimensions.json",
                                   anima_tools_dir=_write_fake_tools(self.root), shutdown_token=self.switch_token)
         if not getattr(test_method, "first_model_use", False):
             await approved_fixture_models(self.app)

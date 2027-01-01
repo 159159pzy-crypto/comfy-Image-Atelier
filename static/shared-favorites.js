@@ -84,7 +84,6 @@ async function refreshPoolLifecycle() {
         if (profile === favoriteSourceProfile() && section === activeSection && revision === state.changeRevision) return loadPool({ throwOnError: true });
       }));
     }
-    if (!singlePool && typeof loadArtistFavorites === "function" && sharedFavoritesView().section === "artist") tasks.push(loadArtistFavorites());
   } else if ((!singlePool || SinglePoolUI.current("motif")) && typeof loadKreaMotifs === "function") tasks.push(loadKreaMotifs({ throwOnError: true }));
   const results = await Promise.allSettled(tasks);
   if (revision !== state.changeRevision || profile !== favoriteSourceProfile()) return;
@@ -131,14 +130,12 @@ function sharedFavoritesResetModel() {
   state.host = host; state.profile = profile;
   state.epoch++;
   state.editor = null;
-  for (const id of ["sharedFavoriteDialog", "favoriteDialog", "favoriteSelectionDialog", "groupDialog", "childGroupDialog", "deleteGroupDialog", "artistDialog"]) {
+  for (const id of ["sharedFavoriteDialog", "favoriteDialog", "favoriteSelectionDialog", "groupDialog", "childGroupDialog", "deleteGroupDialog"]) {
     const dialog = document.getElementById(id);
     if (dialog?.open) motionDialog(dialog, false);
   }
   if (typeof favoritesData !== "undefined") { favoritesData = { groups: [], items: [], favorite_keys: [] }; favoritesAvailable = false; ++favoritesRequest; }
-  if (typeof artistFavoritesData !== "undefined") { artistFavoritesData = { groups: [], items: [] }; renderArtistFavorites(); }
   if (ui.poolDrawer.classList.contains("open")) closePool();
-  if (favoriteSourceProfile() === "anima") void loadArtistFavorites();
 }
 function sharedFavoriteProtect(control, section, custom = false) {
   control.toggleAttribute("data-favorite-extension-write", section === "expression");

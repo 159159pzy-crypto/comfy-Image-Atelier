@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .prompt_lex import artist_tags, split_tags
+from .prompt_lex import artist_tags, prefixed_artist, split_tags
 from .five_pool_tags import moss_parts
 from .krea_triggers import render_extra
 from .async_utils import serialized_mutation
@@ -320,7 +320,7 @@ class PromptRuleStore(StorageProtection):
         text, used = self.normalize_text(value, "positive", model_profile=profile, protected_lora_words=managed,
                                          artist_field=field == "manual_artist", apply_custom=apply_custom)
         if profile == "moss_image" and field == "manual_artist" and text:
-            text = "@" + (text[3:] if text.lower().startswith("by ") else text.lstrip("@")).strip()
+            text = prefixed_artist(text)
         return text, used
 
     def card_extra(self, value, managed, profile, *, apply_custom=True):

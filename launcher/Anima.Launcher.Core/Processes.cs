@@ -437,7 +437,9 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
                 if (shutdownToken is not null) { argv.Add("--shutdown-token"); argv.Add(shutdownToken); }
                 // A legacy listener may already have accepted work before its readiness check fails.
                 keepWorkbench = true;
-                var started = await StartProcess(interpreter.Python, argv, config.AppRoot, "WebUI", ct, WorkbenchEnvironment(config), shutdownToken,
+                var environment = WorkbenchEnvironment(config);
+                StudioCredentialEnvironment.BindFromCredentialManager(environment);
+                var started = await StartProcess(interpreter.Python, argv, config.AppRoot, "WebUI", ct, environment, shutdownToken,
                     preserveOnFailure: true);
                 await Ready(config.WebUrl + "/api/launcher-health", started.Process, ct, "WebUI", started.Log.Path);
             }
@@ -515,6 +517,7 @@ public sealed partial class ServiceManager(string stateDir, Action<string> log, 
             var (args, environment) = await UpdateWorkbenchLaunchAsync(config, manifest, ct);
             var token = SupportsShutdownEndpoint(config.AppRoot) ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant() : null;
             if (token is not null) { args.Add("--shutdown-token"); args.Add(token); }
+            StudioCredentialEnvironment.BindFromCredentialManager(environment);
             var started = await StartProcess(interpreter.Python, args, config.AppRoot, "WebUI", ct,
                 environment, token, preserveOnFailure: true);
             await Ready(config.WebUrl + "/api/launcher-health", started.Process, ct, "WebUI", started.Log.Path);

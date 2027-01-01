@@ -232,7 +232,68 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["items"][0]["post_count"], 20)
         self.assertEqual(self.catalog.search("character", gender="1girl")["total"], 2)
         genders = {item["value"]: item["count"] for item in result["facets"]["gender"]}
-        self.assertEqual(genders, {"1boy": 1, "1girl": 2})
+        self.assertEqual(genders, {"1boy": 1, "1girl": 2, "unknown": 1})
+        self.assertEqual(self.catalog.search("character", gender="unknown")["items"][0]["title"], "mystery")
+
+    def test_character_page_reuses_filter_but_keeps_live_selection_and_favorites(self):
+        import anima_webui.catalog as module
+        query = {"eye": "blue eyes", "limit": 1}
+        with patch.object(module, "facet_value", wraps=module.facet_value) as normalize:
+            first = self.catalog.search("character", **query)
+            normalize.reset_mock()
+            selected = {"mode": "all", "excluded_ids": [first["items"][0]["id"]]}
+            second = self.catalog.search("character", page=2, **query, selection_state=selected,
+                                         facets_version=first["facets_version"])
+            self.assertLess(normalize.call_count, self.catalog.count("character"))
+        self.assertNotIn("facets", second)
+        self.assertNotIn("categories", second)
+        self.assertEqual(second["facets_version"], first["facets_version"])
+        self.assertEqual((second["selected_total"], second["matched_selected_total"]), (3, 1))
+        self.assertEqual(second["items"][0]["title"], "beta")
+        for overrides in ({"selection": selected}, {"favorites_only": True, "favorite_keys": {"beta"}}):
+            bulk = self.catalog.search("character", **query, **overrides, ids_only=True)
+            self.assertEqual(bulk["ids"], [second["items"][0]["id"]])
+        self.assertEqual(self.catalog.search("character", **query), first)
+        for key in ("beta", "hatsune miku"):
+            favorites = self.catalog.search("character", **query, sort="favorite-first", favorite_keys={key})
+            self.assertEqual(favorites["items"][0]["favorite_key"], key)
+        self.assertEqual(self.catalog.search("character", **query), first)
+        self.assertEqual(self.catalog.search("character", eye="red")["items"][0]["title"], "alpha")
+
+    def test_character_page_invalidation_on_replacement_and_local_edits(self):
+        first = self.catalog.search("character")
+        token = first["facets_version"]
+        old = self.catalog.snapshot_for_selection()
+        first_id = first["items"][0]["id"]
+        self.catalog.apply_natural_overrides({first_id: "new wording"})
+        fresh = self.catalog.search("character", facets_version=token)
+        self.assertEqual(fresh["items"][0]["natural_text"], "new wording")
+        self.assertEqual(old.search("character"), first)
+        self.catalog.set_custom_items([{"section": "character", "id": "custom:added",
+                                        "title": "Local", "prompt": "1girl, blue eyes", "groupIds": ["group"]}])
+        local = self.catalog.search("character", custom_group="group", facets_version=fresh["facets_version"])
+        self.assertIn("facets", local)
+        self.assertEqual([item["title"] for item in local["items"]], ["Local"])
+        self.catalog.reload()
+        restored = self.catalog.search("character", facets_version=token)
+        self.assertNotEqual(restored["facets_version"], token)
+        self.assertEqual(restored["facets"], first["facets"])
+
+    def test_character_view_uses_current_directory_if_it_changes_during_cast_scan(self):
+        replacement = self.catalog.search("character", query="alpha")["items"][0]
+        switched = False
+
+        def visible(item):
+            nonlocal switched
+            if not switched:
+                switched = True
+                self.catalog.use_animadex_characters([replacement])
+            return True
+
+        view = self.catalog.character_view(visible)
+        page = view.search("character", query="alpha", selection_state={"mode": "all"})
+        self.assertEqual((page["selected_total"], page["pool_total"], page["total"]), (1, 1, 1))
+        self.assertEqual(page["items"][0]["id"], replacement["id"])
 
     def test_builtin_expression_ids_are_indexed_with_plugin_catalog(self):
         # 有插件时表情曾能列出却无法按 ID 查询；统一建索引后两者必须一致。

@@ -11,7 +11,7 @@ from .async_utils import serialized_mutation
 from .catalog import SECTIONS, CatalogError
 from .creative_pools import PoolDocuments, encode
 from .entry_identity import revision
-from .favorites import FavoritesExtensionStore, _extension_section, favorite_key, normalize_section
+from .favorites import FavoritesExtensionStore, _extension_section, favorite_key, normalize_artist_name, normalize_section
 from .legacy_favorites import defer_expression_import
 from .persistence import StorageProtection, StorageReadOnlyError
 from .pool_lifecycle import PoolLifecycleError, PoolLifecycleService
@@ -19,7 +19,7 @@ from .pool_lifecycle import PoolLifecycleError, PoolLifecycleService
 
 class LocalFavorites(StorageProtection):
     store_name = "favorite_extensions"
-    sections = SECTIONS
+    sections = (*SECTIONS, "artist")
 
     def __init__(self, legacy_path: Path, documents: PoolDocuments):
         self.documents = documents
@@ -40,9 +40,10 @@ class LocalFavorites(StorageProtection):
                 saved = encode(values)
                 documents.seed({"favorites": saved})
             values = json.loads(saved)
-            if not isinstance(values, dict) or set(values) != set(SECTIONS):
+            if not isinstance(values, dict) or not set(SECTIONS).issubset(values) or set(values) - set(self.sections):
                 raise ValueError("本机收藏分类不完整")
-            self.profiles["anima"] = {s: _extension_section(values[s], s) for s in SECTIONS}
+            self.profiles["anima"] = {s: _extension_section(values.get(s, {"groups": [], "items": []}), s)
+                                       for s in self.sections}
             self.load_state = "loaded"
             self.source_trusted = True
         except (ValueError, TypeError, StorageReadOnlyError) as error:
@@ -53,24 +54,86 @@ class LocalFavorites(StorageProtection):
 
     def retained_items(self, changes):
         for section, value in changes.items():
+            if section not in SECTIONS:
+                continue
             keys = {favorite_key(section, item) for item in value["items"] if item.get("groupIds")}
             if keys:
                 yield from (item for item in self.documents.catalog.selected_records(section, {"mode": "all"})
                             if item["favorite_key"] in keys and item.get("origin") == "plugin")
 
     @serialized_mutation
-    async def save(self, value, model_profile="anima", section="expression"):
+    async def save(self, value, model_profile="anima", section="expression", *, catalog_path=None, extra=None):
         self.ensure_writable()
-        if model_profile != "anima" or section not in SECTIONS:
+        if model_profile != "anima" or section not in self.sections:
             raise CatalogError("本机收藏分类不支持")
         try:
             current = _extension_section(value, section)
         except (ValueError, TypeError) as error:
             raise CatalogError(str(error)) from error
         after = {**self.profiles["anima"], section: current}
-        await self.documents.save({"favorites": encode(after)}, keep=self.retained_items({section: current}))
+        options = {} if catalog_path is None else {"catalog_path": catalog_path, "extra": extra}
+        await self.documents.save({"favorites": encode(after)}, keep=self.retained_items({section: current}), **options)
         self.profiles["anima"] = after
 
+    async def import_artist_favorites(self, raw: dict, *, catalog_path=None, extra=None) -> dict:
+        """Merge the plugin's read-only artist favorites into this workbench once."""
+        from .favorites import _repair_group_hierarchy, artist_key
+
+        source = normalize_section(raw)
+        current = self.get("anima", "artist")
+        group_map = {"default": "default"}
+        pending_groups = [group for group in source["groups"] if group["id"] != "default"]
+        while pending_groups:
+            remaining_groups = []
+            for group in pending_groups:
+                source_parent = group.get("parentId") or "default"
+                if source_parent not in group_map:
+                    remaining_groups.append(group)
+                    continue
+                parent = group_map[source_parent]
+                key = " ".join(group["name"].casefold().split())
+                existing_group = next((item for item in current["groups"]
+                                       if item.get("parentId") == (None if parent == "default" else parent)
+                                       and " ".join(item["name"].casefold().split()) == key), None)
+                if existing_group:
+                    group_map[group["id"]] = existing_group["id"]
+                    continue
+                new_id = group["id"]
+                if any(item["id"] == new_id for item in current["groups"]):
+                    new_id = "legacy_" + uuid.uuid4().hex[:16]
+                current["groups"].append({
+                    "id": new_id, "name": group["name"], "isSystem": False,
+                    "parentId": None if parent == "default" else parent, "sourceCustomGroupId": None,
+                })
+                group_map[group["id"]] = new_id
+            if len(remaining_groups) == len(pending_groups):
+                # A malformed hierarchy should remain usable instead of losing its entries.
+                remaining_groups[0]["parentId"] = None
+            pending_groups = remaining_groups
+        _repair_group_hierarchy(current["groups"])
+        existing = {artist_key(item.get("name")): item for item in current["items"]}
+        imported = 0
+        for item in source["items"]:
+            try:
+                name = normalize_artist_name(item.get("name"), literal=bool(item.get("artistId")))
+            except ValueError:
+                continue
+            key = artist_key(name)
+            mapped = list(dict.fromkeys(group_map.get(value, "default") for value in item.get("groupIds", []))) or ["default"]
+            if key in existing:
+                existing[key]["groupIds"] = list(dict.fromkeys([*existing[key].get("groupIds", []), *mapped]))
+                if not existing[key].get("nickname") and item.get("nickname"):
+                    existing[key]["nickname"] = str(item["nickname"])[:300]
+            else:
+                saved = copy.deepcopy(item)
+                saved["name"] = name
+                saved["nickname"] = str(saved.get("nickname") or "")[:300]
+                saved["groupIds"] = mapped
+                current["items"].append(saved)
+                existing[key] = saved
+                imported += 1
+        await self.save(current, "anima", "artist", catalog_path=catalog_path, extra=extra)
+        return {"imported": imported, "groups": len(group_map) - 1}
 
 class LocalPools(PoolLifecycleService):
     """Use the established validation and planning code with a single local commit."""

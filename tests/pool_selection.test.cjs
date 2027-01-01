@@ -12,6 +12,7 @@ function setup({ items = ['a', 'b', 'c'], request } = {}) {
   const view = { query: '', sort: '', selectedOnly: false, filters: { collection: '', customGroup: '', categories: [], traits: [], gender: '', hair: '', eye: '', series: '' } };
   const ui = new Proxy({}, { get: (target, name) => target[name] ||= { disabled: false, hidden: false, textContent: '', value: '' } });
   const ctx = vm.createContext({
+    AbortController, poolQueryController: null, characterFacetCache: null, poolPreviews: { stop() {}, start() {} },
     console, ui, profile: 'anima', currentProfile: () => ctx.profile, currentView: () => view, clone: plain,
     draft: { pools: { pose: { mode: 'include', ids: [], excluded_ids: [] } } },
     activeSection: 'pose', poolPage: 1, poolPages: 1, poolItems: [], poolFacets: {}, poolRequest: 0,

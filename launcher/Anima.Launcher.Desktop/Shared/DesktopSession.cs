@@ -1,4 +1,5 @@
 using Anima.Launcher.Application;
+using Anima.Launcher.Core;
 using Anima.Launcher.Contracts;
 using Anima.Launcher.Infrastructure;
 
@@ -7,7 +8,7 @@ namespace Anima.Launcher;
 internal sealed class DesktopSession(MainWindow owner) : LauncherSession(
     new SessionRuntime(Program.StateDir, Program.Assets, Program.AppRoot, Program.Version,
         Program.Runtime, Program.Models, Program.ModelProfiles, Program.UpdateContext, Program.IsUpdateRecovery,
-        Program.CompleteUpdateAsync, Program.Log, Program.Open, Credentials.Read),
+        Program.CompleteUpdateAsync, Program.Log, Program.Open, WindowsCredentials.Read),
     new DesktopInteraction(owner), owner.ShowWindow, App.Services.GetRequiredService<LauncherTaskQueue>(),
     App.Services.GetRequiredService<ILaunchPermissionStore>())
 {

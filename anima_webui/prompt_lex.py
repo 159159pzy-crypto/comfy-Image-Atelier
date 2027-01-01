@@ -1,5 +1,6 @@
 """Token boundaries in authored tag lists. All offsets refer to the original string."""
 import re
+from collections.abc import Iterable
 
 PAIRS = {"(": ")", "[": "]", "{": "}"}
 QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』"}
@@ -56,12 +57,48 @@ def split_tags(value: str) -> list[str]:
     return [value[start:end] for start, end in tag_spans(value)]
 
 
+_artist_triggers: frozenset[str] = frozenset()
+
+
+def register_artist_triggers(triggers: Iterable[str]) -> None:
+    """Protect the current directory's literal @ signs from legacy adjacency splitting."""
+    global _artist_triggers
+    _artist_triggers = frozenset(name.casefold() for name in triggers if "@" in name)
+
+
+def prefixed_artist(token: str) -> str:
+    weight = re.fullmatch(r"\((.*):(-?\d+(?:\.\d+)?)\)", token, re.DOTALL)
+    if weight:
+        return f"({prefixed_artist(weight[1].strip())}:{weight[2]})"
+    if token.startswith("@"):
+        token = token[1:].strip()
+    elif token.lower().startswith("by "):
+        token = token[3:].strip()
+    return "@" + token if token else ""
+
+
 def artist_tags(value: str) -> list[str]:
     """Accept the artist field's adjacent @names, without splitting expressions."""
     result = []
+    known = _artist_triggers
     for token in split_tags(value):
         if any(char in token for char in (*PAIRS, *PAIRS.values(), *QUOTES, *QUOTES.values(), "\\")):
             result.append(token)
         else:
-            result.extend(part for part in re.split(r"\s+(?=@)|(?<=\w)(?=@)", token) if part)
+            start = 0
+            for match in re.finditer(r"\s+(?=@)|(?<=\w)(?=@)", token):
+                if match.start() <= start:
+                    continue
+                # Check complete triggers first, including one followed by an
+                # adjacent legacy tag. Never trim the second @ of e.g. @@est@.
+                offset = start + (1 if token[start] == "@" else
+                                  3 if token[start:start+3].lower() == "by " else 0)
+                if any(offset + len(name) > match.start()
+                       and token[offset:offset+len(name)].casefold() == name
+                       and (offset + len(name) == len(token) or token[offset+len(name)] in "@ \t")
+                       for name in known):
+                    continue
+                result.append(token[start:match.start()])
+                start = match.end()
+            result.append(token[start:])
     return result

@@ -3,6 +3,71 @@
   "use strict";
   let active = null, serial = 0;
   const copy = value => JSON.parse(JSON.stringify(value));
+  // Chromium normally has six HTTP/1.1 connections to Studio. Keep a slot
+  // for controls and never leave the old page's images in the browser queue.
+  function createPreviewLoader(grid) {
+    const visible = new Set(), nearby = new Set(), loading = new Set();
+    let viewport, buffer;
+    function cancel(image) {
+      if (!loading.delete(image)) return;
+      image.removeEventListener("load", finish);
+      image.removeEventListener("error", finish);
+      if (!image.complete) image.removeAttribute("src");
+    }
+    function stop() {
+      viewport?.disconnect();
+      buffer?.disconnect();
+      viewport = buffer = null;
+      visible.clear();
+      nearby.clear();
+      for (const image of loading) cancel(image);
+    }
+    function finish({ target: image }) {
+      cancel(image);
+      viewport?.unobserve(image);
+      buffer?.unobserve(image);
+      pump();
+    }
+    function pump() {
+      for (const queue of [visible, nearby]) {
+        for (const image of queue) {
+          if (loading.size >= 5) return;
+          visible.delete(image);
+          nearby.delete(image);
+          loading.add(image);
+          image.addEventListener("load", finish);
+          image.addEventListener("error", finish);
+          image.src = image.dataset.preview;
+        }
+      }
+    }
+    function start() {
+      stop();
+      const images = grid.querySelectorAll("img[data-preview]");
+      if (!images.length) return;
+      function observe(queue, margin) {
+        const observer = new IntersectionObserver(entries => {
+          if (observer !== viewport && observer !== buffer) return;
+          for (const { target: image, isIntersecting } of entries) {
+            if (!isIntersecting) {
+              queue.delete(image);
+              if (queue === nearby) {
+                visible.delete(image);
+                cancel(image);
+              }
+            } else if (!image.hasAttribute("src")) queue.add(image);
+          }
+          pump();
+        }, { root: grid, rootMargin: margin });
+        for (const image of images) observer.observe(image);
+        return observer;
+      }
+      viewport = observe(visible, "0px");
+      buffer = observe(nearby, "240px 0px");
+    }
+    return { start, stop };
+  }
+
   function createSession({ initialSelectedIds = [], alreadyBoundIds = [], selectionMode = "multiple", view = {} } = {}) {
     const alreadyBound = new Set(alreadyBoundIds);
     const single = selectionMode === "single";
@@ -34,6 +99,7 @@
     return session;
   }
   const api = {
+    createPreviewLoader,
     createSession,
     get active() { return active; },
     activate(session) { if (active && active !== session) throw new Error("人物选择器已打开"); active = session; },

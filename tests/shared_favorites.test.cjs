@@ -188,12 +188,14 @@ test("completed mutation after switching profiles only broadcasts to the origina
   await assert.rejects(pending, /原模型完成/);
   assert.deepEqual(notices, [{ model_profile: "anima", section: "pose" }]);
 });
-test("a slow artist read cannot reopen its dialog in Krea", async () => {
-  let resolve, opens = 0;
-  const { ctx, run, profile } = context({ ui: { artistDialog: { showModal: () => opens++ } }, loadArtistFavorites: () => new Promise(done => resolve = done) });
-  run(appFunction("openArtistDialog"));
-  const pending = ctx.openArtistDialog(); profile("krea2"); resolve(); await pending;
-  assert.equal(opens, 0);
+test("artist favorites use the artist library without a duplicate fixed-artist panel", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../static/index.html"), "utf8");
+  const library = fs.readFileSync(path.join(__dirname, "../static/artist-library.js"), "utf8");
+  assert.match(html, /id="openArtistLibrary"/);
+  assert.match(html, /id="artistFavoriteStaged"/);
+  assert.doesNotMatch(html, /artist-favorites-section|artistDialog|artistFavoriteList/);
+  assert.match(library, /artistFavoriteStaged/);
+  assert.match(library, /artistUnfavoriteStaged/);
 });
 test("bulk favorite completion for an old category does not replace the active category data", async () => {
   let resolve;

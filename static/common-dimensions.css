@@ -1,0 +1,107 @@
+.common-dimensions-control { align-self: end; min-width: 0; }
+.common-dimensions-control > button { width: 100%; }
+.common-dimensions-control > button[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
+
+.common-dimensions-popover {
+  --size-row: 27px;
+  position: fixed;
+  inset: auto;
+  z-index: 1250;
+  width: min(300px, calc(100vw - 16px));
+  max-height: min(452px, var(--dimensions-height, calc(100dvh - 16px)));
+  margin: 0;
+  padding: 9px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--separator-strong);
+  border-radius: 16px;
+  background: var(--chrome-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+}
+.common-dimensions-popover:not([hidden]) { display: flex; flex-direction: column; }
+.common-dimensions-popover::backdrop { background: transparent; }
+.common-dimensions-heading { display: flex; align-items: center; justify-content: space-between; margin: 0 0 5px 6px; }
+.common-dimensions-heading h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.common-dimensions-heading .icon-button { width: var(--size-row); height: var(--size-row); }
+.common-dimensions-list {
+  min-height: var(--size-row);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.common-dimensions-list[data-loading] {
+  display: grid;
+  place-items: center;
+  height: calc(8 * var(--size-row) + 14px);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.common-dimensions-list h3 {
+  margin: 6px 4px 3px;
+  padding: 7px 4px 0;
+  border-top: 1px solid var(--separator);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 580;
+}
+.common-dimensions-row { display: flex; gap: 3px; align-items: center; min-height: var(--size-row); }
+.common-dimensions-row + .common-dimensions-row { margin-top: 2px; }
+.common-dimensions-apply, .common-dimensions-action {
+  height: var(--size-row);
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+}
+.common-dimensions-apply {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 9px;
+  font-variant-numeric: tabular-nums;
+}
+.common-dimensions-apply strong, .common-dimensions-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.common-dimensions-apply strong { font-size: 13px; font-weight: 580; }
+.common-dimensions-apply span { color: var(--text-secondary); white-space: nowrap; }
+.common-dimensions-apply[aria-current] { background: var(--accent-soft); color: var(--accent); }
+.common-dimensions-apply[aria-current] span { color: inherit; }
+.common-dimensions-row > span { flex: 1; padding-left: 7px; font-size: 12px; }
+.common-dimensions-action {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: var(--size-row);
+  padding: 0 7px;
+  color: var(--text-secondary);
+}
+.common-dimensions-action.is-danger { color: var(--danger); background: var(--danger-soft); }
+.common-dimensions-action svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.common-dimensions-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.common-dimensions-list button:active { background: var(--surface-pressed); }
+@media (hover: hover) and (pointer: fine) {
+  .common-dimensions-apply:not([aria-current]):hover, .common-dimensions-action:hover { background: var(--surface-pressed); }
+}
+@media (pointer: coarse) {
+  .common-dimensions-popover {
+    --size-row: 38px;
+    max-height: min(494px, var(--dimensions-height, calc(100dvh - 16px)));
+  }
+}
+.common-dimensions-status { margin: 5px 6px 0; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
+.common-dimensions-status:empty { display: none; }
+.common-dimensions-form { display: flex; align-items: center; gap: 7px; margin-top: 7px; padding-top: 8px; border-top: 1px solid var(--separator); }
+.common-dimensions-popover input { min-width: 0; flex: 1; height: max(32px, var(--size-row)); padding: 0 9px; border-radius: 9px; font-size: 12px; }
+.common-dimensions-row input:focus { box-shadow: none; outline-offset: -2px; }
+.common-dimensions-form .button { min-height: max(32px, var(--size-row)); }

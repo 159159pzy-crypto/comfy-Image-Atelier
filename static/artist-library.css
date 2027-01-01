@@ -1,0 +1,123 @@
+.fixed-artist-input-row { display: flex; align-items: center; gap: 8px; }
+.fixed-artist-input-row input { min-width: 0; flex: 1; }
+.fixed-artist-input-row #openArtistLibrary { flex: none; }
+
+/* Same drawer as the prompt pools, with extra width for comparing full thumbnails. */
+dialog.artist-library-dialog { background: var(--chrome-solid); }
+dialog.artist-library-dialog, dialog.artist-library-dialog::backdrop {
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+dialog.artist-library-dialog::backdrop { background: rgba(0, 0, 0, .3); }
+@media (min-width: 961px) {
+  dialog.artist-library-dialog { width: min(1380px, calc(100vw - 24px)); }
+}
+.artist-library-dialog .pool-browser { grid-template-rows: minmax(0, 1fr); }
+.artist-library-dialog .pool-sidebar, .artist-library-grid { overscroll-behavior: contain; scrollbar-gutter: stable; }
+.artist-library-dialog .pool-sidebar { min-width: 0; }
+.artist-library-dialog .pool-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 168px), 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
+}
+.artist-library-dialog .pool-empty { grid-column: 1 / -1; padding: 32px 12px; }
+#artistLibraryError { grid-template-columns: 1fr auto; align-items: center; font-size: 12px; }
+#artistLibraryError span { overflow-wrap: anywhere; }
+#artistLibraryGrid[aria-busy=true] { cursor: progress; }
+#artistLibraryGrid[aria-busy=true]:empty::after {
+  content: "正在读取画师…"; font-size: 12px; color: var(--text-secondary);
+}
+.artist-card.pool-item {
+  align-self: start; height: auto; container-type: inline-size;
+  min-width: 0; border-radius: 13px; overflow: hidden;
+}
+.artist-card .artist-card-pick {
+  grid-template-columns: 24px minmax(0, 1fr); align-items: start; gap: 0;
+  height: auto; padding: 0; min-width: 0;
+}
+.artist-card .artist-card-pick > input {
+  width: 17px; height: 17px; margin: 7px 0 0 7px;
+  opacity: 1; accent-color: var(--accent); cursor: pointer;
+}
+.artist-card:focus-within { border-color: var(--accent); }
+.artist-card-image, .artist-card-placeholder {
+  grid-column: 1 / -1; display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: contain;
+  background: var(--surface-muted);
+}
+.artist-card-placeholder {
+  display: grid; place-content: center; justify-items: center; gap: 7px;
+  color: var(--text-tertiary); font-size: 11px;
+}
+.artist-card-placeholder b { font-size: 32px; font-weight: 550; }
+.artist-card-content { padding: 6px 8px 6px 6px; min-width: 0; }
+.artist-card-content h3 {
+  margin: 0; overflow-wrap: anywhere; font-size: 12px; line-height: 17px; font-weight: 570;
+}
+.artist-card-metrics {
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+  color: var(--text-secondary); font-size: 10.5px; line-height: 15px;
+}
+.artist-card-metrics b { color: var(--text); font-weight: 570; }
+.artist-card-actions {
+  padding: 0 6px 7px; display: flex; flex-wrap: wrap; gap: 2px;
+  align-items: center; justify-content: space-between;
+}
+.artist-card .item-tools { position: static; display: flex; align-items: center; gap: 2px; }
+.artist-card .item-tools button { background: var(--surface-muted); width: 27px; height: 28px; }
+.artist-card .artist-card-add { min-height: 28px; padding: 4px 7px; font-size: 11px; }
+@container (max-width: 165px) {
+  .artist-card-metrics > span { position: absolute; clip-path: inset(50%); }
+}
+.artist-card .artist-card-add:disabled { color: var(--accent); opacity: 1; background: var(--accent-soft); }
+#artistSelectionForm .field, #artistCustomForm .field { margin-bottom: 12px; }
+:is(#artistImportDialog, #artistCustomDialog) .file-button:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+#artistPreviewBox img { object-fit: contain; }
+#artistImportRows { display: grid; gap: 5px; max-height: 46dvh; overflow: auto; }
+#artistImportRows .import-row { grid-template-columns: 36px 50px minmax(0, 1fr) minmax(0, 1.35fr); }
+#artistImportRows .import-row span { overflow-wrap: anywhere; }
+#artistConfirmText, #artistImportSummary { overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
+dialog[id^="artist"] .field-error { margin-top: 12px; font-size: 12px; overflow-wrap: anywhere; }
+dialog[id^="artist"].compact-dialog { max-height: calc(100dvh - 24px); overflow-y: auto; }
+@media (hover: none), (pointer: coarse) {
+  .artist-library-dialog .collection-edit { opacity: 1; }
+  .artist-card .item-tools button, .artist-card .artist-card-add { min-height: 34px; min-width: 32px; }
+}
+@media (max-width: 960px) {
+  .artist-library-dialog .pool-actions { align-items: center; gap: 8px; }
+  .artist-library-dialog .pool-actions .button { min-height: 36px; font-size: 12px; }
+  .artist-library-dialog .pool-content-actions { justify-content: flex-start; }
+}
+@media (max-width: 620px) {
+  dialog.artist-library-dialog { width: 100%; }
+  .artist-library-dialog .pool-toolbar { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; padding-block: 9px; }
+  .artist-library-dialog .pool-toolbar select { grid-column: span 3; }
+  .artist-library-dialog .pool-toolbar :is(.compact-check, .button) { grid-column: span 2; padding-inline: 4px; justify-content: center; }
+  .artist-library-dialog .pool-content-actions { padding: 0; border: 0; }
+  .artist-library-dialog .pool-actions { gap: 6px; padding-bottom: 9px; }
+  .artist-library-dialog .pool-selection-actions {
+    grid-template-columns: .9fr 1.2fr .9fr 1.2fr; gap: 5px;
+  }
+  .artist-library-dialog .pool-selection-actions .button { padding-inline: 2px; font-size: 11px; }
+  #artistAppendFiltered { font-size: 0; }
+  #artistAppendFiltered::before { content: "全选匹配"; font-size: 11px; }
+  .artist-library-dialog .pool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; scrollbar-gutter: auto; }
+  .artist-library-dialog .drawer-header { padding-block: 12px; }
+  .artist-library-dialog .drawer-header .kicker { display: none; }
+  .artist-library-dialog .drawer-header h2 { margin-top: 0; font-size: 20px; }
+  .artist-library-dialog .drawer-footer { grid-template-columns: 1fr auto auto; padding-block: 9px; gap: 6px; }
+  .artist-library-dialog .drawer-footer :is(.button,.pager) { grid-row: auto; grid-column: auto; }
+  .artist-library-dialog .drawer-footer .button { padding-inline: 12px; }
+  .artist-library-dialog .drawer-footer > span { text-wrap: balance; line-height: 1.6; }
+  .artist-card .artist-card-add { padding-inline: 6px; }
+  #artistImportRows .import-row { grid-template-columns: 25px 40px 1fr; }
+  #artistImportRows .import-row span:last-child { grid-column: 1 / -1; }
+}
+@media (max-height: 620px) {
+  .artist-library-dialog .drawer-header { padding-block: 6px; }
+  .artist-library-dialog .drawer-header .kicker { display: none; }
+  .artist-library-dialog .drawer-header h2 { font-size: 17px; margin: 0; }
+  .artist-library-dialog .pool-actions, .artist-library-dialog .pool-toolbar,
+  .artist-library-dialog .drawer-footer { padding-block: 4px; }
+  .artist-library-dialog .pool-actions { display: flex; overflow-x: auto; }
+  .artist-library-dialog .pool-actions > div { display: flex; flex: none; flex-wrap: nowrap; }
+  .artist-library-dialog .pool-actions .button { min-height: 34px; width: auto; }
+}

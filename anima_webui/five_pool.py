@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from .catalog import SECTIONS, compose_people_tags, moss_character_tags, normalize_text, split_prompt
 from .character_classification import comparison_key
 from .model_profiles import uses_moss_tag_pool
-from .prompt_lex import artist_tags, tag_spans
+from .prompt_lex import artist_tags, prefixed_artist, tag_spans
 from .five_pool_tags import annotated_people, is_person_tag, known_slot, moss_parts
 
 ANIMA_ORDER = ("quality", "artist", "people", *SECTIONS, "extra", "lora")
@@ -172,7 +172,7 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
             field = "manual_artist" if source == "artist" else source
             text, _ = rules.five_pool_part(raw, field, profile, protected, verbatim=authored)
         elif moss and source == "artist" and not frozen:
-            text = "@" + (raw[3:] if raw.lower().startswith("by ") else raw.lstrip("@")).strip()
+            text = prefixed_artist(raw)
         count_conflict = (not authored and source != "people" and people and (moss or source == "character")
                           and is_person_tag(text, True))
         if not text or count_conflict:
