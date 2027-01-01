@@ -13,63 +13,88 @@
   <a href="https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/AnimaRandomStudio.exe"><strong>下载单文件版</strong></a> ·
   <a href="https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/AnimaRandomStudio-Setup-win-x64.exe">下载安装版</a> ·
   <a href="#开始使用">开始使用</a> ·
+  <a href="#获取并导入-animadex-令牌">AnimaDex 令牌</a> ·
   <a href="docs/guide.md">使用指南</a> ·
   <a href="https://qm.qq.com/q/M9MbjzaAUA">QQ 交流群</a>
 </p>
 
-![随机工作台：左侧配置人物、风格与内置与自定义提示词池，右侧按来源和收藏夹浏览作品](docs/readme/random-workbench.png)
+![随机工作台左侧设置角色、服装、姿势和背景，右侧按来源和收藏夹浏览作品](docs/readme/random-workbench.png)
 
-<p align="center"><sub>工作台截图更新于 2026-11-15（1.7.0）。作品、模型、LoRA 与预设为本机使用示例；安装包不包含截图中的全部资源。</sub></p>
+<p align="center"><sub>截图展示本机的创作环境。作品、模型、LoRA、词库和预设因个人配置而异。</sub></p>
 
-**固定你喜欢的角色与风格，让动作、服装和场景带来新的可能；抽到满意的图，再把它变成下一次创作的起点。**
+Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 和 Anima Tools。你可以在**随机**工作台固定角色和画风，批量尝试不同的姿势与场景。选中喜欢的作品，送到**单图**工作台调整提示词、加入参考图或放大修复。
 
-Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 与 Anima Tools 生态构建，把提示词池、单图编辑、图生图、AI 提示词工具、LoRA、放大修复和作品历史放进同一个工作台。配套原生 Windows 启动器，负责环境准备、模型下载、服务管理与更新，让日常精力更多留在选词、看图和调整画面上。
+## 开始使用
 
-> [!NOTE]
-> 首次使用请从[最新发布页](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest)下载 Windows 版，跟随新手向导完成环境与模型安装，即可打开工作台开始生图。
->
-> 项目原名 **Anima Random Studio**。仍在使用旧仓库版本的用户，请手动下载新版。版本变化见[发行说明](RELEASE_NOTES.md)。
+### 选择一个下载包
 
-## 升级后继续使用旧作品
+| 下载 | 适合怎样使用 |
+| --- | --- |
+| [**AnimaRandomStudio.exe**](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/AnimaRandomStudio.exe) | 单文件直接运行，适合想先打开体验的用户 |
+| [**Windows 安装版**](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/AnimaRandomStudio-Setup-win-x64.exe) | 按当前用户安装，创建开始菜单及可选桌面入口，无需管理员权限 |
+| [**便携 ZIP**](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/AnimaRandomStudio-portable-win-x64.zip) | 解压后是同一份 EXE，适合通过压缩包下载、保存或传输 |
 
-升级后直接打开作品库即可。随机和单图工作台优先显示已有预览，打开详情时自动加载匹配的本机原图。可以照常放大、定位、导出、用作参考图或删除，无需重新导入。[了解旧图匹配与备份](docs/guide.md#浏览旧版作品)
+发布页的 Source code 是开发源码，不包含编译好的启动器。ComfyUI、节点与模型在配置环境时另行准备。文件校验值见 [`SHA256SUMS.txt`](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/SHA256SUMS.txt)。
 
-## 2.0.0 · 启动器
+项目原名 **Anima Random Studio**，沿用原来的 EXE 文件名。仍在使用旧仓库版本的用户，请从[发布页](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest)手动下载新版。[发行说明](RELEASE_NOTES.md) · [升级与备份](docs/guide.md#备份与升级) · [浏览旧版作品](docs/guide.md#浏览旧版作品)
 
-新版沿用概览、安装环境、模型资源、日志和设置五个入口。第一次打开时可直接选择「我已有 ComfyUI」，也可新建独立环境。每次只管理一套环境。
+### 三步生成第一张图
 
-- 已有 ComfyUI 或绘世整合包默认仅连接。想从工坊一键启动时，选择「仅允许启动」，核对启动命令与节点后确认。
-- 需要补齐节点、模型或依赖时，选择「允许补齐与维护」，查看备份位置、下载量和磁盘需求。
-- 连接成功后可跳过提示词助手。完成页可用 512 × 512 试生成验证当前模型和工作台历史。
+1. **选择环境。** 首次安装点「第一次使用」。已有 ComfyUI 或秋叶整合包就选右侧卡片，指定已有目录，默认仅连接。
+2. **检查并准备资源。** 核对下载量、磁盘空间和模型，按向导完成配置。提示词助手可以跳过。
+3. **开始创作。** 在完成页试生成一张 512 × 512 图片，或进入工作台，选好模型、写下画面描述，点「开始生成」。
 
-[六步向导与维护](launcher/README.md) · [架构与配置](launcher/docs/architecture.md) · [本地验收记录](https://github.com/159159pzy-crypto/comfy-Image-Atelier/blob/main/launcher/docs/acceptance-2.0.md)
+![启动器首次使用向导，左侧新建独立环境，右侧连接已有 ComfyUI 或秋叶整合包](docs/screenshots/launcher-2-wizard.png)
 
-## 1.9.0 · 三卡搭配与离线提示词编辑
+| 运行要求 | 说明 |
+| --- | --- |
+| 启动器 | Windows 10 1809+ / Windows 11，x64 |
+| 新建完整环境 | NVIDIA 显卡计算能力 7.5 或更高，驱动版本 580.00 或更新，需联网下载 |
+| 导入环境 | 已可运行的 ComfyUI；硬件与节点兼容性沿用该环境 |
+| 磁盘空间 | 默认基础三件套及 Sesqui，另需环境、依赖与缓存空间；选装功能的下载和预留按本次选择计算，以安装预检为准 |
+| 默认地址 | Studio `http://127.0.0.1:8190`；ComfyUI `http://127.0.0.1:8188` |
 
-在 Krea 2 和 MOSS-Image 三卡模式中，人物与服装共用 Anima 词库和收藏。可以给角色补写外貌、给服装补写材质，再选母题组成场景。新稿默认「局部换装」，可只换鞋、保留原来的外套和长裤，也可选择「整套替换」或「叠加」。[三卡使用指南](docs/guide.md#krea-2-人物服装与母题)
+[六步安装向导](launcher/README.md#安装与使用) · [已有环境的三种权限](launcher/README.md#已有环境的三种权限) · [启动器架构与配置](launcher/docs/architecture.md)
 
-服装词条可单独填写触发词。即使适配正文省略了它，三卡也会给实际写入画面的服装补词。作品详情能核对人物、服装、手写内容和 LoRA 分别贡献了哪些词。
+## 获取并导入 AnimaDex 令牌
 
-在原有提示词框输入 `蓝眼` 或英文别名，用 ↑、↓ 选词，再按 Tab 或 Enter 插入标准英文标签。内置字典收录 343,222 个词条，候选右侧显示词典引用数。Anima 默认开启，MOSS-Image 在标签模式提供候选，Krea 2 可在启动器「设置 → 提示词编辑增强」中开启。[离线标签补全指南](docs/guide.md#离线标签补全)
+用一枚 **AnimaDex 导出令牌**就能同步角色和画师两份目录。同步后，可以按作品、发色或瞳色找角色，也可以从画师库挑选画师。只想先生成一张图，可以跳过本节。
 
-### 1.8.2 回顾 · MOSS-Image 布局与 Krea 2 多人穿搭
+> [!IMPORTANT]
+> **先检查启动器。** 打开「设置 → 官方来源凭据」，确认「站点」里有 `animadex.net`。GitHub 发布的 **2.0.2** 还没有这个选项。找不到时，请先查看[新版发布说明](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)，或按[构建说明](launcher/README.md#开发与构建)从当前源码构建启动器。
 
-在单图台选 **MOSS-Image**，可以拖动人物、物体和文字框安排构图，再导出布局供下次使用。在随机台选 **Krea 2**，可以给多人统一或逐人搭配服装，再从辞雪沐春的 114 篇带封面母题中选择场景。各随机池现在按轮洗牌，连续生成更容易看遍候选。查看[工作台使用指南](docs/guide.md)。
+### 1. 在 AnimaDex 生成令牌
 
-新任务使用 **v5 放大修复流程**：像素高清的缩图比例与算法始终生效，开启整图后采样也保持设定尺寸；已有草稿、预设和历史中的明确参数继续保留。[八种流程的同区域细节对比](#八种流程的同区域细节对比)
+1. 打开 [AnimaDex 角色页](https://animadex.net/?mode=characters)，点右上角 **Sign in** 登录。没有账号可先点 **Register** 注册。
+2. 登录后打开 [Account（账户页）](https://animadex.net/account)，找到 **Offline dataset export**（离线数据导出）。已有有效令牌的用户可直接跳到[启动器设置](#2-在启动器保存令牌)。
+3. 点 **Generate token**，立即复制完整令牌。**令牌只显示一次，重新生成会让旧令牌失效。**
 
-### LoRA 管理与人物绑定
+![AnimaDex 角色页右上角的登录和注册入口，下方示意登录后从 Account 进入 Offline dataset export 并生成令牌的路径](docs/readme/animadex-export.png)
 
-从快速添加弹窗右上角展开 **LoRA 管理**，在同一个工作区里浏览、整理和应用本地 LoRA。
+请勿在聊天、截图或 Issue 中公开令牌。若忘了复制，可回到账户页重新生成，再用新令牌完成下面的步骤。[AnimaDex 官方导出说明](https://github.com/zetaneko/AnimaDex/blob/main/docs/import-from-site.md#1-generate-a-token)
 
-![LoRA 管理：目录导航、缩略图卡片、搜索筛选、收藏分组与快捷添加](docs/readme/lora-manager.png)
+### 2. 在启动器保存令牌
 
-- **按目录和封面找模型。** 图库与列表切换，按名称、路径、标签或触发词搜索，组合筛选和排序；支持多个模型根目录。
-- **把常用资源整理好。** 星标、多层收藏组、标签和备注集中管理，详情查看后进入编辑，支持跨页选择及批量操作。
-- **直接用于当前创作。** 单项或批量加入、移出当前配置，独立调整权重；单图台自动将缺少的触发词补入前缀，随启停和移除同步维护并去重。
-- **让人物带上自己的 LoRA。** Anima 人物可绑定多个 LoRA，也可批量绑定多个人物；随机抽到角色时自动应用，手动配置优先，历史保留当时实际使用的配置。
+点 Windows 启动器右上角的齿轮，在设置中搜索 `animadex.net`，展开「官方来源凭据」。
 
-放大修复流程提供独立潜空间采样与整图后采样。查看[LoRA 管理与人物绑定指南](docs/guide.md#lora-管理与人物绑定)。
+1. 在「站点」下拉框选择 **`animadex.net`**。切换站点会清空输入框，先选好再粘贴。
+2. 在「令牌」框粘贴刚才复制的完整令牌。
+3. 点 **「安全保存」**。看到「animadex.net 凭据已保存。下次启动工作台时生效。」就表示令牌已存入 Windows 凭据管理器。输入框会自动清空。
+
+![启动器设置页标注了官方来源凭据、站点 animadex.net、令牌输入框和安全保存按钮](docs/readme/animadex-credentials.png)
+
+### 3. 启动 Studio 并检查同步结果
+
+回到启动器「概览 → 服务状态」，找到 **Studio 工作台**。如果已经在运行，等任务结束后点「停止」，显示「已停止」后再点「启动」。如果还没运行，直接点「启动」。只刷新浏览器不会加载新令牌，无需重启 ComfyUI。
+
+![同一张 Studio 工作台服务卡的两种状态，运行时先点停止，已停止后再点启动](docs/readme/animadex-restart.png)
+
+等 Studio 显示「已就绪」后点「打开」。Studio 会在后台下载并导入目录，无需手动下载 CSV 或点词池里的「批量导入」。在「随机」工作台选择 **Anima**，可以从两处检查结果。
+
+- 在「固定画师」右侧打开**画师库**，查看首次同步进度。完成后，在「全部画师」里搜索画师，点「追加」即可使用。
+- 在「角色」卡片点**管理池**，搜索 `初音未来` 或 `Hatsune Miku`，也可以按作品系列、发色和瞳色筛选。[查看角色池截图](#用中文找角色把随机范围收进自己的候选库)
+
+如果画师库提示「离线目录尚未就绪」，检查网络和 [Account](https://animadex.net/account) 中的令牌状态。换过令牌就重新保存并重启 Studio。以后启动时会自动检查更新，同步失败仍可使用上次成功下载的目录。[角色池、画师库与预览缓存](docs/guide.md#animadex-人物库画师库与常用尺寸)
 
 ## 你可以用它做什么
 
@@ -111,7 +136,11 @@ Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 与 A
 
 ### 用中文找角色，把随机范围收进自己的候选库
 
-![角色池：中文名称与缩略图、收藏和自定义分组、人物属性筛选、批量导入与待确认角色入口](docs/readme/prompt-pool.png)
+在「随机 → 提示词池 → 角色」点「管理池」。想试同一作品里的几位角色，可以先选「作品系列」，勾选角色后点右下角「完成」，再把角色设为「随机池」。
+
+<p align="center">
+  <img src="docs/readme/prompt-pool.png" width="720" alt="角色池左侧按性别、作品系列和外观筛选，右侧勾选角色，底部显示已选数量和完成按钮">
+</p>
 
 - **中文浏览与搜索。** 内置热门角色、作品系列的中文对照，支持中文优先、英文和中英双语显示；尚未覆盖的名称保留英文。
 - **按你记得的特征找角色。** 按性别、发色、瞳色、作品系列筛选；服装、姿势、背景与自建词条也可按分类、多个特征组合查找。
@@ -120,7 +149,7 @@ Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 与 A
 - **全库抽取也能排除。** 「使用整个词库」包含之后新增的词条，并允许逐项排除不想参与抽取的内容。
 - **把自己的内容导入成主题库。** 提供 JSON / CSV 模板，单次最多导入 2000 条；先预览、校验与处理冲突，再归入自定义大项和子分组。
 
-实际词库规模来自 Anima Tools 插件数据、随包内置扩展与自定义条目。内置中文对照、自定义分组与筛选能力帮助你浏览这些内容。
+角色和画师目录可通过 [AnimaDex 令牌](#获取并导入-animadex-令牌)同步。词库还包括 Anima Tools 插件数据、随包扩展和自定义条目，数量以本机为准。
 
 ### 一批最多 1000 张，下一批可以接着排
 
@@ -156,6 +185,16 @@ Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 与 A
 
 参考图支持单帧 PNG / JPEG / WebP。图生图当前使用普通采样模式；低降噪更偏向保留参考图，已启用的后处理仍会影响最终画面。
 
+### 用中文查英文标签
+
+在 Anima 单图台的「后缀」里输入 `丝袜`，先用输入法确认汉字，再用 ↑、↓ 选择候选，按 Tab 或点击插入。例如选择「连体丝袜」就会插入 `bodystocking`。右侧的 `27.1K` 表示词典中的引用次数。
+
+<p align="center">
+  <img src="docs/readme/tag-completion.png" width="564" alt="后缀框输入丝袜后，离线补全列出 bodystocking 等英文标签、中文释义和引用数">
+</p>
+
+内置离线词典收录 343,222 个词条。Anima 默认开启补全，MOSS-Image 在单图描述框和随机标签模式等位置提供候选，Krea 2 可在启动器「设置 → 提示词编辑增强」中开启。[离线标签补全与快捷键](docs/guide.md#离线标签补全)
+
 ## MOSS-Image 的布局与随机生成
 
 在单图或随机台选择 **MOSS-Image**，再选 **SFT** 或 **Base**。单图台可以在空画布或参考图上摆放文字、人物和物体，也可以识别参考图布局。在重写台选择「MOSS 构图生成」，输入简短构想即可预览整体描述和区域 JSON。点「追加到正文」保留已有构图并加入新内容，点「替换正文」更新整幅构图。两种操作都能一次撤销。随机台可以切换 Anima 标签池与 Krea 人物、服装、母题三卡。两个入口都支持文生图双采和可选 Spectrum 首轮加速。安装、布局文件与重放方式见[使用指南](docs/guide.md#moss-image)。
@@ -165,6 +204,8 @@ Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 与 A
 ## Anima 与 Krea 2：按模型习惯表达画面
 
 Krea 2 和 MOSS 的三卡随机台按**人物、服装、母题**组织画面。关闭人物可独立使用母题原文，开启人物会自动选用适合混搭的组合正文。固定两位人物、让服装和母题随机时，可以用人数、画幅和服装部位筛选搭配，并避开近期重复组合。历史按人保存穿搭，支持原样复现、同提示词换种子和按配置整组重抽。[使用指南](docs/guide.md#krea-2-人物服装与母题)
+
+新稿默认「局部换装」，可以只换鞋，保留原来的外套和长裤，也可以选「整套替换」或「叠加」。服装词条可单独填写触发词，适配正文漏写时会自动补上。作品详情可核对人物、服装、手写内容和 LoRA 分别贡献了哪些词。
 
 | | Anima | Krea 2 |
 | --- | --- | --- |
@@ -217,14 +258,16 @@ Anima 的基础规范按标签规则整理；Krea 2 保留段落、大小写、�
 
 工作台从 ComfyUI 的实际模型目录识别 LoRA，可按名称、路径或触发词查找。LoRA Manager 和同目录的 rgthree 资料可补充显示名称与触发词。已有预览图可直接用来挑选，缺少封面的条目也能正常管理。
 
-添加弹窗保留原快速添加界面，右上角的小图标可平滑展开同一弹窗。管理区沿用工作台的浅深主题与玻璃材质，支持目录、标签、多层收藏组和批量操作，也能直接移出当前配置。详情默认展示资料，点击编辑后统一保存；筛选收在浮层中，修改立即生效。
+点「添加 LoRA」，再点弹窗右上角的展开图标进入 **LoRA 管理**。左侧选目录或收藏分组，右上角切换图库和列表。点卡片看详情，点卡片上的「＋」加入当前配置。也可以跨页选择，批量整理标签、收藏或移出配置。
+
+![LoRA 管理左侧为目录与收藏分组，右侧可搜索、筛选并通过封面卡片添加模型](docs/readme/lora-manager.png)
 
 目录树保留整个已扫描库存的目录结构，切换模型档案或搜索时仍可继续定位；不同根目录分别展示。批量人物绑定只追加尚未建立的关系，保留已有绑定的权重、启停状态与顺序。
 
 Anima 人物池支持为每个人物绑定多个 LoRA：抽到人物后逐张自动启用，手动配置优先，失效绑定跳过并记录原因。绑定在入队时固定，历史复现保留当时实际生效的配置。操作和规则见 [LoRA 管理与人物绑定](docs/guide.md#lora-管理与人物绑定)。
 
 - **组合多个 LoRA。** 独立启停、调整权重、排序或移除，逐项尝试自己喜欢的搭配。
-- **触发词不用来回找。** 读取插件已有触发词，也可单独覆盖、恢复原值，或明确留空禁用自动触发词。
+- **触发词不用来回找。** 单图台会把缺少的触发词补入前缀，随启停和移除同步调整并去重。可以覆盖插件提供的触发词、恢复原值，或明确留空禁用自动触发词。
 - **资源跟着模型档案走。** 检查 Anima、Krea 2 或 MOSS-Image 归属，新增文件或调整分类后可重新扫描，生成前再次检查资源。
 - **常用画风存成预设。** 两种工作台都能保存模型、LoRA、画师、正负附加词和基础采样组合；尺寸、独立放大修复、图生图去噪与裁切、单图前后缀按需勾选携带，新建时全部关闭。
 
@@ -293,7 +336,9 @@ v3–v5 流程默认在底图和各个已启用的后处理阶段结束后清理
 
 ## 历史与作品管理：让满意的结果留下来继续用
 
-### 一张好图，不只留下一张图片
+### 升级后继续使用旧作品
+
+升级后直接打开作品库即可，无需重新导入。工作台优先显示已有预览，打开详情时自动查找匹配的本机原图。[了解旧图匹配与备份](docs/guide.md#浏览旧版作品)
 
 两台的作品详情按相同顺序显示来源、模型档案、实际模型、双种子、底图和最终图片尺寸。展开各组可查看提示词、LoRA、采样阶段与后处理。底部可载入设置、打开所在文件夹或生成变体。「更多」中可复现此图、送往单图台或用作图生图参考。
 
@@ -370,7 +415,7 @@ Anima 与 Krea 2 的提示词收藏关联源词条：编辑或覆盖词条时同
 六步向导完成安装方式、目录、检查确认、环境准备、可跳过的提示词助手与开始创作。可连续选择所需功能，再点击「检查所选内容」统一确认下载量、可复用文件、依赖修复项和磁盘空间；选择变化后需重新检查。安装计划保存后可继续，完成页会明确说明已可生成或仍有模型待配置。
 
 - **新建独立环境。** 准备 Python、ComfyUI、基础节点、Anima 三件套及默认双采样使用的 Sesqui；工具和环境可放在自己选择的磁盘。
-- **导入现有 ComfyUI 或便携版。** 识别已有 Python，也能手动指定；复用现有模型路径、Python 与 GPU 运行时，补齐缺失依赖。
+- **导入现有 ComfyUI 或便携版。** 默认仅连接。需要从工坊启动时，可选择「仅允许启动」。需要补齐依赖、节点或模型时，选择「允许补齐与维护」，先核对备份位置和下载量。
 - **模型按功能准备。** 新建环境默认准备 Anima 三件套；导入环境复用现有兼容模型，没有基础模型也可进入工作台配置。SeedVR2、Krea 2、脸部细化、本地反推、VSR 与 DLSS 按需选择，共享资源复用；VSR 与 DLSS 独立检查与准备。
 
 ### 面向国内网络准备来源，大文件下载可接续
@@ -393,35 +438,7 @@ Anima 与 Krea 2 的提示词收藏关联源词条：编辑或覆盖词条时同
 - **同步工作台安装信息。** 更新和修复会核对当前工作台的依赖声明，并同步本项目旧可编辑安装的版本与依赖登记，避免旧 `Pillow<13` 信息造成安装后冲突；来源不符或安装记录异常时先提示处理。修复完成后重试仍沿用原稳定版本目标。
 - **核心通过后再启动工作台。** 更新完成显示「ComfyUI 核心启动验证通过」，可启动工作台或恢复上次版本；隔离探测不代表全部插件可用，插件仍在正常启动时检查。软件更新继续核验候选版本，来源不明或有用户修改的节点会跳过或提示。
 
-[启动器完整说明](launcher/README.md) · [模型与来源清单](launcher/manifests/model-manifest.json) · [升级与备份](docs/guide.md#备份与升级)
-
-## 开始使用
-
-### 选择一个下载包
-
-| 下载 | 适合怎样使用 |
-| --- | --- |
-| [**AnimaRandomStudio.exe**](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/AnimaRandomStudio.exe) | 单文件直接运行，适合想先打开体验的用户 |
-| [**Windows 安装版**](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/AnimaRandomStudio-Setup-win-x64.exe) | 按当前用户安装，创建开始菜单及可选桌面入口，无需管理员权限 |
-| [**便携 ZIP**](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/AnimaRandomStudio-portable-win-x64.zip) | 解压后是同一份 EXE，适合通过压缩包下载、保存或传输 |
-
-发布页的 Source code 是开发源码，不包含启动器。ComfyUI、节点与模型在配置环境时另行准备；文件校验值见 [`SHA256SUMS.txt`](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest/download/SHA256SUMS.txt)。
-
-### 三步生成第一张图
-
-1. **打开启动器，选择环境。** 已有 ComfyUI 就导入；需要新环境时按向导选择安装位置。
-2. **检查并准备资源。** 确认安装计划、模型选择、下载量与空间，完成后点击「开始创作」。
-3. **打开工作台开始生图。** 选择兼容模型，写一段提示词或选择词池即可生成。修复模块仅在启用且缺少实际依赖时提示；已有其他兼容模型可自动替换失效选择。
-
-| 运行要求 | 说明 |
-| --- | --- |
-| 启动器 | Windows 10 1809+ / Windows 11，x64 |
-| 新建完整环境 | NVIDIA 显卡计算能力 7.5 或更高，驱动版本 580.00 或更新，需联网下载 |
-| 导入环境 | 已可运行的 ComfyUI；硬件与节点兼容性沿用该环境 |
-| 磁盘空间 | 默认基础三件套及 Sesqui，另需环境、依赖与缓存空间；选装功能的下载和预留按本次选择计算，以安装预检为准 |
-| 默认地址 | Studio `http://127.0.0.1:8190`；ComfyUI `http://127.0.0.1:8188` |
-
-本地启动器版本为 **2.0.2**。[本版说明](RELEASE_NOTES.md)
+[启动器完整说明](launcher/README.md) · [模型与来源清单](launcher/manifests/model-manifest.json) · [升级与备份](docs/guide.md#备份与升级) · [2.0 本地验收记录](https://github.com/159159pzy-crypto/comfy-Image-Atelier/blob/main/launcher/docs/acceptance-2.0.md)
 
 ## 数据保存与源码运行
 
