@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .pool_definitions import is_custom_id
 from .prompt_lex import artist_tags, prefixed_artist, split_tags
 from .five_pool_tags import moss_parts
 from .krea_triggers import render_extra
@@ -342,7 +343,8 @@ class PromptRuleStore(StorageProtection):
         model_profile = _profile(model_profile)
         if not isinstance(fields, dict):
             raise WorkflowError("fields 必须是对象")
-        if len(fields) > len(FIELD_SCOPES):
+        custom = {key for key in fields if key.startswith("fixed_") and is_custom_id(key[6:])}
+        if len(fields) - len(custom) > len(FIELD_SCOPES):
             raise WorkflowError("提示词字段过多")
         raw_managed = managed_triggers or []
         normalized_managed = self._normalize_lora_list(raw_managed, model_profile, apply_custom=apply_custom)
@@ -357,16 +359,16 @@ class PromptRuleStore(StorageProtection):
         result: dict[str, str] = {}
         changes: list[dict[str, Any]] = []
         for field, raw in fields.items():
-            if field not in FIELD_SCOPES:
+            if field not in FIELD_SCOPES and field not in custom:
                 raise WorkflowError(f"不支持规范字段: {field}")
             if not isinstance(raw, str):
                 raise WorkflowError(f"fields.{field} 必须是字符串")
             if len(raw) > 20000:
                 raise WorkflowError(f"fields.{field} 不能超过 20000 个字符")
-            if moss_tag_pool and model_profile == "moss_image" and field in {
+            if moss_tag_pool and model_profile == "moss_image" and (field in custom or field in {
                 "quality_prompt", "manual_artist", "fixed_character", "fixed_clothing", "fixed_pose",
                 "fixed_background", "fixed_expression", "extra_prompt",
-            }:
+            }):
                 # Free-form character text belongs to the author, including line breaks.
                 tokens = artist_tags(raw) if field == "manual_artist" else moss_parts(raw, field == "fixed_character")
                 normalized_parts = []
@@ -391,7 +393,7 @@ class PromptRuleStore(StorageProtection):
             else:
                 normalized, rules = self.normalize_text(
                     hybrid[0] if hybrid else raw,
-                    FIELD_SCOPES[field],
+                    FIELD_SCOPES.get(field, "positive"),
                     artist_field=field == "manual_artist",
                     protected_lora_words=protected if hybrid or field in {"extra_prompt", "single_prefix"} else [],
                     model_profile=model_profile,
@@ -421,8 +423,9 @@ class PromptRuleStore(StorageProtection):
         normalized["lora_managed_triggers"] = managed
         fields = {
             field: normalized.get(field, "")
-            for field in FIELD_SCOPES
-            if field in normalized and field not in {"custom_prompt", "resolved_prompt", "lora_trigger"}
+            for field in normalized
+            if (field in FIELD_SCOPES or field.startswith("fixed_") and is_custom_id(field[6:]))
+            and field not in {"custom_prompt", "resolved_prompt", "lora_trigger"}
         }
         result = self.normalize_fields(fields, original_managed, model_profile=model_profile, apply_custom=apply_custom)
         normalized.update(result["fields"])

@@ -93,9 +93,62 @@ class HistoryFilterApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.read(q="negative-only"))["total"], 0)
         self.assertEqual((await self.read(q="白发", filters=filters))["total"], 0)
 
+    async def test_live_custom_pool_membership_and_revision_follow_renames_and_removal(self):
+        async def change(url, **body):
+            response = await self.client.post(url, json=body)
+            result = await response.json()
+            self.assertLess(response.status, 300, result)
+            return result
+
+        directory = await self.read("/api/custom-pools")
+        created = await change("/api/custom-pools", revision=directory["pool_revision"], name="光线")
+        section = created["pool_definitions"][-1]["id"]
+        saved = await change(f"/api/favorites/{section}/text", title="夜灯", text="streetlight", groupIds=["default"])
+        item = self.catalog.get(saved["item_id"])
+        await self.history.add_image(
+            batch_id="filter", sequence=6, prompt_id="custom", image={"filename": "light.png"},
+            positive_prompt="streetlight", negative_prompt="", sample_seed=1, prompt_seed=2,
+            settings={"custom_pools": self.catalog.custom_pools}, resolved_selection={section: [item]})
+        initial = await self.read("/api/history/filter-catalog")
+        self.assertEqual(initial["sections"][-1]["label"], "光线")
+        predicate = {"include": [token(section, "favorite_group", "default")]}
+        self.assertEqual((await self.read(filters=predicate))["total"], 1)
+        renamed = await change(f"/api/custom-pools/{section}/rename", revision=created["pool_revision"], name="灯光")
+        await self.read(filters=predicate, group_revision=initial["group_revision"], status=409)
+        current = await self.read("/api/history/filter-catalog")
+        self.assertEqual(current["sections"][-1]["label"], "灯光")
+        impact = await self.read(f"/api/custom-pools/{section}/impact")
+        await change(f"/api/custom-pools/{section}/delete", revision=renamed["pool_revision"],
+                     impact_revision=impact["impact_revision"])
+        archived = await self.read("/api/history/filter-catalog")
+        self.assertEqual(archived["sections"][-1]["label"], "光线（已删除）")
+        self.assertEqual((await self.read(filters=predicate))["total"], 0)
+        self.assertEqual((await self.read(filters={"include": [token(section, "item", item["id"])]}))["total"], 1)
+
+    async def test_archived_pool_names_and_item_search_survive_removal(self):
+        pool = "pool-" + "1" * 32
+        before = await self.read("/api/history/filter-catalog")
+        for index, (section, label) in enumerate(((pool, "颜色"), ("expression", "表情"))):
+            settings = {"custom_pools": [{"id": pool, "name": label}]} if section == pool else {"random_expression": True}
+            item = {"id": section + ":saved", "title": label + "词条", "prompt": "saved"}
+            record = await self.history.add_image(
+                batch_id="filter", sequence=index + 5, prompt_id=f"old-{index}", image={"filename": f"old-{index}.png"},
+                positive_prompt="saved", negative_prompt="", sample_seed=1, prompt_seed=2, settings=settings,
+                resolved_selection={section: [item]})
+            result = await self.read("/api/history/filter-catalog")
+            self.assertNotEqual(result["group_revision"], before["group_revision"])
+            archived = next(row for row in result["sections"] if row["id"] == section)
+            self.assertTrue(archived["retired"])
+            self.assertIn(label, archived["label"])
+            self.assertEqual(archived["groups"], [])
+            options = await self.read("/api/history/filter-options", section=section, q=label)
+            self.assertEqual([row["id"] for row in options["items"]], [item["id"]])
+            filtered = await self.read(filters={"include": [token(section, "item", item["id"])]})
+            self.assertEqual([row["id"] for row in filtered["items"]], [record["id"]])
+
     async def test_catalog_has_complete_tree_and_group_candidate_search(self):
         result = await self.read("/api/history/filter-catalog")
-        self.assertEqual([item["id"] for item in result["sections"]], ["character", "clothing", "pose", "background", "expression"])
+        self.assertEqual([item["id"] for item in result["sections"]], ["character", "clothing", "pose", "background"])
         pose = next(item for item in result["sections"] if item["id"] == "pose")
         favorite = next(item for item in pose["groups"] if item["value"] == "favorites")
         parent = next(item for item in favorite["children"] if item["value"] == "parent")
@@ -250,7 +303,7 @@ class HistoryFilterApiTests(unittest.IsolatedAsyncioTestCase):
 
 class HistoryFilterSnapshotTests(unittest.TestCase):
     def test_ambiguous_names_bind_to_nobody_and_explicit_large_groups_are_not_truncated(self):
-        sections = ("character", "clothing", "pose", "background", "expression")
+        sections = ("character", "clothing", "pose", "background")
         items = {section: [] for section in sections}
         items["character"] = [{"id": f"character:a||series-{i}", "favorite_key": "a", "title": "A", "copyright": f"series-{i}"}
                               for i in range(125)]

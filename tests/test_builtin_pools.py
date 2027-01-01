@@ -1,4 +1,4 @@
-"""Integration coverage for the packaged built-in pose / expression resources.
+"""Integration coverage for the packaged built-in pose resources.
 
 These tests opt out of the small-fixture isolation used by the legacy catalog
 tests (see ``tests/conftest.py``) and load the real resources that ship with the
@@ -23,7 +23,7 @@ from anima_webui.builtin_pool_loader import (
     load_pool_default,
     validate_pool_payload,
 )
-from anima_webui.catalog import EXPRESSION_DATA, CatalogError, PromptCatalog
+from anima_webui.catalog import CatalogError, PromptCatalog
 from anima_webui.custom_prompts import CustomPromptStore
 from anima_webui.draw import DrawSession
 from anima_webui.favorites import FavoritesExtensionStore, FavoritesService
@@ -38,7 +38,6 @@ POSE_ID = "pose:atelier-pose-L1-001"
 EXPRESSION_ID = "expression:atelier-expression-soft-smile"
 FAKE_POSE_COUNT = 2  # test_server pose fixture: stand, sit
 PACKAGED_POSE_COUNT = 634
-PACKAGED_EXPRESSION_COUNT = 117
 
 
 def _catalog(root: Path, *, tools: bool = True) -> PromptCatalog:
@@ -49,28 +48,20 @@ class PackagedResourceTests(unittest.TestCase):
     def test_packaged_resources_are_reproducible_from_reviewed_sources(self):
         from scripts.build_pool_defaults import build_all, _render
 
-        pose, expression, skipped = build_all()
-        self.assertEqual(skipped, [])
+        pose = build_all()
         self.assertEqual((RESOURCE_DIR / "pose.json").read_bytes(), _render(pose))
-        self.assertEqual((RESOURCE_DIR / "expression.json").read_bytes(), _render(expression))
+        self.assertFalse((RESOURCE_DIR / "expression.json").exists())
         self.assertEqual(pose["source"]["items"], PACKAGED_POSE_COUNT)
-        self.assertEqual(expression["source"]["items"], PACKAGED_EXPRESSION_COUNT)
         self.assertEqual(len(pose["items"]), PACKAGED_POSE_COUNT)
-        self.assertEqual(len(expression["items"]), PACKAGED_EXPRESSION_COUNT)
 
     def test_packaged_entries_have_stable_dimension_safe_ids(self):
         pose, warning = load_pool_default("pose")
-        expression, expression_warning = load_pool_default("expression")
-        self.assertEqual((warning, expression_warning), ("", ""))
+        self.assertEqual(warning, "")
         pose_ids = [item["id"] for item in pose]
-        expression_ids = [item["id"] for item in expression]
         self.assertEqual(len(set(pose_ids)), PACKAGED_POSE_COUNT)
-        self.assertEqual(len(set(expression_ids)), PACKAGED_EXPRESSION_COUNT)
         self.assertTrue(all(item.startswith(POOL_ID_PREFIXES["pose"]) for item in pose_ids))
-        self.assertTrue(all(item.startswith(POOL_ID_PREFIXES["expression"]) for item in expression_ids))
-        # Never reuse a legacy expression ID and never claim a plugin pose ID.
-        legacy_ids = {entry["id"] for entry in EXPRESSION_DATA}
-        self.assertFalse(legacy_ids & set(expression_ids))
+        with self.assertRaises(ValueError):
+            load_pool_default("expression")
         self.assertFalse({value for value in pose_ids if value.startswith("pose_")})
 
     def test_loader_rejects_corrupt_resources_without_partial_merge(self):
@@ -109,28 +100,22 @@ class PackagedCatalogTests(unittest.IsolatedAsyncioTestCase):
     def test_catalog_merges_packaged_pools_after_plugin_entries(self):
         catalog = _catalog(self.root)
         self.assertEqual(catalog.count("pose"), FAKE_POSE_COUNT + PACKAGED_POSE_COUNT)
-        self.assertEqual(catalog.count("expression"), len(EXPRESSION_DATA) + PACKAGED_EXPRESSION_COUNT)
         pose_ids = [item["id"] for item in catalog.all_items("pose")]
         # Plugin entries first, packaged additions after ("旧内置在前、项目新增在后").
         self.assertEqual(pose_ids[:FAKE_POSE_COUNT], ["pose:stand", "pose:sit"])
         self.assertEqual(pose_ids[FAKE_POSE_COUNT], POSE_ID)
-        expression_ids = [item["id"] for item in catalog.all_items("expression")]
-        self.assertEqual(expression_ids[: len(EXPRESSION_DATA)], [f"expression:{item['id']}" for item in EXPRESSION_DATA])
-        self.assertEqual(expression_ids[len(EXPRESSION_DATA)], EXPRESSION_ID)
-        # The historical index bug: expression entries were unreachable by ID when
-        # the plugin catalog existed. Both legacy and packaged IDs must resolve.
-        self.assertIsNotNone(catalog.get("expression:gentle-smile"))
-        self.assertIsNotNone(catalog.get(EXPRESSION_ID))
+        self.assertNotIn("expression", catalog.sections)
+        self.assertIsNone(catalog.get("expression:gentle-smile"))
+        self.assertIsNone(catalog.get(EXPRESSION_ID))
         self.assertIsNotNone(catalog.get(POSE_ID))
 
     def test_packaged_pools_load_without_plugin(self):
         catalog = _catalog(self.root, tools=False)
         self.assertFalse(catalog.available)
         self.assertEqual(catalog.count("pose"), PACKAGED_POSE_COUNT)
-        self.assertEqual(catalog.count("expression"), len(EXPRESSION_DATA) + PACKAGED_EXPRESSION_COUNT)
         self.assertEqual([warning for warning in catalog.load_warnings if "内置" in warning], [])
         self.assertIsNotNone(catalog.get(POSE_ID))
-        self.assertIsNotNone(catalog.get(EXPRESSION_ID))
+        self.assertIsNone(catalog.get(EXPRESSION_ID))
 
     def test_packaged_pose_tiers_drive_facets_and_filters(self):
         catalog = _catalog(self.root)
@@ -154,21 +139,6 @@ class PackagedCatalogTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(catalog.search("pose", traits=["tier1"])["total"], 0)
         self.assertEqual(catalog.search("pose", traits=["contrapposto"])["total"], 4)
-
-    def test_packaged_expression_categories_merge_into_existing_categories(self):
-        catalog = _catalog(self.root)
-        facets = {entry["value"]: entry["count"] for entry in catalog.facets("expression")["categories"]}
-        self.assertEqual(facets["愉悦"], 3 + 18)
-        self.assertEqual(facets["羞涩"], 2 + 13)
-        self.assertEqual(facets["悲伤"], 2 + 14)
-        self.assertEqual(facets["愤怒"], 2 + 13)
-        self.assertEqual(facets["惊讶"], 2 + 12)
-        self.assertEqual(facets["紧张"], 1 + 12)
-        self.assertEqual(facets["坚定"], 1 + 9)
-        self.assertEqual(facets["个性"], 2 + 16)
-        self.assertEqual(facets["平静"], 1 + 10)
-        self.assertEqual(catalog.search("expression", categories=["愉悦"])["total"], 3 + 18)
-        self.assertEqual(catalog.search("expression", query="浅笑")["total"], 1)
 
     def test_packaged_poses_declare_conflict_slots(self):
         catalog = _catalog(self.root)
@@ -218,19 +188,10 @@ class PackagedCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(pose["title"], resolved["full_prompt"])
         self.assertNotIn(pose["id"], resolved["full_prompt"])
         self.assertNotIn(pose["tier"], resolved["full_prompt"])
-        expression = catalog.get(EXPRESSION_ID)
-        settings = validate_settings({
-            **copy.deepcopy(DEFAULT_SETTINGS),
-            "random_expression": True,
-            "pools": {**copy.deepcopy(DEFAULT_SETTINGS["pools"]), "expression": {"mode": "include", "ids": [EXPRESSION_ID]}},
-        })
-        resolved = catalog.resolve_prompt(settings, 7)
-        self.assertIn(expression["prompt"], resolved["full_prompt"])
-        self.assertNotIn(expression["title"], resolved["full_prompt"])
 
     def test_every_packaged_entry_renders_its_prompt_verbatim(self):
         catalog = _catalog(self.root)
-        for section in ("pose", "expression"):
+        for section in builtin_pool_loader.POOL_DEFAULT_FILES:
             packaged = [item for item in catalog.all_items(section)
                         if item["id"].startswith(f"{section}:atelier-")]
             self.assertTrue(packaged)
@@ -257,7 +218,6 @@ class PackagedCatalogTests(unittest.IsolatedAsyncioTestCase):
         catalog.reload()
         catalog.reload()
         self.assertEqual(catalog.count("pose"), before)
-        self.assertEqual(catalog.count("expression"), len(EXPRESSION_DATA) + PACKAGED_EXPRESSION_COUNT)
 
     async def test_custom_store_reload_keeps_packaged_pools_and_custom_items(self):
         catalog = _catalog(self.root)
@@ -268,7 +228,7 @@ class PackagedCatalogTests(unittest.IsolatedAsyncioTestCase):
         custom = [item for item in catalog.all_items("pose") if not item["builtin"]]
         self.assertEqual(len(custom), 1)
         self.assertEqual(catalog.count("pose"), FAKE_POSE_COUNT + PACKAGED_POSE_COUNT + 1)
-        self.assertIsNotNone(catalog.get(EXPRESSION_ID))
+        self.assertIsNone(catalog.get(EXPRESSION_ID))
 
     def test_duplicate_packaged_id_keeps_the_first_definition_and_warns(self):
         catalog = _catalog(self.root)
@@ -282,13 +242,10 @@ class PackagedCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(merged[FAKE_POSE_COUNT]["id"], POSE_ID)
         self.assertEqual(merged[FAKE_POSE_COUNT]["title"], "L1-001 单手叉腰侧身站定")
 
-    def test_corrupt_packaged_pool_is_skipped_without_affecting_the_other(self):
-        expression_entries, _ = load_pool_default("expression")
-
+    def test_corrupt_packaged_pool_is_skipped_without_affecting_plugins(self):
         def broken(section, *, directory=None):
-            if section == "pose":
-                return [], "内置姿势池资源格式无效，已跳过: test"
-            return expression_entries, ""
+            self.assertEqual(section, "pose")
+            return [], "内置姿势池资源格式无效，已跳过: test"
 
         original = builtin_pool_loader.load_pool_default
         builtin_pool_loader.load_pool_default = broken
@@ -297,9 +254,8 @@ class PackagedCatalogTests(unittest.IsolatedAsyncioTestCase):
         finally:
             builtin_pool_loader.load_pool_default = original
         self.assertEqual(catalog.count("pose"), FAKE_POSE_COUNT)
-        self.assertEqual(catalog.count("expression"), len(EXPRESSION_DATA) + PACKAGED_EXPRESSION_COUNT)
         self.assertTrue(any("内置姿势池资源格式无效" in warning for warning in catalog.load_warnings))
-        self.assertIsNotNone(catalog.get(EXPRESSION_ID))
+        self.assertIsNone(catalog.get(EXPRESSION_ID))
 
 
 class PackagedFavoritesTests(unittest.IsolatedAsyncioTestCase):
@@ -322,16 +278,10 @@ class PackagedFavoritesTests(unittest.IsolatedAsyncioTestCase):
         await restarted.update_item("pose", {"id": POSE_ID, "favorite": False})
         self.assertEqual((await restarted.get("pose"))["items"], [])
 
-    async def test_packaged_expression_favorite_survives_restart(self):
-        comfy = FakeComfy()
-        path = self.root / "favorite_extensions.json"
-        service = FavoritesService(comfy, self.catalog, FavoritesExtensionStore(path))
-        result = await service.update_item("expression", {"id": EXPRESSION_ID, "groupIds": ["default"]})
-        self.assertIn(EXPRESSION_ID.removeprefix("expression:"), result["favorite_keys"])
-        restarted = FavoritesService(comfy, self.catalog, FavoritesExtensionStore(path))
-        self.assertIn(EXPRESSION_ID.removeprefix("expression:"), (await restarted.get("expression"))["favorite_keys"])
-        # Expression favorites never touch the ComfyUI favorites payload.
-        self.assertEqual(comfy.favorites_data["expression"]["items"], [])
+    async def test_retired_expression_cannot_be_favorited(self):
+        service = FavoritesService(FakeComfy(), self.catalog, FavoritesExtensionStore(self.root / "favorites.json"))
+        with self.assertRaises(CatalogError):
+            await service.update_item("expression", {"id": EXPRESSION_ID, "groupIds": ["default"]})
 
     async def test_unknown_and_cross_section_ids_are_rejected(self):
         service = FavoritesService(FakeComfy(), self.catalog)
@@ -362,7 +312,7 @@ class PackagedPoolApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_config_reports_combined_pool_counts(self):
         config = await (await self.client.get("/api/config")).json()
         self.assertEqual(config["catalog"]["counts"]["pose"], FAKE_POSE_COUNT + PACKAGED_POSE_COUNT)
-        self.assertEqual(config["catalog"]["counts"]["expression"], len(EXPRESSION_DATA) + PACKAGED_EXPRESSION_COUNT)
+        self.assertNotIn("expression", config["catalog"]["counts"])
         self.assertEqual(config["warnings"], [])
 
     async def test_pose_query_exposes_tier_facet_and_tier_filter(self):
@@ -384,18 +334,9 @@ class PackagedPoolApiTests(unittest.IsolatedAsyncioTestCase):
             result = await (await self.client.get("/api/pools/pose", params={"q": query, "limit": 5})).json()
             self.assertEqual(result["total"], expected, query)
 
-    async def test_expression_query_uses_existing_categories(self):
-        pool = await (await self.client.get("/api/pools/expression?limit=1")).json()
-        self.assertEqual(pool["pool_total"], len(EXPRESSION_DATA) + PACKAGED_EXPRESSION_COUNT)
-        body = {"page": 1, "limit": 48, "categories": ["愉悦"], "traits": []}
-        result = await (await self.client.post("/api/pools/expression/query", json=body)).json()
-        self.assertEqual(result["total"], 3 + 18)
-        result = await (await self.client.get("/api/pools/expression", params={"q": "浅笑"})).json()
-        self.assertEqual(result["total"], 1)
-        self.assertEqual(result["items"][0]["id"], EXPRESSION_ID)
-        self.assertEqual(result["items"][0]["title"], "浅笑")
-        self.assertIsInstance(result["items"][0]["builtin"], bool)
-        self.assertTrue(result["items"][0]["builtin"])
+    async def test_retired_pool_cannot_be_queried(self):
+        self.assertEqual((await self.client.get("/api/pools/expression")).status, 400)
+        self.assertEqual((await self.client.post("/api/pools/expression/query", json={})).status, 400)
 
 
 if __name__ == "__main__":

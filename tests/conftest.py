@@ -22,7 +22,7 @@ from anima_webui import builtin_pool_loader  # noqa: E402
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",
-        "builtin_pools: load the packaged pose/expression resources instead of the isolated test fixtures",
+        "builtin_pools: load the packaged pose resources instead of the isolated test fixtures",
     )
 
 
@@ -65,7 +65,7 @@ def _isolate_dispatch_witness(tmp_path_factory):
 def _isolate_packaged_pools(request, monkeypatch):
     """Keep the legacy small-fixture regression tests on their own pool data.
 
-    The packaged 634-pose / 117-expression resources are part of the product.
+    The packaged 634-pose resources are part of the product.
     Tests that verify them opt in with ``@pytest.mark.builtin_pools``; every
     other test keeps the isolated Anima Tools fixture it was written against.
     """

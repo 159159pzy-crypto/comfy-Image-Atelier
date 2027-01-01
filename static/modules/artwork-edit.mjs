@@ -71,8 +71,10 @@ export function plan(record, action, settings) {
 export function settingsForEdit(settings, intent, sections) {
   /** @type {Fields} */
   const result = { ...settings, workbench: intent.source };
-  for (const field of ["count", "krea_prompt_pool", "krea_cast", "pools"]) delete result[field];
-  for (const section of sections) {
+  for (const field of ["count", "krea_prompt_pool", "krea_cast", "pools", "custom_pools"]) delete result[field];
+  const original = Array.isArray(settings.custom_pools) ? settings.custom_pools.map(item => fields(item).id)
+    .filter(id => typeof id === "string" && /^pool-[a-f0-9]{32}$/.test(id)) : [];
+  for (const section of [...sections, "expression", ...original]) {
     for (const key of ["random_" + section, "random_" + section + "_count", "fixed_" + section]) delete result[key];
   }
   if (intent.source === "random") delete result.single;

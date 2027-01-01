@@ -95,10 +95,16 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(new_pose["id"], expected_other)
         self.assertIn(new_pose["prompt"], results[0]["positive_prompt"])
 
-    async def test_anima_fixed_seed_reproduces_separate_pose_and_expression_bags(self):
+    async def test_anima_fixed_seed_reproduces_separate_pose_and_custom_bags(self):
+        pool = "pool-" + "a" * 32
+        self.manager.catalog.set_custom_pools([{"id": pool, "name": "光线"}])
+        self.manager.catalog.set_custom_items([
+            {"section": pool, "id": f"custom:{value}", "title": value, "prompt": value}
+            for value in ("daylight", "candlelight", "neon")])
         body = {"count": 3, "seeds": {"sample_seed": 11, "prompt_seed": 0}, "random_pose": True,
-                "random_expression": True, "pools": {"pose": {"mode": "all", "draw": {"mode": "uniform"}},
-                                                    "expression": {"mode": "all"}}}
+                "custom_pools": [{"id": pool, "name": "stale"}],
+                f"random_{pool}": True, "pools": {"pose": {"mode": "all", "draw": {"mode": "uniform"}},
+                                                 pool: {"mode": "all"}}}
         batches = []
         for _ in range(2):
             response = await self.client.post("/api/batches", json=body)
@@ -109,11 +115,12 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
             images = sorted((image for image in (await self.history.list_images())["items"] if image["batch_id"] == batch_id),
                             key=lambda image: image["sequence"])
             self.assertEqual([item["prompt_seed"] for item in images], [0] * 3)
+            self.assertEqual(images[0]["settings"]["custom_pools"], self.manager.catalog.custom_pools)
             batches.append([image["resolved_selection"] for image in images])
         self.assertEqual(batches[0], batches[1])
         self.assertEqual(len({item["pose"][0]["id"] for item in batches[0][:2]}), 2)
-        self.assertEqual(len({item["expression"][0]["id"] for item in batches[0]}), 3)
-        self.assertEqual({key.split("|")[0] for key in self.manager.draw_store.snapshot()}, {"pose", "expression"})
+        self.assertEqual(len({item[pool][0]["id"] for item in batches[0]}), 3)
+        self.assertEqual({key.split("|")[0] for key in self.manager.draw_store.snapshot()}, {"pose", pool})
 
     async def test_order_only_redraw_preserves_fixed_dimensions_and_rejects_no_alternative(self):
         self.manager.catalog.set_custom_items([{"section": "clothing", "id": "custom:dress", "title": "Dress", "prompt": "blue dress"}])
@@ -150,6 +157,76 @@ class RegenerationAuditTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 400)
             self.assertIn("无可用替代组合", (await response.json())["error"])
             self.assertEqual(self.manager.draw_store.snapshot(), before)
+
+    async def test_deleted_custom_pool_is_frozen_for_other_redraws_and_replay(self):
+        section = "pool-" + "e" * 32
+        catalog = self.manager.catalog
+        catalog.set_custom_pools([{"id": section, "name": "色调"}])
+        catalog.set_custom_items([{"id": "custom:" + name, "title": name, "section": section, "prompt": name}
+                                  for name in ("amber", "azure")])
+        body = {"count": 1, "random_pose": True, f"random_{section}": True,
+                "custom_pools": catalog.custom_pools, "pools": {"pose": {"mode": "all"}, section: {"mode": "all"}}}
+        response = await self.client.post("/api/batches", json=body)
+        self.assertEqual(response.status, 201, await response.text())
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        image = (await self.history.list_images())["items"][0]
+        base = f"/api/history/{image['id']}"
+        catalog.set_custom_pools([{"id": section, "name": "颜色"}])
+        options = await (await self.client.get(base + "/regeneration-options")).json()
+        self.assertEqual(options["sections"][section]["label"], "色调")
+        self.assertTrue(options["sections"][section]["canRedraw"])
+        response = await self.client.post(base + "/regenerate", json={
+            "mode": "content_redraw", "count": 1, "sections": [section]})
+        self.assertEqual(response.status, 201, await response.text())
+        self.assertEqual((await self.manager.wait())["status"], "completed")
+        new = (await self.history.list_images())["items"][0]
+        self.assertNotEqual(image["resolved_selection"][section], new["resolved_selection"][section])
+        self.assertEqual(image["resolved_selection"]["pose"], new["resolved_selection"]["pose"])
+        catalog.set_custom_pools([])
+        await self.check_archived_pool(image, section)
+
+    async def test_legacy_expression_is_retained_only_as_an_archived_snapshot(self):
+        settings = validate_settings({"random_expression": True, "random_pose": True, "female_count": 0,
+                                      "quality_prompt": "", "count": 1,
+                                      "pools": {"pose": {"mode": "all"}, "expression": {"mode": "all"}}})
+        snapshot = {"id": "expression:old", "title": "旧词", "section": "expression",
+                    "prompt": "bright smile", "snapshot_version": 2, "builtin": True}
+        pose = self.manager.catalog.get("pose:stand")
+        image = await archived_image(self.client.server.app, image={"filename": "archived.png"}, prompt_id="archive",
+                                     settings=settings, sample_seed=1, prompt_seed=2, negative_prompt="",
+                                     positive_prompt=pose["prompt"] + ", bright smile",
+                                     resolved_selection={"pose": [pose], "expression": [snapshot]})
+        self.assertNotIn("expression", self.manager.catalog.sections)
+        await self.check_archived_pool(image, "expression")
+
+    async def check_archived_pool(self, image, section):
+        base = f"/api/history/{image['id']}"
+        options = await (await self.client.get(base + "/regeneration-options")).json()
+        self.assertFalse(options["sections"][section]["canRedraw"])
+        self.assertTrue(options["sections"][section]["canPreserve"])
+        self.assertFalse(options["modes"]["settings_reroll"]["available"])
+        for rejected in ({"mode": "settings_reroll"}, {"mode": "content_redraw", "sections": [section]},
+                         {"mode": "content_redraw", "sections": ["pool-" + "a" * 32]}):
+            response = await self.client.post(base + "/regenerate", json=rejected)
+            self.assertEqual(response.status, 400, await response.text())
+        for mode in ("replay", "prompt_variant", "content_redraw"):
+            self.assertTrue(options["modes"][mode]["available"], options["modes"][mode])
+            body = {"mode": mode}
+            if mode != "replay":
+                body["count"] = 1
+            if mode == "content_redraw":
+                body["sections"] = ["pose"]
+            response = await self.client.post(base + "/regenerate", json=body)
+            self.assertEqual(response.status, 201, await response.text())
+            self.assertEqual((await self.manager.wait())["status"], "completed")
+            result = (await self.history.list_images())["items"][0]
+            self.assertEqual(result["resolved_selection"][section], image["resolved_selection"][section])
+            if mode != "content_redraw":
+                self.assertEqual(result["positive_prompt"], image["positive_prompt"])
+            else:
+                self.assertIn(image["resolved_selection"][section][0]["prompt"], result["positive_prompt"])
+                self.assertNotEqual(result["resolved_selection"]["pose"][0]["id"],
+                                    image["resolved_selection"]["pose"][0]["id"])
 
     async def test_singleton_redraw_unavailable_and_creates_no_batch(self):
         response = await self.client.post("/api/batches", json={"count": 1, "random_background": True,

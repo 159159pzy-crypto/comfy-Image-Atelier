@@ -7,7 +7,8 @@ import json
 from dataclasses import dataclass
 
 from . import krea_cast
-from .catalog import PromptCatalog, SECTIONS, resolve_history_selection
+from .catalog import PromptCatalog, resolve_history_selection
+from .pool_definitions import BUILTINS, sections_for
 from .draw import MAX_BAG_WINDOW, recent_window_size, stable_signature
 from .entry_identity import digest
 from .krea_combinations import COMBINATION_WINDOW
@@ -19,7 +20,9 @@ class BatchCatalog(PromptCatalog):
     """Only the selection and assembly API of PromptCatalog, with no live files."""
 
     def __init__(self, records: dict[str, list[dict]]):
-        self._items = {section: records.get(section, []) for section in SECTIONS}
+        # The frozen candidate keys include dynamic or retired pools, independent
+        # of the directory currently installed on this machine.
+        self._items = {**{section: [] for section in BUILTINS}, **records}
         self._rebuild_index()
 
 
@@ -44,7 +47,7 @@ def freeze_candidates(catalog: PromptCatalog, settings: dict, regeneration: dict
                 raise WorkflowError(issues[section])
         regeneration["fixed_selection"] = preserved
     records = {}
-    for section in SECTIONS:
+    for section in sections_for(settings):
         if section in preserved or not settings.get(f"random_{section}"):
             continue
         pool = settings.get("pools", {}).get(section, {})

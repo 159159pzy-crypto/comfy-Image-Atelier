@@ -219,7 +219,7 @@ def test_retired_processing_never_invokes_a_plugin_but_generation_retains_author
 
 
 @pytest.mark.parametrize("path", [("base_mode",), ("character_detail",), *[
-    ("pools", section, "mode") for section in ("character", "clothing", "pose", "background", "expression")
+    ("pools", section, "mode") for section in ("character", "clothing", "pose", "background")
 ]])
 @pytest.mark.parametrize("bad", [[], {}])
 def test_malformed_enum_types_return_400_without_starting_work(tmp_path, path, bad):

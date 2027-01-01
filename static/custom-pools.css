@@ -1,0 +1,142 @@
+/* Custom pools use the same cards, drawer and theme as the built-in pools. */
+#randomPromptControls .pool-heading {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.pool-heading #poolOverview { margin-inline-start: auto; }
+#manageCustomPools { min-height: 28px; padding: 4px 9px; }
+#dimensionList .dimension-heading strong,
+.single-pool-navigation [data-pool-section^="pool-"] {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#dimensionList .dimension-heading strong { min-width: 0; }
+#dimensionList .manage-pool { flex: none; }
+.single-pool-navigation [data-pool-section^="pool-"] { max-width: min(58vw, 240px); }
+#poolDrawer[data-section^="pool-"] .drawer-header > div:first-child { min-width: 0; }
+#poolDrawer[data-section^="pool-"] #poolTitle {
+  max-width: min(50vw, 560px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#customPoolsDialog {
+  width: min(650px, calc(100vw - 24px));
+  padding: clamp(14px, 3.5vw, 26px);
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+#customPoolsDialog .dialog-heading { align-items: center; margin-bottom: 16px; }
+#customPoolsDialog h2, #deletePoolTitle { font-size: 17px; margin: 0; overflow-wrap: anywhere; }
+#customPoolsDialog #createCustomPool {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  padding: 0;
+}
+#createCustomPool .storage-protection-note { grid-column: 1 / -1; }
+#createCustomPool .field { min-width: 0; margin: 0; }
+#createCustomPool button { min-height: 36px; }
+#customPoolsDialog .field-hint { margin: 10px 0; }
+#customPoolFeedback, #poolMigrationNotice {
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.6;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+#poolMigrationNotice:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 10px 0;
+}
+#poolMigrationNotice button { flex: none; }
+#customPoolFeedback.error { color: var(--danger); background: var(--surface-muted); }
+#customPoolEmpty { text-align: center; padding: 18px 0 8px; font-size: 12px; color: var(--text-secondary); }
+#customPoolList {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0 3px;
+  max-height: min(54dvh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#customPoolList li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--separator);
+}
+#customPoolList .pool-name { min-width: 0; display: grid; gap: 4px; }
+#customPoolList .pool-name input { width: 100%; min-width: 0; }
+#customPoolList [data-name] {
+  text-align: start;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 2px 0;
+}
+#customPoolList [data-name]:hover { color: var(--accent); text-decoration: underline; }
+#customPoolList small { color: var(--text-secondary); font-size: 11px; }
+#customPoolList .directory-actions { display: flex; justify-content: end; align-items: center; gap: 5px; flex-wrap: wrap; }
+#customPoolList .button { min-width: 30px; min-height: 30px; padding: 4px 8px; }
+#customPoolList [aria-disabled="true"] { opacity: .4; cursor: default; }
+#customPoolList .pool-grip {
+  touch-action: none;
+  cursor: grab;
+  border: none;
+  background: transparent;
+  font-size: 20px;
+  color: var(--text-secondary);
+  min-height: 36px;
+  padding: 0;
+}
+#customPoolList .moving { background: var(--surface-muted); }
+#customPoolList .moving .pool-grip { cursor: grabbing; }
+#customPoolList [data-drop]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 2px;
+  background: var(--accent);
+}
+#customPoolList [data-drop="after"]::before { top: auto; bottom: 0; }
+#customPoolsDialog[aria-busy=true] button:not([data-close]) { cursor: progress; }
+#deletePoolSummary { font-size: 13px; line-height: 1.8; white-space: pre-line; }
+#deletePoolDialog .dialog-actions { display: flex; justify-content: end; }
+#redrawSections label, #importDialogTitle, #importHint, #favoriteSelectionTitle, #favoriteSelectionSummary {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+#importDialog .dialog-heading .icon-button, #favoriteSelectionDialog .dialog-heading .icon-button { flex-shrink: 0; }
+#importDialog .import-tools a {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: center;
+  max-width: 100%;
+  border-radius: 16px;
+  padding-block: 6px;
+}
+#redrawSections { max-height: 32dvh; overflow-y: auto; }
+@media (max-width: 560px) {
+  #customPoolList li { grid-template-columns: 30px minmax(0, 1fr); }
+  #customPoolList .directory-actions { grid-column: 2; justify-content: start; }
+  #customPoolList .button { min-width: 36px; min-height: 36px; }
+}
+@media (max-width: 370px) {
+  #customPoolsDialog #createCustomPool { grid-template-columns: 1fr; }
+}

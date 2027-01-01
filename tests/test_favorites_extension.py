@@ -27,6 +27,8 @@ class WhitelistedComfy:
 
 
 class Catalog:
+    sections = ("expression",)  # Fixture for the legacy extension file, outside the active library.
+
     def get(self, item_id):
         return {"id": item_id, "favorite_key": item_id, "section": "expression", "title": item_id, "prompt": "smile", "builtin": False}
 
@@ -54,23 +56,16 @@ def test_expression_survives_restart_and_keeps_upstream_untouched(tmp_path):
 
 
 @pytest.mark.builtin_pools
-def test_packaged_expression_favorite_uses_local_extension_store(tmp_path):
-    """A packaged expression must be favoritable even when ComfyUI's plugin
-    silently discards expression writes."""
-    from anima_webui.catalog import PromptCatalog
+def test_retired_expression_favorite_is_not_exposed(tmp_path):
+    from anima_webui.catalog import CatalogError, PromptCatalog
 
     async def run():
         catalog = PromptCatalog(tmp_path / "app", None)
-        item = catalog.get("expression:atelier-expression-soft-smile")
-        assert item is not None
+        assert catalog.get("expression:atelier-expression-soft-smile") is None
         comfy = WhitelistedComfy()
-        original = copy.deepcopy(comfy.payload)
-        path = tmp_path / "favorite_extensions.json"
-        service = FavoritesService(comfy, catalog, FavoritesExtensionStore(path))
-        await service.update_item("expression", {"id": item["id"], "groupIds": ["default"]})
-        restored = FavoritesService(comfy, catalog, FavoritesExtensionStore(path))
-        assert item["favorite_key"] in (await restored.get("expression"))["favorite_keys"]
-        assert comfy.payload == original
+        service = FavoritesService(comfy, catalog, FavoritesExtensionStore(tmp_path / "favorite_extensions.json"))
+        with pytest.raises(CatalogError):
+            await service.get("expression")
         assert comfy.writes == []
 
     asyncio.run(run())

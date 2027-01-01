@@ -104,8 +104,10 @@ class V2WorkflowRendererTests(unittest.TestCase):
 
     def test_random_sections_require_resolved_text_and_frozen_replay_still_works(self):
         templates = WorkflowTemplates(self.api_template, self.ui_template)
-        for section in ("character", "clothing", "pose", "background", "expression"):
-            settings = {**DEFAULT_SETTINGS, f"random_{section}": True}
+        dynamic = "pool-" + "b" * 32
+        for section in ("character", "clothing", "pose", "background", dynamic):
+            settings = {**DEFAULT_SETTINGS, "custom_pools": [{"id": dynamic, "name": "光影"}],
+                        f"random_{section}": True}
             with self.subTest(section=section):
                 with self.assertRaisesRegex(WorkflowError, "随机提示词尚未解析"):
                     templates.submission(settings, 1, 2, "test", "client", 1)

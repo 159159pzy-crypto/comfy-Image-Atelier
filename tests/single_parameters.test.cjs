@@ -42,7 +42,7 @@ function setup() {
       },
       querySelectorAll: selector => selector === '[data-single-path]' ? Object.values(elements).filter(element => element.dataset?.singlePath) : [],
     },
-    SECTIONS: ['character', 'clothing', 'pose', 'background', 'expression'],
+    SECTIONS: ['character', 'clothing', 'pose', 'background'],
     currentProfile: () => 'anima',
     profileConfig: () => ({ clip_name: 'default-clip', vae_name: 'default-vae', clip_type: 'default-type' }),
     profileSettingsDefaults: profile => ({ model_profile: profile, model_name: 'model.safetensors', count: 8, base_mode: 'dual_sampler', width: 1024, height: 1024, steps: 30, cfg: 4, loras: [], upscalers: plain(upscalers) }),

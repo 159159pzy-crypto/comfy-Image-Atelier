@@ -51,7 +51,7 @@ class CatalogCase(unittest.IsolatedAsyncioTestCase):
 
 
 class CatalogIdentityTests(CatalogCase):
-    async def test_opening_pools_reconciles_only_stale_custom_favorites_and_keeps_aliases(self):
+    async def test_retired_expression_aliases_do_not_reappear_while_other_custom_items_survive(self):
         self.data.mkdir()
         HistoryStore(self.data / "history.sqlite3", recover=False).close_unstarted()
         (self.data / "custom_prompts.json").write_text(json.dumps({
@@ -67,16 +67,14 @@ class CatalogIdentityTests(CatalogCase):
                  "customContent": "keep", "groupIds": ["default"]},
             ]}}), encoding="utf-8")
         await self.start()
-        url = "/api/favorites/expression"
-        for section, updated in [("background", 0), ("expression", 1), ("expression", 0)]:
-            result = await self.request("POST", f"/api/favorites/{section}/reconcile", json={})
-            self.assertEqual(result["favoritesSync"], {"state": "complete", "updatedCount": updated, "deletedCount": 0})
-            self.assertEqual((result["updatedItemIds"], result["deletedItemIds"]), ([], []))
-        await self.stop()
-        await self.start()
-        saved = (await self.request("GET", url))["items"]
-        self.assertEqual([(x["nickname"], x["customContent"], x["groupIds"]) for x in saved], [
-            ("My alias", "quiet smile", ["default"]), ("Missing", "keep", ["default"])])
+        for _ in range(2):
+            self.assertEqual([item["id"] for item in await self.get_pool() if item["origin"] == "custom"],
+                             ["custom:room"])
+            self.assertNotIn("expression", self.app[CATALOG_KEY].sections)
+            response = await self.client.get("/api/favorites/expression")
+            self.assertIn(response.status, (400, 404))
+            await self.stop()
+            await self.start()
 
     async def test_same_title_has_independent_sources_and_survives_reopen(self):
         await self.start()
@@ -88,7 +86,7 @@ class CatalogIdentityTests(CatalogCase):
         self.assertEqual(len({x["id"] for x in original}), 3)
         self.assertEqual(len({x["entry_revision"] for x in original}), 3)
         self.assertTrue(all(x["source_id"] for x in original))
-        self.assertEqual((await self.get_pool("expression"))[0]["origin"], "builtin")
+        self.assertIsNone(self.app[CATALOG_KEY].get("expression:gentle-smile"))
         updated = await self.request("PUT", "/api/custom-prompts/" + one["id"], json={
             "entry_revision": one["entry_revision"], "title": "书房", "subtitle": ""})
         self.assertNotEqual(updated["entry_revision"], one["entry_revision"])

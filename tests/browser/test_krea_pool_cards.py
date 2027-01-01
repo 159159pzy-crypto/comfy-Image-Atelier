@@ -94,7 +94,7 @@ class KreaPoolCardTests(unittest.IsolatedAsyncioTestCase):
             await page.locator("#singleFavoriteOpen").click()
             expected = {"character", "clothing", "motif"}
             if profile == "moss_image":
-                expected.update(("pose", "background", "expression", "artist"))
+                expected.update(("pose", "background", "artist"))
             self.assertEqual(set(await nav.locator("button").evaluate_all(
                 "buttons => buttons.map(button => button.dataset.poolSection)")), expected)
             await nav.locator('[data-pool-section="motif"]').click()

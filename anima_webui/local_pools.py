@@ -4,25 +4,30 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 import uuid
 from pathlib import Path
 
 from .async_utils import serialized_mutation
 from .catalog import SECTIONS, CatalogError
 from .creative_pools import PoolDocuments, encode
-from .entry_identity import revision
+from .entry_identity import EntryConflict, digest, revision
+from .pool_definitions import definitions, is_custom_id, validate_custom_pools
 from .favorites import FavoritesExtensionStore, _extension_section, favorite_key, normalize_artist_name, normalize_section
-from .legacy_favorites import defer_expression_import
 from .persistence import StorageProtection, StorageReadOnlyError
 from .pool_lifecycle import PoolLifecycleError, PoolLifecycleService
 
 
 class LocalFavorites(StorageProtection):
     store_name = "favorite_extensions"
-    sections = (*SECTIONS, "artist")
+
+    @property
+    def sections(self):
+        return (*self._catalog.sections, "artist")
 
     def __init__(self, legacy_path: Path, documents: PoolDocuments):
         self.documents = documents
+        self._catalog = documents.catalog
         self.path = legacy_path
         self.load_warnings = []
         self._lock = asyncio.Lock()
@@ -34,13 +39,11 @@ class LocalFavorites(StorageProtection):
             if saved is None:
                 legacy = FavoritesExtensionStore(legacy_path, migrate_file=False)
                 legacy.ensure_writable()
-                values = {section: legacy.get("anima", section) for section in SECTIONS}
-                if defer_expression_import(legacy_path.with_name("favorites-lifecycle-anima.json")):
-                    values["expression"] = normalize_section({})
+                values = {section: legacy.get("anima", section) for section in self._catalog.sections}
                 saved = encode(values)
                 documents.seed({"favorites": saved})
             values = json.loads(saved)
-            if not isinstance(values, dict) or not set(SECTIONS).issubset(values) or set(values) - set(self.sections):
+            if not isinstance(values, dict) or not set(self._catalog.sections).issubset(values) or set(values) - set(self.sections):
                 raise ValueError("本机收藏分类不完整")
             self.profiles["anima"] = {s: _extension_section(values.get(s, {"groups": [], "items": []}), s)
                                        for s in self.sections}
@@ -58,11 +61,11 @@ class LocalFavorites(StorageProtection):
                 continue
             keys = {favorite_key(section, item) for item in value["items"] if item.get("groupIds")}
             if keys:
-                yield from (item for item in self.documents.catalog.selected_records(section, {"mode": "all"})
+                yield from (item for item in self._catalog.selected_records(section, {"mode": "all"})
                             if item["favorite_key"] in keys and item.get("origin") == "plugin")
 
     @serialized_mutation
-    async def save(self, value, model_profile="anima", section="expression", *, catalog_path=None, extra=None):
+    async def save(self, value, model_profile="anima", section=None, *, catalog_path=None, extra=None):
         self.ensure_writable()
         if model_profile != "anima" or section not in self.sections:
             raise CatalogError("本机收藏分类不支持")
@@ -135,10 +138,107 @@ class LocalFavorites(StorageProtection):
         await self.save(current, "anima", "artist", catalog_path=catalog_path, extra=extra)
         return {"imported": imported, "groups": len(group_map) - 1}
 
+
 class LocalPools(PoolLifecycleService):
     """Use the established validation and planning code with a single local commit."""
     local = True
     _legacy_journal = None
+
+    def pool_directory(self):
+        catalog = self.custom.catalog
+        counts = {section: catalog.count(section) for section in catalog.sections}
+        return {"pool_definitions": definitions(catalog.custom_pools, counts),
+                "pool_revision": self.custom.documents.versions.get("custom_pools", 0)}
+
+    def _pool(self, section):
+        if not is_custom_id(section):
+            raise CatalogError("只能管理自定义池")
+        for pool in self.custom.catalog.custom_pools:
+            if pool["id"] == section:
+                return pool
+        raise EntryConflict("自定义池已删除或不可用，请刷新后再试")
+
+    def _impact(self, pool):
+        # Only this section is being discarded. Draft autosaves and unrelated
+        # edits in another pool must not invalidate an open confirmation.
+        section = pool["id"]
+        items = [row for row in self.custom.items if row["section"] == section]
+        favorites = self.extension.profiles["anima"][section]
+        covers = {key: value for key, value in self.covers._covers.items() if key.startswith(section + ":")}
+        return {"name": pool["name"], "count": len(items), "favorites": len(favorites["items"]),
+                "covers": len(covers), "impact_revision": digest([
+                    pool, items, self.custom.groups[section], favorites, covers])}
+
+    async def impact(self, section):
+        async with self._lock, self._participants(), self.covers._lock:
+            self._trusted(self.custom)
+            self._trusted(self.extension)
+            if self.covers.reason:
+                raise StorageReadOnlyError(self.covers.path, "creative", self.covers.reason)
+            return self._impact(self._pool(section))
+
+    @serialized_mutation
+    async def manage(self, operation, payload, section=None):
+        """Serialize directory changes with entry, favorite and cover publication."""
+        async with self._participants():
+            source = self.custom
+            self._trusted(source)
+            self._trusted(self.extension)
+            documents = source.documents
+            fields = {"create": {"name"}, "rename": {"name"}, "reorder": {"ids"}, "delete": {"impact_revision"}}
+            impact = payload.get("impact_revision")
+            if (set(payload) != {"revision", *fields[operation]} or type(payload.get("revision")) is not int
+                    or operation == "delete" and (not isinstance(impact, str) or not re.fullmatch(r"[0-9a-f]{64}", impact))):
+                raise CatalogError("池管理参数或修订无效")
+            if payload["revision"] != documents.versions.get("custom_pools"):
+                raise EntryConflict("自定义池目录已变化，请刷新后再试")
+            pools = list(source.catalog.custom_pools)
+            if operation == "create":
+                section = "pool-" + uuid.uuid4().hex
+                pools.append({"id": section, "name": payload["name"]})
+            elif operation == "reorder":
+                ids = payload["ids"]
+                by_id = {pool["id"]: pool for pool in pools}
+                if (not isinstance(ids, list) or not all(is_custom_id(key) for key in ids)
+                        or len(ids) != len(by_id) or set(ids) != by_id.keys()):
+                    raise CatalogError("排序须包含全部自定义池，每个池仅出现一次")
+                pools = [by_id[key] for key in ids]
+            else:
+                current = self._pool(section)
+                if operation == "rename":
+                    pools[pools.index(current)] = {**current, "name": payload["name"]}
+                else:
+                    if impact != self._impact(current)["impact_revision"]:
+                        raise EntryConflict("池内容已变化，请重新核对删除范围")
+                    pools.remove(current)
+            try:
+                pools = validate_custom_pools(pools)
+            except ValueError as error:
+                raise CatalogError(str(error)) from error
+            values = {"custom_pools": encode(pools)}
+            if operation in ("create", "delete"):
+                groups = dict(source.groups)
+                favorites = dict(self.extension.profiles["anima"])
+                items = source.items
+                if operation == "create":
+                    groups[section] = []
+                    favorites[section] = normalize_section({})
+                else:
+                    del groups[section], favorites[section]
+                    items = [item for item in source.items if item["section"] != section]
+                values["custom"] = source._serialize(groups, items, source.source_completeness)
+                values["favorites"] = encode(favorites)
+                if operation == "delete":
+                    removed = [item for item in source.items if item["section"] == section]
+                    await self.covers.save_removal(values, removed=removed, sections={section})
+                else:
+                    await documents.save(values)
+                source.groups, source.items = groups, items
+                self.extension.profiles["anima"] = favorites
+            else:
+                await documents.save(values)
+            source.catalog.set_custom_pools(pools)
+            return self.pool_directory()
 
     def has_unresolved_changes(self):
         path = self._journal("anima")
@@ -171,7 +271,7 @@ class LocalPools(PoolLifecycleService):
 
     async def _read_favorites(self, profile, sections):
         self._trusted(self.extension)
-        return {s: self.extension.get(profile, s) for s in sections if s in SECTIONS}
+        return {s: self.extension.get(profile, s) for s in sections if s in self.custom.catalog.sections}
 
     async def _recover(self, profile):
         # A legacy journal describes remote side effects. Even a matching
@@ -232,12 +332,13 @@ class LocalPools(PoolLifecycleService):
         if save is not None or self._source_text(source) != text or patches:
             self._trusted(source)
             self._trusted(self.extension)
-            write = save or source.documents.save
-            await write(
-                {"custom": text, "favorites": encode(local)},
-                removed=[old[key] for key in deleted],
-                keep=self.extension.retained_items(after),
-            )
+            values = {"custom": text, "favorites": encode(local)}
+            if deleted and hasattr(self, "covers"):
+                await self.covers.save_removal(values, removed=[old[key] for key in deleted])
+            else:
+                write = save or source.documents.save
+                await write(values, removed=[old[key] for key in deleted],
+                            keep=self.extension.retained_items(after))
             # All work that can reject the edits, including building the catalog,
             # has already been performed on the private plan.
             source.items, source.groups = planned.items, planned.groups

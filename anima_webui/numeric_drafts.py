@@ -24,7 +24,8 @@ def numeric_rules() -> dict:
     add("seed", 0, MAX_SAMPLE_SEED, True)
     add("count", 1, 1000, True)
     for axis in PROMPT_SECTIONS:
-        add(f"random_{axis}_count", 1, 1 if axis == "expression" else 5, True)
+        add(f"random_{axis}_count", 1, 5, True)
+    add("random_pool-*_count", 1, 5, True)
     add("krea_cast.people_count", 1, 2**53 - 1, True)
     for key in ("female_count", "male_count"):
         add(key, 0, 5, True)

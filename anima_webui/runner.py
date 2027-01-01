@@ -28,6 +28,7 @@ from .draw_state import DrawStateStore
 from . import krea_cast
 from .history import HistoryStore
 from .five_pool import append_loras, compile_selection, has_empty_snapshot
+from .pool_definitions import BUILTINS, is_custom_id, sections_for
 from .prompt_rules import PromptRuleStore
 from .model_profiles import get_model_profile, uses_moss_tag_pool
 from .resource_resolution import merge_resource_replacements, resources_changed
@@ -46,7 +47,8 @@ from .pipeline_v3 import STAGE_LABELS
 from .regeneration import is_krea_random
 from .prompt_processing import (build_tagger_graph, compose_prompt, extract_prompt_result,
                                 final_prompts, prompt_fingerprint)
-from .workflow import MAX_SAMPLE_SEED, WorkflowError, WorkflowTemplates, encoder_prompt_inputs, migrate_settings, validate_loras, validate_settings
+from .workflow import (MAX_SAMPLE_SEED, WorkflowError, WorkflowTemplates, bind_catalog_pools,
+                       encoder_prompt_inputs, migrate_settings, validate_loras, validate_settings)
 
 
 logger = logging.getLogger(__name__)
@@ -57,7 +59,6 @@ SHUTDOWN_GRACE = 2.0
 CANCEL_PROMPT_TIMEOUT = 5.0
 MEMORY_RELEASE_TIMEOUT = 5.0
 REGENERATION_MODES = {"replay", "prompt_variant", "content_redraw", "settings_reroll"}
-PROMPT_SECTIONS = ("character", "clothing", "pose", "background", "expression")
 MAX_EXECUTION_NONCE = 2**53 - 1
 OUTPUT_FOLDER = "Comfy Image Atelier"
 _last_execution_nonce = 0
@@ -358,7 +359,7 @@ class BatchManager:
                 raise WorkflowError("regeneration.redraw_sections 必须是字符串数组")
             if len(sections) != len(set(sections)):
                 raise WorkflowError("重抽维度不能重复")
-            invalid = set(sections) - set(PROMPT_SECTIONS)
+            invalid = {s for s in sections if s not in BUILTINS and not is_custom_id(s)}
             if invalid:
                 raise WorkflowError(f"不支持的重抽维度: {', '.join(sorted(invalid))}")
             fixed_selection = value.get("fixed_selection") or {}
@@ -977,6 +978,8 @@ class BatchManager:
                 ensure_writable()
             regeneration = self._validate_regeneration(regeneration)
             overrides = generation_settings(overrides)
+            if regeneration is None:
+                overrides = bind_catalog_pools(overrides, self.catalog)
             # Direct single-image submissions and exact replay remain one
             # image. Historical variants carry their explicit batch count
             # through every later settings migration and metadata export.
@@ -1105,6 +1108,9 @@ class BatchManager:
             # Slow resource and binding lookups above must not mix old rules with new inputs.
             request.validate(self.catalog, self.krea_motifs)
             self._ensure_accepting()
+            if (regeneration is None and native_five
+                    and settings.get("custom_pools", []) != self.catalog.custom_pools):
+                raise BatchConflict("自定义池已变化，请刷新池列表后重新提交")
             if rules and not frozen_text and settings["workbench"] == "random":
                 if self.prompt_rules.revision(profile) != rules.revision(profile):
                     raise BatchConflict("提示词替换规则已变化，请核对后重新提交")
@@ -1413,7 +1419,7 @@ class BatchManager:
         elif settings["model_profile"] == "krea2":
             return None
         else:
-            sections = regeneration["redraw_sections"] if mode == "content_redraw" else PROMPT_SECTIONS
+            sections = regeneration["redraw_sections"] if mode == "content_redraw" else sections_for(settings)
             if not any(settings[f"random_{section}"] for section in sections):
                 return None
         fixed_seed = (seeds or {}).get("prompt_seed")
@@ -2279,7 +2285,7 @@ class BatchManager:
                 settings, prompt_seed, draw_session=draw_session, rules=rules, preserved=fixed_selection,
                 previous_orders=previous_orders, previous_assembly=regeneration.get("prompt_assembly"), defer_compilation=defer_compilation,
             )
-        for section in PROMPT_SECTIONS:
+        for section in sections_for(settings):
             if section not in redraw_sections:
                 redraw_settings[f"random_{section}"] = False
         moss_draw = uses_moss_tag_pool(settings) and settings["random_character"]

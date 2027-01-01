@@ -6,6 +6,7 @@ from typing import Any
 
 from .model_profiles import MODEL_PROFILE_IDS
 from .numeric_drafts import validate_numeric_edits
+from .pool_definitions import is_custom_id
 from .workflow import WorkflowError, wardrobe_mode
 
 # An internal storage key. It cannot be confused with a single-model slot.
@@ -41,11 +42,16 @@ def validate(value: dict) -> None:
     profiles, five, cards = (data.get(key, {}) for key in ("profiles", "five", "cards"))
     if not all(isinstance(section, dict) for section in (profiles, five, cards)):
         raise WorkflowError("随机稿的档案或共享搭配无效")
+    def shared(field):
+        if field in SHARED or field == "custom_pools":
+            return True
+        return field.startswith(("random_", "fixed_")) and is_custom_id(field.split("_", 1)[1].removesuffix("_count"))
+
     for profile, entry in profiles.items():
         settings = entry.get("settings") if isinstance(entry, dict) else None
         if (profile not in MODEL_PROFILE_IDS or not isinstance(settings, dict)
                 or settings.get("model_profile") != profile or settings.get("workbench") != "random"
-                or set(settings) & (SHARED | {"single"}) or "profileDrafts" in entry
+                or "single" in settings or any(map(shared, settings)) or "profileDrafts" in entry
                 or not isinstance(entry.get("samplingModes", {}), dict)
                 or not isinstance(entry.get("promptPreviews", {}), dict)
                 or settings.get("generation_mode", "txt2img") != "txt2img"
@@ -56,12 +62,12 @@ def validate(value: dict) -> None:
                 or not isinstance(settings.get("extra_prompt", ""), str)):
             raise WorkflowError("随机稿的私有设置与模型档案不符")
         edits = entry.get("numericEdits")
-        if isinstance(edits, dict) and edits.keys() & (SHARED | {"krea_cast.people_count"}):
+        if isinstance(edits, dict) and ("krea_cast.people_count" in edits or any(map(shared, edits))):
             raise WorkflowError("共享搭配的数值编辑不能保存在模型档案中")
     for name, section in five.items():
-        if (name not in FIVE or not isinstance(section, dict) or section.get("mode") not in _MODES
+        if (name not in FIVE and not is_custom_id(name) or not isinstance(section, dict) or section.get("mode") not in _MODES
                 or not isinstance(section.get("fixed"), str) or type(section.get("count")) is not int):
-            raise WorkflowError("五池设置无效")
+            raise WorkflowError("提示词池设置无效")
         _selection(section.get("pool"))
         validate_numeric_edits(section, {"count"})
     validate_numeric_edits(cards, {"people_count"})
@@ -99,7 +105,7 @@ def parts(document: dict, field_groups: dict[str, str]) -> Parts:
         for field, value in choices.items():
             label = {"pool": "范围", "fixed": "固定词", "preview": "固定词", "mode": "档位",
                      "count": "抽取数", "numericEdits": "抽取数"}.get(field, field)
-            result[f"五池 · {FIVE[section]} · {label}"][("settings", "five", section, field)] = value
+            result[f"五池 · {FIVE.get(section, section)} · {label}"][("settings", "five", section, field)] = value
     for field, value in data.get("cards", {}).items():
         label = {"motif_composition_fixed": "母题组合正文", "motif_composition_version": "母题组合正文",
                  "motif_fixed": "母题原文", "people_count": "人数", "strip_character_clothing": "换装",
@@ -131,4 +137,4 @@ def replacement(target: str, document: dict, saved: Parts, proposed: Parts) -> s
     cards = target == "krea2" or target == "moss_image" and settings.get("prompt_source") == "krea_cards"
     mode = "cards" if cards else "five"
     return {key for key, fields in (saved | proposed).items()
-            if _root(fields) == ("settings", "profiles", target) or _root(fields)[1] == mode}
+            if _root(fields) == ("settings", "profiles", target) or (_root(fields)[1] == mode and key in proposed)}

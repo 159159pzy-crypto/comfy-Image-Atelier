@@ -1,11 +1,12 @@
 /* Browsing state only. These controls never borrow a generation-pool selection. */
 const HistoryFilterModel = (() => {
   const pools = ["character", "clothing", "pose", "background", "expression"];
+  const isPool = id => pools.includes(id) || typeof id === "string" && /^pool-[a-f0-9]{32}$/.test(id);
   const attributes = ["gender", "hair", "eye", "series"];
   const kinds = ["item", "favorite_group", "custom_group", "category", "trait", ...attributes];
   const key = token => JSON.stringify([token.pool, token.kind, token.value]);
   function token(value) {
-    if (!value || !pools.includes(value.pool) || !kinds.includes(value.kind)
+    if (!value || !isPool(value.pool) || !kinds.includes(value.kind)
       || typeof value.value !== "string" || !value.value.trim() || value.value.length > 1000
       || /[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value.value)
       || (attributes.includes(value.kind) && value.pool !== "character")) return null;
@@ -72,7 +73,7 @@ const HistoryFilterModel = (() => {
         labels: saved.labels && typeof saved.labels === "object" && !Array.isArray(saved.labels) ? saved.labels : {} };
     } catch { return null; }
   }
-  return { pools, attributes, key, token, normalize, toggle, canonical, active, dynamic, params, requestLength, ensureRequestBudget, restore };
+  return { pools, isPool, attributes, key, token, normalize, toggle, canonical, active, dynamic, params, requestLength, ensureRequestBudget, restore };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = HistoryFilterModel;
 
@@ -88,7 +89,10 @@ const historyFiltersState = {
   inertSiblings: new Map(), bodyOverflow: null, lifecycle: 0, media: null, modalClosing: false, outsidePointer: null,
 };
 const historyFiltersElement = id => document.getElementById(id);
-const historyFiltersPoolLabel = pool => ({ character: "人物", clothing: "服装", pose: "姿势", background: "背景", expression: "表情" })[pool] || pool;
+const historyFiltersPoolLabel = pool => ({ character: "人物", clothing: "服装", pose: "姿势", background: "背景" })[pool]
+  || historyFiltersState.catalog?.sections?.find(section => section.id === pool)?.label
+  || (typeof SECTION_META !== "undefined" && SECTION_META[pool]?.label)
+  || (pool === "expression" ? "表情（旧版）" : "已删除的池");
 function historyFiltersQuery() { return historyDetailState.homeQuery; }
 function historyFiltersActive(view = null) { return HistoryFilterModel.active(view?.query || historyFiltersQuery()); }
 function historyFiltersQueryParams(view = null) { return HistoryFilterModel.params(view?.query || historyFiltersQuery()); }
@@ -322,11 +326,11 @@ function historyFiltersIndexCatalog(data) {
     return id;
   };
   for (const section of data.sections || []) {
-    if (!HistoryFilterModel.pools.includes(section.id)) continue;
+    if (!HistoryFilterModel.isPool(section.id)) continue;
     const groups = [{ kind: "all", value: "", label: "全部历史词条", children: [] }, ...(section.groups || [])];
     if (section.attributes?.length) groups.push({ kind: "heading", value: "attributes", label: "人物属性", note: "人物名称与以下属性，由同一个人物同时满足。", children: section.attributes.map(attribute => ({ ...attribute, value: "", children: [] })) });
     const id = `pool:${section.id}`;
-    index.set(id, { id, section: section.id, isPool: true, label: historyFiltersPoolLabel(section.id), children: groups.map(group => visit(section.id, group, "root")) });
+    index.set(id, { id, section: section.id, isPool: true, label: section.label || historyFiltersPoolLabel(section.id), children: groups.map(group => visit(section.id, group, "root")) });
     roots.push(id);
   }
   state.index = index; state.roots = roots;

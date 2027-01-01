@@ -4,13 +4,13 @@ from __future__ import annotations
 import copy
 from collections import Counter, defaultdict
 
-from .catalog import SECTIONS, compose_people_tags, moss_character_tags, normalize_text, split_prompt
+from .pool_definitions import BUILTINS, LEGACY_SECTIONS, sections_for
+from .catalog import compose_people_tags, moss_character_tags, normalize_text, split_prompt
 from .character_classification import comparison_key
 from .model_profiles import uses_moss_tag_pool
 from .prompt_lex import artist_tags, prefixed_artist, tag_spans
 from .five_pool_tags import annotated_people, is_person_tag, known_slot, moss_parts
 
-ANIMA_ORDER = ("quality", "artist", "people", *SECTIONS, "extra", "lora")
 MOSS_ORDER = ("quality", "score", "meta", "year", "character", "series", "artist", "general")
 
 
@@ -50,7 +50,7 @@ def recover_legacy(settings, restored, positive, lora_words=()):
                 owners[normalize_text(tag)].add(section)
                 claimed[normalize_text(tag)] += 1
     for source, field in [("artist", "manual_artist"), ("quality", "quality_prompt"), ("extra", "extra_prompt"),
-                          *((key, "fixed_" + key) for key in SECTIONS if not settings.get("random_" + key))]:
+                          *((key, "fixed_" + key) for key in sections_for(settings) if not settings.get("random_" + key))]:
         for tag in split_prompt(settings.get(field)):
             owners[normalize_text(tag)].add(source)
     for tag in lora_words:
@@ -99,9 +99,14 @@ def recover_legacy(settings, restored, positive, lora_words=()):
     return assembly, issues
 
 
-def _order_rows(fragments, moss):
-    order = MOSS_ORDER if moss else ANIMA_ORDER
-    fragments.sort(key=lambda row: (order.index(row["slot"]), ANIMA_ORDER.index(row["source"])))
+def _source_order(sections):
+    return ("quality", "artist", "people", *sections, "extra", "lora")
+
+
+def _order_rows(fragments, moss, sections):
+    sources = {name: i for i, name in enumerate(_source_order(sections))}
+    slots = {name: i for i, name in enumerate(MOSS_ORDER)} if moss else sources
+    fragments.sort(key=lambda row: (slots[row["slot"]], sources[row["source"]]))
 
 
 def append_loras(resolved, words, rules, *, automatic=False, frozen_words=None):
@@ -123,7 +128,7 @@ def append_loras(resolved, words, rules, *, automatic=False, frozen_words=None):
             fragments.append({"source": "lora", "slot": _slot("lora", text, moss, None), "scope": "lora",
                               "automatic": automatic, "raw": word, "text": text, "emitted": True})
     if pairs and not assembly.get("legacy_order"):
-        _order_rows(fragments, moss)
+        _order_rows(fragments, moss, assembly.get("pool_order", LEGACY_SECTIONS))
     resolved["full_prompt"] = resolved["composer_prompt"] = render(assembly)
 
 
@@ -161,7 +166,8 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
         people, composition = _anima_people(settings, selected["character"])
     protected = settings.get("lora_managed_triggers", [])
     fragments = []
-    snapshots = {section: [] for section in SECTIONS}
+    sections = sections_for(settings)
+    snapshots = {section: [] for section in sections}
 
     def add(source, raw, *, item=None, identity=None, authored=False, frozen=False):
         if not raw:
@@ -191,7 +197,7 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
                            ("artist", artist_tags(settings.get("manual_artist") or "")), ("people", people)):
         for value in values:
             add(source, value)
-    for section in SECTIONS:
+    for section in sections:
         if not settings.get("random_" + section):
             fixed = settings.get("fixed_" + section, "")
             verbatim = moss and section == "character"
@@ -239,7 +245,7 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
         fresh = [row for row in fragments if row["source"] in replaced]
         fragments = kept + fresh
         frozen_ids = {id(row) for row in kept}
-    _order_rows(fragments, moss)
+    _order_rows(fragments, moss, sections)
     if previous and previous.get("legacy_order"):
         anchors = {}
         for index, row in enumerate(previous["fragments"]):
@@ -275,12 +281,14 @@ def compile_selection(catalog, settings, selected, rules, preserved, previous, r
                 seen.add(key)
     separator = "," if not moss and rules and "format-separators" in rules.disabled_builtins else ", "
     revision = rules.revision(profile) if rules else ""
-    revisions = {source: revision for source in ANIMA_ORDER}
+    revisions = {source: revision for source in _source_order(sections)}
     if previous:
         revisions.update({source: rev for source, rev in previous.get("rules_by_source", {}).items()
                           if source not in replaced})
     assembly = {"version": 1, "model_profile": profile, "rule_revision": revision, "rules_by_source": revisions,
                 "separator": previous.get("separator", separator) if previous else separator, "fragments": fragments}
+    if sections != BUILTINS and sections != LEGACY_SECTIONS:
+        assembly["pool_order"] = list(sections)
     if previous and previous.get("legacy_order"):
         assembly.update({key: previous[key] for key in ("legacy_order", "prefix", "suffix")})
     if moss:

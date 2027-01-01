@@ -34,7 +34,11 @@ class FavoriteGenerationTests(unittest.IsolatedAsyncioTestCase):
         return result
 
     async def test_anima_saved_text_is_a_selectable_prompt_in_every_category(self):
-        for section in ("character", "clothing", "pose", "background", "expression"):
+        directory = await (await self.client.get("/api/custom-pools")).json()
+        created = await self.post("/api/custom-pools", {"revision": directory["pool_revision"], "name": "氛围"})
+        pool = created["pool_definitions"][-1]
+        sections = ("character", "clothing", "pose", "background", pool["id"])
+        for section in sections:
             with self.subTest(section=section):
                 text = f"unique {section} favorite"
                 saved = await self.post(
@@ -49,7 +53,8 @@ class FavoriteGenerationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(saved["item_id"], [item["id"] for item in listed["items"]])
                 settings = validate_settings({
                     "model_profile": "anima", "workbench": "random",
-                    **{f"random_{name}": False for name in ("character", "clothing", "pose", "background", "expression")},
+                    "custom_pools": [{"id": pool["id"], "name": pool["name"]}],
+                    **{f"random_{name}": False for name in sections},
                     f"random_{section}": True, f"random_{section}_count": 1,
                     "pools": {section: {"mode": "include", "ids": [saved["item_id"]]}},
                     "female_count": 0, "male_count": 0, "manual_artist": "",

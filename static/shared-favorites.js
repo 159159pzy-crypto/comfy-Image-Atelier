@@ -138,7 +138,7 @@ function sharedFavoritesResetModel() {
   if (ui.poolDrawer.classList.contains("open")) closePool();
 }
 function sharedFavoriteProtect(control, section, custom = false) {
-  control.toggleAttribute("data-favorite-extension-write", section === "expression");
+  control.toggleAttribute("data-favorite-extension-write", /^pool-[a-f0-9]{32}$/.test(section));
   control.toggleAttribute("data-favorite-custom-write", custom && section !== "motif" && section !== "artist");
   if (section === "motif") control.setAttribute("data-storage-write", "krea_motifs");
   else control.removeAttribute("data-storage-write");
@@ -222,6 +222,22 @@ function sharedFavoriteOpen(workbench, { section = null, text = null, metadata =
   sharedFavoriteEditorError(); sharedFavoriteValidate();
   motionDialog(document.getElementById("sharedFavoriteDialog"), true);
   void sharedFavoriteEditorGroups(editor, view.groups[section] && view.groups[section] !== "__all__" ? [view.groups[section]] : ["default"]);
+}
+function sharedFavoriteDirectoryChanged() {
+  const editor = sharedFavoritesState.editor;
+  if (!editor || editor.profile !== "anima") return;
+  const select = document.getElementById("sharedFavoriteSection");
+  select.replaceChildren(...SECTIONS.map(id => new Option(SECTION_META[id].label, id)));
+  if (SECTIONS.includes(editor.section)) { select.value = editor.section; return; }
+  // Preserve typed content and require an explicit new destination.
+  ++editor.request;
+  editor.data = null;
+  editor.section = "";
+  editor.groupBusy = false;
+  select.selectedIndex = -1;
+  document.getElementById("sharedFavoriteGroups").replaceChildren();
+  sharedFavoriteValidate();
+  sharedFavoriteEditorError("原目标池已删除，请重新选择收藏位置。");
 }
 async function sharedFavoriteSave(event) {
   event.preventDefault();

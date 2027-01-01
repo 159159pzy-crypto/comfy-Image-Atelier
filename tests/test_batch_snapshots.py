@@ -49,6 +49,39 @@ class BatchSnapshotTests(BatchFixture):
         await self.manager.wait()
         self.assertIn("yellow cube", (await self.history.list_images())["items"][0]["positive_prompt"])
 
+    async def test_directory_change_during_resource_check_is_not_silently_mixed_into_batch(self):
+        section = "pool-" + "4" * 32
+        catalog = self.manager.catalog
+        catalog.set_custom_pools([{"id": section, "name": "光线"}])
+
+        async def renamed(_expected):
+            catalog.set_custom_pools([{"id": section, "name": "夜景"}])
+            return self.comfy.environment_id
+
+        self.comfy.verify_environment = AsyncMock(side_effect=renamed)
+        await self.submit("mixed", 409, custom_pools=catalog.custom_pools, **{f"fixed_{section}": "light"})
+        self.assertFalse(self.records())
+        self.assertFalse(self.comfy.submissions)
+
+    async def test_removed_custom_pool_stays_in_queue_but_cannot_be_submitted_again(self):
+        section = "pool-" + "4" * 32
+        catalog = self.manager.catalog
+        await self.submit("hold")
+        await asyncio.wait_for(self.comfy.entered.wait(), 4)
+        catalog.set_custom_pools([{"id": section, "name": "旧池名"}])
+        catalog.set_custom_items([{"section": section, "id": "custom:old", "title": "Old", "prompt": "distant light"}])
+        body = {"custom_pools": catalog.custom_pools, f"random_{section}": True, "pools": {section: {"mode": "all"}}}
+        target = await self.submit("queued-pool", **body)
+        catalog.set_custom_pools([])
+        await self.submit("unavailable", 400, **body)
+        self.comfy.release.set()
+        await self.manager.wait()
+        images = [i for i in (await self.history.list_images())["items"] if i["batch_id"] == target["id"]]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0]["settings"]["custom_pools"], body["custom_pools"])
+        self.assertIn("distant light", images[0]["positive_prompt"])
+        self.assertEqual(images[0]["resolved_selection"][section][0]["id"], "custom:old")
+
     async def test_failed_final_check_discards_trial_and_preserves_recent_state(self):
         started = asyncio.Event()
         release = asyncio.Event()

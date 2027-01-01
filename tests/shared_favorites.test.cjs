@@ -12,7 +12,7 @@ function context(extra = {}) {
   const elements = {}, messages = [];
   const sandbox = createFrontendContext({
     console, URLSearchParams, setTimeout, clearTimeout, structuredClone,
-    SECTIONS: ["character", "clothing", "pose", "background", "expression"],
+    SECTIONS: ["character", "clothing", "pose", "background", "pool-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
     SECTION_META: { character: { label: "角色" }, pose: { label: "姿势" } },
     currentProfile: () => profile, schedulePersist: () => persists++, toast: message => messages.push(message),
     Event: class { constructor(type, options) { this.type = type; Object.assign(this, options); } },
@@ -160,9 +160,9 @@ test("editor group requests reject responses from its previous category", async 
   ctx.rendered = rendered;
   run('sharedFavoritesState.editor={profile:"anima",section:"pose",request:0}; sharedFavoriteRenderChecks=(groups)=>rendered.push(groups); sharedFavoriteValidate=()=>{}');
   const editor = run("sharedFavoritesState.editor");
-  const pose = ctx.sharedFavoriteEditorGroups(editor); editor.section = "expression";
-  const expression = ctx.sharedFavoriteEditorGroups(editor);
-  pending[1].resolve({ groups: [{ id: "current" }] }); await expression;
+  const pose = ctx.sharedFavoriteEditorGroups(editor); editor.section = "pool-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const custom = ctx.sharedFavoriteEditorGroups(editor);
+  pending[1].resolve({ groups: [{ id: "current" }] }); await custom;
   pending[0].resolve({ groups: [{ id: "stale" }] }); await pose;
   assert.deepEqual(plain(rendered), [[{ id: "current" }]]);
 });
@@ -206,7 +206,7 @@ test("bulk favorite completion for an old category does not replace the active c
   });
   run(appFunction("saveFavoriteSelection"));
   const pending = ctx.saveFavoriteSelection({ preventDefault() {} });
-  ctx.activeSection = "expression"; resolve({ items: ["stale"] }); await pending;
+  ctx.activeSection = "pool-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; resolve({ items: ["stale"] }); await pending;
   assert.deepEqual(ctx.favoritesData.items, ["current"]);
 });
 
@@ -299,7 +299,7 @@ test("partly committed saves preserve editor text and report recovery without au
 });
 
 test("Anima source cards cancel all linked favorites by source ID while adding remains item-ID based", async () => {
-  for (const section of ["character", "clothing", "pose", "background", "expression"]) {
+  for (const section of ["character", "clothing", "pose", "background", "pool-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) {
     const calls = [];
     const { ctx, run } = context({
       activeSection: section, favoritesData: {}, favoritesAvailable: true,

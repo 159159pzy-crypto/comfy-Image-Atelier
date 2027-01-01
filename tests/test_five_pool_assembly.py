@@ -106,23 +106,25 @@ class FivePoolAssemblyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(render(assembly), old)
 
     @pytest.mark.builtin_pools
-    def test_packaged_pose_and_expression_reach_the_rendered_prompt(self):
+    def test_packaged_pose_and_custom_pool_reach_the_rendered_prompt(self):
         pose = self.catalog.get("pose:atelier-pose-L1-001")
-        expression = self.catalog.get("expression:atelier-expression-soft-smile")
+        pool = "pool-" + "d" * 32
+        self.catalog.set_custom_pools([{"id": pool, "name": "灯光"}])
+        self.catalog.set_custom_items([{"id": "custom:light", "section": pool, "title": "亮", "prompt": "sunlight"}])
         self.assertIsNotNone(pose)
-        self.assertIsNotNone(expression)
         settings = validate_settings({
             **copy.deepcopy(self.base),
-            "random_pose": True, "random_pose_count": 1, "random_expression": True,
+            "random_pose": True, "random_pose_count": 1, f"random_{pool}": True,
+            "custom_pools": self.catalog.custom_pools,
             "pools": {
                 **copy.deepcopy(self.base["pools"]),
                 "pose": {"mode": "include", "ids": [pose["id"]], "excluded_ids": []},
-                "expression": {"mode": "include", "ids": [expression["id"]], "excluded_ids": []},
+                pool: {"mode": "include", "ids": ["custom:light"], "excluded_ids": []},
             },
         })
         resolved = self.catalog.resolve_prompt(settings, 11)
         self.assertIn(pose["prompt"], resolved["full_prompt"])
-        self.assertIn(expression["prompt"], resolved["full_prompt"])
+        self.assertIn("sunlight", resolved["full_prompt"])
         self.assertNotIn(pose["title"], resolved["full_prompt"])
         self.assertNotIn(pose["id"], resolved["full_prompt"])
         self.assertNotIn(pose["tier"], resolved["full_prompt"])

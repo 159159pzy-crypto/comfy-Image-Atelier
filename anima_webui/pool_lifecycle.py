@@ -18,7 +18,7 @@ from typing import Any
 
 from .async_utils import serialized_mutation
 from .entry_identity import require_revision
-from .catalog import CatalogError, SECTIONS
+from .catalog import CatalogError
 from .comfy import ComfyError
 from .favorites import FAVORITES_EXTENSION_VERSION, _extension_section, favorite_key, sync_source_fields
 from .model_profiles import ModelProfileError, normalize_model_profile
@@ -107,13 +107,12 @@ class PoolLifecycleService:
         if not source.path.exists() and referenced:
             raise PoolLifecycleError("源词库文件缺失，已暂停收藏同步", code="favorite_source_unavailable")
 
-    @staticmethod
-    def _validate(profile: str, section: str) -> str:
+    def _validate(self, profile: str, section: str) -> str:
         try:
             profile = normalize_model_profile(profile)
         except ModelProfileError as error:
             raise CatalogError(str(error)) from error
-        if profile != "anima" or section not in SECTIONS:
+        if profile != "anima" or section not in self.custom.catalog.sections:
             raise CatalogError("模型与收藏分类不匹配")
         return profile
 
@@ -128,7 +127,7 @@ class PoolLifecycleService:
         # source. Verify every upstream reference before declaring it complete.
         # Expression remains local-only; persist uncertainty until an operation
         # that already depends on upstream can perform the complete check.
-        sections = ["expression"] if section == "expression" else list(SECTIONS)
+        sections = ["expression"] if section == "expression" else list(source.catalog.sections)
         saved = await self._read_favorites(profile, sections)
         sources = self._source_items(source)
         for category, value in saved.items():

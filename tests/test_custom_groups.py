@@ -103,15 +103,15 @@ class CustomGroupDeleteTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(backup.read_bytes() == original for backup in backups))
 
     async def test_default_delete_keeps_items_and_only_detaches_membership(self):
-        group = (await self.store.create_group("expression", {"name": "Mood"}))["group"]
+        group = (await self.store.create_group("background", {"name": "Mood"}))["group"]
         item = await self.store.create(
-            {"section": "expression", "title": "Calm", "prompt": "calm", "groupIds": [group["id"]]}
+            {"section": "background", "title": "Calm", "prompt": "calm", "groupIds": [group["id"]]}
         )
-        payload = await self.store.delete_group("expression", group["id"])
+        payload = await self.store.delete_group("background", group["id"])
         self.assertEqual(payload["deletedItemIds"], [])
         self.assertEqual(payload["detachedItemCount"], 1)
-        self.assertEqual(self.store.list("expression")[0]["id"], item["id"])
-        self.assertEqual(self.store.list("expression")[0]["groupIds"], [])
+        self.assertEqual(self.store.list("background")[0]["id"], item["id"])
+        self.assertEqual(self.store.list("background")[0]["groupIds"], [])
 
     async def test_delete_all_removes_exclusive_and_shared_items(self):
         first = (await self.store.create_group("pose", {"name": "First"}))["group"]

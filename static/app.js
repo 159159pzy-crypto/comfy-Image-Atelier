@@ -3,13 +3,11 @@ const SECTION_META = {
   clothing: { label: "服装", kicker: "CLOTHING", singular: "服装" },
   pose: { label: "姿势", kicker: "POSE", singular: "姿势" },
   background: { label: "背景", kicker: "BACKGROUND", singular: "背景" },
-  expression: { label: "表情", kicker: "EXPRESSION", singular: "表情" },
 };
 const NATIVE_FACET_LABELS = {
   clothing: { categories: "服装分类", traits: "服装特征" },
   pose: { categories: "姿势分类", traits: "姿势特征" },
   background: { categories: "场景分类", traits: "场景特征" },
-  expression: { categories: "表情分类", traits: "表情特征" },
 };
 const SECTIONS = Object.keys(SECTION_META);
 const DRAFT_KEY = "anima-random-studio:draft:v4";
@@ -593,7 +591,7 @@ const observedEntryRevisions = new Map();
 
 async function request(path, options = {}) {
   const owner = typeof refreshConnection === "function" && refreshConnection.session;
-  const guarded = owner && (/^\/api\/(?:resources|resource-ownership|loras|history\/\d+\/regenerat)/.test(path)
+  const guarded = owner && (/^\/api\/(?:resources|resource-ownership|loras|custom-pools|history\/\d+\/regenerat)/.test(path)
     || (options.method && (path.startsWith("/api/batches") || path === "/api/prompt-jobs")));
   // Drafts are tied to the creative database, independent of ComfyUI restarts.
   if (owner && refreshConnection.foreign && (guarded || path.startsWith("/api/drafts/")))
@@ -787,7 +785,6 @@ const PROMPT_FIELD_NAMES = [
   "fixed_clothing",
   "fixed_pose",
   "fixed_background",
-  "fixed_expression",
   "extra_prompt",
   "negative_prompt",
 ];
@@ -798,7 +795,6 @@ const PROMPT_FIELD_LABELS = {
   fixed_clothing: "固定服装",
   fixed_pose: "固定姿势",
   fixed_background: "固定背景",
-  fixed_expression: "固定表情",
   extra_prompt: "额外提示词",
   negative_prompt: "负面词",
   custom_prompt: "自定义提示词",
@@ -884,7 +880,7 @@ function clearNormalizationUndo(message = "") {
   ui.undoPromptNormalization.hidden = true;
   const natural = currentProfile() !== "anima";
   const mossTags = currentProfile() === "moss_image" && document.getElementById("mossPromptSource")?.value === "anima_tags";
-  ui.promptNormalizationStatus.textContent = message || (mossTags ? "编辑结束后整理 MOSS 五池标签，手写人物描述保留原文。"
+  ui.promptNormalizationStatus.textContent = message || (mossTags ? "编辑结束后整理 MOSS 标签池，手写人物描述保留原文。"
     : natural ? "编辑结束后整理自然语言格式，保留原意、大小写与段落。" : "编辑结束后自动按 Anima Tag 规范整理。");
   const singleUndo = document.getElementById("singleUndoNormalization"), singleStatus = document.getElementById("singleNormalizationStatus");
   if (singleUndo) singleUndo.hidden = true;
@@ -1079,7 +1075,7 @@ function normalizeProfileId(value) {
 const pipelineContractState = { source: {}, version: 5, persistenceBlocked: false };
 function currentPipelineVersion() { return pipelineContractState.version; }
 async function canonicalizeWorkflowSettings(settings, signal) {
-  const input = copyPoolSettings(settings);
+  const input = copyPoolSettings(globalThis.CustomPools?.sanitize(settings) ?? settings);
   delete input.resource_replacements;
   const payload = await request("/api/settings/normalize", { method: "POST", body: JSON.stringify({ settings: input }), signal });
   if (!payload?.settings || typeof payload.settings !== "object") throw new Error("设置校验未返回有效参数");
@@ -1569,7 +1565,7 @@ function readSettings() {
   }
   const result = typeof singleWorkbenchRead === "function" ? singleWorkbenchRead(settings) : settings;
   if (typeof mossReadSettings === "function") mossReadSettings(result);
-  return result;
+  return globalThis.CustomPools?.forSubmission(result) ?? result;
 }
 
 function formatSavedTime(timestamp) {
@@ -1650,7 +1646,8 @@ async function loadStoredDraft(signal, restoreEditorProfiles, issues, origin = {
       const entry = {settings, profileDrafts};
       const krea = !Object.hasOwn(settings, "model_profile") && typeof settings.model_name === "string"
         && settings.model_name.toLowerCase() === profileConfig("krea2").model_name?.toLowerCase();
-      draftNumbers.recover(entry, normalizeProfileId(krea ? "krea2" : settings.model_profile ?? "anima"));
+      const recover = globalThis.CustomPools?.recoverLegacy ?? draftNumbers.recover;
+      recover(entry, normalizeProfileId(krea ? "krea2" : settings.model_profile ?? "anima"));
       evidence.numericEdits = entry.numericEdits;
     }
     // Capture authored choices before applySettings creates editor defaults.
@@ -1695,7 +1692,15 @@ async function refreshPoolSelectionTotals({ throwOnError = false } = {}) {
   await Promise.resolve();
   if (requestId !== poolTotalsRequest || currentProfile("character") !== "anima" || typeof kreaCastActive === "function" && kreaCastActive()) return;
   const pools = draft.pools;
+  const custom = SECTIONS.filter(section => section.startsWith("pool-"));
+  const selectionBatch = Object.fromEntries(custom.map(id => [id, clone(pools[id])]));
+  const totals = custom.length ? request("/api/custom-pools/selection-totals", {
+    method: "POST", body: JSON.stringify(selectionBatch),
+  }) : null;
   const results = await Promise.allSettled(SECTIONS.map(async section => {
+    if (totals && Object.hasOwn(selectionBatch, section)) {
+      return {section, selectionKey: JSON.stringify(selectionBatch[section]), data: (await totals)[section]};
+    }
     const selection = clone(pools[section]);
     const data = await request(`/api/pools/${section}/query`, { method: "POST", body: JSON.stringify({
       model_profile: "anima", page: 1, limit: 1, selection_state: selection,
@@ -1889,8 +1894,8 @@ function setDimensionMode(section, mode, { focus = false } = {}) {
 function dimensionCardShell(section, label) {
   const article = document.createElement("article");
   article.className = "dimension-row"; article.dataset.section = section;
-  article.innerHTML = `<div class="dimension-heading"><div><span class="dimension-icon">${label.slice(0, 1)}</span><strong>${label}</strong><small></small></div><button class="manage-pool" type="button" data-manage="${section}">管理池 <span aria-hidden="true">→</span></button></div>
-    <div class="dimension-mode" role="group" aria-label="${label}模式"><span class="dimension-mode-thumb" aria-hidden="true"></span><button type="button" data-mode="off">关闭</button><button type="button" data-mode="pool">随机池</button><button type="button" data-mode="fixed">固定</button></div>
+  article.innerHTML = `<div class="dimension-heading"><div><span class="dimension-icon">${escapeHtml(Array.from(label)[0])}</span><strong>${escapeHtml(label)}</strong><small></small></div><button class="manage-pool" type="button" data-manage="${section}">管理池 <span aria-hidden="true">→</span></button></div>
+    <div class="dimension-mode" role="group" aria-label="${escapeHtml(label)}模式"><span class="dimension-mode-thumb" aria-hidden="true"></span><button type="button" data-mode="off">关闭</button><button type="button" data-mode="pool">随机池</button><button type="button" data-mode="fixed">固定</button></div>
     <div class="dimension-body"><label class="draw-count"><span>抽取数量</span><input type="number" min="1" step="1" data-count="${section}"></label><span class="mode-note"></span></div>
     <label class="field dimension-fixed"><span>固定提示词</span><textarea rows="1" data-fixed="${section}" placeholder="留空则不加入"></textarea></label>`;
   return article;
@@ -1907,7 +1912,7 @@ function displayDimensionMode(article, mode) {
 }
 function createDimensionCard(section) {
   const article = dimensionCardShell(section, SECTION_META[section].label);
-  article.querySelector("[data-count]").max = section === "expression" ? 1 : 5;
+  article.querySelector("[data-count]").max = 5;
   article.querySelectorAll("[data-mode]").forEach(button => button.addEventListener("click", () => setDimensionMode(section, button.dataset.mode)));
   article.querySelector("[data-count]").addEventListener("input", event => {
     const count = event.target.valueAsNumber;
@@ -1919,7 +1924,9 @@ function createDimensionCard(section) {
     draft.fixed[section] = input.value;
     syncDimensionPromptHeight(input, { keepCaret: true }); schedulePersist();
   });
-  input.addEventListener("blur", () => normalizePromptElement(input));
+  input.addEventListener("blur", () => {
+    if (!globalThis.CustomPools?.retired(section)) void normalizePromptElement(input);
+  });
   input.addEventListener("compositionstart", () => { input.dimensionComposing = true; });
   input.addEventListener("compositionend", () => {
     input.dimensionComposing = false; draft.fixed[section] = input.value;
@@ -1938,7 +1945,7 @@ function renderDimensions({ immediate = false } = {}) {
     if (!article) { article = createDimensionCard(section); ui.dimensionList.append(article); }
     const mode = draft.modes[section] || "off", changed = displayDimensionMode(article, mode);
     const count = (typeof draftNumbers !== "undefined" && draftNumbers ? draftNumbers.edit("random_" + section + "_count") : undefined)
-      ?? (section === "expression" ? 1 : draft.counts[section] || 1);
+      ?? (draft.counts[section] || 1);
     const selected = selectedCount(section), fixed = draft.fixed[section] || "";
     const summary = article.querySelector(".dimension-heading small"), summaryText = `${selected} 项已选`;
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
@@ -1946,7 +1953,7 @@ function renderDimensions({ immediate = false } = {}) {
     if (note.textContent !== noteText) note.textContent = noteText;
     const countInput = article.querySelector("[data-count]");
     if (countInput.value !== String(count) && (immediate || document.activeElement !== countInput)) countInput.value = count;
-    countInput.disabled = mode !== "pool" || section === "expression";
+    countInput.disabled = mode !== "pool";
     const input = article.querySelector("[data-fixed]");
     const valueChanged = input.value !== fixed;
     if (valueChanged && (!input.dimensionComposing || immediate)) input.value = fixed;
@@ -1972,6 +1979,7 @@ function updatePeopleTotal() {
 }
 function renderRandomPoolControls() {
   ui.animaPromptPoolControls.hidden = currentProfile() === "krea2" || kreaCastActive();
+  globalThis.CustomPools?.setVisible(!ui.animaPromptPoolControls.hidden);
   renderKreaCast();
 }
 function updatePoolOverview() {
@@ -4535,6 +4543,7 @@ function renderRegenerationOptions({ preserveSelection = false } = {}) {
     .filter(([, value]) => value != null && value !== "")
     .map(([title, value]) => `<span><b>${title}</b>${escapeHtml(value)}</span>`).join("");
   ui.confirmReplay.disabled = !available || submitInFlight;
+  globalThis.CustomPools?.redrawChoices(selectedRecord.settings, regenerationOptions.sections, preserveSelection);
   for (const input of ui.redrawSections.querySelectorAll("input")) {
     const section = regenerationOptions.sections?.[input.value];
     input.disabled = !section?.canRedraw;
@@ -4641,7 +4650,7 @@ function updateVariantDrawer() {
     }
     for (const [section, value] of Object.entries(regenerationOptions?.sections || {})) {
       if (value.random && !sections.includes(section) && value.canPreserve === false) {
-        const label = typeof SECTION_META !== "undefined" && SECTION_META[section]?.label || section;
+        const label = value.label || (typeof SECTION_META !== "undefined" && SECTION_META[section]?.label) || section;
         reasons.push(`${label}：${value.preserveReason || "缺少可靠的历史快照，请同时重抽此维度"}`);
       }
     }
@@ -5119,6 +5128,12 @@ function openCharacterPicker(options = {}) {
     footer.append(ui.confirmPool); actions.remove(); dialog.remove();
     ({ activeSection, poolPage, poolPages, poolItems, poolFacets, poolQueryStats,
       favoritesData, favoritesAvailable, customGroups, drawerTrigger } = saved);
+    if (!SECTION_META[activeSection]) {
+      activeSection = "character";
+      saved.drawerOpen = false;
+      poolItems = []; poolFacets = {}; favoritesData = { groups: [], items: [], favorite_keys: [] };
+      favoritesAvailable = false; customGroups = []; poolPage = poolPages = 1; poolQueryStats = null;
+    }
     poolResultContext = "";
     const view = currentView();
     ui.poolTitle.textContent = `${SECTION_META[activeSection].label}池`; ui.poolKicker.textContent = "PROMPT POOL";
@@ -6057,12 +6072,12 @@ function renderPoolSidebar() {
     );
   } else {
     const labels = NATIVE_FACET_LABELS[activeSection];
-    nav.append(sidebarSection(labels.categories, poolFacets.categories, "categories", view.filters.categories, true));
-    // 内置姿势扩展按分级单独成栏，只列出源文件的分级值（1级 全年齢、2级 …）。
-    if (activeSection === "pose") {
-      nav.append(sidebarSection("姿势分级", poolFacets.tiers, "tier", view.filters.tier));
-    }
-    nav.append(sidebarSection(labels.traits, poolFacets.traits, "traits", view.filters.traits, true));
+    const facets = [
+      sidebarSection(labels.categories, poolFacets.categories, "categories", view.filters.categories, true),
+      activeSection === "pose" && sidebarSection("姿势分级", poolFacets.tiers, "tier", view.filters.tier),
+      sidebarSection(labels.traits, poolFacets.traits, "traits", view.filters.traits, true),
+    ];
+    nav.append(...facets.filter(Boolean));
   }
   const previous = document.activeElement;
   const facet = previous?.closest(".character-facet")?.dataset.characterFacet;
@@ -6300,10 +6315,13 @@ function renderFavoriteSelectionGroups(selectedIds = favoriteSelectionDefaultGro
     }),
   );
 }
-function openFavoriteSelectionDialog() {
-  if (!favoritesAvailable || !selectedCount(activeSection)) return;
+function updateFavoriteSelectionLabels() {
   ui.favoriteSelectionTitle.textContent = `收藏${SECTION_META[activeSection].label}池本次选择`;
   ui.favoriteSelectionSummary.textContent = `将当前${SECTION_META[activeSection].label}池已选择的 ${selectedCount(activeSection)} 项加入收藏分组；已有收藏只追加分组，不覆盖备注。`;
+}
+function openFavoriteSelectionDialog() {
+  if (!favoritesAvailable || !selectedCount(activeSection)) return;
+  updateFavoriteSelectionLabels();
   ui.favoriteSelectionGroupName.value = "";
   ui.favoriteSelectionError.hidden = true;
   ui.favoriteSelectionError.textContent = "";
@@ -6820,6 +6838,7 @@ function openCustom(item = null) {
   ui.customGenderField.hidden = activeSection !== "character";
   ui.customCharacterMeta.hidden = activeSection !== "character";
   ui.customPoseMeta.hidden = activeSection !== "pose";
+  globalThis.CustomPools?.prepareEntry(activeSection, item);
   const selectedGroups = new Set(item?.group_ids || item?.groupIds || []);
   const leafGroups = customGroups.filter((group) => group.kind === "group");
   ui.customGroupChecks.replaceChildren(
@@ -6889,7 +6908,9 @@ async function saveCustom(event) {
       if (!editingCustom || triggers !== (editingCustom.trigger || []).join("\n"))
         payload.trigger = triggers.split("\n").map(value => value.trim()).filter(Boolean);
     }
-    if (editingCustom && context.section !== "pose") {
+    if (globalThis.CustomPools?.isCustom(context.section)) {
+      CustomPools.entryFields(payload, editingCustom);
+    } else if (editingCustom && context.section !== "pose") {
       delete payload.categories;
       delete payload.traits;
     }
@@ -6900,7 +6921,7 @@ async function saveCustom(event) {
     const item = previousId
       ? await request(`/api/custom-prompts/${encodeURIComponent(previousId)}?model_profile=${encodeURIComponent(context.model_profile)}`, { method: "PUT", ...options })
       : await request("/api/custom-prompts", { method: "POST", ...options });
-    if ((!previousId || (!file && !sharedEntry)) && !single && !globalThis.SinglePoolUI?.active()
+    if ((!previousId || (!file && !sharedEntry && !globalThis.CustomPools?.isCustom(context.section))) && !single && !globalThis.SinglePoolUI?.active()
         && session === customEditorSession && context.model_profile === currentProfile(activeSection)
         && context.section === activeSection && !selectionHas(activeSection, item.id)) {
       toggleSelection(activeSection, item.id, true);
@@ -7017,19 +7038,25 @@ function customImportCurrent(context) {
   return context.owner.current() && context.model_profile === currentProfile(activeSection) && context.section === activeSection
     && context.file === ui.importFile.files?.[0] && ui.importDialog.open;
 }
-function openImportDialog() {
-  invalidateCustomImport();
+function updateImportLabels() {
   const label = SECTION_META[activeSection].label;
   ui.importDialogTitle.textContent = `${label}池批量导入`;
-  ui.importJsonTemplate.href = `/api/custom-prompts/templates/${activeSection}/json?model_profile=${encodeURIComponent(currentProfile(activeSection))}`;
   ui.importJsonTemplate.textContent = `${label} JSON 模板`;
-  ui.importCsvTemplate.href = `/api/custom-prompts/templates/${activeSection}/csv?model_profile=${encodeURIComponent(currentProfile(activeSection))}`;
   ui.importCsvTemplate.textContent = `${label} CSV 模板`;
+  if (ui.importFile.files?.length) return;
+  ui.importHint.textContent = globalThis.CustomPools?.isCustom(activeSection)
+    ? `目标池为「${label}」。可导入自定义池或旧表情池文件，确认预览后才会写入。`
+    : `仅导入${label}池条目。选择文件后会先校验，不会立即写入。`;
+}
+function openImportDialog() {
+  invalidateCustomImport();
+  ui.importJsonTemplate.href = `/api/custom-prompts/templates/${activeSection}/json?model_profile=${encodeURIComponent(currentProfile(activeSection))}`;
+  ui.importCsvTemplate.href = `/api/custom-prompts/templates/${activeSection}/csv?model_profile=${encodeURIComponent(currentProfile(activeSection))}`;
   ui.exportCustomJson.href = `/api/custom-prompts/export/${activeSection}/json`;
   ui.exportCustomCsv.href = `/api/custom-prompts/export/${activeSection}/csv`;
   ui.importFile.value = "";
   ui.importBundleName.value = "";
-  ui.importHint.textContent = `仅导入${label}池条目；选择文件后会先校验，不会立即写入。`;
+  updateImportLabels();
   ui.importSummary.hidden = true;
   ui.importRows.replaceChildren();
   ui.commitImport.disabled = true;
@@ -8829,6 +8856,9 @@ async function initialize(startupModule = import("./modules/startup-core.mjs"), 
           throw new Error("编辑器资源不完整，请刷新页面或检查本机安装。");
         }
         artworkEdits = editor.artworkEdits;
+        if (payload.pool_definitions && (!globalThis.CustomPools || !editor.configureRandomPools || !editor.sanitizeRandomSettings))
+          throw new Error("提示词池资源不完整，请刷新页面或检查本机安装。");
+        globalThis.CustomPools?.initialize(payload, editor, databaseId);
         if (config.numeric_rules && editor.createNumericDrafts) {
           draftNumbers = createNumericEditor(editor.createNumericDrafts(config.numeric_rules));
           ui.settingsForm.noValidate = true;
@@ -8865,6 +8895,7 @@ async function initialize(startupModule = import("./modules/startup-core.mjs"), 
           StudioMotion.bindDialogs(document);
         }
         initialized = true;
+        globalThis.CustomPools?.ready();
         try { updateGenerationAvailability(); }
         catch (error) { initialized = false; throw error; }
         for (const element of [ui.settingsForm, ui.count, document.getElementById("workbenchSwitch")]) element.inert = false;

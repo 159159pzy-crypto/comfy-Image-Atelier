@@ -48,6 +48,7 @@ try {
     }
     if ($sourceKind -eq 'git-checkout') {
         $files += @(& git -C $repo -c core.quotePath=false ls-files --cached --others --exclude-standard -- anima_webui static templates) |
+            Where-Object { $_ -ne 'anima_webui/pool_defaults/expression.json' } |
             Where-Object { $_ -match '\.(py|json|js|mjs|css|html|svg)$' -or $_ -match '^anima_webui/krea_defaults/covers/[^/]+\.webp$' }
         if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate application files.' }
     } else {
@@ -62,7 +63,7 @@ try {
         'static/modules/startup-core.mjs','static/modules/artwork-edit.mjs','static/modules/artwork-preview-view.mjs',
         'static/modules/draft-recovery.mjs','static/modules/model-profiles.mjs','static/modules/artwork-details.mjs',
         'static/modules/single-drafts.mjs','static/modules/layout-versions.mjs','static/modules/artwork-links.mjs',
-        'static/modules/batch-receipts.mjs','static/modules/resource-scans.mjs','static/modules/random-drafts.mjs',
+        'static/modules/batch-receipts.mjs','static/modules/resource-scans.mjs','static/modules/random-drafts.mjs','static/modules/pool-directory.mjs',
         'static/modules/metadata-fetch.mjs','static/modules/metadata-dialog.mjs','anima_webui/manager_metadata.py',
         'static/modules/motif-import.mjs','static/modules/entry-covers.mjs')) {
         if ($required -notin ($files -replace '\\','/')) { throw "Missing workbench resource: $required" }

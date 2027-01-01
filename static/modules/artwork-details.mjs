@@ -101,8 +101,16 @@ function randomDraw(selection, settings) {
   }
   if (!actors) {
     const pools = { character: "角色", clothing: "服装", pose: "姿势", background: "背景", expression: "表情", krea_prompt_pool: "旧提示词池" };
+    if (Array.isArray(settings.custom_pools)) for (const raw of settings.custom_pools) {
+      const id = text(fields(raw).id), name = text(fields(raw).name);
+      if (id && name && /^pool-[a-f0-9]{32}$/.test(id)) Object.assign(pools, { [id]: name });
+    }
     for (const [key, label] of Object.entries(pools)) {
       const entries = selection[key];
+      if (key.startsWith("pool-") || key === "expression") {
+        const fixed = text(settings["fixed_" + key]);
+        if (!settings["random_" + key] && fixed) { draw.push([label + "（固定）", fixed]); continue; }
+      }
       if (!Array.isArray(entries)) continue;
       const names = entries.map(entry => {
         const item = fields(entry);

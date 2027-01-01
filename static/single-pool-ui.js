@@ -33,6 +33,7 @@ globalThis.SinglePoolUI = (() => {
         button.className = "button ghost compact";
         button.dataset.poolSection = key;
         button.textContent = sectionLabel(profile, key);
+        button.title = button.textContent;
         navigation.append(button);
       }
     }
@@ -88,7 +89,17 @@ globalThis.SinglePoolUI = (() => {
     SinglePoolText.captureTarget();
     session = { profile, section: null };
     const initial = profile === "moss_image" && document.getElementById("mossFavoriteSource")?.value === "motif" ? "motif" : "character";
-    return select(lastSection[profile] || initial);
+    return select(sections(profile).includes(lastSection[profile]) ? lastSection[profile] : initial);
+  }
+  function refresh() {
+    if (!session || !navigation || session.profile === "krea2") return;
+    if (!sections(session.profile).includes(session.section)) { close(); return; }
+    const focused = navigation.contains(document.activeElement) ? document.activeElement.dataset.poolSection : null;
+    const scroll = navigation.scrollLeft;
+    navigation.remove(); navigation = null;
+    const active = renderNavigation();
+    navigation.scrollLeft = scroll;
+    if (focused) (navigation.querySelector(`[data-pool-section="${focused}"]`) || active)?.focus({preventScroll:true});
   }
   function toggle(id, text) {
     if (!session) return false;
@@ -98,7 +109,7 @@ globalThis.SinglePoolUI = (() => {
     return SinglePoolText.toggle({ source: owner, section, id, text, separator });
   }
   return {
-    open, close, surfaceClosed, toggle,
+    open, close, surfaceClosed, toggle, refresh,
     active: () => Boolean(session), current: section => session?.section === section,
     section: () => session?.section, profile: () => session?.profile, source: () => session && source(session.section),
     has: id => Boolean(session && SinglePoolText.has(source(session.section), session.section, id)),

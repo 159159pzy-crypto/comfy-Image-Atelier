@@ -1,4 +1,4 @@
-"""Bounded, local-only uploads for the five pools and shared motifs."""
+"""Bounded, local-only uploads for the prompt pools and shared motifs."""
 from __future__ import annotations
 
 import asyncio
@@ -7,7 +7,6 @@ from functools import partial
 from aiohttp import BodyPartReader, MultipartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
 
-from .catalog import SECTIONS
 from .entry_cover_review import prepare
 from .entry_covers import HASH, EntryCovers
 from .http_security import LimitedMultipartStream, strict_json_loads
@@ -93,7 +92,7 @@ def register_entry_cover_routes(app: web.Application, store: EntryCovers, read_j
 
     async def upload(request: web.Request):
         section = request.match_info["section"]
-        if section not in (*SECTIONS, "motif"):
+        if section not in (*store.documents.catalog.sections, "motif"):
             raise WorkflowError("封面分类无效")
         applying = request.match_info["operation"] == "apply"
         async with decode:

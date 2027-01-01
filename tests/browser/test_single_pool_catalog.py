@@ -14,6 +14,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 _fixture = importlib.import_module("test_workbench_races")
 
 
+async def _create_pool(self, name):
+    page = self.page
+    await page.locator("#manageCustomPools").click()
+    await page.locator("#customPoolName").fill(name)
+    await page.locator("#createCustomPool [type=submit]").click()
+    drawer = page.locator("#poolDrawer.open")
+    await self.expect(drawer).to_be_visible()
+    await page.wait_for_function("poolResultContext === poolSelectionContext() && !ui.poolGrid.inert")
+    section = await drawer.get_attribute("data-section")
+    self.assertRegex(section, r"^pool-[a-f0-9]{32}$")
+    return section
+
+
 @unittest.skipUnless(os.environ.get("ANIMA_BROWSER_TESTS") == "1", "set ANIMA_BROWSER_TESTS=1 for Chromium integration")
 class SinglePoolCatalogTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = _fixture.WorkbenchRaceTests.asyncSetUp
@@ -348,6 +361,9 @@ class SinglePoolCatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mobile_moss_rapid_switches_preserve_scrolled_navigation_and_button_focus(self):
         page = self.page
+        # Keep this a real overflow case even with just four built-in tag pools.
+        await _create_pool(self, "构图与光影效果")
+        await page.locator("#closePool").click()
         await self.switch_profile("moss_image")
         await page.emulate_media(reduced_motion="no-preference")
         await page.set_viewport_size({"width": 390, "height": 844})
@@ -410,7 +426,7 @@ class SinglePoolCatalogTests(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(os.environ.get("ANIMA_BROWSER_TESTS") == "1", "set ANIMA_BROWSER_TESTS=1 for Chromium integration")
 class PackagedPoolBrowserTests(unittest.IsolatedAsyncioTestCase):
-    """The packaged 634-pose / 117-expression resources in the live drawer."""
+    """Packaged poses in the live drawer."""
 
     async def asyncSetUp(self):
         loader = builtin_pool_loader.load_pool_default
@@ -450,23 +466,219 @@ class PackagedPoolBrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(selected[0].startswith("pose:atelier-pose-L1-"), selected)
         await page.locator("#closePool").click()
 
-    async def test_expression_categories_merge_and_new_expression_is_insertable(self):
+
+@unittest.skipUnless(os.environ.get("ANIMA_BROWSER_TESTS") == "1", "set ANIMA_BROWSER_TESTS=1 for Chromium integration")
+class CustomPoolBrowserTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = _fixture.WorkbenchRaceTests.asyncSetUp
+    switch_profile = _fixture.WorkbenchRaceTests.switch_profile
+    asyncTearDown = _fixture.WorkbenchRaceTests.asyncTearDown
+
+    async def test_custom_pool_manual_entry_filters_and_single_insertion(self):
         page = self.page
+        self.assertEqual(await page.evaluate("SECTIONS"), ["character", "clothing", "pose", "background"])
+        section = await _create_pool(self, "光影")
+        await page.locator("#addCustom").click()
+        await page.locator("#customTitle").fill("灯光")
+        await page.locator("#customSubtitle").fill("试验")
+        await page.locator("#customPoolCategories").fill("室内，户外")
+        await page.locator("#customPoolTraits").fill("明亮, 暖色")
+        await page.locator("#customPrompt").fill("warm light")
+        await page.locator("#saveCustomEntry").click()
+        await self.expect(page.locator("#customDialog")).not_to_be_visible()
+        await self.expect(page.locator("#poolGrid article")).to_have_count(1)
+        await page.locator("#closePool").click()
+        self.assertEqual(await page.evaluate("id => [draft.modes[id], draft.counts[id]]", section), ["off", 1])
+        original = await page.evaluate("JSON.stringify(draft.pools)")
         await page.locator("#singleWorkbenchTab").click()
         prompt = page.locator("#single_positive_prompt")
         await prompt.fill("Handwritten")
         await page.locator("#singleFavoriteOpen").click()
         await self.expect(page.locator("#poolDrawer.open")).to_be_visible()
-        await page.locator('#poolDrawer [data-pool-section="expression"]').click()
+        await page.locator(f'#poolDrawer [data-pool-section="{section}"]').click()
         await page.wait_for_function("poolResultContext === poolSelectionContext() && !ui.poolGrid.inert")
-        category = page.locator("#poolSidebar .facet-section").filter(has_text="表情分类")
-        await self.expect(category).to_be_visible()
-        await self.expect(category.locator("button").filter(has_text="愉悦")).to_contain_text("21")
-        await page.locator("#poolSearch").fill("浅笑")
-        await page.wait_for_function("poolResultContext === poolSelectionContext() && !ui.poolGrid.inert && poolItems.some(item => item.title === '浅笑')")
-        card = page.locator("#poolGrid article").filter(has_text="浅笑")
-        await self.expect(card).to_have_count(1)
-        new_prompt = await page.evaluate("poolItems.find(item => item.title === '浅笑').prompt")
+        for value in ["室内", "户外", "明亮", "暖色"]:
+            await self.expect(page.locator("#poolSidebar .facet-section button").filter(has_text=value).first).to_be_visible()
+        card = page.locator("#poolGrid article").filter(has_text="灯光")
         await card.locator("label").click()
-        await self.expect(prompt).to_have_value("Handwritten, " + new_prompt)
-        self.assertTrue(any(path.endswith("/api/pools/expression/query") for method, path in self.requests))
+        await self.expect(prompt).to_have_value("Handwritten, warm light")
+        self.assertNotIn("custom_pools", await page.evaluate("readSettings()"))
+        await page.keyboard.press("Escape")
+        await page.locator("#randomWorkbenchTab").click()
+        self.assertEqual(original, await page.evaluate("JSON.stringify(draft.pools)"))
+        self.assertTrue(any(path.endswith(f"/api/pools/{section}/query") for method, path in self.requests))
+        await page.locator("#singleWorkbenchTab").click()
+        await page.locator("#singleFavoriteOpen").click()
+        await self.expect(page.locator("#poolDrawer.open")).to_have_attribute("data-section", section)
+        await page.wait_for_function("poolOpening === null && !ui.poolGrid.inert")
+        # Simulate a directory change made outside of this browser context.
+        await page.evaluate("""async id => {
+            const path = '/api/custom-pools/' + id;
+            const {impact_revision} = await request(path + '/impact');
+            await request(path + '/delete', {method:'POST', body:JSON.stringify({
+                revision:config.pool_revision, impact_revision})});
+        }""", section)
+        await page.evaluate("window.dispatchEvent(new Event('focus'))")
+        await self.expect(page.locator("#poolDrawer.open")).to_have_count(0)
+        await self.expect(prompt).to_have_value("Handwritten, warm light")
+        self.assertEqual(await page.evaluate("id => SinglePoolText.ids('anima', id)", section), [])
+
+    async def test_custom_pool_directory_reorder_focus_rename_delete_and_recreate(self):
+        page = self.page
+        a = await _create_pool(self, "光影")
+        await page.locator("#closePool").click()
+        b = await _create_pool(self, "风格")
+        await page.locator("#closePool").click()
+        await page.locator(f'[data-section="{a}"] [data-mode="fixed"]').click()
+        field = page.locator(f'[data-fixed="{a}"]')
+        await field.fill("unpublished draft")
+        await field.evaluate("field => field.setSelectionRange(3, 8)")
+        peer = await self.context.new_page()
+        peer.on("pageerror", lambda error: self.page_errors.append(str(error)))
+        await peer.goto(self.origin)
+        await peer.wait_for_function("typeof initialized !== 'undefined' && initialized")
+        await peer.locator("#manageCustomPools").click()
+        row = peer.locator(f'#customPoolList [data-pool-id="{a}"]')
+        grip = row.locator("[data-action=drag]")
+        await grip.press("ArrowDown")
+        await self.expect(grip).to_be_focused()
+        await page.wait_for_function("id => SECTIONS.at(-1) === id", arg=a)
+        await self.expect(field).to_be_focused()
+        self.assertEqual(await field.evaluate("f => [f.selectionStart, f.selectionEnd]"), [3, 8])
+        other = peer.locator(f'#customPoolList [data-pool-id="{b}"]')
+        await grip.drag_to(other)
+        await page.wait_for_function("id => SECTIONS.at(-1) === id", arg=b)
+        await row.locator("[data-action=down]").click()
+        await page.wait_for_function("id => SECTIONS.at(-1) === id", arg=a)
+        await row.locator("[data-action=rename]").click()
+        name = "<灯光> & " + "长" * 50
+        await row.locator("input").fill(name)
+        # A stale save refreshes the directory but must preserve the local edit.
+        await page.evaluate("""id => request('/api/custom-pools/' + id + '/rename', {
+            method:'POST', body:JSON.stringify({revision:config.pool_revision, name:'外部改名'})})""", a)
+        await row.locator("input").press("Enter")
+        await self.expect(peer.locator("#customPoolFeedback.error")).to_be_visible()
+        await self.expect(row.locator("input")).to_have_value(name)
+        await self.expect(row.locator("input")).to_be_focused()
+        await row.locator("input").press("Enter")
+        await self.expect(row.locator("[data-name]")).to_have_text(name)
+        await self.expect(page.locator(f'[data-section="{a}"] .dimension-heading strong')).to_have_text(name)
+        await self.expect(field).to_have_value("unpublished draft")
+        self.assertEqual(await page.evaluate("readSettings().custom_pools"), [{"id": b, "name": "风格"}, {"id": a, "name": name}])
+        await peer.set_viewport_size({"width": 390, "height": 844})
+        self.assertTrue(await peer.locator("#customPoolList").evaluate("l => l.scrollWidth <= l.clientWidth"))
+        controls = row.locator("[data-action=up], [data-action=down], [data-action=rename], [data-action=delete]")
+        self.assertEqual(await controls.evaluate_all("nodes => new Set(nodes.map(n => n.offsetTop)).size"), 1)
+        await row.locator("[data-action=delete]").click()
+        await self.expect(peer.locator("#deletePoolSummary")).to_contain_text("0 个词条")
+        await page.evaluate("""id => request('/api/custom-prompts', {
+            method:'POST', body:JSON.stringify({section:id, model_profile:'anima', title:'新词', prompt:'rays'})})""", a)
+        await peer.locator("#deletePoolDialog [type=submit]").click()
+        await self.expect(peer.locator("#customPoolFeedback.error")).to_contain_text("重新核对")
+        await self.expect(field).to_have_value("unpublished draft")
+        await row.locator("[data-action=delete]").click()
+        await self.expect(peer.locator("#deletePoolSummary")).to_contain_text("1 个词条")
+        await peer.locator("#deletePoolDialog [type=submit]").click()
+        await self.expect(field).to_have_count(0)
+        self.assertFalse(await page.evaluate("id => id in draft.modes || id in draft.pools || id in draft.fixed", a))
+        new_id = await _create_pool(self, name)
+        self.assertNotEqual(new_id, a)
+        self.assertEqual(await page.evaluate("id => [draft.modes[id], draft.fixed[id]]", new_id), ["off", ""])
+        await peer.close()
+
+    async def test_storage_refresh_cannot_silently_overwrite_a_concurrent_rename(self):
+        page = self.page
+        section = await _create_pool(self, "光影")
+        await page.locator("#closePool").click()
+        await page.locator("#manageCustomPools").click()
+        selector = f'#customPoolList [data-pool-id="{section}"]'
+        row = page.locator(selector)
+        await row.locator("[data-action=rename]").click()
+        await row.locator("input").fill("本地命名")
+        peer = await self.context.new_page()
+        try:
+            await peer.goto(self.origin)
+            await peer.wait_for_function("typeof initialized !== 'undefined' && initialized")
+            await peer.locator("#manageCustomPools").click()
+            other = peer.locator(selector)
+            await other.locator("[data-action=rename]").click()
+            await other.locator("input").fill("另一窗口")
+            await other.locator("input").press("Enter")
+            await self.expect(row.locator("[data-name]")).to_have_text("另一窗口")
+            await row.locator("input").press("Enter")
+            await self.expect(page.locator("#customPoolFeedback.error")).to_contain_text("另一窗口")
+            await self.expect(row.locator("input")).to_have_value("本地命名")
+            await self.expect(row.locator("input")).to_be_focused()
+            await self.expect(other.locator("[data-name]")).to_have_text("另一窗口")
+            await row.locator("[data-action=save]").click()
+            await self.expect(other.locator("[data-name]")).to_have_text("本地命名")
+        finally:
+            await peer.close()
+
+    async def test_rename_updates_open_drawer_labels_without_resetting_forms(self):
+        page = self.page
+        section = await _create_pool(self, "光影")
+
+        async def rename(name):
+            await page.evaluate("""async ([id, name]) => {
+                await request('/api/custom-pools/' + id + '/rename', {
+                    method:'POST', body:JSON.stringify({revision:config.pool_revision, name})});
+                window.dispatchEvent(new Event('focus'));
+            }""", [section, name])
+            await self.expect(page.locator("#poolTitle")).to_have_text(name + "池")
+            all_items = page.locator("#poolSidebar .collections .favorite-all-row .group-select span")
+            await self.expect(all_items).to_have_text("全部" + name)
+
+        async def check_long_name(dialog):
+            original = page.viewport_size
+            await page.set_viewport_size({"width": 390, "height": 844})
+            await rename("W" * 64)
+            self.assertTrue(await page.locator(dialog).evaluate("d => d.scrollWidth <= d.clientWidth"))
+            await page.set_viewport_size(original)
+
+        await page.locator("#importCustom").click()
+        await check_long_name("#importDialog")
+        await rename("光线")
+        await self.expect(page.locator("#importHint")).to_contain_text("目标池为「光线」")
+        await page.locator("#importFile").set_input_files({
+            "name": "old.json", "mimeType": "application/json",
+            "buffer": b'{"items":[{"section":"expression","title":"Smile","prompt":"smiling"}]}',
+        })
+        await self.expect(page.locator("#importHint")).to_contain_text("old.json · 已完成校验")
+        await page.locator("#importBundleName").fill("保持未提交内容")
+        await rename("微光")
+        await self.expect(page.locator("#importDialogTitle")).to_have_text("微光池批量导入")
+        await self.expect(page.locator("#importHint")).to_contain_text("old.json · 已完成校验")
+        await self.expect(page.locator("#importBundleName")).to_have_value("保持未提交内容")
+        await page.locator("#commitImport").click()
+        await self.expect(page.locator("#importDialog")).not_to_be_visible()
+        await page.locator("#poolGrid article label").click()
+        await page.locator("#favoriteSelection").click()
+        await page.locator("#favoriteSelectionGroupName").fill("保留的分组名")
+        await check_long_name("#favoriteSelectionDialog")
+        await rename("新名")
+        await self.expect(page.locator("#favoriteSelectionTitle")).to_contain_text("新名池")
+        await self.expect(page.locator("#favoriteSelectionSummary")).to_contain_text("当前新名池已选择的 1 项")
+        await self.expect(page.locator("#favoriteSelectionGroupName")).to_have_value("保留的分组名")
+
+    async def test_custom_pool_is_shared_only_by_anima_and_moss_tags(self):
+        page = self.page
+        section = await _create_pool(self, "光影")
+        await page.locator("#closePool").click()
+        await page.locator(f'[data-section="{section}"] [data-mode="fixed"]').click()
+        field = page.locator(f'[data-fixed="{section}"]')
+        await field.fill("deep colors")
+        await field.blur()
+        for profile, source, tags in [("moss_image", "anima_tags", True), ("moss_image", "krea_cards", False),
+                                      ("krea2", "", False), ("anima", "", True)]:
+            if await page.evaluate("currentProfile()") != profile:
+                await self.switch_profile(profile)
+            if source:
+                await page.locator("#mossPromptSource").select_option(source)
+            settings = await page.evaluate("readSettings()")
+            self.assertEqual(tags, await page.locator("#manageCustomPools").is_visible())
+            self.assertEqual(tags, "custom_pools" in settings)
+            if tags:
+                self.assertEqual(settings["fixed_" + section], "deep colors")
+            else:
+                self.assertNotIn("fixed_" + section, settings)
+                self.assertNotIn(section, settings.get("pools", {}))

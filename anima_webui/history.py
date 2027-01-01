@@ -1097,6 +1097,9 @@ class HistoryStore(StorageProtection):
             "has_more": has_more,
         }
 
+    async def archived_pools(self, live: tuple[str, ...]) -> dict[str, str]:
+        return await self._call(history_search.archived_pools, self.connection, live)
+
     async def content_filter_options(
         self, section: str, *, q: str = "", page: int = 1, limit: int = 40,
         term_ids: list[str] | None = None, attribute: str | None = None,

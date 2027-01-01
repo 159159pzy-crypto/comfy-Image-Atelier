@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .comfy_extension.atelier_resources.model_protocol import ModelAttempt
+from .pool_definitions import BUILTINS, sections_for, validate_custom_pools
 from .prompt_lex import artist_tags, prefixed_artist
 from .single_workbench import SINGLE_DEFAULTS, validate_single_settings
 from .sampling import (
@@ -66,7 +67,7 @@ MAX_LORAS = 64
 MAX_LORA_MANAGED_TRIGGERS = 256
 MIN_LORA_STRENGTH = -100.0
 MAX_LORA_STRENGTH = 100.0
-PROMPT_SECTIONS = ("character", "clothing", "pose", "background", "expression")
+PROMPT_SECTIONS = BUILTINS
 CURRENT_PIPELINE_VERSION = 5
 MOSS_FIELDS = {"moss_variant", "prompt_source", "spectrum_enabled", "moss_layout"}
 DEFAULT_SETTINGS = {
@@ -82,17 +83,15 @@ DEFAULT_SETTINGS = {
     "random_clothing": False,
     "random_pose": False,
     "random_background": False,
-    "random_expression": False,
+    "custom_pools": [],
     "random_character_count": 1,
     "random_clothing_count": 1,
     "random_pose_count": 1,
     "random_background_count": 1,
-    "random_expression_count": 1,
     "fixed_character": "",
     "fixed_clothing": "",
     "fixed_pose": "",
     "fixed_background": "",
-    "fixed_expression": "",
     "female_count": 1,
     "male_count": 0,
     "model_name": DEFAULT_MODEL,
@@ -959,6 +958,37 @@ def validate_krea_cast(value: Any) -> dict[str, Any]:
 _LEGACY_SETTING_KEYS = {"hires", "detailers", "cfg_zero_star", "second_sampler"}
 
 
+def _pool_directory(value: object) -> list[dict[str, str]]:
+    try:
+        return validate_custom_pools(value)
+    except ValueError as error:
+        raise WorkflowError(str(error)) from error
+
+
+def bind_catalog_pools(overrides: dict, catalog) -> dict:
+    """Bind a fresh submission to live pool IDs. Replays and queued batches use their snapshots."""
+    if not isinstance(overrides, dict):
+        raise WorkflowError("设置必须是对象")
+    settings = dict(overrides)
+    legacy_count = settings.get("random_expression_count", 1)
+    if (settings.get("random_expression", False) is not False or settings.get("fixed_expression", "") != ""
+            or type(legacy_count) is not int or legacy_count != 1):
+        raise WorkflowError("旧表情池已移除，请刷新后重新提交")
+    for key in ("random_expression", "random_expression_count", "fixed_expression"):
+        settings.pop(key, None)
+    if isinstance(settings.get("pools"), dict) and "expression" in settings["pools"]:
+        settings["pools"] = {key: value for key, value in settings["pools"].items() if key != "expression"}
+    requested = _pool_directory(settings.get("custom_pools", []))
+    tag_mode = (settings.get("workbench", "random") == "random" and
+                (settings.get("model_profile", "anima") == "anima" or uses_moss_tag_pool(settings)))
+    directory = getattr(catalog, "custom_pools", []) if tag_mode else []
+    known = {pool["id"] for pool in directory}
+    if any(pool["id"] not in known for pool in requested):
+        raise WorkflowError("自定义池已删除或不可用，请刷新池列表后重新提交")
+    settings["custom_pools"] = copy.deepcopy(directory)
+    return settings
+
+
 def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     """Migrate v1 persisted settings to the v2 model/profile contract.
 
@@ -978,7 +1008,16 @@ def migrate_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     old_pool = source.pop("krea_prompt_pool", {})
     if not isinstance(old_pool, dict):
         raise WorkflowError("旧提示词池配置必须是对象")
+    if "custom_pools" in source:
+        source["custom_pools"] = _pool_directory(source["custom_pools"])
+    if "pools" in source and not isinstance(source["pools"], dict):
+        raise WorkflowError("pools 必须是对象")
+    sections = sections_for(source)
+    if set(source.get("pools", {})) - set(sections):
+        raise WorkflowError("随机池标识未知或已删除，请刷新池列表")
     allowed = set(DEFAULT_SETTINGS) | _LEGACY_SETTING_KEYS | MOSS_FIELDS
+    for section in sections:
+        allowed.update((f"random_{section}", f"fixed_{section}", f"random_{section}_count"))
     unknown = set(source) - allowed
     if unknown:
         raise WorkflowError(f"未知参数: {', '.join(sorted(unknown))}")
@@ -1232,15 +1271,15 @@ def upgrade_pipeline_settings(overrides: dict[str, Any] | None = None) -> dict[s
 def validate_settings(overrides: dict[str, Any] | None = None, *, for_editing: bool = False) -> dict[str, Any]:
     raw_overrides = copy.deepcopy(overrides or {})
     overrides = migrate_settings(raw_overrides)
-    unknown = set(overrides) - set(DEFAULT_SETTINGS) - MOSS_FIELDS
-    if unknown:
-        raise WorkflowError(f"未知参数: {', '.join(sorted(unknown))}")
-
-    legacy_pools = "pools" not in overrides and any(overrides.get(f"random_{section}") for section in PROMPT_SECTIONS)
+    sections = sections_for(overrides)
+    legacy_pools = "pools" not in overrides and any(overrides.get(f"random_{section}") for section in sections)
     settings = copy.deepcopy(_LEGACY_DEFAULT_SETTINGS)
     for legacy_key in _LEGACY_SETTING_KEYS:
         settings.pop(legacy_key, None)
     settings.update(overrides)
+    if "expression" in sections:
+        # Its absence distinguishes the pre-upgrade snapshot from new empty directories.
+        settings.pop("custom_pools", None)
 
     # Preserve the validated aliases for callers that explicitly target the
     # legacy hand-numbered template.  A v2 caller is migrated at the runner
@@ -1297,12 +1336,12 @@ def validate_settings(overrides: dict[str, Any] | None = None, *, for_editing: b
         settings.setdefault("clip_type", profile["clip_type"])
     settings["count"] = _integer("生成数量", settings["count"], 1, 1000)
     settings["zero_negative"] = _boolean("zero_negative", settings["zero_negative"])
-    for name in tuple(f"random_{section}" for section in PROMPT_SECTIONS):
-        settings[name] = _boolean(name, settings[name])
-    for name in tuple(f"random_{section}_count" for section in PROMPT_SECTIONS):
-        settings[name] = _integer(name, settings[name], 1, 5)
-    if settings["random_expression_count"] != 1:
-        raise WorkflowError("表情随机池每张只能抽取 1 项")
+    for section in sections:
+        enabled = f"random_{section}"
+        count = f"{enabled}_count"
+        settings[enabled] = _boolean(enabled, settings.get(enabled, False))
+        settings[count] = _integer(count, settings.get(count, 1), 1, 1 if section == "expression" else 5)
+        settings.setdefault(f"fixed_{section}", "")
     tag_pool = uses_moss_tag_pool(settings)
     if profile_id == "moss_image" and settings["workbench"] == "random":
         # Older MOSS history can still report the original authored composition.
@@ -1326,12 +1365,12 @@ def validate_settings(overrides: dict[str, Any] | None = None, *, for_editing: b
     if legacy_pools:
         pools = {
             section: {"mode": "all", "ids": [], "excluded_ids": []}
-            for section in PROMPT_SECTIONS
+            for section in sections
         }
     if not isinstance(pools, dict):
         raise WorkflowError("pools 必须是对象")
     normalized_pools = {}
-    for section in PROMPT_SECTIONS:
+    for section in sections:
         selection = pools.get(section, {})
         if not isinstance(selection, dict):
             raise WorkflowError(f"{section} 随机池设置无效")
@@ -1378,11 +1417,7 @@ def validate_settings(overrides: dict[str, Any] | None = None, *, for_editing: b
         else _text("manual_artist", settings["manual_artist"])
     )
     for name in (
-        "fixed_character",
-        "fixed_clothing",
-        "fixed_pose",
-        "fixed_background",
-        "fixed_expression",
+        *(f"fixed_{section}" for section in sections),
         "quality_prompt",
         "extra_prompt",
         "negative_prompt",
@@ -1624,10 +1659,10 @@ def _set_native_positive(api: dict[str, Any], ui: dict[str, Any], text: str) -> 
 def _legacy_positive_prompt(settings: dict[str, Any], resolved: str, full: str) -> str:
     if full.strip():
         return full
-    if not resolved.strip() and any(settings.get(f"random_{section}") for section in PROMPT_SECTIONS):
+    if not resolved.strip() and any(settings.get(f"random_{section}") for section in sections_for(settings)):
         raise WorkflowError("随机提示词尚未解析，无法提交生成")
     values = [settings["quality_prompt"], settings["manual_artist"]]
-    for section in PROMPT_SECTIONS:
+    for section in sections_for(settings):
         if not settings.get(f"random_{section}"):
             values.append(settings.get(f"fixed_{section}", ""))
     if resolved.strip():
@@ -1977,14 +2012,14 @@ def _v2_prompt(settings: dict[str, Any], resolved_prompt: str, resolved_prompt_f
         return resolved_prompt_full
     if resolved_prompt.strip():
         return resolved_prompt
-    if any(settings.get(f"random_{section}") for section in PROMPT_SECTIONS):
+    if any(settings.get(f"random_{section}") for section in sections_for(settings)):
         raise WorkflowError("随机提示词尚未解析，无法提交生成")
     parts: list[str] = []
     for key in ("quality_prompt", "manual_artist"):
         value = str(settings.get(key) or "").strip()
         if value:
             parts.append(value)
-    for section in PROMPT_SECTIONS:
+    for section in sections_for(settings):
         if not settings.get(f"random_{section}"):
             value = str(settings.get(f"fixed_{section}") or "").strip()
             if value:

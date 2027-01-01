@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from .async_utils import serialized_mutation
-from .catalog import SECTIONS, CatalogError, PromptCatalog, clothing_triggers, normalize_text
+from .catalog import CatalogError, PromptCatalog, clothing_triggers, normalize_text
+from .pool_definitions import BUILTINS, is_custom_id
 from .creative_pools import PoolDocuments
 from .custom_import import check_review, decode_csv, differences, encode_csv, proof, supplied, validate_fields
 from .entry_identity import EntryConflict, revision
@@ -57,6 +58,7 @@ IMPORT_FIELDS = (
     "section", "title", "prompt", "subtitle", "gender", "hair", "eye",
     "copyright", "groups", "categories", "traits", "trigger", "tags",
 )
+CUSTOM_IMPORT_FIELDS = ("section", "title", "prompt", "subtitle", "groups", "categories", "traits")
 TEMPLATE_EXAMPLES = {
     "character": {
         "title": "示例角色", "prompt": "example hero, 1girl, silver hair, blue eyes, white shirt, looking at viewer",
@@ -87,13 +89,28 @@ TEMPLATE_EXAMPLES = {
         "copyright": "", "groups": ["户外背景"], "categories": ["outdoor"],
         "traits": ["cherry blossoms", "street"],
     },
-    "expression": {
-        "title": "期待", "prompt": "expectant, sparkling eyes",
-        "subtitle": "表情模板示例", "gender": "unknown", "hair": "", "eye": "",
-        "copyright": "", "groups": ["常用表情"], "categories": ["愉悦"],
-        "traits": ["sparkling eyes"],
+    "custom": {
+        "title": "柔和侧光", "prompt": "soft side lighting, warm glow",
+        "subtitle": "自定义模板示例", "groups": ["常用光线"],
+        "categories": ["光照"], "traits": ["soft light"],
     },
 }
+
+
+def validate_custom_entry_ids(raw_items: list[dict]) -> None:
+    """Require unambiguous identities before loading or retiring any source rows."""
+    seen: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            raise CatalogError("自定义项必须是对象")
+        item_id = item.get("id")
+        if (
+            not isinstance(item_id, str) or not item_id.startswith("custom:")
+            or len(item_id) == len("custom:") or any(char.isspace() for char in item_id)
+            or item_id in seen
+        ):
+            raise CatalogError("自定义项 ID 重复或无效")
+        seen.add(item_id)
 
 
 class CustomPromptStore(StorageProtection):
@@ -108,7 +125,7 @@ class CustomPromptStore(StorageProtection):
                                        else self.path.parent / "favorites-lifecycle-anima.json")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.items: list[dict[str, Any]] = []
-        self.groups: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
+        self.groups: dict[str, list[dict[str, Any]]] = {section: [] for section in self.sections}
         self.load_warnings: list[str] = []
         self._lock = asyncio.Lock()
         self.reload()
@@ -117,6 +134,10 @@ class CustomPromptStore(StorageProtection):
                 self.documents.seed({"custom": self._serialize(self.groups, self.items, self.source_completeness)})
             except StorageReadOnlyError as error:
                 self._protect_storage(str(error))
+
+    @property
+    def sections(self):
+        return getattr(self.catalog, "sections", BUILTINS)
 
     def reload(self) -> None:
         self.load_warnings = []
@@ -130,7 +151,7 @@ class CustomPromptStore(StorageProtection):
             stored = self.documents.read("custom") if self.documents else None
             if stored is None and not self.path.is_file():
                 self.items = []
-                self.groups = {section: [] for section in SECTIONS}
+                self.groups = {section: [] for section in self.sections}
                 self.catalog.set_custom_items([])
                 self.load_trusted = True
                 return
@@ -147,12 +168,20 @@ class CustomPromptStore(StorageProtection):
             version = payload.get("version", 0)
             if type(version) is not int or not 0 <= version <= CUSTOM_DATA_VERSION:
                 raise CatalogError("自定义提示词文件版本无效")
+            if stored is None and "expression" not in self.sections:
+                # Legacy JSON is an ingestion source only. Never import retired entries
+                # into a newly created pool, even one that happens to be named 表情.
+                if isinstance(raw_groups, dict):
+                    raw_groups.pop("expression", None)
+                if isinstance(raw_items, list):
+                    raw_items = [row for row in raw_items if not isinstance(row, dict)
+                                 or row.get("section") != "expression"]
             # 加载必须先拒绝会丢失数据的输入。API 的宽松规范化会忽略坏项、
             # 截断分组及删除未知成员，不能把这样的结果当作清理收藏的可信依据。
             self._validate_persisted_data(raw_groups, raw_items, version)
             groups = {
                 section: self._normalize_groups(raw_groups.get(section, []))
-                for section in SECTIONS
+                for section in self.sections
             }
             items = [self._normalize(item) for item in raw_items]
             if stored is not None:
@@ -187,7 +216,7 @@ class CustomPromptStore(StorageProtection):
                     logger.warning("自定义词库损坏备份失败: %s", backup_error)
             self._protect_storage(f"源词库读取失败({error})，保留原文件以防重启后误判为空库")
             self.items = []
-            self.groups = {section: [] for section in SECTIONS}
+            self.groups = {section: [] for section in self.sections}
             # 同时把目录从 set_custom_items 可能留下的半修改状态恢复为无自定义项。
             self.catalog.set_custom_items([])
 
@@ -230,10 +259,10 @@ class CustomPromptStore(StorageProtection):
         """Validate disk data before permissive API normalization can discard it."""
         if not isinstance(raw_groups, dict) or not isinstance(raw_items, list):
             raise CatalogError("自定义提示词文件的 groups/items 结构无效")
-        if any(section not in SECTIONS for section in raw_groups):
+        if any(section not in self.sections for section in raw_groups):
             raise CatalogError("自定义提示词文件包含未知分组分类")
         leaf_ids: dict[str, set[str]] = {}
-        for section in SECTIONS:
+        for section in self.sections:
             values = raw_groups.get(section, [])
             if not isinstance(values, list) or len(values) > MAX_GROUPS_PER_SECTION:
                 raise CatalogError(f"{section} 自定义分组结构无效或数量超过上限")
@@ -268,19 +297,10 @@ class CustomPromptStore(StorageProtection):
                     raise CatalogError("自定义分组包含不存在或无效的父项")
             leaf_ids[section] = {key for key, group in by_id.items() if group.get("kind", "group") == "group"}
 
-        seen: set[str] = set()
+        validate_custom_entry_ids(raw_items)
         for item in raw_items:
-            if not isinstance(item, dict):
-                raise CatalogError("自定义项必须是对象")
-            item_id, section = item.get("id"), item.get("section")
-            if (
-                not isinstance(item_id, str) or not item_id.startswith("custom:")
-                or len(item_id) == len("custom:") or any(char.isspace() for char in item_id)
-                or item_id in seen
-            ):
-                raise CatalogError("自定义项 ID 重复或无效")
-            seen.add(item_id)
-            if not isinstance(section, str) or section not in SECTIONS:
+            section = item.get("section")
+            if not isinstance(section, str) or section not in self.sections:
                 raise CatalogError("自定义项包含未知分类")
             for key in ("title", "prompt"):
                 if not isinstance(item.get(key), str) or not item[key].strip():
@@ -306,7 +326,7 @@ class CustomPromptStore(StorageProtection):
                     raise CatalogError("自定义角色标签分类与提示词或状态不一致")
 
     def list(self, section: str | None = None, group_id: str | None = None) -> list[dict[str, Any]]:
-        if section and section not in SECTIONS:
+        if section and section not in self.sections:
             raise CatalogError(f"不支持的随机池: {section}")
         values = self.items if not section else [item for item in self.items if item["section"] == section]
         if group_id:
@@ -357,6 +377,8 @@ class CustomPromptStore(StorageProtection):
         if index is None:
             raise KeyError(item_id)
         previous = self.items[index]
+        if payload.get("section", previous["section"]) != previous["section"]:
+            raise CatalogError("不能将已有词条改为其他分类")
         merged = {**previous, **payload, "id": item_id}
         if merged.get("section") == "character":
             prompt_changed = "prompt" in payload and payload["prompt"] != previous["prompt"]
@@ -503,23 +525,23 @@ class CustomPromptStore(StorageProtection):
 
     def template(self, section: str, file_format: str) -> tuple[str, str, bytes]:
         self._check_section(section)
-        example = {"section": section, **copy.deepcopy(TEMPLATE_EXAMPLES[section])}
-        filename = f"custom-prompts-{section}-template"
+        kind = "custom" if is_custom_id(section) else section
+        example = {"section": kind, **copy.deepcopy(TEMPLATE_EXAMPLES[kind])}
+        filename = f"custom-prompts-{kind}-template"
         if file_format == "json":
             body = json.dumps({"version": 1, "items": [example]}, ensure_ascii=False, indent=2) + "\n"
             return f"{filename}.json", "application/json", body.encode("utf-8")
         if file_format == "csv":
             buffer = io.StringIO(newline="")
             fields = (*IMPORT_FIELDS, "natural_text") if section in {"character", "clothing"} else IMPORT_FIELDS
+            if kind == "custom":
+                fields = CUSTOM_IMPORT_FIELDS
             writer = csv.DictWriter(buffer, fieldnames=fields)
             writer.writeheader()
             writer.writerow({
-                **example,
-                "groups": "|".join(example["groups"]),
-                "categories": "|".join(example["categories"]),
-                "traits": "|".join(example["traits"]),
-                "trigger": ("|" if section == "clothing" else ", ").join(example.get("trigger", [])),
-                "tags": ", ".join(example.get("tags", [])),
+                key: ((", " if key == "tags" or key == "trigger" and section != "clothing" else "|").join(value)
+                      if isinstance(value, list) else value)
+                for key, value in example.items()
             })
             return f"{filename}.csv", "text/csv", ("\ufeff" + buffer.getvalue()).encode("utf-8")
         raise CatalogError("导入模板只支持 json 或 csv")
@@ -528,18 +550,22 @@ class CustomPromptStore(StorageProtection):
         """Share authored text and group names without local identities or favorites."""
         self._check_section(section)
         self.ensure_writable()
+        kind = "custom" if is_custom_id(section) else section
         labels = {group["id"]: group["name"] for group in self.groups[section]}
         rows = []
         for item in self.list(section):
             item.pop("id")
             item["groups"] = [labels[key] for key in item.pop("groupIds", [])]
+            if kind == "custom":
+                item = {key: item[key] for key in CUSTOM_IMPORT_FIELDS}
+                item["section"] = kind
             rows.append(item)
-        name = f"custom-prompts-{section}"
+        name = f"custom-prompts-{kind}"
         if file_format == "json":
             body = json.dumps({"version": 1, "items": rows}, ensure_ascii=False, indent=2) + "\n"
             return f"{name}.json", "application/json", body.encode("utf-8")
         if file_format == "csv":
-            fields = [*IMPORT_FIELDS, "natural_text"]
+            fields = list(CUSTOM_IMPORT_FIELDS) if kind == "custom" else [*IMPORT_FIELDS, "natural_text"]
             if section == "character":
                 fields.extend(["character_parts", "character_no_trigger", "character_status"])
             buffer = io.StringIO(newline="")
@@ -570,6 +596,8 @@ class CustomPromptStore(StorageProtection):
         }
         for row_number, raw in enumerate(raw_items, 2 if file_format == "csv" else 1):
             try:
+                if is_custom_id(section) and isinstance(raw, dict) and raw.get("section") in ("custom", "expression"):
+                    raw = {**raw, "section": section}
                 prepared, group_names = self._prepare_import_item(raw)
                 if prepared["section"] != section:
                     raise CatalogError("导入文件包含其他随机池条目，只能导入当前池")
@@ -759,6 +787,11 @@ class CustomPromptStore(StorageProtection):
     ) -> dict[str, Any]:
         section = str(payload.get("section") or "")
         self._check_section(section)
+        if is_custom_id(section):
+            validate_fields(payload)
+            if (payload.get("gender") not in (None, "", "unknown") or any(
+                    payload.get(field) for field in (*CHARACTER_FIELDS, "natural_text", "hair", "eye", "copyright"))):
+                raise CatalogError("自定义池仅支持名称、备注、提示词、分类、特征和分组")
         title = str(payload.get("title") or "").strip()
         character = self.catalog.analyze_character(payload, previous=previous) if section == "character" else {}
         prompt = character["prompt"] if character else str(payload.get("prompt") or "").strip()
@@ -878,7 +911,7 @@ class CustomPromptStore(StorageProtection):
         items: list[dict[str, Any]],
     ) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
         """把 v1-v3 扁平分组无损归入每池的历史父项。"""
-        for section in SECTIONS:
+        for section in self.sections:
             section_items = [item for item in items if item["section"] == section]
             existing_groups = groups[section]
             valid_existing = {group["id"] for group in existing_groups}
@@ -1065,9 +1098,8 @@ class CustomPromptStore(StorageProtection):
             raise CatalogError("自定义分组名称需要 1-100 个字符")
         return name
 
-    @staticmethod
-    def _check_section(section: str) -> None:
-        if section not in SECTIONS:
+    def _check_section(self, section: str) -> None:
+        if section not in self.sections:
             raise CatalogError(f"不支持的随机池: {section}")
 
     async def _save(self) -> None:

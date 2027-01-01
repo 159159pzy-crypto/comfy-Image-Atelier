@@ -70,7 +70,7 @@ class ResourceResolutionApiTests(unittest.IsolatedAsyncioTestCase):
     def settings(self, **updates):
         value = copy.deepcopy(DEFAULT_SETTINGS)
         value.update(count=1, pipeline_version=5, base_mode="normal", loras=[])
-        for section in ("artist", "character", "clothing", "pose", "background", "expression"):
+        for section in ("artist", "character", "clothing", "pose", "background"):
             if f"random_{section}" in value:
                 value[f"random_{section}"] = False
         for stage in value["upscalers"].values():

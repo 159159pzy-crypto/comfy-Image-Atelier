@@ -89,8 +89,8 @@ class EntryCoverTests(EntryCoverCase):
     async def test_protected_entries_cannot_be_targeted_or_conflict_with_custom_entries(self):
         await self.start()
         plugin, = await self.get_pool()
-        builtin = (await self.get_pool("expression"))[0]
-        for section, item in (("background", plugin), ("expression", builtin)):
+        builtin = (await self.get_pool("pose"))[0]
+        for section, item in (("background", plugin), ("pose", builtin)):
             files = [(item["title"] + ".png", photo())]
             plan = await self.covers(files, section)
             self.assertEqual((plan["matches"], plan["missing"]), (0, []))
@@ -219,8 +219,8 @@ class EntryCoverTests(EntryCoverCase):
         item, = await self.get_pool()
         await self.request("PUT", "/api/favorites/background/item", json={"id": item["id"], "favorite": True})
         donor = await self.request("POST", "/api/custom-prompts", 201, json={
-            "section": "expression", "title": "Sunny", "prompt": "smiling"})
-        url = await self.replace(donor, section="expression")
+            "section": "clothing", "title": "Sunny", "prompt": "smiling"})
+        url = await self.replace(donor, section="clothing")
         expected = await self.check_file(url)
         await self.stop()
         # Simulate a pre-upgrade library with one personal cover on a plugin entry.

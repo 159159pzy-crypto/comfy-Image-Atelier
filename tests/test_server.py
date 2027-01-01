@@ -920,7 +920,6 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             "clothing": "休闲连帽衫",
             "pose": "站立挥手",
             "background": "樱花街道",
-            "expression": "期待",
         }
         for section, title in expected_titles.items():
             template = await self.client.get(f"/api/custom-prompts/templates/{section}/json")
@@ -933,51 +932,55 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(csv_template.status, 200)
         self.assertIn("section,title,prompt", (await csv_template.text()).lstrip("\ufeff"))
 
-        group_response = await self.client.post("/api/custom-groups/expression", json={"name": "Mood"})
+        listing = await (await self.client.get("/api/custom-pools")).json()
+        created = await (await self.client.post("/api/custom-pools", json={
+            "revision": listing["pool_revision"], "name": "感受"})).json()
+        pool_id = created["pool_definitions"][-1]["id"]
+        group_response = await self.client.post(f"/api/custom-groups/{pool_id}", json={"name": "Mood"})
         self.assertEqual(group_response.status, 201)
-        target_group_response = await self.client.post("/api/custom-groups/expression", json={"name": "Imported"})
+        target_group_response = await self.client.post(f"/api/custom-groups/{pool_id}", json={"name": "Imported"})
         self.assertEqual(target_group_response.status, 201)
         target_group_id = (await target_group_response.json())["group"]["id"]
         preview_response = await self.client.post(
             "/api/custom-prompts/import/preview",
-            json={"format": "json", "section": "expression", "bundleName": "Expression Pack", "content": '{"items":[{"section":"expression","title":"Calm","prompt":"calm face","groups":["Mood"]}]}'},
+            json={"format": "json", "section": pool_id, "bundleName": "Expression Pack", "content": '{"items":[{"section":"expression","title":"Calm","prompt":"calm face","groups":["Mood"]}]}'},
         )
         self.assertEqual(preview_response.status, 200)
         preview = await preview_response.json()
         self.assertEqual(preview["summary"]["new"], 1)
         committed = await self.client.post("/api/custom-prompts/import", json={
-            "rows": preview["rows"], "section": "expression", "targetGroupIds": [target_group_id],
+            "rows": preview["rows"], "section": pool_id, "targetGroupIds": [target_group_id],
             "bundleName": "Expression Pack",
         })
         self.assertEqual(committed.status, 200)
         committed_payload = await committed.json()
         self.assertEqual(committed_payload["imported"], 1)
-        pool = await (await self.client.get("/api/pools/expression?q=Calm")).json()
+        pool = await (await self.client.get(f"/api/pools/{pool_id}?q=Calm")).json()
         self.assertEqual(pool["items"][0]["title"], "Calm")
-        groups = (await (await self.client.get("/api/custom-groups/expression")).json())["groups"]
+        groups = (await (await self.client.get(f"/api/custom-groups/{pool_id}")).json())["groups"]
         bundle = next(item for item in groups if item["id"] == committed_payload["bundleId"])
         children = [item for item in groups if item.get("parentId") == bundle["id"]]
         self.assertEqual(bundle["count"], 1)
         self.assertEqual([item["name"] for item in children], ["Mood"])
         self.assertEqual(next(item for item in groups if item["id"] == target_group_id)["count"], 1)
         parent_pool = await (
-            await self.client.get(f"/api/pools/expression?custom_group={bundle['id']}")
+            await self.client.get(f"/api/pools/{pool_id}?custom_group={bundle['id']}")
         ).json()
         self.assertEqual([item["title"] for item in parent_pool["items"]], ["Calm"])
 
         mixed_preview = await self.client.post(
             "/api/custom-prompts/import/preview",
-            json={"format": "json", "section": "expression", "bundleName": "Expression Pack", "content": '{"items":[{"section":"pose","title":"Wave","prompt":"waving"}]}'},
+            json={"format": "json", "section": pool_id, "bundleName": "Expression Pack", "content": '{"items":[{"section":"pose","title":"Wave","prompt":"waving"}]}'},
         )
         self.assertEqual(mixed_preview.status, 200)
         self.assertEqual((await mixed_preview.json())["summary"]["error"], 1)
 
         invalid_target = await self.client.post("/api/custom-prompts/import", json={
-            "rows": [{"action": "create", "item": {"section": "expression", "title": "Unsafe", "prompt": "unsafe"}}],
-            "section": "expression", "targetGroupIds": ["custom_group_missing"], "bundleName": "Unsafe Pack",
+            "rows": [{"action": "create", "item": {"section": pool_id, "title": "Unsafe", "prompt": "unsafe"}}],
+            "section": pool_id, "targetGroupIds": ["custom_group_missing"], "bundleName": "Unsafe Pack",
         })
         self.assertEqual(invalid_target.status, 400)
-        unsafe_pool = await (await self.client.get("/api/pools/expression?q=Unsafe")).json()
+        unsafe_pool = await (await self.client.get(f"/api/pools/{pool_id}?q=Unsafe")).json()
         self.assertEqual(unsafe_pool["total"], 0)
 
     async def test_missing_lora_returns_clear_error(self):

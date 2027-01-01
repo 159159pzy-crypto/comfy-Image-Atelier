@@ -8,7 +8,7 @@ const createFrontendContext = require('./helpers/frontend-context.cjs');
 const appSource = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const workbenchSource = fs.readFileSync(path.join(__dirname, '../static/single-workbench.js'), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
-const sections = ['character', 'clothing', 'pose', 'background', 'expression'];
+const sections = ['character', 'clothing', 'pose', 'background', 'pool-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'];
 const emptyPools = () => Object.fromEntries(sections.map(section => [section, { mode: 'include', ids: [], excluded_ids: [] }]));
 function defaults(profile = 'anima', workbench = 'random') {
   return { pipeline_version: 5, model_profile: profile, workbench, count: workbench === 'single' ? 1 : 4,
@@ -83,9 +83,9 @@ function record(profile = 'anima', workbench = 'random') {
     krea_prompt_pool: { enabled: true, ids: ['history-krea'] } } };
 }
 function composition() {
-  return { modes: { character: 'pool', clothing: 'fixed', pose: 'off', background: 'pool', expression: 'off' },
-    counts: { character: 3, clothing: 2, pose: 4, background: 2, expression: 1 },
-    fixed: { character: 'hidden identity', clothing: 'current clothing', pose: 'hidden pose', background: '', expression: 'hidden smile' },
+  return { modes: { character: 'pool', clothing: 'fixed', pose: 'off', background: 'pool', 'pool-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': 'off' },
+    counts: { character: 3, clothing: 2, pose: 4, background: 2, 'pool-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': 1 },
+    fixed: { character: 'hidden identity', clothing: 'current clothing', pose: 'hidden pose', background: '', 'pool-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': 'hidden smile' },
     pools: { ...emptyPools(), character: { mode: 'include', ids: ['current-character'], excluded_ids: [] },
       background: { mode: 'all', ids: [], excluded_ids: ['excluded-background'] } } };
 }

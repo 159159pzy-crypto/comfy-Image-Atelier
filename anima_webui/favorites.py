@@ -369,7 +369,8 @@ class FavoritesService:
         self._lock = asyncio.Lock()
 
     def _section(self, section: str) -> str:
-        section = _section(section)
+        if section not in getattr(self.catalog, "sections", ()) or not self._local(section):
+            section = _section(section)
         if self.model_profile != "anima":
             raise CatalogError(f"{self.model_profile} 不支持收藏分类 {section}")
         return section
@@ -487,7 +488,7 @@ class FavoritesService:
         """Save one text selection; repeat requests never create duplicate words."""
         section = self._section(section)
         if section == "artist":
-            raise CatalogError("请将文本收藏到角色、服装、姿势、背景或表情分类")
+            raise CatalogError("请将文本收藏到提示词池")
         allowed = {"title", "subtitle", "text", "groupIds"}
         if set(payload) - allowed:
             raise CatalogError("文本收藏包含未知字段")
@@ -510,7 +511,7 @@ class FavoritesService:
         valid_groups = {group["id"] for group in current["groups"]}
         if any(group not in valid_groups for group in groups):
             raise CatalogError("收藏分组不存在，请刷新后重试")
-        if section == "expression" and self.expression_store is not None:
+        if self._local(section):
             self.expression_store.ensure_writable()
 
         if custom_prompts is None:

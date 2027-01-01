@@ -155,6 +155,7 @@ class WorkflowTests(unittest.TestCase):
     def test_legacy_composer_only_input_keeps_fixed_fields_and_deduplicates(self):
         settings = {**DEFAULT_SETTINGS, "quality_prompt": "quality", "manual_artist": "anmi",
                     "fixed_character": "fixed hero", "fixed_expression": "smile", "extra_prompt": "rain"}
+        settings.pop("custom_pools")  # Archived templates predate dynamic directories.
         api, _ = render_workflows(self.api, self.ui, settings, 1, 2, "test", resolved_prompt="1girl, smile, rain")
         self.assertEqual(api["42"]["inputs"]["text"], "quality, @anmi, fixed hero, smile, 1girl, rain")
 

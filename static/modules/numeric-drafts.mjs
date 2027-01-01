@@ -1,3 +1,4 @@
+import {cleanAxes} from "./pool-directory.mjs";
 /**
  * Numeric editor values are separate from the settings sent to the workflow.
  * Only paths supplied by the application can be projected into a settings object.
@@ -21,6 +22,7 @@ function put(object, path, value) {
 }
 
 const numberText = /^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
+const customCount = /^random_pool-[0-9a-f]{32}_count$/;
 const loraKey = /^loras\.(0|[1-9][0-9]{0,3})\.strength$/;
 const samplingFields = new Set(["steps", "cfg", "base_denoise", "seed", "dual.switch_step", "dual.scale", "dual.second_cfg"]);
 
@@ -39,11 +41,14 @@ export function createNumericDrafts(schema) {
 
   /** @param {Fields} entry */
   function check(entry) {
+    if (entry.settings) cleanAxes(entry.settings);
+    cleanAxes(entry);
     if (!Object.hasOwn(entry, "numericEdits")) return;
+    if (isObject(entry.numericEdits)) cleanAxes(entry.numericEdits);
     const edits = entry.numericEdits;
     if (!edits || typeof edits !== "object" || Array.isArray(edits)
         || Object.entries(edits).some(([key, value]) =>
-          !(paths.includes(key) || loraKey.test(key)) || typeof value !== "string" || value.length > 128
+          !(paths.includes(key) || loraKey.test(key) || customCount.test(key)) || typeof value !== "string" || value.length > 128
           || value && (!numberText.test(value) || !Number.isFinite(Number(value))))) {
       throw new Error("草稿数值编辑格式无效");
     }
@@ -72,14 +77,14 @@ export function createNumericDrafts(schema) {
     const good = {};
     const keys = Array.isArray(s.loras) && s.loras.length
       ? paths.concat(s.loras.map((/** @type {unknown} */ _, /** @type {number} */ i) => "loras." + i + ".strength")) : paths;
-    for (const key of keys) {
+    for (const key of keys.concat(Object.keys(s).filter(key => customCount.test(key)))) {
       const seed = key === "seed", lora = key.startsWith("loras.");
       const base = seed ? entry.seed : get(s, key);
       if (base === undefined) continue;
       if (seed && (typeof base === "string" ? base && !numberText.test(base) : typeof base !== "number"))
         throw new Error("草稿种子格式无效");
       if (!seed && typeof base !== "number") continue; // structural errors belong to normalize
-      const name = lora ? "loras.*.strength" : key;
+      const name = lora ? "loras.*.strength" : customCount.test(key) ? "random_pool-*_count" : key;
       const rule = schema.fields[name];
       let {min, max} = rule;
       const input = raw[key] ?? edits[key] ?? String(base);
@@ -187,7 +192,7 @@ export function createNumericDrafts(schema) {
       const copy = {settings:peer, ...(peer.numericEdits ? {numericEdits:peer.numericEdits} : {})};
       for (const [axis, value] of Object.entries(peer.counts ?? {})) {
         const key = "random_" + axis + "_count";
-        if (typeof value !== "number" || !Object.hasOwn(schema.fields, key)) continue;
+        if (typeof value !== "number" || !Object.hasOwn(schema.fields, key) && !customCount.test(key)) continue;
         const count = {settings:{[key]:value}};
         const {edits, good} = prepare(count, owner);
         peer.counts[axis] = good[key];
@@ -218,7 +223,7 @@ export function createNumericDrafts(schema) {
     for (const [owner, model] of Object.entries(doc.profiles ?? {})) recover(model, owner);
     for (const [axis, choice] of Object.entries(doc.five ?? {})) {
       const key = "random_" + axis + "_count";
-      if (typeof choice.count !== "number" || !Object.hasOwn(schema.fields, key)) continue;
+      if (typeof choice.count !== "number" || !Object.hasOwn(schema.fields, key) && !customCount.test(key)) continue;
       const {good, edits} = prepare({settings:{[key]:choice.count}}, "anima");
       choice.count = good[key];
       if (key in edits) choice.numericEdits = {count:edits[key]};
@@ -232,7 +237,7 @@ export function createNumericDrafts(schema) {
   /** Apply an explicit correction to an older field without a mounted control.
    * @param {Fields} settings @param {string} key @param {number} value */
   function correct(settings, key, value) {
-    if (paths.includes(key) && typeof get(settings, key) === "number") put(settings, key, value);
+    if ((paths.includes(key) || customCount.test(key)) && typeof get(settings, key) === "number") put(settings, key, value);
   }
   return {prepare, recover, sampling, recoverPending, correct};
 }

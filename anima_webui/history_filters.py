@@ -13,15 +13,15 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-from .catalog import ANIMA_CATEGORY_ORDER, SECTIONS, anima_category_label_zh, anima_category_value, normalize_text
+from .catalog import ANIMA_CATEGORY_ORDER, anima_category_label_zh, anima_category_value, normalize_text
 from .persistence import StorageReadOnlyError
 from .favorites import _extension_section, favorite_key
 from .http_security import strict_json_loads
-from .history_search import normalize as normalize_history_value
+from .history_search import is_history_pool, normalize as normalize_history_value
 from .workflow import WorkflowError
 
 
-POOL_LABELS = dict(zip(SECTIONS, ("人物", "服装", "姿势", "背景", "表情")))
+POOL_LABELS = {"character": "人物", "clothing": "服装", "pose": "姿势", "background": "背景"}
 ATTRIBUTES = {"gender": "性别", "hair": "发色", "eye": "瞳色", "series": "作品／系列"}
 GROUP_KINDS = {"favorite_group", "custom_group", "category", "trait"}
 FILTER_KINDS = GROUP_KINDS | {"item", *ATTRIBUTES}
@@ -59,7 +59,7 @@ def parse_content_filters(raw: str | None) -> dict[str, list[dict[str, str]]]:
             if not isinstance(token, dict) or set(token) != {"pool", "kind", "value"}:
                 raise WorkflowError("筛选项必须包含 pool、kind、value")
             pool, kind, key = token["pool"], token["kind"], token["value"]
-            if not isinstance(pool, str) or pool not in SECTIONS or not isinstance(kind, str) or kind not in FILTER_KINDS:
+            if not is_history_pool(pool) or not isinstance(kind, str) or kind not in FILTER_KINDS:
                 raise WorkflowError("筛选分类无效")
             if kind in ATTRIBUTES and pool != "character":
                 raise WorkflowError("人物属性只适用于人物池")
@@ -144,6 +144,7 @@ class HistoryFilterService:
         self._cached_items: dict[str, Any] = {}
         self._cached_groups: dict[str, Any] = {}
         self._cached_favorites: dict[str, Any] = {}
+        self._cached_labels: dict[str, str] = {}
 
     def _check_sources(self) -> None:
         custom, extension = self.lifecycle.custom, self.lifecycle.extension
@@ -154,13 +155,13 @@ class HistoryFilterService:
             raise HistoryFilterError("词条收藏未完整加载，暂时无法读取分组")
 
     @staticmethod
-    def _copy_catalog(lists: tuple[Any, ...]) -> dict[str, Any]:
+    def _copy_catalog(sections: tuple[str, ...], lists: tuple[Any, ...]) -> dict[str, Any]:
         # Prompt bodies/preview URLs are irrelevant to membership. Avoid copying
         # the entire (often very large) generation catalog on each keystroke.
         fields = ("id", "favorite_key", "title", "title_zh", "gender", "hair", "eye", "copyright",
                   "group_ids", "categories", "traits")
         return {section: [{field: copy.deepcopy(item.get(field)) for field in fields} for item in values]
-                for section, values in zip(SECTIONS, lists)}
+                for section, values in zip(sections, lists)}
 
     async def snapshot(self) -> FilterSnapshot:
         task = self._snapshot_pending
@@ -190,24 +191,29 @@ class HistoryFilterService:
                         self._check_sources()
                         # reload/set_custom_items replace every affected list;
                         # keep references rather than ids to prevent id reuse.
-                        lists = tuple(self.catalog._items[section] for section in SECTIONS)
-                        same_catalog = bool(self._catalog_lists) and all(a is b for a, b in zip(lists, self._catalog_lists))
+                        sections = self.catalog.sections
+                        lists = tuple(self.catalog._items[section] for section in sections)
+                        labels = {**POOL_LABELS, **{pool["id"]: pool["name"] for pool in self.catalog.custom_pools}}
+                        labels.update(await self.history.archived_pools(sections))
+                        same_catalog = (tuple(self._cached_items) == sections and
+                                        all(a is b for a, b in zip(lists, self._catalog_lists)))
                         async with asyncio.timeout(5):
                             raw_favorites = await self.lifecycle.history_favorites()
-                        if not isinstance(raw_favorites, dict) or not set(SECTIONS).issubset(raw_favorites):
+                        if not isinstance(raw_favorites, dict) or not set(sections).issubset(raw_favorites):
                             raise ValueError("收藏格式无效")
                         groups = self.lifecycle.custom.groups
                         if (self._cached_snapshot is not None and same_catalog and groups == self._cached_groups
-                                and raw_favorites == self._cached_favorites):
+                                and raw_favorites == self._cached_favorites and labels == self._cached_labels):
                             return self._cached_snapshot
-                        items = self._cached_items if same_catalog else await asyncio.to_thread(self._copy_catalog, lists)
+                        items = self._cached_items if same_catalog else await asyncio.to_thread(self._copy_catalog, sections, lists)
                         groups = copy.deepcopy(groups)
                         raw_favorites = copy.deepcopy(raw_favorites)
-                        favorites = {section: _extension_section(raw_favorites[section], section) for section in SECTIONS}
+                        favorites = {section: _extension_section(raw_favorites[section], section) for section in sections}
                         # Keep the publishing lock through compilation: once an
                         # own mutation completes, the next read cannot coalesce
                         # onto an older snapshot still being built.
-                        snapshot = await asyncio.to_thread(self._build_snapshot, items, groups, favorites)
+                        snapshot = await asyncio.to_thread(self._build_snapshot, items, groups, favorites, labels)
+                        self._cached_labels = labels
                         self._cached_snapshot, self._catalog_lists, self._cached_items = snapshot, lists, items
                         self._cached_groups, self._cached_favorites = groups, raw_favorites
                         return snapshot
@@ -217,10 +223,12 @@ class HistoryFilterService:
             raise HistoryFilterError("暂时无法读取词池分组，请重试；原筛选条件已保留") from error
 
     @staticmethod
-    def _build_snapshot(items: dict[str, Any], custom: dict[str, Any], favorites: dict[str, Any]) -> FilterSnapshot:
+    def _build_snapshot(items: dict[str, Any], custom: dict[str, Any], favorites: dict[str, Any],
+                        labels: dict[str, str] | None = None) -> FilterSnapshot:
         sections, members, revision_items = [], {}, []
-        for section in SECTIONS:
-            entries = items[section]
+        labels = labels or POOL_LABELS
+        for section, entries in items.items():
+            label = labels.get(section, section)
             custom_groups = custom.get(section, [])
             saved = favorites[section]
             favorite_ids: dict[str, set[str]] = {}
@@ -265,13 +273,15 @@ class HistoryFilterService:
                 order = {normalize_text(value): index for index, value in enumerate(ANIMA_CATEGORY_ORDER.get(section, []))}
                 category_keys = sorted(categories, key=lambda key: (order.get(key, len(order)), key))
                 branches.extend([
-                    {"kind": "heading", "value": "categories", "label": "场景分类" if section == "background" else POOL_LABELS[section] + "分类",
+                    {"kind": "heading", "value": "categories", "label": "场景分类" if section == "background" else label + "分类",
                      "children": [{"kind": "category", "value": key, "label": categories[key], "children": []} for key in category_keys]},
-                    {"kind": "heading", "value": "traits", "label": "场景特征" if section == "background" else POOL_LABELS[section] + "特征",
+                    {"kind": "heading", "value": "traits", "label": "场景特征" if section == "background" else label + "特征",
                      "children": [{"kind": "trait", "value": key, "label": traits[key], "children": []} for key in sorted(traits)]},
                 ])
-            sections.append({"id": section, "label": POOL_LABELS[section], "groups": branches,
+            sections.append({"id": section, "label": label, "groups": branches,
                              "attributes": [{"kind": kind, "label": label} for kind, label in ATTRIBUTES.items()] if section == "character" else []})
+        sections.extend({"id": key, "label": label, "groups": [], "attributes": [], "retired": True}
+                        for key, label in labels.items() if key not in items)
         digest = {"sections": sections, "members": [[*key, sorted(ids)] for key, ids in sorted(members.items())],
                   "items": revision_items}
         revision = hashlib.sha256(json.dumps(digest, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -303,7 +313,7 @@ class HistoryFilterService:
 
     async def options(self, *, section: str, kind: str = "", value: str = "", query: str = "",
                       page: int = 1, limit: int = 40, revision: str | None = None) -> dict[str, Any]:
-        if section not in SECTIONS or kind not in {"", "all", *GROUP_KINDS, *ATTRIBUTES}:
+        if not is_history_pool(section) or kind not in {"", "all", *GROUP_KINDS, *ATTRIBUTES}:
             raise WorkflowError("候选分类无效")
         if kind in ATTRIBUTES and section != "character":
             raise WorkflowError("人物属性只适用于人物池")

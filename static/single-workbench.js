@@ -419,7 +419,7 @@ async function clearWorkbenchDraft() {
   const profile = currentProfile(), single = singleWorkbenchActive();
   const session = single ? singleWorkbenchState.sessions[profile] : singleWorkbenchState.randomDraft.transport;
   if (!confirm(single ? "清除当前模型档案的本机单图稿？其他档案仍会保留。"
-    : "清除所有模型的本机随机稿和共享的五池、三卡搭配？单图稿和收藏仍会保留。")) return;
+    : "清除所有模型的本机随机稿和共享的标签池、三卡搭配？单图稿和收藏仍会保留。")) return;
   singleWorkbenchPersist();
   try {
     await changeWorkbenchDraft(async () => {
@@ -538,6 +538,7 @@ function singleWorkbenchSwitch(mode, profile = currentProfile(), { save = true, 
   if (!settings && target && typeof draftNumbers !== "undefined") draftNumbers?.restore(target, profile);
   state.restoring = false;
   singleWorkbenchRenderMode({ animate: animateMode });
+  globalThis.CustomPools?.showNotice();
   const session = mode === "single" && state.sessions?.[profile];
   if (session) {
     // Loading controls is not an edit. A history transfer supplies its two
@@ -1070,7 +1071,7 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
   const restored = await restoreDrafts(saved?.drafts || state.drafts, {
     profileId: normalizeProfileId,
     migrate: copyPoolSettings,
-    recoverNumbers: typeof draftNumbers !== "undefined" ? draftNumbers?.recover : undefined,
+    recoverNumbers: typeof draftNumbers !== "undefined" && draftNumbers ? globalThis.CustomPools?.recoverLegacy ?? draftNumbers.recover : undefined,
     normalize: settings => canonicalizeWorkflowSettings(settings, AbortSignal.timeout(10000)),
   });
   state.drafts = restored.drafts;
@@ -1090,6 +1091,9 @@ async function initializeSingleWorkbench({ legacyRestored = false, independentPr
         }
       }
       await editor.open(migrating ? state.drafts.random : {}, origin, restored.randomSources);
+      for (const slot of Object.values(state.drafts.random)) {
+        for (const peer of Object.values(slot.profileDrafts || {})) delete peer?.sourceSettings?.random_expression;
+      }
       const head = editor.transport.head;
       state.randomDatabase = head.database_id;
       if (!saved?.randomDatabase || saved.randomDatabase === head.database_id) {

@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="/static/artwork-favorites.css?v=20261204-download-icon">
   <link rel="stylesheet" href="/static/artwork-exports.css?v=20261204-download-icon">
   <link rel="stylesheet" href="/static/lora-manager.css?v=20261107-remove-pool-lora-entry">
+  <link rel="stylesheet" href="/static/custom-pools.css?v=20270101-custom-pools">
   <link rel="stylesheet" href="/static/pool-browser.css?v=20270101-preview-frame">
   <link rel="stylesheet" href="/static/artist-library.css?v=20270101-preview-frame">
   <link rel="stylesheet" href="/static/style-preset-manager.css?v=20261112-presets-jitter">
@@ -97,7 +98,12 @@
 
         <section id="randomPromptControls" class="control-section" data-random-only>
           <label id="mossSourceField" class="field" hidden><span>MOSS 随机提示词来源</span><select id="mossPromptSource"><option value="anima_tags">Anima 标签池</option><option value="krea_cards">Krea 人物、服装与母题</option></select></label>
-          <div class="section-heading"><h2>提示词池</h2><span id="poolOverview">0 项已选</span></div>
+          <div class="section-heading pool-heading">
+            <h2>提示词池</h2>
+            <button id="manageCustomPools" type="button" class="button ghost compact" aria-haspopup="dialog" aria-controls="customPoolsDialog">管理自定义池</button>
+            <span id="poolOverview">0 项已选</span>
+          </div>
+          <div id="poolMigrationNotice" role="status" hidden><span>原表情池已移除，已关闭这份随机稿里的表情设置。</span><button type="button" class="button ghost compact">知道了</button></div>
           <div id="kreaCastControls" hidden>
             <div id="kreaCastAxes" class="dimension-list"></div>
           </div>
@@ -692,6 +698,33 @@
     </footer>
   </dialog>
 
+  <dialog id="customPoolsDialog" class="compact-dialog" aria-labelledby="customPoolsTitle">
+    <header class="dialog-heading">
+      <h2 id="customPoolsTitle">管理自定义池</h2>
+      <button type="button" class="icon-button dark" data-close title="关闭" aria-label="关闭">×</button>
+    </header>
+    <form id="createCustomPool">
+      <label class="field" for="customPoolName"><span>新池名称</span>
+        <input id="customPoolName" type="text" autocomplete="off" required maxlength="128" placeholder="1 至 64 个字">
+      </label>
+      <button type="submit" class="button primary compact" data-storage-write="custom_prompts">创建并管理词条</button>
+    </form>
+    <p class="field-hint">自定义池排在背景池之后。拖动手柄或用上下按钮调整提示词顺序。</p>
+    <p id="customPoolFeedback" role="status" hidden></p>
+    <ol id="customPoolList" aria-label="自定义池顺序"></ol>
+    <p id="customPoolEmpty">暂无自定义池。输入名称后即可添加词条。</p>
+  </dialog>
+  <dialog id="deletePoolDialog" class="compact-dialog" aria-labelledby="deletePoolTitle" aria-describedby="deletePoolSummary">
+    <form method="dialog">
+      <div class="dialog-heading"><h2 id="deletePoolTitle">删除自定义池</h2></div>
+      <p id="deletePoolSummary"></p>
+      <div class="dialog-actions">
+        <button type="button" class="button ghost" data-cancel autofocus>取消</button>
+        <button type="submit" class="button danger" data-storage-write="custom_prompts">确认删除</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="customDialog" class="compact-dialog" aria-labelledby="customDialogTitle">
     <form id="customForm" method="dialog">
       <p id="customMutationError" class="field-hint" role="alert" hidden></p>
@@ -705,12 +738,16 @@
         <button type="button" class="button ghost compact" hidden>撤回选择</button>
         <small role="status"></small>
       </div>
-      <label class="field"><span>副标题</span><input id="customSubtitle" type="text" maxlength="300"></label>
+      <label class="field"><span id="customSubtitleLabel">副标题</span><input id="customSubtitle" type="text" maxlength="300"></label>
       <label id="customGenderField" class="field"><span>角色性别</span><select id="customGender"><option value="unknown">未指定</option><option value="female">女性</option><option value="male">男性</option></select></label>
       <div id="customCharacterMeta" hidden>
         <label class="field"><span>发色</span><input id="customHair" type="text" maxlength="80" placeholder="例如 blue"></label>
         <label class="field"><span>瞳色</span><input id="customEye" type="text" maxlength="80" placeholder="例如 blue"></label>
         <label class="field"><span>作品系列</span><input id="customSeries" type="text" maxlength="200"></label>
+      </div>
+      <div id="customPoolMeta" hidden>
+        <label class="field"><span>分类</span><input id="customPoolCategories" type="text" placeholder="多个分类用逗号分隔"></label>
+        <label class="field"><span>特征</span><input id="customPoolTraits" type="text" placeholder="多个特征用逗号分隔"></label>
       </div>
       <div id="customPoseMeta" hidden>
         <label class="field"><span>Anima 大品类</span><select id="customCategory"><option value="">未分类</option><option>Gestures &amp; Arms</option><option>Standing &amp; Dynamic</option><option>Sitting Poses</option><option>Lying &amp; Prone</option><option>Adjusting &amp; Dressing</option><option>Props &amp; Holding</option><option>Duo &amp; Interaction</option><option>Daily &amp; Miscellaneous</option></select></label>
@@ -1018,7 +1055,6 @@
               <label><input type="checkbox" value="clothing">服装</label>
               <label><input type="checkbox" value="pose">姿势</label>
               <label><input type="checkbox" value="background">背景</label>
-              <label><input type="checkbox" value="expression">表情</label>
             </div>
             <label class="regeneration-mode"><input type="radio" name="regenerationMode" value="settings_reroll"><span class="regeneration-mode-indicator" aria-hidden="true"></span><span class="regeneration-mode-copy"><strong>按此配置再抽</strong><small>保留原主模型和选择规则，使用当前词库</small></span></label>
           </fieldset>
@@ -1208,17 +1244,17 @@
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="/static/request-state.js?v=20261107-mutation-context" defer></script>
   <script src="/static/motion.js?v=20261127-motif-drawer" defer></script>
-  <script src="/static/workbench-parameters.js?v=20261127-moss" defer></script>
+  <script src="/static/workbench-parameters.js?v=20270101-custom-pools" defer></script>
   <script src="/static/artwork-thumbnails.js?v=20261225-legacy-originals" defer></script>
   <script src="/static/detail-image-intent.js?v=20261120-sharp-detail" defer></script>
   <script src="/static/single-layout.js?v=20261127-prompt-layout" defer></script>
   <script src="/static/single-gallery.js?v=20261225-legacy-originals" defer></script>
-  <script src="/static/single-pool-text.js?v=20261219-workbench-edits" defer></script>
-  <script src="/static/single-pool-ui.js?v=20261204-pool-switch" defer></script>
-  <script src="/static/shared-favorites.js?v=20261204-motif-pool" defer></script>
+  <script src="/static/single-pool-text.js?v=20270101-custom-pools" defer></script>
+  <script src="/static/single-pool-ui.js?v=20270101-custom-pools" defer></script>
+  <script src="/static/shared-favorites.js?v=20270101-custom-pools" defer></script>
   <script src="/static/prompt-reverse.js?v=20261211-direct-ai" defer></script>
   <script src="/static/prompt-assistant.js?v=20261219-workbench-edits" defer></script>
-  <script src="/static/single-workbench.js?v=20261219-workbench-edits" defer></script>
+  <script src="/static/single-workbench.js?v=20270101-custom-pools" defer></script>
   <script src="/static/single-input.js?v=20261219-draft-requests" defer></script>
   <script src="/static/moss-workbench.js?v=20261219-workbench-edits" defer></script>
   <script src="/static/single-compatibility.js?v=20261024-single-ui" defer></script>
@@ -1226,7 +1262,7 @@
   <script src="/static/krea-cast.js?v=20261219-workbench-edits" defer></script>
   <script src="/static/history-detail.js?v=20261115-filter-window" defer></script>
   <script src="/static/history-filter-window.js?v=20261115-filter-window" defer></script>
-  <script src="/static/history-filters.js?v=20261115-filter-window" defer></script>
+  <script src="/static/history-filters.js?v=20270101-custom-pools" defer></script>
   <script src="/static/artwork-favorites.js?v=20261204-download-icon" defer></script>
   <script src="/static/artwork-exports.js?v=20261204-download-icon" defer></script>
   <script src="/static/detail-actions.js?v=20261027-history-polish" defer></script>
@@ -1235,7 +1271,8 @@
   <script src="/static/resource-resolution.js?v=20261127-moss" defer></script>
   <script src="/static/character-classification.js?v=20261111-local-classification" defer></script>
   <script src="/static/style-preset-manager.js?v=20261127-moss" defer></script>
-  <script src="/static/app.js?v=20270101-pool-previews" defer></script>
+  <script src="/static/custom-pools.js?v=20270101-custom-pools" defer></script>
+  <script src="/static/app.js?v=20270101-custom-pools" defer></script>
   <script src="/static/artist-library.js?v=20270101-pool-previews" defer></script>
   <script src="/static/common-dimensions.js?v=20270101-dimensions-ratios" defer></script>
   <script src="/static/prompt-editor.js?v=20261218-moss-description" defer></script>

@@ -20,7 +20,7 @@ function setup() {
     document: { getElementById: id => elements[id] },
     profileSettingsDefaults: profile => ({ model_profile: profile, loras: [], negative_prompt: '' }),
     randomWorkbenchDefaultSettings: profile => ({ model_profile: profile, count: 4 }),
-    SECTIONS: ['character', 'clothing', 'pose', 'background', 'expression'],
+    SECTIONS: ['character', 'clothing', 'pose', 'background'],
     profileStateFrom: settings => ({ modes: {}, counts: {}, fixed: {}, pools: plain(settings.pools || {}) }),
     profileConfig: () => ({}), currentProfile: () => 'anima',
     readSettings: () => ({ workbench: 'single', model_profile: 'anima' }),

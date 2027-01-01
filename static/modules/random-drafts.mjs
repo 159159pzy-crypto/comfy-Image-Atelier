@@ -12,7 +12,14 @@ import { createDraftSession } from "./single-drafts.mjs";
  * @typedef {Record<string,Entry>} Slots
  */
 
-const axes = ["character", "clothing", "pose", "background", "expression"];
+import {axes, cleanAxes, retiredAxis, sanitizeRandomSettings} from "./pool-directory.mjs";
+export {configureRandomPools, sanitizeRandomSettings} from "./pool-directory.mjs";
+
+/** @type {(()=>Promise<boolean>)|undefined} */
+let pendingNotice;
+export async function consumePoolNotice() {
+  return pendingNotice ? pendingNotice() : false;
+}
 const profiles = ["anima", "krea2", "moss_image"];
 
 /** @param {unknown} value @returns {value is Fields} */
@@ -55,7 +62,7 @@ function fiveOf(settings, editor) {
     const preview = object(previews[key]);
     const text = shown === preview.display && typeof preview.source === "string" ? preview.source : shown;
     const pool = object(pools[axis]);
-    if (typeof text !== "string" || typeof mode !== "string") throw new Error("五池编辑内容格式无效");
+    if (typeof text !== "string" || typeof mode !== "string") throw new Error("标签池编辑内容格式无效");
     result[axis] = {mode, fixed: text, count: Number(counts[axis] ?? settings[random + "_count"] ?? 1),
       pool: {mode:implicitAll ? "all" : "include", ids:[], excluded_ids:[], ...structuredClone(pool)}};
   }
@@ -70,6 +77,8 @@ function project(entry, profile) {
   const body = editor.krea_cast ?? settings.krea_cast;
   const cards = profile !== "anima" && fields(body) ? structuredClone(body) : undefined;
   const own = structuredClone(settings);
+  cleanAxes(own);
+  delete own.custom_pools;
   delete own.pools;
   delete own.krea_cast;
   delete own.single;
@@ -81,6 +90,7 @@ function project(entry, profile) {
   /** @type {Entry} */
   const model = {settings: {...own, model_profile:profile, workbench:"random"}};
   const edits = {...object(editor.numericEdits), ...object(entry.numericEdits)};
+  cleanAxes(edits);
   for (const axis of axes) {
     const key = "random_" + axis + "_count";
     if (five?.[axis] && key in edits) five[axis].numericEdits = {count:edits[key]};
@@ -111,7 +121,7 @@ export function collectRandomLegacy(slots, origin, sources = {}) {
     (doc.settings.profiles ??= {})[profile] = project(slots[profile], profile).model;
   }
   for (const mode of /** @type {const} */ (["five", "cards"])) {
-    const label = mode === "five" ? "五池" : "三卡";
+    const label = mode === "five" ? "标签池" : "三卡";
     for (const owner of [mode === "five" ? "anima" : "krea2", "moss_image"]) {
       for (const profile of [owner, ...profiles.filter(id => id !== owner)]) {
         const slot = slots[profile];
@@ -148,15 +158,18 @@ export function collectRandomLegacy(slots, origin, sources = {}) {
 export function randomEntry(doc, profile, fallback, activeSource) {
   const saved = doc.settings.profiles?.[profile];
   const entry = structuredClone(saved ?? fallback);
-  const settings = entry.settings;
+  const settings = entry.settings = sanitizeRandomSettings(entry.settings);
   if (profile === "moss_image" && activeSource) settings.prompt_source = activeSource;
   const editor = structuredClone(object(object(entry.profileDrafts)[profile]));
+  cleanAxes(editor);
   const edits = {...object(entry.numericEdits)};
+  cleanAxes(edits);
   const five = profile !== "krea2" && doc.settings.five;
   if (five) {
     const modes = object(editor.modes), counts = object(editor.counts), fixed = object(editor.fixed);
     const pools = object(settings.pools);
     for (const [axis, choice] of Object.entries(five)) {
+      if (retiredAxis(axis)) continue;
       modes[axis] = choice.mode;
       counts[axis] = choice.count;
       const keyCount = "random_" + axis + "_count";
@@ -195,6 +208,23 @@ export function randomEntry(doc, profile, fallback, activeSource) {
   return entry;
 }
 
+/** @param {Slots} slots @param {Record<string,Fields>} [sources] */
+function slotsOwner(slots, sources = {}) {
+  for (const owner of ["anima", "moss_image"]) {
+    for (const profile of [owner, ...profiles.filter(id => id !== owner)]) {
+      const slot = slots[profile];
+      if (!slot) continue;
+      const editor = object(object(slot.profileDrafts)[owner]);
+      const settings = owner === profile ? sources[profile] ?? slot.settings : object(editor.sourceSettings);
+      const mode = object(editor.modes).expression;
+      if (mode !== undefined) return mode === "pool" || mode === "fixed";
+      if (settings.random_expression || settings.fixed_expression) return true;
+      if (fiveOf(settings, editor)) return false;
+    }
+  }
+  return false;
+}
+
 /**
  * Keep controls rendered by a switch or resource refresh out of the edit
  * stream. Only scopes the user actually changes join the next command.
@@ -209,7 +239,16 @@ export function createRandomDraft(dependencies) {
   async function open(legacy, origin, sources) {
     const {primary, alternatives} = collectRandomLegacy(legacy, origin, sources);
     doc = primary ?? blank();
-    const remote = await transport.open(primary, origin, alternatives);
+    const owner = slotsOwner(legacy, sources);
+    const remote = await transport.open(primary, owner ? {...origin, retiredExpression:true} : origin, alternatives);
+    pendingNotice = async () => {
+      const head = transport.head;
+      if (!head?.pool_notice) return false;
+      const response = await dependencies.request("/api/drafts/random/pool-notice", {
+        method:"POST", body:JSON.stringify({database_id:head.database_id}), signal:AbortSignal.timeout(8000),
+      });
+      return object(response).show === true;
+    };
     doc = /** @type {Document} */ (remote ?? blank());
     return doc;
   }
@@ -223,6 +262,13 @@ export function createRandomDraft(dependencies) {
     if (!visible || visible.profile !== profile) return;
     const current = project(entry, profile);
     const prior = visible.state;
+    cleanAxes(doc.settings);
+    cleanAxes(prior);
+    // Newly displayed empty controls are defaults, not an edit in this tab.
+    for (const [axis, choice] of Object.entries(current.five ?? {})) {
+      if (prior.five && !prior.five[axis] && axis.startsWith("pool-"))
+        prior.five[axis] = {mode:"off", fixed:"", count:1, pool:{mode:"include",ids:[],excluded_ids:[]}};
+    }
     const before = structuredClone(doc), next = structuredClone(doc);
     const mode = profile === "krea2" || profile === "moss_image" && entry.settings.prompt_source === "krea_cards"
       ? "cards" : "five";
@@ -292,5 +338,5 @@ export function createRandomDraft(dependencies) {
     entry(profile, fallback, source) { return randomEntry(doc, profile, fallback, source); },
     /** @param {string} profile */
     hasProfile(profile) { return Boolean(doc.settings.profiles?.[profile]); },
-    get document() { return doc; }};
+    get document() { cleanAxes(doc.settings); return doc; }};
 }

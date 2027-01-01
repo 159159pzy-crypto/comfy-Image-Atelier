@@ -14,7 +14,7 @@ function functionSource(name) {
 }
 function context() {
   const ctx = createFrontendContext({
-    SECTIONS: ['character', 'clothing', 'pose', 'background', 'expression'],
+    SECTIONS: ['character', 'clothing', 'pose', 'background'],
     defaults: { profile_settings: { anima: {}, krea2: {} } },
     draft: {}, profileDrafts: {}, ui: {}, activeProfileId: 'anima',
     pipelineContractState: { version: 5, source: {} }, currentPipelineVersion: () => 5,
@@ -440,7 +440,7 @@ function singleContext(extra = {}) {
   const ctx = createFrontendContext({
     JSON, Number, Set, Date, clearTimeout, setTimeout, console,
     document: { getElementById: id => elements[id] ||= { value: '', hidden: false }, querySelectorAll: () => [] },
-    SECTIONS: ['character', 'clothing', 'pose', 'background', 'expression'],
+    SECTIONS: ['character', 'clothing', 'pose', 'background'],
     config: {}, currentProfile: () => 'anima', profileConfig: () => ({ clip_name: 'clip.safetensors', vae_name: 'vae.safetensors', clip_type: 'stable_diffusion' }),
     profileSettingsDefaults: profile => ({ model_profile: profile, count: 8, base_mode: 'dual_sampler', loras: [], negative_prompt: 'negative' }),
     ...extra,

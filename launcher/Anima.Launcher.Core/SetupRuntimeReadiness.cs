@@ -313,7 +313,7 @@ public sealed class SetupRuntimeReadiness : IDisposable
                 if (warning.StartsWith("提示词数据文件无法读取:", StringComparison.Ordinal)
                     && AnimaToolsDiscovery.DataFiles.Any(file => warning.Contains(file, StringComparison.OrdinalIgnoreCase)))
                     issues.Add(new("随机数据", warning));
-        foreach (var section in new[] { "character", "clothing", "pose", "background", "expression" })
+        foreach (var section in new[] { "character", "clothing", "pose", "background" })
             if (!counts.TryGetProperty(section, out var count) || count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out var size) || size <= 0)
                 issues.Add(new("随机数据", "Anima Tools 数据为空：" + section));
     }

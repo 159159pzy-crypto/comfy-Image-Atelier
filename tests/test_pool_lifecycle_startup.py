@@ -45,6 +45,7 @@ def prepare(root: Path):
     HistoryStore(root / "history.sqlite3", recover=False).close_unstarted()
     tools = _write_fake_tools(root)
     catalog = PromptCatalog(APP_DIR, tools)
+    catalog._items["expression"] = []  # Reproduce the legacy file transaction protocol.
     custom = CustomPromptStore(root / "custom_prompts.json", catalog)
     extension = FavoritesExtensionStore(root / "favorite_extensions.json")
     comfy = SwitchableComfy()
@@ -90,7 +91,11 @@ def test_old_journal_keeps_uncertain_items_out_of_local_favorites(tmp_path, sect
         with patch.object(world.comfy, "save_favorites", wraps=world.comfy.save_favorites) as write:
             async with TestClient(TestServer(app)) as client:
                 assert not app[FAVORITES_KEY].expression_store.get("anima", section)["items"]
-                assert (await (await client.get(f"/api/favorites/{section}")).json())["items"] == []
+                response = await client.get(f"/api/favorites/{section}")
+                if section == "expression":
+                    assert response.status == 400
+                else:
+                    assert (await response.json())["items"] == []
                 assert (await client.post(f"/api/favorites/{section}/legacy-import",
                                           json={"action": "preview"})).status == 404
                 assert pending.journal.read_bytes() == original

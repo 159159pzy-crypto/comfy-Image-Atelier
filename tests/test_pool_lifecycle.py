@@ -22,6 +22,7 @@ from test_server import APP_DIR, FakeComfy, _write_fake_tools
 def make_world(root, tools=None, comfy=None):
     tools = tools or _write_fake_tools(root)
     catalog = PromptCatalog(APP_DIR, tools)
+    catalog._items["expression"] = []  # Reproduce the legacy file transaction protocol.
     custom = CustomPromptStore(root / "custom.json", catalog)
     extension = FavoritesExtensionStore(root / "favorites.json")
     comfy = comfy or FakeComfy()

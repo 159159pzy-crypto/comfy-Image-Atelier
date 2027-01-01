@@ -98,7 +98,7 @@ function setup() {
     window: { scrollX: 0, scrollY: 0, scrollTo() {} },
     config: { single_defaults: {} }, resources: { samplers: [], schedulers: [] }, profileDrafts: {},
     draft: {}, kreaPromptPoolSelection: [], clone: plain,
-    SECTIONS: ['character', 'clothing', 'pose', 'background', 'expression'],
+    SECTIONS: ['character', 'clothing', 'pose', 'background'],
     currentProfile: () => profile,
     profileConfig: value => ({ clip_name: `${value}-clip`, vae_name: `${value}-vae`, clip_type: `${value}-type` }),
     profileSettingsDefaults: value => ({ model_profile: value, loras: [], upscalers: {

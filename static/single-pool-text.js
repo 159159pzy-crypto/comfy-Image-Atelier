@@ -186,7 +186,7 @@ globalThis.SinglePoolText = (() => {
     return saved;
   }
 
-  // Text from the retired natural-language pool becomes ordinary authored text.
+  // Text from deleted pools becomes ordinary authored text.
   // Relinquish its adjacent separators too, so removing a surviving neighbour
   // cannot consume punctuation or a line break around the old passage.
   function migrateSaved(saved) {
@@ -194,7 +194,8 @@ globalThis.SinglePoolText = (() => {
     const migrated = {};
     for (const [fieldId, pieces] of Object.entries(saved)) {
       if (!fieldIds.includes(fieldId) || !Array.isArray(pieces)) continue;
-      const retired = piece => piece?.source === "krea2" && piece.section === "prompt";
+      const retired = piece => piece?.source === "krea2" && piece.section === "prompt"
+        || piece?.source === "anima" && (piece.section === "expression" || globalThis.CustomPools?.retired(piece.section));
       const kept = pieces.filter((piece, index) => {
         if (retired(piece)) return false;
         if (!piece || piece.id !== undefined || typeof piece.text !== "string") return true;
@@ -250,7 +251,7 @@ globalThis.SinglePoolText = (() => {
 
   function forget(source, section, deleted) {
     const removed = new Set((deleted || []).map(String));
-    const matches = piece => piece.source === source && piece.section === section && removed.has(piece.id);
+    const matches = piece => piece.source === source && piece.section === section && (deleted === null || removed.has(piece.id));
     for (const [fieldId, state] of readyFields()) {
       state.pieces = relinquish(state.pieces, matches);
       if (!state.pieces.some(piece => piece.id)) fields.delete(fieldId);

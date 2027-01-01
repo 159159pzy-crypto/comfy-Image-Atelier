@@ -156,6 +156,9 @@ function createNumericEditor(numbers) {
     const settings = entry.settings, profile = settings.model_profile;
     const fields = controls(settings), raw = {};
     for (const [key, field] of Object.entries(fields)) {
+      // A disabled count can still display a previous draft. Keep the current
+      // choice unless this control owns an unfinished numeric edit.
+      if (field.disabled && key.startsWith("random_") && field.value !== "" && field.validity.valid && !(key in edits)) continue;
       if (key === "krea_cast.people_count" && draft.krea_cast?.character_mode !== "pool" && !(key in edits)) continue;
       raw[key] = field.value;
     }
@@ -184,6 +187,10 @@ function createNumericEditor(numbers) {
     recover:numbers.recover, recoverPending:numbers.recoverPending, restore, capture, sample, restoreMode,
     get message() { return message; },
     edit:key => edits[key],
+    forgetPool(id) {
+      const key = "random_" + id + "_count";
+      delete good[key]; delete edits[key];
+    },
     lora:item => loras.get(item),
     rememberLora:(item, raw) => loras.set(item, raw),
     invalid(settings) {

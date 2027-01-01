@@ -14,6 +14,7 @@ from typing import Any
 from .creative import CreativeStore
 from .entry_identity import EntryConflict, bind_entries, revision
 from .persistence import StorageReadOnlyError
+from .pool_definitions import validate_custom_pools
 
 
 def encode(value: Any) -> str:
@@ -58,7 +59,7 @@ def _load(db: sqlite3.Connection) -> tuple[dict[str, str], dict[str, int], list[
 
 
 class PoolDocuments:
-    def __init__(self, creative: CreativeStore, catalog):
+    def __init__(self, creative: CreativeStore, catalog, *, offline_import=False):
         self.creative = creative
         self.catalog = catalog
         self.documents: dict[str, str] = {}
@@ -71,6 +72,10 @@ class PoolDocuments:
             bind_entries(catalog, creative)
             bound = True
             self.documents, self.versions, kept = creative.initialize(_load)
+            if "custom_pools" in self.documents:
+                catalog.set_custom_pools(validate_custom_pools(json.loads(self.documents["custom_pools"])))
+            elif not offline_import:
+                self._retire_expression()
             self.kept = {item["id"]: item for item in kept}
             refresh = []
             for item in kept:
@@ -93,6 +98,48 @@ class PoolDocuments:
                 catalog._rebuild_index()
             self.reason = f"无法核对本机词库，已停止写入 ({error})"
             catalog.load_warnings.append(self.reason)
+
+    def _retire_expression(self):
+        """Upgrade a verified SQL manifest once. Preserve the immutable history/queue."""
+        from .custom_prompts import CUSTOM_DATA_VERSION, validate_custom_entry_ids
+        from .draft_pools import cleanup_drafts
+        from .entry_covers import DOCUMENT, detach_covers
+
+        values = {"custom_pools": encode([])}
+        removed = []
+        if "custom" in self.documents:
+            payload = json.loads(self.documents["custom"])
+            if (not isinstance(payload, dict) or type(payload.get("version")) is not int
+                    or not 0 <= payload["version"] <= CUSTOM_DATA_VERSION
+                    or not isinstance(payload.get("items"), list)
+                    or not isinstance(payload.get("groups"), dict)):
+                raise ValueError("原自定义词库结构或版本无效")
+            validate_custom_entry_ids(payload["items"])
+            removed = [row for row in payload["items"] if row.get("section") == "expression"]
+            if removed or "expression" in payload["groups"]:
+                payload["groups"].pop("expression", None)
+                payload["items"] = [row for row in payload["items"] if row.get("section") != "expression"]
+                values["custom"] = encode(payload)
+        if "favorites" in self.documents:
+            favorites = json.loads(self.documents["favorites"])
+            if not isinstance(favorites, dict):
+                raise ValueError("原收藏结构无效")
+            if "expression" in favorites:
+                del favorites["expression"]
+                values["favorites"] = encode(favorites)
+        covers = json.loads(self.documents.get(DOCUMENT, "{}"))
+        if not isinstance(covers, dict):
+            raise ValueError("原词条配图结构无效")
+        _, detach = detach_covers(covers, values, sections={"expression"})
+
+        def retire(db):
+            detach(db)
+            db.execute("DELETE FROM entry_bindings WHERE source_id='atelier' AND legacy_id GLOB 'expression:*'")
+            cleanup_drafts(db, {"expression"})
+
+        persist, publish = self._change(values, removed, (), retire)
+        self.creative.initialize(persist)
+        publish()
 
     def ensure_writable(self) -> None:
         self.creative.ensure_writable()

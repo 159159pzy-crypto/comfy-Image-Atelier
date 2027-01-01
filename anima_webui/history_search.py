@@ -10,12 +10,39 @@ import sqlite3
 import unicodedata
 from typing import Any
 
+from .pool_definitions import LEGACY_SECTIONS, is_custom_id
+
 
 INDEX_VERSION = 1
-POOLS = ("character", "clothing", "pose", "background", "expression")
 ATTRIBUTES = ("gender", "hair", "eye", "series")
 TABLES = {"history_search_documents", "history_content_terms"}
 INDEXES = {"idx_history_content_term", *(f"idx_history_content_{name}" for name in ATTRIBUTES)}
+
+
+def is_history_pool(section: object) -> bool:
+    return section in LEGACY_SECTIONS or is_custom_id(section)
+
+
+def archived_pools(connection: sqlite3.Connection, live: tuple[str, ...]) -> dict[str, str]:
+    """Read the last recorded name only for pools with terms left to filter."""
+    labels = {}
+    rows = connection.execute(
+        "SELECT used.pool, CASE WHEN json_valid(images.settings_json) THEN "
+        "json_extract(images.settings_json, '$.custom_pools') END "
+        "FROM (SELECT pool, MAX(image_id) AS latest FROM history_content_terms "
+        "WHERE (pool='expression' OR pool GLOB 'pool-*') AND pool NOT IN (SELECT value FROM json_each(?)) "
+        "GROUP BY pool) used JOIN images ON images.id=used.latest ORDER BY used.pool",
+        (json.dumps(live),),
+    )
+    for section, raw in rows:
+        if section == "expression":
+            labels[section] = "表情（旧版）"
+        elif is_custom_id(section):
+            pools = json.loads(raw) if isinstance(raw, str) and raw.startswith("[") else []
+            name = next((_text(pool.get("name")) for pool in pools
+                         if isinstance(pool, dict) and pool.get("id") == section), "")
+            labels[section] = (name or section) + "（已删除）"
+    return labels
 
 
 def normalize(value: Any) -> str:
@@ -65,7 +92,7 @@ def write_document(
         if isinstance(motif, dict):
             document.append(_text(motif.get("title")))
     for pool, entries in saved.items():
-        if pool not in POOLS or not isinstance(entries, list):
+        if not is_history_pool(pool) or not isinstance(entries, list):
             continue
         for entry in entries:
             if not isinstance(entry, dict) or not _text(entry.get("id")):
@@ -162,9 +189,10 @@ def query_conditions(q: str = "", content_filter: dict[str, Any] | None = None) 
     includes, excludes, attributes = (filters.get(name) or {} for name in ("include", "exclude", "attributes"))
     if any(not isinstance(value, dict) for value in (includes, excludes, attributes)):
         raise ValueError("内容筛选格式无效")
-    if (set(includes) | set(excludes)) - set(POOLS) or set(attributes) - set(ATTRIBUTES):
+    pools = set(includes) | set(excludes) | {"character"}
+    if any(not is_history_pool(pool) for pool in pools) or set(attributes) - set(ATTRIBUTES):
         raise ValueError("未知的内容筛选分类")
-    for pool in POOLS:
+    for pool in sorted(pools):
         term_conditions = ["t.pool=?"]
         term_parameters: list[Any] = [pool]
         selected = pool in includes
@@ -206,7 +234,7 @@ def filter_options(
     connection: sqlite3.Connection, section: str, *, q: str = "", page: int = 1,
     limit: int = 40, term_ids: list[str] | None = None, attribute: str | None = None,
 ) -> dict[str, Any]:
-    if section not in POOLS or attribute is not None and (section != "character" or attribute not in ATTRIBUTES):
+    if not is_history_pool(section) or attribute is not None and (section != "character" or attribute not in ATTRIBUTES):
         raise ValueError("未知的内容筛选分类")
     page, limit = max(1, int(page)), min(100, max(1, int(limit)))
     conditions, parameters = ["pool=?"], [section]

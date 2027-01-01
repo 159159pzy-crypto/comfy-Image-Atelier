@@ -149,9 +149,9 @@ internal static class InstallationReadinessTests
             }
             handler.Warnings = ["可选历史记录无法读取", "角色官方数据无法读取: character_official_data.json"];
             Check((await checker.CheckAsync(config, minimalRuntime, models, profiles, [], default)).Ready, "unrelated optional startup warnings do not block generation readiness");
-            handler.ExpressionCount = 0;
-            Check((await checker.CheckAsync(config, minimalRuntime, models, profiles, [], default)).RequiredIssues.Any(issue => issue.Message.Contains("expression")), "built-in default expressions must also be loaded");
-            handler.ExpressionCount = 1;
+            handler.BackgroundCount = 0;
+            Check((await checker.CheckAsync(config, minimalRuntime, models, profiles, [], default)).RequiredIssues.Any(issue => issue.Message.Contains("background")), "four built-in pools are required even without custom pools");
+            handler.BackgroundCount = 1;
             handler.Warnings = [];
             handler.AnimaAvailable = false;
             var unconfigured = await checker.CheckAsync(config, minimalRuntime, models, profiles, [], default);
@@ -256,7 +256,7 @@ internal static class InstallationReadinessTests
         public bool Online = true, CatalogReady = true, AnimaAvailable = true;
         public string DiscoveryStatus = "available";
         public string[] Warnings = [];
-        public int ExpressionCount = 1;
+        public int BackgroundCount = 1;
         public JsonElement LastSettings;
         public List<JsonElement> SettingsRequests = [];
         public object[] ExtraIssues = [];
@@ -278,7 +278,7 @@ internal static class InstallationReadinessTests
                 "/api/resources/resolve" => new { version = 1, ready = AnimaAvailable, issues = (AnimaAvailable ? Array.Empty<object>() : new object[] { new { module = "base", field = "model_name", code = "missing", message = "选择兼容主模型" } }).Concat(ExtraIssues), replacements = Array.Empty<object>(), effective_settings = SubstituteSeed
                     ? JsonSerializer.SerializeToElement(new { upscalers = new { seedvr2 = new { model_name = "seedvr2.safetensors", vae_name = "seedvr2_vae.safetensors" } } }) : LastSettings },
                 "/api/resources" => new { model_profiles = new { anima = new { available = new { model = AnimaAvailable, clip = true, vae = true } } }, seedvr2_models = new[] { "seedvr2.safetensors" }, seedvr2_vaes = new[] { "seedvr2_vae.safetensors" } },
-                "/api/config" => new { catalog = new { available = CatalogReady, discovery = new { status = DiscoveryStatus, message = "fixture" }, counts = new { character = 1, clothing = 2, pose = 3, background = 4, expression = ExpressionCount } }, warnings = Warnings },
+                "/api/config" => new { catalog = new { available = CatalogReady, discovery = new { status = DiscoveryStatus, message = "fixture" }, counts = new { character = 1, clothing = 2, pose = 3, background = BackgroundCount } }, warnings = Warnings },
                 "/internal/folder_paths" => new Dictionary<string, string[]> { ["diffusion_models"] = [Path.Combine(config.ComfyRoot, "models", "diffusion_models")], ["text_encoders"] = [Path.Combine(config.ComfyRoot, "models", "text_encoders")], ["vae"] = [Path.Combine(config.ComfyRoot, "models", "vae")], ["upscale_models"] = [Path.Combine(config.ComfyRoot, "models", "upscale_models")] },
                 "/object_info" => new Dictionary<string, object> {
                     ["VAELoader"] = Node(new() { ["vae_name"] = new[] { new[] { VaeChoice } } }),

@@ -10,7 +10,7 @@ from typing import Any
 
 from aiohttp import web
 
-from . import random_drafts
+from . import draft_pools, random_drafts
 from .creative import CreativeStore, replace_asset_references
 from .model_profiles import normalize_model_profile
 from .moss_layout import validate_layout
@@ -321,7 +321,7 @@ def _import(db: sqlite3.Connection, profile: str, state: Draft, command: Draft) 
     permitted = {"key", "version", "savedAt"}
     versions = {"anima-studio:workbenches:v1": 1}
     if profile == random_drafts.SCOPE:
-        permitted.add("source")
+        permitted.update({"source", "retiredExpression"})
         versions.update({f"anima-random-studio:draft:v{n}": n for n in range(1, 5)})
     if (not isinstance(origin, dict) or not isinstance(origin.get("key"), str)
             or type(origin.get("version")) is not int or origin["version"] != versions.get(origin["key"])
@@ -358,6 +358,7 @@ def _write(db: sqlite3.Connection, profile: str, command: Draft) -> Draft:
         return {**current, "receipt": last}
     if command["base"] > current["revision"]:
         raise web.HTTPConflict(reason="草稿基础版本不在当前创作库中")
+    retired = draft_pools.sanitize_command(db, command)
     current.update(revision=current["revision"] + 1, operation=command["operation"])
     if command.get("action") in ("edit", "replace"):
         outcome = _edit(db, profile, current, command)
@@ -374,6 +375,8 @@ def _write(db: sqlite3.Connection, profile: str, command: Draft) -> Draft:
         current["revision"] -= 1
     else:
         _save_head(db, profile, current)
+        if retired and profile == random_drafts.SCOPE and outcome in ("saved", "imported"):
+            draft_pools.record_notice(db)
     db.execute("INSERT OR REPLACE INTO single_draft_receipts VALUES(?,?,?,?,?,?)",
                (profile, source, seq, fingerprint, current["revision"], outcome))
     return {**_read(db, profile), "receipt": _receipt(db, profile, source)}
@@ -407,9 +410,18 @@ def register_single_drafts(app: web.Application, store: CreativeStore, json_body
             if command.get("database_id") != store.database_id:
                 raise web.HTTPConflict(reason="创作库已更换，请保留当前输入并重新打开")
             result = await store.write(lambda db: _write(db, profile, command))
+        if profile == random_drafts.SCOPE and await store.read(draft_pools.has_notice):
+            result["pool_notice"] = True
         result.pop("clocks", None)
         return web.json_response({"database_id": store.database_id, **result})
 
+    async def notice(request: web.Request) -> web.Response:
+        body = await json_body(request)
+        if body.get("database_id") != store.database_id:
+            raise web.HTTPConflict(reason="创作库已更换")
+        return web.json_response({"show": await store.write(draft_pools.consume_notice)})
+
+    app.router.add_post("/api/drafts/random/pool-notice", notice)
     app.router.add_get("/api/drafts/single/{profile}", drafts, allow_head=False)
     app.router.add_post("/api/drafts/single/{profile}", drafts)
     app.router.add_get("/api/drafts/random", drafts, allow_head=False)

@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const motion = fs.readFileSync(path.join(__dirname, '../static/motion.js'), 'utf8');
 const layout = fs.readFileSync(path.join(__dirname, '../static/single-layout.js'), 'utf8');
-const sections = ['character', 'clothing', 'pose', 'background', 'expression'];
+const sections = ['character', 'clothing', 'pose', 'background', 'pool-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'];
 const plain = value => JSON.parse(JSON.stringify(value));
 const decode = value => value.replace(/&(?:amp|lt|gt|quot|#39);/g, entity => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" })[entity]);
 function sourceFunction(source, name) {
@@ -153,7 +153,7 @@ function harness({ width = 320, reduced = false, fixed = {}, modes = {} } = {}) 
     requestAnimationFrame(callback) { frames.set(++serial, callback); return serial; }, cancelAnimationFrame(id) { frames.delete(id); },
     getComputedStyle(node) { return { boxSizing: 'border-box', width: `${node.offsetWidth}px`, height: `${node.offsetHeight}px`, minHeight: '35px', maxHeight: '135px', lineHeight: '20px', fontSize: '12px', fontFamily: 'system-ui', fontWeight: '400', letterSpacing: '0px', paddingTop: '6px', paddingBottom: '7px', paddingLeft: '12px', paddingRight: '12px', borderTopWidth: '1px', borderBottomWidth: '1px', borderLeftWidth: '1px', borderRightWidth: '1px', getPropertyValue: key => node.style.getPropertyValue(key) }; },
     ResizeObserver: class { constructor(callback) { this.callback = callback; this.nodes = []; observers.push(this); } observe(node) { this.nodes.push(node); } unobserve(node) { this.nodes = this.nodes.filter(item => item !== node); } disconnect() { this.nodes = []; } },
-    SECTIONS: sections, SECTION_META: Object.fromEntries(sections.map((section, index) => [section, { label: ['角色', '服装', '姿势', '背景', '表情'][index] }])),
+    SECTIONS: sections, SECTION_META: Object.fromEntries(sections.map((section, index) => [section, { label: ['角色', '服装', '姿势', '背景', '光影'][index] }])),
     draft: { modes: { ...modes }, fixed: { ...fixed }, counts: {}, pools: {}, loras: [], managedTriggers: [] },
     ui: { dimensionList: list, undoPromptNormalization: new Element('button'), promptNormalizationStatus: new Element('div') },
     selectedCount: section => counts[section], schedulePersist: () => saves++, updatePoseConflict() {}, openPool() {},
@@ -185,7 +185,7 @@ function harness({ width = 320, reduced = false, fixed = {}, modes = {} } = {}) 
   };
 }
 
-test('the initial five pool cards use single-line textareas and restore without entrance motion', () => {
+test('the four built-ins and one custom pool use single-line textareas and restore without entrance motion', () => {
   const h = harness(); h.ctx.renderDimensions();
   assert.equal(h.list.children.length, 5); assert.equal(h.frames.size, 0);
   for (const section of sections) {

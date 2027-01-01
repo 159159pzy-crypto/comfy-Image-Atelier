@@ -3,12 +3,12 @@
  * displayed base past someone else's edits. A late reply cannot move it back.
  * @typedef {Record<string,unknown>} Fields
  * @typedef {Fields & {settings: Fields}} Entry
- * @typedef {{key:string, version:number, savedAt?:string, source?:string}} Origin
+ * @typedef {{key:string, version:number, savedAt?:string, source?:string, retiredExpression?:boolean}} Origin
  * @typedef {{draft: Entry, groups:string[], source:string, reason:string,
  *   operation:string, base:number, revision:number, origin?:Origin}} Candidate
  * @typedef {{operation:string, outcome:string, revision:number, sequence:number}} Receipt
  * @typedef {{database_id:string, draft:Entry|null, operation:string, revision:number,
- *   receipt: Receipt|null, candidates:Candidate[]}} Head
+ *   pool_notice?:boolean, receipt: Receipt|null, candidates:Candidate[]}} Head
  * @typedef {"edit"|"replace"|"import"|"clear"} Action
  * @typedef {{editedAt?:number, defer?:boolean}} EditTime
  * @typedef {{action:Action, database_id:string, window:string, sequence:number, operation:string, base:number,

@@ -191,7 +191,7 @@ footer{padding:44px 0}
             <div class="dim"><div class="dim-head"><span class="dim-icon"><svg viewBox="0 0 24 24"><path d="M6 3l3 4-2 14h10L15 7l3-4"/></svg></span><span class="dim-name">服装</span></div><div class="seg"><span class="on">随机</span><span>固定</span><span>关闭</span></div></div>
             <div class="dim"><div class="dim-head"><span class="dim-icon"><svg viewBox="0 0 24 24"><path d="M12 3v18M5 8l7-5 7 5M7 21h10"/></svg></span><span class="dim-name">姿势</span></div><div class="seg"><span>随机</span><span class="on">固定</span><span>关闭</span></div></div>
             <div class="dim"><div class="dim-head"><span class="dim-icon"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 15l5-5 4 4 3-3 6 6"/></svg></span><span class="dim-name">背景</span></div><div class="seg"><span class="on">随机</span><span>固定</span><span>关闭</span></div></div>
-            <div class="dim"><div class="dim-head"><span class="dim-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 10h.01M15.5 10h.01M8 15c1.2 1.4 2.6 2 4 2s2.8-.6 4-2"/></svg></span><span class="dim-name">表情</span></div><div class="seg"><span class="on">随机</span><span>固定</span><span>关闭</span></div></div>
+            <div class="dim"><div class="dim-head"><span class="dim-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 10h.01M15.5 10h.01M8 15c1.2 1.4 2.6 2 4 2s2.8-.6 4-2"/></svg></span><span class="dim-name">光影（自建）</span></div><div class="seg"><span class="on">随机</span><span>固定</span><span>关闭</span></div></div>
           </div>
           <div class="shot-gal">
             <div class="shot-cell w1"><em>#4821</em></div>
@@ -211,7 +211,7 @@ footer{padding:44px 0}
 
 <div class="band" data-od-id="stat-band">
   <div class="band-in">
-    <div class="stat reveal"><div class="num" data-count="5">0</div><div class="lbl">提示词池 · 五类独立策略</div></div>
+    <div class="stat reveal"><div class="num" data-count="4">0</div><div class="lbl">内置提示词池 · 可自建更多</div></div>
     <div class="stat reveal d1"><div class="num" data-count="4">0</div><div class="lbl">Detailer · 独立修复开关</div></div>
     <div class="stat reveal d2"><div class="num"><small>×</small>∞</div><div class="lbl">批量队列 · 自动排队</div></div>
     <div class="stat reveal d3"><div class="num" data-count="1000"><small>1–</small>0</div><div class="lbl">高清修复 · 放大比例 %</div></div>
@@ -221,7 +221,7 @@ footer{padding:44px 0}
   <div class="sec-head reveal">
     <span class="kicker">Gallery / 12 frames</span>
     <h2>无限可能的<br>创作空间</h2>
-    <p>五类提示词池自由组合，每一抽都是新的构图。</p>
+    <p>内置池与自定义池自由组合，每一抽都是新的构图。</p>
   </div>
   <div class="masonry">
     <div class="mtile reveal"><div class="img w1 h-c"></div><div class="cap"><b>霓虹夜行</b><small>city · neon</small></div></div>
@@ -247,7 +247,7 @@ footer{padding:44px 0}
   </div>
   <div class="map">
     <div class="mnodes reveal" data-od-id="map-nodes">
-      <button class="mnode active" data-od-id="node-pool" data-key="pool"><span class="mono">01 / INPUT</span><h3>提示词池</h3><p>五类词条库，随机 / 固定 / 关闭 / 搜索 / 分类</p></button>
+      <button class="mnode active" data-od-id="node-pool" data-key="pool"><span class="mono">01 / INPUT</span><h3>提示词池</h3><p>自建词库，随机 / 固定 / 关闭 / 搜索 / 分类</p></button>
       <button class="mnode" data-od-id="node-batch" data-key="batch"><span class="mono">02 / GENERATE</span><h3>批量生成</h3><p>一键抽卡 + 队列 + 实时采样预览</p></button>
       <button class="mnode" data-od-id="node-refine" data-key="refine"><span class="mono">03 / REFINE</span><h3>修复放大</h3><p>高清修复 1–1000% + 四个 Detailer</p></button>
       <button class="mnode" data-od-id="node-collect" data-key="collect"><span class="mono">04 / COLLECT</span><h3>收藏回放</h3><p>收藏树 + 历史四种重跑</p></button>
@@ -255,11 +255,11 @@ footer{padding:44px 0}
     <div class="mdetail reveal d1" id="detailPanel" data-od-id="map-detail">
       <span class="badge anim" id="dBadge">01 / INPUT</span>
       <h3 class="anim" id="dTitle">提示词池</h3>
-      <p class="anim" id="dDesc">角色、服装、姿势、背景、表情五类词条各自成池，每一类独立设置随机 / 固定 / 关闭，支持池内搜索与分类筛选。</p>
+      <p class="anim" id="dDesc">角色、服装、姿势、背景四个内置池，可另建光影、镜头等自定义池。每个池独立设置随机 / 固定 / 关闭，支持池内搜索与分类筛选。</p>
       <ul class="anim" id="dList">
-        <li>五类池独立开关与随机策略</li>
+        <li>各池独立设置，每张抽取 1–5 项</li>
         <li>词条搜索与分类筛选</li>
-        <li>与风格预设联动，一键换整套组合</li>
+        <li>切换风格预设时保留池搭配</li>
       </ul>
     </div>
   </div>
@@ -342,7 +342,7 @@ footer{padding:44px 0}
 
   /* map */
   var DATA={
-    pool:{b:'01 / INPUT',t:'提示词池',d:'角色、服装、姿势、背景、表情五类词条各自成池，每一类独立设置随机 / 固定 / 关闭，支持池内搜索与分类筛选。',l:['五类池独立开关与随机策略','词条搜索与分类筛选','与风格预设联动，一键换整套组合']},
+    pool:{b:'01 / INPUT',t:'提示词池',d:'角色、服装、姿势、背景四个内置池，可另建光影、镜头等自定义池。每个池独立设置随机 / 固定 / 关闭，支持池内搜索与分类筛选。',l:['各池独立设置，每张抽取 1–5 项','词条搜索与分类筛选','切换风格预设时保留池搭配']},
     batch:{b:'02 / GENERATE',t:'批量生成与队列',d:'设定数量后一键开抽，采样进度实时预览；运行中追加的新批次自动进入队列，不打断当前任务。',l:['批量抽卡，实时预览采样进度','追加批次自动排队','随时插队或取消']},
     refine:{b:'03 / REFINE',t:'修复与放大',d:'出图与修复分离：低分辨率快速试抽，满意后开高清修复放大。手部、NSFW、面部、眼睛四个 Detailer 独立开关。',l:['高清修复独立开关 + 放大模型','1–1000% 缩放比例','四个 Detailer 独立启用']},
     collect:{b:'04 / COLLECT',t:'收藏与回放',d:'Finder 式任意层级收藏树，批量收藏支持跨页多选。历史回放四种模式，好结果回到词池，形成循环。',l:['任意层级收藏分组','历史回放四种模式','回放结果回到词池，开始下一轮']}

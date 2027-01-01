@@ -8,7 +8,8 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 
-from .catalog import CatalogError, SECTIONS, resolve_history_selection
+from .catalog import CatalogError, resolve_history_selection
+from .pool_definitions import BUILTINS, is_custom_id, pool_name, sections_for
 from .comfy import ComfyError
 from .five_pool import has_empty_snapshot, recover_legacy
 from .history_changes import AuxiliaryConsent, describe_changes, require_confirmation
@@ -54,20 +55,22 @@ def _validate_sections(sections) -> None:
         raise WorkflowError("sections 必须是字符串数组")
     if len(sections) != len(set(sections)):
         raise WorkflowError("重抽维度不能重复")
-    invalid = set(sections) - set(SECTIONS)
+    invalid = {s for s in sections if s not in BUILTINS and not is_custom_id(s)}
     if invalid:
         raise WorkflowError(f"不支持的重抽维度: {', '.join(sorted(invalid))}")
 
 
 def _selected_sections(sections, choices: dict) -> list[str]:
-    disabled = [s for s in sections if not choices[s]["random"]]
+    if set(sections) - choices.keys():
+        raise WorkflowError("所选维度不在原作品的池列表中")
+    disabled = [choices[s]["label"] for s in sections if not choices[s]["random"]]
     if disabled:
         raise WorkflowError(f"这些维度在历史设置中不是随机池: {', '.join(disabled)}")
-    missing = [f"{s}: {c['preserveReason']}" for s, c in choices.items()
+    missing = [f"{s if s in BUILTINS else c['label']}: {c['preserveReason']}" for s, c in choices.items()
                if c["random"] and s not in sections and not c["canPreserve"]]
     if missing:
         raise WorkflowError("无法可靠保留历史内容，请同时重抽: " + "；".join(missing))
-    unavailable = [s for s in sections if not choices[s]["hasAlternative"]]
+    unavailable = [choices[s]["label"] for s in sections if not choices[s]["hasAlternative"]]
     if unavailable:
         raise WorkflowError("所选维度无可用替代组合: " + "、".join(unavailable))
     return sections
@@ -245,7 +248,7 @@ def _redraw_choices(catalog, prompts, settings, effective, runtime, lora_lost):
     if lora_lost:
         problems["character"] = "历史人物 LoRA 已失效，请同时重抽人物以使用当前绑定"
     choices = {}
-    for section in SECTIONS:
+    for section in sections_for(settings):
         random = bool(settings.get(f"random_{section}"))
         entries = prompts.selected.get(section)
         entries = entries if isinstance(entries, list) else []
@@ -253,6 +256,7 @@ def _redraw_choices(catalog, prompts, settings, effective, runtime, lora_lost):
         ids = [entry.get("id") for entry in prior if isinstance(entry, dict)]
         alternative = random and catalog.redraw_alternative(effective, section, ids)
         choices[section] = {
+            "label": pool_name(settings, section),
             "random": random, "hasSnapshot": bool(entries), "canRedraw": alternative, "hasAlternative": alternative,
             "canPreserve": section not in problems, "preserveReason": problems.get(section, ""),
         }
@@ -391,8 +395,8 @@ async def _review(manager, item: dict, settings: dict, consent: AuxiliaryConsent
         reasons.append("历史设置没有可重新抽取的随机维度")
     elif not any(c["hasAlternative"] for c in sections.values()):
         reasons.append("所选维度无可用替代组合")
-    for section, choice in sections.items():
+    for choice in sections.values():
         if choice["random"] and not choice["canPreserve"] and not choice["canRedraw"]:
-            reasons.append(f"{section} 无可用替代，无法同时重抽。{choice['preserveReason']}")
+            reasons.append(f"{choice['label']} 无可用替代，无法同时重抽。{choice['preserveReason']}")
     actions["content_redraw"] = ReviewedAction(reviewed, current_issues + auxiliary, reasons)
     return HistoryReview(item, origin, prompts, runtime, actions, sections, restored, assembly)

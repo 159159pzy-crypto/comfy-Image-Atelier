@@ -28,7 +28,7 @@ def test_python_distribution_declares_runtime_resources():
     assert (files("anima_webui") / "zh_names.json").is_file()
     packaged = files("anima_webui") / "pool_defaults"
     assert (packaged / "pose.json").is_file()
-    assert (packaged / "expression.json").is_file()
+    assert not (packaged / "expression.json").is_file()
     manifest = (root / "MANIFEST.in").read_text("utf-8").splitlines()
     assert {"include run.py", "include scripts/build_prompt_editor_dictionary.py",
             "include scripts/build_pool_defaults.py", "recursive-include anima_webui/pool_defaults *.json"} <= set(manifest)

@@ -19,38 +19,20 @@ from .character_labels import (
 from .draw import DrawSession
 from .entry_identity import revision
 from .prompt_lex import split_tags
+from .pool_definitions import BUILTINS, capabilities, pool_name, sections_for
 from .five_pool_tags import MOSS_PERSON_TAGS as MOSS_PERSON_TAGS, PERSON_TAGS
 from .character_classification import CHARACTER_FIELDS, CharacterClassifier, CharacterClassificationError
 
 
 logger = logging.getLogger(__name__)
 
-SECTIONS = ("character", "clothing", "pose", "background", "expression")
+SECTIONS = BUILTINS
 DATA_FILES = {
     "character": "character_data.js",
     "clothing": "clothing_data.js",
     "pose": "pose_data.js",
     "background": "background_data.js",
 }
-EXPRESSION_DATA = [
-    {"id": "gentle-smile", "name": "Gentle Smile", "name_zh": "温柔微笑", "tags": "gentle smile, relaxed expression", "categories": ["愉悦"], "traits": ["smile", "relaxed"]},
-    {"id": "bright-smile", "name": "Bright Smile", "name_zh": "灿烂笑容", "tags": "bright smile, open mouth, happy", "categories": ["愉悦"], "traits": ["smile", "happy"]},
-    {"id": "laughing", "name": "Laughing", "name_zh": "开心大笑", "tags": "laughing, closed eyes, open mouth", "categories": ["愉悦"], "traits": ["laughing", "closed eyes"]},
-    {"id": "shy", "name": "Shy", "name_zh": "害羞", "tags": "shy, blush, looking away", "categories": ["羞涩"], "traits": ["blush", "looking away"]},
-    {"id": "embarrassed", "name": "Embarrassed", "name_zh": "窘迫", "tags": "embarrassed, deep blush, nervous smile", "categories": ["羞涩"], "traits": ["blush", "nervous"]},
-    {"id": "sad", "name": "Sad", "name_zh": "悲伤", "tags": "sad, downcast eyes, frown", "categories": ["悲伤"], "traits": ["frown", "downcast eyes"]},
-    {"id": "crying", "name": "Crying", "name_zh": "哭泣", "tags": "crying, tears, trembling lips", "categories": ["悲伤"], "traits": ["tears", "crying"]},
-    {"id": "angry", "name": "Angry", "name_zh": "生气", "tags": "angry, furrowed brow, glaring", "categories": ["愤怒"], "traits": ["glaring", "furrowed brow"]},
-    {"id": "annoyed", "name": "Annoyed", "name_zh": "不耐烦", "tags": "annoyed, half-closed eyes, pout", "categories": ["愤怒"], "traits": ["pout", "half-closed eyes"]},
-    {"id": "surprised", "name": "Surprised", "name_zh": "惊讶", "tags": "surprised, wide eyes, open mouth", "categories": ["惊讶"], "traits": ["wide eyes", "open mouth"]},
-    {"id": "shocked", "name": "Shocked", "name_zh": "震惊", "tags": "shocked, pupils dilated, aghast", "categories": ["惊讶"], "traits": ["wide eyes", "aghast"]},
-    {"id": "nervous", "name": "Nervous", "name_zh": "紧张", "tags": "nervous, sweatdrop, uneasy smile", "categories": ["紧张"], "traits": ["sweatdrop", "uneasy"]},
-    {"id": "determined", "name": "Determined", "name_zh": "坚定", "tags": "determined expression, focused eyes", "categories": ["坚定"], "traits": ["focused", "serious"]},
-    {"id": "smug", "name": "Smug", "name_zh": "得意", "tags": "smug, smirk, half-closed eyes", "categories": ["个性"], "traits": ["smirk", "half-closed eyes"]},
-    {"id": "playful", "name": "Playful", "name_zh": "俏皮", "tags": "playful expression, wink, tongue out", "categories": ["个性"], "traits": ["wink", "tongue out"]},
-    {"id": "neutral", "name": "Neutral", "name_zh": "平静", "tags": "neutral expression, relaxed face", "categories": ["平静"], "traits": ["neutral", "relaxed"]},
-]
-
 POSE_SLOT_LABELS = {
     "hand_action": "手部动作",
     "body_pose": "整体姿态",
@@ -101,7 +83,6 @@ ANIMA_CATEGORY_ORDER = {
     "background": [
         "Nature & Outdoors", "Urban & Daily", "Fantasy & Sci-Fi", "Minimalist & Abstract",
     ],
-    "expression": ["愉悦", "羞涩", "悲伤", "愤怒", "惊讶", "紧张", "坚定", "个性", "平静"],
 }
 
 
@@ -285,7 +266,7 @@ def resolve_history_selection(
     """
     restored: dict[str, list[dict[str, Any]]] = {}
     issues: dict[str, str] = {}
-    for section in SECTIONS:
+    for section in sections_for(settings):
         entries = selected.get(section) if isinstance(selected, dict) else None
         if not isinstance(entries, list) or not entries:
             if settings.get(f"random_{section}"):
@@ -409,6 +390,7 @@ class PromptCatalog:
                           {"status": "missing", "source": "offline", "path": "", "message": ""})
         self.tools_dir = Path(self.discovery["path"]) if self.discovery["status"] == "available" else None
         self.load_warnings: list[str] = []
+        self.custom_pools: list[dict[str, str]] = []
         self._items: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
         self._by_id: dict[str, dict[str, Any]] = {}
         self.plugin_source_id = ""
@@ -421,24 +403,27 @@ class PromptCatalog:
         self.reload()
 
     @property
+    def sections(self) -> tuple[str, ...]:
+        return tuple(self._items)
+
+    def set_custom_pools(self, pools: list[dict[str, str]]) -> None:
+        # Replace rather than mutate the directory shared by frozen snapshots.
+        self.custom_pools = pools
+        self._items = {section: self._items.get(section, [])
+                       for section in (*SECTIONS, *(pool["id"] for pool in pools))}
+        self._rebuild_index()
+
+    @property
     def available(self) -> bool:
         return self.tools_dir is not None
 
     def reload(self) -> None:
         self._character_classifier = None
         self.load_warnings = [self.discovery["message"]] if self.discovery["message"] else []
-        self._items = {section: [] for section in SECTIONS}
+        self._items = {section: [] for section in self.sections}
         self._by_id = {}
         self._official = {}
         packaged = self._read_packaged_pools()
-        expression: list[dict[str, Any]] = []
-        for item in EXPRESSION_DATA:
-            entry = self._to_entry("expression", item)
-            if entry:
-                expression.append(entry)
-        self._items["expression"] = self._merge_packaged_entries(
-            "expression", expression, packaged["expression"],
-        )
         if not self.tools_dir:
             self._items["pose"] = self._merge_packaged_entries("pose", [], packaged["pose"])
             self._rebuild_index()
@@ -492,20 +477,13 @@ class PromptCatalog:
         self.apply_natural_overrides(self._natural_overrides)
 
     def _read_packaged_pools(self) -> dict[str, list[dict[str, Any]]]:
-        """Load the packaged pose/expression resources independently of the plugin.
-
-        A missing or invalid resource is skipped as a whole and reported through
-        ``load_warnings``; the other pool, the plugin catalog and user data stay
-        available.
-        """
-        packaged: dict[str, list[dict[str, Any]]] = {"pose": [], "expression": []}
-        if not self._load_builtin_pools:
-            return packaged
-        for section in (builtin_pool_loader.POSE_SECTION, builtin_pool_loader.EXPRESSION_SECTION):
-            entries, warning = builtin_pool_loader.load_pool_default(section)
+        """A damaged packaged pose list must not hide plugin or authored items."""
+        packaged = {"pose": []}
+        if self._load_builtin_pools:
+            entries, warning = builtin_pool_loader.load_pool_default("pose")
             if warning:
                 self.load_warnings.append(warning)
-            packaged[section] = entries
+            packaged["pose"] = entries
         return packaged
 
     def _merge_packaged_entries(
@@ -536,7 +514,7 @@ class PromptCatalog:
         self._character_view = None
         self._by_id = {
             item["id"]: item
-            for section in SECTIONS
+            for section in self.sections
             for item in self._items[section]
         }
 
@@ -676,7 +654,7 @@ class PromptCatalog:
         }
         if section in {"character", "clothing"} and item.get("natural_text"):
             entry["natural_text"] = item["natural_text"]
-        if section == "clothing" and item.get("trigger"):
+        if "wardrobe" in capabilities(section) and item.get("trigger"):
             entry["trigger"] = list(item["trigger"])
         if section == "pose":
             entry["conflict_slots"] = pose_conflict_slots(entry)
@@ -709,7 +687,7 @@ class PromptCatalog:
             raise CatalogError(str(error)) from error
 
     def set_custom_items(self, items: Iterable[dict[str, Any]]) -> None:
-        for section in SECTIONS:
+        for section in self.sections:
             self._items[section] = [item for item in self._items[section] if item.get("builtin")]
         for raw in items:
             item = self.add_custom(raw)
@@ -779,7 +757,7 @@ class PromptCatalog:
             universe = [item for item in universe if predicate(item)]
         entries = universe
         query_text = normalize_text(query)
-        character_pages = self._pages_for(universe) if section == "character" else None
+        character_pages = self._pages_for(universe) if "animadex" in capabilities(section) else None
         if character_pages:
             filters = (("gender", gender), ("series", series), ("hair", hair),
                        ("hair_length", hair_length), ("eye", eye))
@@ -883,7 +861,7 @@ class PromptCatalog:
                 for value, count in pairs
             ]
 
-        if section == "character":
+        if "character_classification" in capabilities(section):
             return self._pages_for(values).facets
         categories = counted("categories", normalize_category=True)
         order = {value: index for index, value in enumerate(ANIMA_CATEGORY_ORDER.get(section, []))}
@@ -912,7 +890,7 @@ class PromptCatalog:
             raise CatalogError(f"{section} 随机池为空")
         if count > len(candidates):
             raise CatalogError(f"{section} 可用条目只有 {len(candidates)} 项，无法抽取 {count} 项")
-        if section == "pose" and count > 1:
+        if "exclusions" in capabilities(section) and count > 1:
             resolved = self._pose_bag_sample(candidates, count, session=draw_session, previous_order=previous_order)
         else:
             resolved = draw_session.take(candidates, count, key=lambda item: item["id"], scope=section,
@@ -921,17 +899,17 @@ class PromptCatalog:
 
     def redraw_alternative(self, settings: dict[str, Any], section: str, previous_ids: list[str]) -> bool:
         """Whether this dimension can produce a different ordered selection."""
-        if not settings.get(f"random_{section}"):
+        if section not in self.sections or not settings.get(f"random_{section}"):
             return False
         candidates = self._selection_candidates(section, settings.get("pools", {}).get(section, {}))
         count = settings.get(f"random_{section}_count", 1)
         if count < 1 or count > len(candidates):
             return False
-        if section == "character" and settings.get("character_detail", "trigger_tags") != "trigger_tags":
+        if "character_classification" in capabilities(section) and settings.get("character_detail", "trigger_tags") != "trigger_tags":
             if any(item.get("builtin") is False and item.get("character_status") != "ready" for item in candidates):
                 return False
         # Two distinct entries already provide two different orders of the same compatible group.
-        if section == "pose" and count > 1 and self._compatible_pose_sample(candidates, count) is None:
+        if "exclusions" in capabilities(section) and count > 1 and self._compatible_pose_sample(candidates, count) is None:
             return False
         return len(candidates) > 1 or [candidates[0]["id"]] != previous_ids
 
@@ -968,26 +946,29 @@ class PromptCatalog:
 
     def validate_settings(self, settings: dict[str, Any], *, previous_orders: dict[str, list[str]] | None = None) -> None:
         can_change = False
-        for section in SECTIONS:
+        for section in sections_for(settings):
             if not settings.get(f"random_{section}"):
                 continue
+            label = section if section in BUILTINS else pool_name(settings, section)
+            if section not in self.sections:
+                raise CatalogError(f"「{label}」池已移除，无法重抽。可复现原图或保留此项重抽其他池")
             selection = settings.get("pools", {}).get(section, {})
             count = int(settings.get(f"random_{section}_count", 1))
             available = self._selection_candidates(section, selection)
             if not available:
-                raise CatalogError(f"{section} 随机池为空，请先选择候选项")
+                raise CatalogError(f"{label} 随机池为空，请先选择候选项")
             if count > len(available):
-                raise CatalogError(f"{section} 可用条目只有 {len(available)} 项，无法抽取 {count} 项")
-            if section == "character" and settings.get("character_detail", "trigger_tags") != "trigger_tags":
+                raise CatalogError(f"{label} 可用条目只有 {len(available)} 项，无法抽取 {count} 项")
+            if "character_classification" in capabilities(section) and settings.get("character_detail", "trigger_tags") != "trigger_tags":
                 pending = [item for item in available if item.get("builtin") is False
                            and item.get("character_status") != "ready"]
                 if pending:
                     raise CharacterReviewRequired(pending)
-            if section == "pose" and self._compatible_pose_sample(available, count) is None:
+            if "exclusions" in capabilities(section) and self._compatible_pose_sample(available, count) is None:
                 raise CatalogError(self._pose_conflict_error(available, count))
             if previous_orders is not None and section in previous_orders:
                 if len(available) == 1 and [available[0]["id"]] == previous_orders[section]:
-                    raise CatalogError(f"{section} 无可用替代组合")
+                    raise CatalogError(f"{label} 无可用替代组合")
                 can_change = True
         if previous_orders is not None and not can_change:
             raise CatalogError("所选维度无可用替代组合")
@@ -1007,7 +988,7 @@ class PromptCatalog:
             self.validate_settings(drawing, previous_orders=previous_orders)
         session = draw_session or DrawSession(session_seed=prompt_seed)
         selected = {}
-        for section in SECTIONS:
+        for section in sections_for(settings):
             if section in preserved:
                 selected[section] = preserved[section]
             elif settings.get(f"random_{section}"):
@@ -1065,10 +1046,23 @@ class PromptCatalog:
         snapshot._items = self._items.copy()
         return snapshot
 
-    @staticmethod
-    def _check_section(section: str) -> None:
-        if section not in SECTIONS:
+    def _check_section(self, section: str) -> None:
+        if section not in self.sections:
             raise CatalogError(f"不支持的随机池: {section}")
+
+    def custom_selection_totals(self, selections: dict[str, Any]) -> dict[str, dict[str, int]]:
+        """One snapshot for the whole editor, without building pages or facets."""
+        allowed = {pool["id"] for pool in self.custom_pools}
+        result = {}
+        for section, selection in selections.items():
+            if section not in allowed:
+                raise CatalogError(f"不支持的自定义池: {section}")
+            if (not isinstance(selection, dict) or selection.get("mode") not in ("all", "include")
+                    or any(not isinstance(selection.get(key, []), list) for key in ("ids", "excluded_ids"))):
+                raise CatalogError("自定义池候选范围无效")
+            result[section] = {"pool_total": len(self._items[section]),
+                               "selected_total": len(self._selection_candidates(section, selection))}
+        return result
 
     def _selection_candidates(self, section: str, selection: dict[str, Any]) -> list[dict[str, Any]]:
         mode = selection.get("mode", "include") if isinstance(selection, dict) else "include"

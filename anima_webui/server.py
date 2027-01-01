@@ -36,7 +36,7 @@ from .artwork_originals import artwork_references, require_original, require_ref
 from .artwork_previews import ArtworkPreviews
 from .artwork_exports import ArtworkExportService, register_export_routes
 from .imported_images import ImportedImageService
-from .catalog import CatalogError, CharacterReviewRequired, PromptCatalog, SECTIONS
+from .catalog import CatalogError, CharacterReviewRequired, PromptCatalog
 from .persistence import StorageReadOnlyError
 from .custom_prompts import CustomPromptStore
 from .catalog_natural_text import CatalogNaturalTextStore
@@ -82,7 +82,7 @@ from .history_changes import AuxiliaryConsent
 from .style_presets import StylePresetStore
 from .style_preset_covers import StylePresetCoverStore
 from .thumbnails import ThumbnailStore
-from .workflow import WorkflowError, WorkflowTemplates, normalize_lora_path, validate_settings
+from .workflow import WorkflowError, WorkflowTemplates, bind_catalog_pools, normalize_lora_path, validate_settings
 from .numeric_drafts import numeric_rules
 from .model_profiles import (
     DEFAULT_MODEL_PROFILE,
@@ -649,10 +649,27 @@ def _configure_workbench(
             or bool(collection_ids.intersection(item.get("groupIds") or []))
         }
 
+    async def custom_pool_directory(_: web.Request) -> web.Response:
+        return web.json_response(pool_lifecycle.pool_directory())
+
+    async def custom_pool_totals(request: web.Request) -> web.Response:
+        selections = await _json_body(request)
+        await pool_lifecycle.ensure_ready("anima")
+        return web.json_response(catalog.custom_selection_totals(selections))
+
+    async def custom_pool_impact(request: web.Request) -> web.Response:
+        return web.json_response(await pool_lifecycle.impact(request.match_info["section"]))
+
+    async def manage_custom_pools(request: web.Request) -> web.Response:
+        result = await pool_lifecycle.manage(request.match_info.get("operation", "create"),
+                                             await _json_body(request), request.match_info.get("section"))
+        return web.json_response(result)
+
     async def config(_: web.Request) -> web.Response:
         return web.json_response(
             {
                 "defaults": startup_defaults,
+                **pool_lifecycle.pool_directory(),
                 "numeric_rules": numeric_rules(),
                 "library_id": history.library_id,
                 "instance_id": instance_id,
@@ -665,7 +682,7 @@ def _configure_workbench(
                 "catalog": {
                     "available": catalog.available,
                     "path": str(catalog.tools_dir or ""),
-                    "counts": {section: catalog.count(section) for section in SECTIONS},
+                    "counts": {section: catalog.count(section) for section in catalog.sections},
                     "discovery": catalog.discovery,
                     "ambiguous_ids": sorted(catalog.ambiguous_ids),
                 },
@@ -1532,6 +1549,10 @@ def _configure_workbench(
             profile = normalize_model_profile(body.get("model_profile", "anima"))
         except ValueError as error:
             raise WorkflowError(str(error)) from error
+        fields = body.get("fields")
+        if isinstance(fields, dict) and any(
+                key.startswith("fixed_pool-") and key.removeprefix("fixed_") not in catalog.sections for key in fields):
+            raise WorkflowError("自定义池已删除或不可用，请刷新后再试")
         result = prompt_rules.normalize_fields(
             body.get("fields"), body.get("managedTriggers", []), model_profile=profile,
             moss_tag_pool=body.get("workbench") == "random" and body.get("prompt_source", "anima_tags") == "anima_tags",
@@ -1669,7 +1690,7 @@ def _configure_workbench(
         if not isinstance(defaults, list) or not all(isinstance(field, str) and field in RESOURCE_FIELDS for field in defaults):
             raise WorkflowError("待初始化的资源字段无效")
         result = await manager.switch.read(request[SWITCH_EPOCH],
-            lambda: resolve_generation_settings(body["settings"], default_fields=frozenset(defaults)))
+            lambda: resolve_generation_settings(bind_catalog_pools(body["settings"], catalog), default_fields=frozenset(defaults)))
         return web.json_response(result)
 
     async def resource_usage(request: web.Request) -> web.Response:
@@ -1844,7 +1865,7 @@ def _configure_workbench(
                         "count", "female_count", "male_count"):
                 if key not in supplied:
                     body.pop(key, None)
-        body = generation_settings(body)
+        body = bind_catalog_pools(generation_settings(body), catalog)
         requested_model_name = body.get("model_name")
         authored_artist = body.get("manual_artist")
         # The editor submits its source version. New defaults choose the
@@ -2004,6 +2025,7 @@ def _configure_workbench(
             return web.json_response(await manager.start_reverse(body), status=201)
         if set(body) - {"settings", "force"} or not isinstance(body.get("settings"), dict) or not isinstance(body.get("force", False), bool):
             raise WorkflowError("提示词预览需要 settings 对象及可选 force 布尔值")
+        body["settings"] = bind_catalog_pools(body["settings"], catalog)
         validate_settings(body["settings"])
         await hydrate_single_triggers(body["settings"])
         result = await manager.start_prompt_preview(body["settings"], force=body.get("force", False))
@@ -2442,6 +2464,12 @@ def _configure_workbench(
     app.router.add_post("/api/launcher-switch", launcher_switch)
     app.router.add_post("/api/launcher-shutdown", launcher_shutdown)
     app.router.add_get("/api/config", config)
+    app.router.add_get("/api/custom-pools", custom_pool_directory)
+    app.router.add_get("/api/custom-pools/{section}/impact", custom_pool_impact)
+    app.router.add_post("/api/custom-pools", manage_custom_pools)
+    app.router.add_post("/api/custom-pools/selection-totals", custom_pool_totals)
+    app.router.add_post("/api/custom-pools/{operation:reorder}", manage_custom_pools)
+    app.router.add_post("/api/custom-pools/{section}/{operation:rename|delete}", manage_custom_pools)
     app.router.add_get("/api/common-dimensions", list_common_dimensions)
     app.router.add_post("/api/common-dimensions", create_common_dimension)
     app.router.add_put("/api/common-dimensions/{item_id}", rename_common_dimension)

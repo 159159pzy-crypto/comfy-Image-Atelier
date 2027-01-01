@@ -46,6 +46,23 @@ def _verify_registry(db, covers):
         raise ValueError("词条封面引用缺失")
 
 
+def detach_covers(covers, values, *, sections=(), entries=()):
+    """Plan removal of owner links. Files can be shared or needed for rollback."""
+    keys = {row["section"] + ":" + row["id"] for row in entries}
+    after = {key: identity for key, identity in covers.items()
+             if key.partition(":")[0] not in sections and key not in keys}
+    removed = covers.keys() - after.keys()
+    if removed:
+        values[DOCUMENT] = encode(after)
+
+    def detach(db):
+        _verify_registry(db, covers)
+        for key in removed:
+            replace_asset_references(db, "entry_cover", key, [])
+
+    return after, detach
+
+
 @contextmanager
 def _pending(directory: Path):
     pending = tempfile.TemporaryDirectory(prefix=".pending-", dir=directory)
@@ -96,6 +113,7 @@ class EntryCovers:
         self.path = directory
         self.documents = documents
         self.lifecycle = lifecycle
+        lifecycle.covers = self
         self.natural = natural
         self.motifs = motifs
         self._nonce = secrets.token_hex(32)
@@ -117,6 +135,24 @@ class EntryCovers:
         except (StorageReadOnlyError, TypeError, ValueError) as error:
             self.reason = f"本地封面关联暂不可用 ({error})"
             documents.creative.load_warnings.append(self.reason)
+
+    @serialized_mutation
+    async def save_removal(self, values, *, removed, sections=()):
+        if self.reason:
+            raise StorageReadOnlyError(self.path, "creative", self.reason)
+        after, detach = detach_covers(self._covers, values, sections=sections, entries=removed)
+
+        def cleanup(db):
+            try:
+                detach(db)
+            except ValueError as error:
+                raise StorageReadOnlyError(self.path, "creative", str(error)) from error
+            if sections:
+                from .draft_pools import cleanup_drafts
+                cleanup_drafts(db, set(sections))
+
+        await self.documents.save(values, removed=removed, extra=cleanup)
+        self._covers = after
 
     @staticmethod
     def _url(identity: str) -> str:

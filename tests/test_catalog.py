@@ -11,7 +11,6 @@ sys.path.insert(0, str(APP_DIR))
 
 from anima_webui.batch_inputs import BatchCatalog  # noqa: E402
 from anima_webui.catalog import CatalogError, PromptCatalog, compose_people_tags, resolve_history_selection  # noqa: E402
-from anima_webui.catalog import EXPRESSION_DATA  # noqa: E402
 from anima_webui.custom_prompts import CUSTOM_DATA_VERSION, MAX_GROUPS_PER_SECTION, CustomPromptStore  # noqa: E402
 from anima_webui.draw import DrawSession  # noqa: E402
 from anima_webui.history import HistoryStore  # noqa: E402
@@ -295,12 +294,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((page["selected_total"], page["pool_total"], page["total"]), (1, 1, 1))
         self.assertEqual(page["items"][0]["id"], replacement["id"])
 
-    def test_builtin_expression_ids_are_indexed_with_plugin_catalog(self):
-        # 有插件时表情曾能列出却无法按 ID 查询；统一建索引后两者必须一致。
-        for item in EXPRESSION_DATA:
-            self.assertIsNotNone(self.catalog.get(f"expression:{item['id']}"))
-        self.assertEqual(self.catalog.search("expression")["pool_total"], len(EXPRESSION_DATA))
-        self.assertEqual(self.catalog.search("expression", categories=["愉悦"])["total"], 3)
+    def test_retired_ids_are_not_indexed_with_plugin_catalog(self):
+        self.assertIsNone(self.catalog.get("expression:gentle-smile"))
+        with self.assertRaises(CatalogError):
+            self.catalog.search("expression")
 
     def test_pose_tier_facet_is_absent_without_packaged_pools(self):
         facets = self.catalog.facets("pose")
@@ -344,7 +341,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(ids[:5])), 5)
         self.assertEqual(set(ids[:5]), set(ids[5:]))
         self.assertNotEqual(ids[4], ids[5])
-        self.assertNotIn("draw", settings["pools"]["expression"])
+        self.assertNotIn("expression", settings["pools"])
         with self.assertRaisesRegex(WorkflowError, "pools.clothing.draw"):
             validate_settings({"pools": {"clothing": {"draw": {"avoid_recent": True}}}})
 
@@ -471,8 +468,6 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         labels = {entry["value"]: entry["label_zh"] for entry in clothing}
         self.assertEqual(labels["Casual & Daily"], "日常/休闲")
         self.assertEqual(labels["Dress & Gown"], "礼服/裙装")
-        expression = self.catalog.facets("expression")["categories"]
-        self.assertTrue(all(entry["label_zh"] == entry["value"] for entry in expression))
         gender = {entry["value"]: entry["label_zh"] for entry in self.catalog.facets("character")["gender"]}
         self.assertEqual(gender["1girl"], "女性")
         self.assertEqual(gender["1boy"], "男性")
@@ -533,28 +528,15 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         second = self.catalog.resolve_selection("clothing", selection, 3, draw_session=DrawSession(session_seed=42))
         self.assertEqual([item["id"] for item in first], [item["id"] for item in second])
 
-    def test_expression_pool_is_builtin_and_adds_one_expression(self):
-        self.assertGreater(self.catalog.count("expression"), 10)
-        self.assertGreater(self.catalog.search("expression", categories=["愉悦"])["total"], 0)
-        settings = validate_settings({
-            **DEFAULT_SETTINGS,
-            "random_expression": True,
-            "random_expression_count": 1,
-            "pools": {
-                **DEFAULT_SETTINGS["pools"],
-                "expression": {"mode": "all", "ids": [], "excluded_ids": []},
-            },
-        })
-        resolved = self.catalog.resolve_prompt(settings, 44)
-        self.assertEqual(len(resolved["selected"]["expression"]), 1)
-        self.assertIn(resolved["selected"]["expression"][0]["tags"][0], resolved["full_prompt"])
-
-        fixed = self.catalog.resolve_prompt(validate_settings({
-            **DEFAULT_SETTINGS,
-            "fixed_expression": "gentle smile, relaxed expression",
-        }), 45)
-        self.assertIn("gentle smile, relaxed expression", fixed["full_prompt"])
-        self.assertEqual(fixed["selected"]["expression"], [])
+    def test_custom_pool_is_indexed_and_frozen_independently(self):
+        key = "pool-" + "8" * 32
+        self.catalog.set_custom_pools([{"id": key, "name": "测试"}])
+        self.catalog.set_custom_items([{"section": key, "id": "custom:one", "title": "Test", "prompt": "warm"}])
+        frozen = self.catalog.snapshot_for_selection()
+        self.catalog.set_custom_pools([])
+        self.assertIsNone(self.catalog.get("custom:one"))
+        self.assertEqual(frozen.get("custom:one")["prompt"], "warm")
+        self.assertEqual(frozen.count(key), 1)
 
     def test_reload_with_legacy_item_id_preserves_source_and_protects_store(self):
         # 回归:不带 custom: 前缀的 id 能通过 _normalize,却在 try 块之外的
@@ -647,60 +629,60 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_import_bundle_subtree_delete_preserves_shared_items(self):
         store = CustomPromptStore(self.root / "custom.json", self.catalog)
-        manual = (await store.create_group("expression", {"name": "Keep"}))["group"]
+        manual = (await store.create_group("clothing", {"name": "Keep"}))["group"]
         preview = store.preview_import("json", json.dumps({"items": [
-            {"section": "expression", "title": "Exclusive", "prompt": "exclusive face", "groups": ["Mood"]},
-            {"section": "expression", "title": "Shared", "prompt": "shared face"},
-        ]}), "expression", "Faces")
-        committed = await store.commit_import(preview["rows"], "expression", [manual["id"]], "Faces")
+            {"section": "clothing", "title": "Exclusive", "prompt": "exclusive face", "groups": ["Mood"]},
+            {"section": "clothing", "title": "Shared", "prompt": "shared face"},
+        ]}), "clothing", "Faces")
+        committed = await store.commit_import(preview["rows"], "clothing", [manual["id"]], "Faces")
         bundle_id = committed["bundleId"]
-        bundle = next(group for group in store.list_groups("expression")["groups"] if group["id"] == bundle_id)
+        bundle = next(group for group in store.list_groups("clothing")["groups"] if group["id"] == bundle_id)
         self.assertEqual(bundle["count"], 2)
         self.assertEqual(bundle["exclusiveCount"], 0)
 
         # 让 Exclusive 只属于导入子树,Shared 同时属于手动分组。
-        values = {item["title"]: item for item in store.list("expression")}
+        values = {item["title"]: item for item in store.list("clothing")}
         await store.update(
             values["Exclusive"]["id"],
             {"groupIds": [value for value in values["Exclusive"]["groupIds"] if value != manual["id"]]},
         )
-        deleted = await store.delete_group("expression", bundle_id, delete_items=True)
+        deleted = await store.delete_group("clothing", bundle_id, delete_items=True)
         self.assertEqual(deleted["deletedGroupCount"], 3)
         self.assertEqual(deleted["deletedItemCount"], 1)
-        self.assertEqual([item["title"] for item in store.list("expression")], ["Shared"])
-        self.assertEqual(store.list("expression")[0]["groupIds"], [manual["id"]])
+        self.assertEqual([item["title"] for item in store.list("clothing")], ["Shared"])
+        self.assertEqual(store.list("clothing")[0]["groupIds"], [manual["id"]])
 
     async def test_import_bundle_subtree_delete_all_removes_shared_items(self):
         store = CustomPromptStore(self.root / "custom-all.json", self.catalog)
-        manual = (await store.create_group("expression", {"name": "Keep"}))["group"]
+        manual = (await store.create_group("clothing", {"name": "Keep"}))["group"]
         preview = store.preview_import("json", json.dumps({"items": [
-            {"section": "expression", "title": "Exclusive", "prompt": "exclusive face", "groups": ["Mood"]},
-            {"section": "expression", "title": "Shared", "prompt": "shared face"},
-        ]}), "expression", "Faces")
-        committed = await store.commit_import(preview["rows"], "expression", [manual["id"]], "Faces")
+            {"section": "clothing", "title": "Exclusive", "prompt": "exclusive face", "groups": ["Mood"]},
+            {"section": "clothing", "title": "Shared", "prompt": "shared face"},
+        ]}), "clothing", "Faces")
+        committed = await store.commit_import(preview["rows"], "clothing", [manual["id"]], "Faces")
         bundle_id = committed["bundleId"]
 
-        deleted = await store.delete_group("expression", bundle_id, delete_mode="all")
+        deleted = await store.delete_group("clothing", bundle_id, delete_mode="all")
 
         self.assertEqual(deleted["deleteMode"], "all")
         self.assertEqual(deleted["deletedGroupCount"], 3)
         self.assertEqual(deleted["deletedItemCount"], 2)
-        self.assertEqual(store.list("expression"), [])
+        self.assertEqual(store.list("clothing"), [])
         self.assertEqual(
-            [group["name"] for group in store.list_groups("expression")["groups"]],
+            [group["name"] for group in store.list_groups("clothing")["groups"]],
             ["Keep"],
         )
 
     def test_import_preview_rejects_group_tree_overflow(self):
         store = CustomPromptStore(self.root / "custom.json", self.catalog)
-        store.groups["expression"] = [
+        store.groups["clothing"] = [
             {"id": f"custom_group_{index}", "name": f"Group {index}", "parentId": None, "kind": "group"}
             for index in range(MAX_GROUPS_PER_SECTION)
         ]
         with self.assertRaisesRegex(CatalogError, "数量已达到上限"):
             store.preview_import("json", json.dumps({"items": [
-                {"section": "expression", "title": "Overflow", "prompt": "overflow"},
-            ]}), "expression", "Overflow Pack")
+                {"section": "clothing", "title": "Overflow", "prompt": "overflow"},
+            ]}), "clothing", "Overflow Pack")
         self.assertFalse((self.root / "custom.json").exists())
 
     def test_templates_are_specific_to_each_section_and_format(self):
@@ -710,7 +692,6 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             "clothing": "休闲连帽衫",
             "pose": "站立挥手",
             "background": "樱花街道",
-            "expression": "期待",
         }
         for section, title in expected_titles.items():
             with self.subTest(section=section, format="json"):
@@ -730,59 +711,59 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_import_rejects_duplicate_rows_and_tampered_builtin_overwrite(self):
         store = CustomPromptStore(self.root / "custom.json", self.catalog)
         preview = store.preview_import("json", json.dumps({"items": [
-            {"section": "expression", "title": "My Mood", "prompt": "soft smile"},
-            {"section": "expression", "title": "My Mood", "prompt": "angry face"},
-        ]}), "expression", "Mood Pack")
+            {"section": "clothing", "title": "My Mood", "prompt": "soft smile"},
+            {"section": "clothing", "title": "My Mood", "prompt": "angry face"},
+        ]}), "clothing", "Mood Pack")
         self.assertEqual(preview["summary"], {"new": 1, "conflict": 0, "error": 1})
         self.assertIn("重名", preview["rows"][1]["error"])
 
         cross_section = store.preview_import("json", json.dumps({"items": [
             {"section": "background", "title": "Wrong Pool", "prompt": "street"},
-        ]}), "expression", "Mood Pack")
+        ]}), "clothing", "Mood Pack")
         self.assertEqual(cross_section["summary"], {"new": 0, "conflict": 0, "error": 1})
         self.assertIn("当前池", cross_section["rows"][0]["error"])
 
         with self.assertRaisesRegex(CatalogError, "不存在的分组"):
             await store.commit_import([{
                 "action": "create",
-                "item": {"section": "expression", "title": "New Mood", "prompt": "soft face"},
-            }], "expression", ["custom_group_missing"], "Mood Pack")
-        self.assertEqual(store.list("expression"), [])
+                "item": {"section": "clothing", "title": "New Mood", "prompt": "soft face"},
+            }], "clothing", ["custom_group_missing"], "Mood Pack")
+        self.assertEqual(store.list("clothing"), [])
 
         pose_group = (await store.create_group("pose", {"name": "Pose Only"}))["group"]
         with self.assertRaisesRegex(CatalogError, "不存在的分组"):
             await store.commit_import([{
                 "action": "create",
-                "item": {"section": "expression", "title": "Cross Group", "prompt": "soft face"},
-            }], "expression", [pose_group["id"]], "Mood Pack")
+                "item": {"section": "clothing", "title": "Cross Group", "prompt": "soft face"},
+            }], "clothing", [pose_group["id"]], "Mood Pack")
         with self.assertRaisesRegex(CatalogError, "当前池"):
             await store.commit_import([{
                 "action": "create",
                 "item": {"section": "pose", "title": "Tampered", "prompt": "waving"},
-            }], "expression", [], "Mood Pack")
-        self.assertEqual(store.list("expression"), [])
+            }], "clothing", [], "Mood Pack")
+        self.assertEqual(store.list("clothing"), [])
 
         with self.assertRaisesRegex(CatalogError, "内置条目不可覆盖"):
             await store.commit_import([{
                 "action": "create",
-                "item": {"section": "expression", "title": "温柔微笑", "prompt": "tampered"},
-            }], "expression", [], "Mood Pack")
+                "item": {"section": "clothing", "title": self.catalog.all_items("clothing")[0]["title"], "prompt": "tampered"},
+            }], "clothing", [], "Mood Pack")
         with self.assertRaisesRegex(CatalogError, "没有可覆盖"):
             await store.commit_import([{
                 "action": "overwrite",
-                "item": {"section": "expression", "title": "Missing", "prompt": "missing"},
-            }], "expression", [], "Mood Pack")
+                "item": {"section": "clothing", "title": "Missing", "prompt": "missing"},
+            }], "clothing", [], "Mood Pack")
 
         valid = store.preview_import("json", json.dumps({"items": [
-            {"section": "expression", "title": "Valid", "prompt": "valid face"},
-        ]}), "expression", "Valid Pack")
-        created = await store.commit_import(valid["rows"], "expression", [], "Valid Pack")
+            {"section": "clothing", "title": "Valid", "prompt": "valid face"},
+        ]}), "clothing", "Valid Pack")
+        created = await store.commit_import(valid["rows"], "clothing", [], "Valid Pack")
         with self.assertRaisesRegex(CatalogError, "叶子分组"):
             await store.commit_import([{
                 "action": "create",
-                "item": {"section": "expression", "title": "Folder Target", "prompt": "invalid target"},
-            }], "expression", [created["bundleId"]], "Other Pack")
-        self.assertEqual(self.catalog.search("expression", "Folder Target")["total"], 0)
+                "item": {"section": "clothing", "title": "Folder Target", "prompt": "invalid target"},
+            }], "clothing", [created["bundleId"]], "Other Pack")
+        self.assertEqual(self.catalog.search("clothing", "Folder Target")["total"], 0)
 
     def test_empty_pool_and_excess_count_are_rejected(self):
         settings = validate_settings({**DEFAULT_SETTINGS, "random_pose": True})

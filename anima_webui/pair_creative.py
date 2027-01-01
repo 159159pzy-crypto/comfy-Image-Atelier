@@ -49,7 +49,9 @@ def _ingest(directory: Path, creative: CreativeStore, pending: dict) -> dict:
     from .local_pools import LocalFavorites
 
     catalog = PromptCatalog(directory, character_tagger_paths=(), builtin_pools=False, discover_plugins=False)
-    documents = PoolDocuments(creative, catalog)
+    # Pair verification allows additions only. The first live open retires
+    # previous SQL sections and draft references together in one transaction.
+    documents = PoolDocuments(creative, catalog, offline_import=True)
     documents.ensure_writable()
     readers = {
         "adaptations": lambda path: CatalogNaturalTextStore(path, catalog, documents=documents),

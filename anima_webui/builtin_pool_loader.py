@@ -6,7 +6,7 @@ read-only: runtime user data always goes through ``CustomPromptStore``.
 
 Each resource is validated as a whole.  A missing, unreadable or structurally
 invalid file is skipped with a warning and never partially merged, so one
-broken pool cannot take down the other pool or the plugin catalog.
+broken pool cannot take down the plugin catalog.
 """
 
 from __future__ import annotations
@@ -19,19 +19,15 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 POSE_SECTION = "pose"
-EXPRESSION_SECTION = "expression"
 
 POOL_DEFAULT_FILES = {
     POSE_SECTION: "pose.json",
-    EXPRESSION_SECTION: "expression.json",
 }
 POOL_ID_PREFIXES = {
     POSE_SECTION: "atelier-pose-",
-    EXPRESSION_SECTION: "atelier-expression-",
 }
 POOL_LABELS = {
     POSE_SECTION: "姿势",
-    EXPRESSION_SECTION: "表情",
 }
 SCHEMA_VERSION = 1
 
@@ -92,13 +88,10 @@ def _validate_entry(section: str, item: Any, where: str) -> dict[str, Any]:
         "categories": [value.strip() for value in categories],
         "traits": [value.strip() for value in traits],
     }
-    if section == POSE_SECTION:
-        tier = item.get("tier")
-        if tier not in POSE_TIERS:
-            raise BuiltinPoolError(f"{where}: tier 必须是 {list(POSE_TIERS)} 之一，实际为 {tier!r}")
-        entry["tier"] = tier
-    elif "tier" in item:
-        raise BuiltinPoolError(f"{where}: 表情池条目不允许 tier 字段")
+    tier = item.get("tier")
+    if tier not in POSE_TIERS:
+        raise BuiltinPoolError(f"{where}: tier 必须是 {list(POSE_TIERS)} 之一，实际为 {tier!r}")
+    entry["tier"] = tier
     preview = item.get("preview")
     if preview is not None:
         if not isinstance(preview, str):

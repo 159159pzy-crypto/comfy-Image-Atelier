@@ -62,10 +62,9 @@ def test_legacy_sources_are_read_once_offline_before_the_only_switch(tmp_path, m
     active = _switch(tmp_path)
     saved = _contents(active)
     assert set(saved) == {"custom", "adaptations", "favorites", "krea_motifs"}
-    assert [(row["id"], row["prompt"]) for row in saved["custom"]["items"]] == [("custom:lake", "quiet lake")]
+    assert not saved["custom"]["items"] and "expression" not in saved["custom"]["groups"]
     assert saved["adaptations"]["items"] == {"clothing:missing": "Blue paint."}
-    assert saved["favorites"]["expression"]["items"][0]["groupIds"] == ["f"]
-    assert saved["favorites"]["expression"]["items"][0]["nickname"] == "青色"
+    assert "expression" not in saved["favorites"]
     personal = [row for row in saved["krea_motifs"]["library"]["items"] if row["id"] == "user_entry"]
     assert len(personal) == 1 and personal[0]["favorite"] and personal[0]["group_ids"] == ["user_group"]
     assert _switch(tmp_path) == active and _contents(active) == saved
@@ -85,7 +84,7 @@ def test_untrusted_plugin_journal_is_retained_but_never_applied(tmp_path):
     before = _files(tmp_path)
     active = _switch(tmp_path)
     saved = _contents(active)
-    assert saved["favorites"]["expression"]["items"] == []
+    assert "expression" not in saved["favorites"]
     assert (active / journal.name).read_bytes() == before[journal.relative_to(tmp_path)]
     assert (active / "favorite_extensions.json").read_bytes() == (tmp_path / "favorite_extensions.json").read_bytes()
     record = json.loads((active.parent / "verification.json").read_bytes())
