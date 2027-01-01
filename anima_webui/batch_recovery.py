@@ -63,6 +63,9 @@ def replacement_settings(record: dict) -> tuple[dict, dict, dict]:
         "frozen_negative_prompt": data["negative_prompt"],
         **{key: data[key] for key in ("single_runtime", "prompt_assembly", "lora_runtime") if key in data},
     }
+    context = data.get("execution_context") or {}
+    if "post_sampler_seed" in context:
+        replay["frozen_post_sampler_seed"] = context["post_sampler_seed"]
     return data["settings"], seeds, replay
 
 

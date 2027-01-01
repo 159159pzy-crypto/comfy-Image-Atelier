@@ -2430,19 +2430,23 @@ def render_workflows(
     *,
     single_runtime: dict[str, Any] | None = None,
     execution_nonce: int | None = None,
+    post_sampler_seed: int | None = None,
     spectrum_inputs: dict | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     raw_settings = copy.deepcopy(settings)
     settings = validate_settings(settings)
     if not 0 <= sample_seed <= MAX_SAMPLE_SEED:
         raise WorkflowError("sample_seed 超出范围")
+    if post_sampler_seed is not None:
+        _integer("post_sampler_seed", post_sampler_seed, 0, MAX_SAMPLE_SEED)
     if not 0 <= prompt_seed <= 2**31 - 1:
         raise WorkflowError("prompt_seed 超出范围")
     if settings["model_profile"] == "moss_image":
         from .moss_workflow import render_moss
         return render_moss(ui_template, settings, sample_seed, prompt_seed, filename_prefix,
                            resolved_prompt, resolved_prompt_full, frozen_positive_prompt, frozen_negative_prompt,
-                           resource_paths, single_runtime, execution_nonce, spectrum_inputs, exact_positive=_resolved_five_pool(resolved_selection))
+                           resource_paths, single_runtime, execution_nonce, spectrum_inputs,
+                           exact_positive=_resolved_five_pool(resolved_selection), post_sampler_seed=post_sampler_seed)
 
     # graphToPrompt exports from the v2 attachment use namespaced ids and a
     # different node contract.  Keep the mature v1 renderer below intact for
@@ -2454,7 +2458,7 @@ def render_workflows(
                 api_template, ui_template, settings, sample_seed, prompt_seed, filename_prefix,
                 single_runtime=single_runtime, frozen_positive_prompt=frozen_positive_prompt,
                 frozen_negative_prompt=frozen_negative_prompt, resource_paths=resource_paths,
-                execution_nonce=execution_nonce,
+                execution_nonce=execution_nonce, post_sampler_seed=post_sampler_seed,
             )
         api, ui = _render_v2_workflows(
             api_template,
@@ -2472,7 +2476,8 @@ def render_workflows(
         if settings["pipeline_version"] >= 3:
             from .pipeline_v3 import build_pipeline
             return build_pipeline(api, ui_template, settings, sample_seed, prompt_seed, filename_prefix,
-                                  resource_paths=resource_paths, execution_nonce=execution_nonce)
+                                  resource_paths=resource_paths, execution_nonce=execution_nonce,
+                                  post_sampler_seed=post_sampler_seed)
         from .single_workbench import _prune_graph
         api = _prune_graph(api, V2_OUTPUT_ID)
         if settings["zero_negative"]:
@@ -2719,6 +2724,7 @@ def build_submission(
     *,
     single_runtime: dict[str, Any] | None = None,
     execution_nonce: int | None = None,
+    post_sampler_seed: int | None = None,
     spectrum_inputs: dict | None = None,
 ) -> dict[str, Any]:
     api, ui = render_workflows(
@@ -2736,6 +2742,7 @@ def build_submission(
         resource_paths,
         single_runtime=single_runtime,
         execution_nonce=execution_nonce,
+        post_sampler_seed=post_sampler_seed,
         spectrum_inputs=spectrum_inputs,
     )
     metadata_settings = validate_settings(settings)
@@ -2763,6 +2770,8 @@ def build_submission(
     pipeline = (ui.get("extra") or {}).get("pipeline") or {}
     if pipeline.get("version", 2) >= 3:
         metadata["execution_context"] = {"execution_nonce": pipeline["execution_nonce"]}
+        if post_sampler_seed is not None and "v3:post" in api:
+            metadata["execution_context"]["post_sampler_seed"] = api["v3:post"]["inputs"]["seed"]
         if native_moss:
             from .moss_workflow import sampling_record
             metadata["execution_context"]["moss_sampling"] = sampling_record(api)
@@ -2845,6 +2854,7 @@ class WorkflowTemplates:
         *,
         single_runtime: dict[str, Any] | None = None,
         execution_nonce: int | None = None,
+        post_sampler_seed: int | None = None,
         resolved_resources: bool = False,
         spectrum_inputs: dict | None = None,
         model_load: ModelAttempt | None = None,
@@ -2866,6 +2876,7 @@ class WorkflowTemplates:
             {} if resolved_resources else self.resource_paths,
             single_runtime=single_runtime,
             execution_nonce=execution_nonce,
+            post_sampler_seed=post_sampler_seed,
             spectrum_inputs=spectrum_inputs,
         )
         # Keep the historical template-only v2 export byte-compatible. Once the

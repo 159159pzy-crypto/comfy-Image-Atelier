@@ -421,7 +421,8 @@ def render_single_workflows(api_template: dict[str, Any], ui_template: dict[str,
                             *, single_runtime: dict[str, Any] | None = None,
                             frozen_positive_prompt: str = "", frozen_negative_prompt: str = "",
                             resource_paths: dict[str, str] | None = None,
-                            execution_nonce: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+                            execution_nonce: int | None = None,
+                            post_sampler_seed: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     from .workflow import (
         WorkflowError, _render_v2_workflows, _mapped_resource_name, normalize_lora_path, V2_OUTPUT_ID,
         _lora_manager_values, _v2_set_ui_loras,
@@ -524,7 +525,8 @@ def render_single_workflows(api_template: dict[str, Any], ui_template: dict[str,
     if settings.get("pipeline_version", 2) >= 3:
         from .pipeline_v3 import build_pipeline
         api, ui = build_pipeline(api, ui_template, settings, sample_seed, prompt_seed, filename_prefix,
-                                 resource_paths=resource_paths, execution_nonce=execution_nonce)
+                                 resource_paths=resource_paths, execution_nonce=execution_nonce,
+                                 post_sampler_seed=post_sampler_seed)
     else:
         api[V2_OUTPUT_ID]["_meta"] = {"title": "进阶单图工作台 输出"}
         api = _prune_graph(api, V2_OUTPUT_ID)

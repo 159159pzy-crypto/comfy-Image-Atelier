@@ -175,6 +175,9 @@ class HistoryReview:
                                 fixed_selection=prompts.selected)
             if mode == "replay":
                 seeds = {key: self.item[key] for key in ("sample_seed", "prompt_seed")}
+                context = self.item.get("execution_context") or {}
+                if "post_sampler_seed" in context:
+                    regeneration["frozen_post_sampler_seed"] = context["post_sampler_seed"]
             else:
                 regeneration["prompt_seed"] = self.item["prompt_seed"]
             if settings.get("spectrum_enabled") and (spectrum := _spectrum(self.item)) is not None:

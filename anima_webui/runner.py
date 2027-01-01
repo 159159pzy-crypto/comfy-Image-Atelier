@@ -64,7 +64,7 @@ _last_execution_nonce = 0
 
 
 def new_execution_context() -> dict[str, Any]:
-    """Allocate an execution identity without consuming either sampling seed.
+    """Allocate an execution identity independently of the sampling seeds.
 
     A process-wide monotonic microsecond counter also separates images created
     in the same clock tick or after a clock adjustment. The UUID identifies
@@ -309,6 +309,7 @@ class BatchManager:
             "single_runtime",
             "lora_runtime",
             "frozen_spectrum",
+            "frozen_post_sampler_seed",
             "prompt_assembly",
         }
         if unknown:
@@ -320,6 +321,10 @@ class BatchManager:
             raise WorkflowError("regeneration.mode 无效")
         result = copy.deepcopy(value)
         result["mode"] = mode
+        if "frozen_post_sampler_seed" in result:
+            seed = result["frozen_post_sampler_seed"]
+            if mode != "replay" or type(seed) is not int or not 0 <= seed <= MAX_SAMPLE_SEED:
+                raise WorkflowError("历史整图后采样种子无效")
         if "frozen_spectrum" in result and (mode not in {"replay", "prompt_variant"} or not isinstance(result["frozen_spectrum"], dict)):
             raise WorkflowError("历史 Spectrum 参数快照无效")
         if "single_runtime" in result and not isinstance(result["single_runtime"], dict):
@@ -1139,6 +1144,8 @@ class BatchManager:
                 "binding_snapshot": binding_snapshot, "cast_sources": cast_sources, "rules": rules,
                 "kind": "generation", "resource_resolution": resource_resolution, "environment_id": environment_id,
             }
+            if not replay and settings["pipeline_version"] >= 3 and settings["upscalers"]["post_sampler"]["enabled"]:
+                entry["randomize_post_sampler"] = True
             if self.resource_resolver is not None:
                 await self.requests.model_consent.check(resource_resolution["model_load"], environment_id,
                                                         request.content_digest, model_confirmation)
@@ -1241,6 +1248,7 @@ class BatchManager:
         self.task = asyncio.create_task(self._run(
             batch_id, settings, entry["seeds"], entry["regeneration"], entry["binding_snapshot"],
             resource_resolution, entry["cast_sources"], entry["rules"], candidates=entry["candidates"],
+            randomize_post_sampler=entry.get("randomize_post_sampler", False),
             random_folder=random_folder, input_digest=entry["input_digest"], continuation=continuation,
         ))
 
@@ -1430,6 +1438,7 @@ class BatchManager:
         candidates: dict | None = None,
         input_digest: str,
         continuation: Continuation | None = None,
+        randomize_post_sampler: bool = False,
     ) -> None:
         draw_session = None
         attempt = None
@@ -1585,6 +1594,15 @@ class BatchManager:
                     effective_settings, sample_seed, prompt_seed, prefix, self.client_id, sequence
                 )
                 execution_context = new_execution_context() if settings.get("pipeline_version", 2) >= 3 else None
+                post_sampler_seed = None
+                if execution_context is not None and settings["upscalers"]["post_sampler"]["enabled"]:
+                    if randomize_post_sampler and not replacement:
+                        # Draw uniformly from the inclusive seed range with the base seed removed.
+                        draw = secrets.randbelow(MAX_SAMPLE_SEED)
+                        post_sampler_seed = draw if draw < sample_seed else draw + 1
+                    else:
+                        # Pre-upgrade batches and artworks shared the base image seed.
+                        post_sampler_seed = (regeneration or {}).get("frozen_post_sampler_seed", sample_seed)
                 # The renderer receives the resolved prompt for both model
                 # profiles.  Krea 2 deliberately has no Anima catalog, so
                 # gating these arguments on ``self.catalog`` would silently
@@ -1608,6 +1626,7 @@ class BatchManager:
                     ),
                     **({"single_runtime": single_runtime} if single_runtime is not None else {}),
                     **({"execution_nonce": execution_context["execution_nonce"]} if execution_context is not None else {}),
+                    **({"post_sampler_seed": post_sampler_seed} if post_sampler_seed is not None else {}),
                     **({"spectrum_inputs": spectrum_inputs} if spectrum_inputs is not None else {}),
                     **({"resolved_resources": True} if self.resource_resolver is not None else {}),
                     **({"model_load": protected} if protected else {}),
@@ -1641,6 +1660,8 @@ class BatchManager:
                     compiled = payload["extra_data"]["extra_pnginfo"]["anima_random_webui"]["single_runtime"]
                     single_runtime = {**single_runtime, "effective_positive": copy.deepcopy(compiled["effective_positive"])}
                 if execution_context is not None:
+                    if post_sampler_seed is not None:
+                        execution_context["post_sampler_seed"] = metadata["execution_context"]["post_sampler_seed"]
                     if settings["model_profile"] == "moss_image":
                         execution_context["moss_sampling"] = metadata["execution_context"]["moss_sampling"]
                     metadata["execution_context"] = copy.deepcopy(execution_context)

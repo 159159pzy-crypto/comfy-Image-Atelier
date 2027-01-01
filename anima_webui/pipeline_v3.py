@@ -120,6 +120,7 @@ def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: d
                    sample_seed: int, prompt_seed: int, filename_prefix: str, *,
                    resource_paths: dict[str, str] | None = None,
                    execution_nonce: int | None = None,
+                   post_sampler_seed: int | None = None,
                    base_graph: BaseGraph | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     from .single_workbench import _prune_graph
     from .workflow import V2_OUTPUT_ID, WorkflowError, _mapped_resource_name
@@ -252,7 +253,7 @@ def build_pipeline(api: dict[str, Any], ui_template: dict[str, Any], settings: d
     def post_sampler_stage() -> None:
         nonlocal latent, latent_stage, image
         latent = add("v3:post", "KSampler", "post_sampler", latent_image=ensure_latent("post_sampler"),
-                     seed=sample_seed, **inherited,
+                     seed=sample_seed if post_sampler_seed is None else post_sampler_seed, **inherited,
                      **{k: v for k, v in stages["post_sampler"].items() if k != "enabled"})
         latent_stage, image = "post_sampler", None
     def face_refine_stage() -> None:

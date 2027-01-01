@@ -80,6 +80,8 @@ def _inputs(entry: dict, expected: dict[str, str], motifs: dict[str, str] | None
     rules = entry["rules"]
     inputs = {name: entry[name] for name in ("settings", "seeds", "regeneration", "binding_snapshot",
                                              "cast_sources", "candidates", "resource_resolution")}
+    if entry.get("randomize_post_sampler"):
+        inputs["randomize_post_sampler"] = True
     settings = inputs["settings"]
     profile = settings["model_profile"]
     if rules is None:

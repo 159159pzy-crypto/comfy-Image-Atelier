@@ -119,7 +119,8 @@ def render_moss(ui_template: dict, settings: dict, sample_seed: int, prompt_seed
                 filename_prefix: str, resolved_prompt: str, resolved_prompt_full: str,
                 frozen_positive_prompt: str, frozen_negative_prompt: str,
                 resource_paths: dict[str, str] | None, single_runtime: dict | None,
-                execution_nonce: int | None, spectrum_inputs: dict | None = None, *, exact_positive: bool = False) -> tuple[dict, dict]:
+                execution_nonce: int | None, spectrum_inputs: dict | None = None, *, exact_positive: bool = False,
+                post_sampler_seed: int | None = None) -> tuple[dict, dict]:
     from .workflow import WorkflowError, _mapped_resource_name, _v2_prompt
 
     graph = {}
@@ -220,7 +221,8 @@ def render_moss(ui_template: dict, settings: dict, sample_seed: int, prompt_seed
             seed=sample_seed, **{k: v for k, v in face.items() if k != "enabled"})
     base = BaseGraph(first[0], final[0], vae[0], "moss:face", repair_model=pipes[final_name]["model"])
     api, ui = build_pipeline(graph, ui_template, settings, sample_seed, prompt_seed, filename_prefix,
-                             resource_paths=resource_paths, execution_nonce=execution_nonce, base_graph=base)
+                             resource_paths=resource_paths, execution_nonce=execution_nonce, base_graph=base,
+                             post_sampler_seed=post_sampler_seed)
     if single:
         ui["extra"]["single_workbench"] = {
             "settings": copy.deepcopy(controls), "positive": positive, "negative": negative,
