@@ -50,7 +50,7 @@ def test_pillow_review_keeps_report_and_blocks_other_findings(tmp_path, monkeypa
     monkeypatch.setattr(audit_dependencies, "ROOT", tmp_path)
     (tmp_path / "pyproject.toml").write_text('[project]\ndependencies = ["Pillow"]')
     (tmp_path / "launcher").mkdir()
-    (tmp_path / "launcher/version.txt").write_text("2.0.2")
+    (tmp_path / "launcher/version.txt").write_text("2.1.0")
     (tmp_path / "run.py").write_text("from PIL import Image")
     advisory = {"id": "CVE-2026-137940", "aliases": ["GHSA-rr9w-vmjp-9cg9"], "fix_versions": []}
     pillow = {"name": "Pillow", "version": "13.0.0", "vulns": [advisory]}
@@ -61,8 +61,8 @@ def test_pillow_review_keeps_report_and_blocks_other_findings(tmp_path, monkeypa
                    {"vulns": [dict(advisory, fix_versions=["13.0.1"])]}, {"skip_reason": "offline"}):
         with pytest.raises(SystemExit):
             run_audit(tmp_path, monkeypatch, [dict(pillow, **change)], returncode=1)
-    assert not audit_dependencies.reviewed_pillow_advisory(dict(pillow, name="other"), advisory, "2.0.2")
-    assert not audit_dependencies.reviewed_pillow_advisory(pillow, advisory, "2.0.3")
+    assert not audit_dependencies.reviewed_pillow_advisory(dict(pillow, name="other"), advisory, "2.1.0")
+    assert not audit_dependencies.reviewed_pillow_advisory(pillow, advisory, "2.1.1")
     (tmp_path / "anima_webui").mkdir()
     (tmp_path / "anima_webui/example.py").write_text("from PIL import ImageMath")
     with pytest.raises(SystemExit):

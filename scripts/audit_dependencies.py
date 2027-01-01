@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def reviewed_pillow_advisory(dependency: dict, advisory: dict, version: str) -> bool:
-    # 2.0.2 does not use Pillow ImageMath. Recheck if upstream publishes a
+    # 2.1.0 does not use Pillow ImageMath. Recheck if upstream publishes a
     # fix, the workbench starts using it, or the release or package changes.
-    if not (version == "2.0.2" and dependency["name"].lower() == "pillow"
+    if not (version == "2.1.0" and dependency["name"].lower() == "pillow"
             and dependency.get("version") == "13.0.0" and advisory.get("fix_versions") == []
             and {advisory["id"], *advisory.get("aliases", [])} == {"CVE-2026-137940", "GHSA-rr9w-vmjp-9cg9"}):
         return False
@@ -67,7 +67,7 @@ def main() -> None:
             else:
                 blockers.append(finding)
     for item in reviewed:
-        print(f"REVIEWED UPSTREAM LIMITATION: {item} (2.0.2 only, no workbench ImageMath use, see docs/dependencies.md)")
+        print(f"REVIEWED UPSTREAM LIMITATION: {item} (2.1.0 only, no workbench ImageMath use, see docs/dependencies.md)")
     if result.returncode and not (blockers or reviewed):
         raise SystemExit("Dependency audit did not report success")
     for item in blockers:

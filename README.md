@@ -61,7 +61,7 @@ Comfy Image Atelier 基于 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 和 A
 用一枚 **AnimaDex 导出令牌**就能同步角色和画师两份目录。同步后，可以按作品、发色或瞳色找角色，也可以从画师库挑选画师。只想先生成一张图，可以跳过本节。
 
 > [!IMPORTANT]
-> **先检查启动器。** 打开「设置 → 官方来源凭据」，确认「站点」里有 `animadex.net`。GitHub 发布的 **2.0.2** 还没有这个选项。找不到时，请先查看[新版发布说明](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases)，或按[构建说明](launcher/README.md#开发与构建)从当前源码构建启动器。
+> **需要 2.1.0 或更高版本的启动器。** 如果「设置 → 官方来源凭据」的「站点」里没有 `animadex.net`，请先[更新启动器](https://github.com/159159pzy-crypto/comfy-Image-Atelier/releases/latest)。
 
 ### 1. 在 AnimaDex 生成令牌
 
